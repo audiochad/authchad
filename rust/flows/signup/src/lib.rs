@@ -105,6 +105,7 @@ struct External {
 struct Data {
     user: UserId,
     identifier: Option<String>,
+    display_name: String,
     mode: SignupMode,
     #[serde(with = "auth_chad_core::encoding::serde_b64")]
     invite: Vec<u8>,
@@ -161,6 +162,7 @@ pub async fn start(
     let data = Data {
         user,
         identifier: identifier.map(Into::into),
+        display_name: names.display_name.into(),
         mode,
         invite: hash.map_or_else(Vec::new, Vec::from),
         external,
@@ -183,6 +185,8 @@ impl ToValue for str {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Created {
     pub user: User,
+    /// What the person typed. The library does not store it.
+    pub display_name: String,
     pub proved: Proved,
     /// The invite that was used, with the application's data.
     pub invite: Option<Invite>,
@@ -232,5 +236,5 @@ pub async fn finish(
     let proved = Proved::assert(user.id, passkey.id.clone(), ctx.now);
     writes.push(Write::insert(passkey));
     writes.push(Write::insert(ctx.event(draws, Some(user.id), "signup")));
-    Ok(Decision { out: Created { user, proved, invite: used }, writes })
+    Ok(Decision { out: Created { user, display_name: data.display_name, proved, invite: used }, writes })
 }
