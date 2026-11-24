@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 
 use auth_chad_core::encoding::b64;
 use auth_chad_core::row::Field;
-use auth_chad_core::rows::{AuthCode, ClientKind, CodeKind, Grant, Token, TokenKind, User};
+use auth_chad_core::rows::{AuthCode, Client, ClientKind, CodeKind, Grant, Token, TokenKind, User};
 use auth_chad_core::{Code, Ctx, Decision, Draws, Error, GrantId, Reader, Replay, Stored, UserId, Write, token_hash};
 use auth_chad_dpop::Proof;
 use auth_chad_jose::{Header, sign};
@@ -11,13 +11,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::Provider;
 use crate::authorize::{Saved, challenge};
-use crate::client::{check_client, client};
+use crate::client::{REGISTERED_SECS, check_client, client};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ClientAuth<'a> {
     pub client_id: &'a str,
     /// `private_key_jwt`.
     pub assertion: Option<&'a str>,
+    /// The URL of the token endpoint: some clients use it as the audience, and not the issuer.
+    pub token_endpoint: &'a str,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -103,17 +105,26 @@ pub async fn exchange(
     provider: &Provider,
     call: Exchange<'_>,
 ) -> Result<Answer, Error> {
-    let c = client(ctx, reader, call.auth.client_id).await?.row;
-    check_client(ctx, replay, &c, call.auth.assertion, &ctx.config.issuer)?;
+    let stored = client(ctx, reader, call.auth.client_id).await?;
+    let c = stored.row.clone();
+    check_client(ctx, replay, &c, call.auth.assertion, &[&ctx.config.issuer, call.auth.token_endpoint])?;
     match call.request {
         TokenRequest::Code { code, verifier, redirect_uri } => {
             let presented = Presented { code, verifier, redirect_uri };
             from_code(ctx, reader, draws, provider, &c, presented, call.proof).await
         }
         TokenRequest::Refresh { refresh_token } => {
-            from_refresh(ctx, reader, draws, &c.id, refresh_token, call.proof).await
+            let done = from_refresh(ctx, reader, draws, &c.id, refresh_token, call.proof).await?;
+            // A registered client that is in use does not expire.
+            let keep = keep_alive(ctx, &stored).filter(|_| done.out.is_ok());
+            Ok(done.and(keep))
         }
     }
+}
+
+fn keep_alive(ctx: &Ctx<'_>, c: &Stored<Client>) -> Option<Write> {
+    let due = c.row.kind == ClientKind::Registered && c.row.expires.0 < ctx.now.plus(REGISTERED_SECS / 2).0;
+    due.then(|| c.replace(Client { expires: ctx.now.plus(REGISTERED_SECS), ..c.row.clone() }))
 }
 
 struct Presented<'a> {
@@ -127,7 +138,7 @@ async fn from_code(
     reader: &impl Reader,
     draws: &mut impl Draws,
     provider: &Provider,
-    c: &auth_chad_core::rows::Client,
+    c: &Client,
     presented: Presented<'_>,
     proof: Option<&Proof>,
 ) -> Result<Answer, Error> {

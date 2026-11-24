@@ -459,6 +459,18 @@ async fn a_connected_app_finds_its_way_from_the_api() {
     assert_eq!((made.status, &made.body["token_endpoint_auth_method"]), (StatusCode::CREATED, &json!("none")));
     let client = made.body["client_id"].as_str().unwrap();
     assert_eq!(get(&url(client, "http://127.0.0.1:5050/cb")).await.status, StatusCode::SEE_OTHER);
+    let sent = get(&url(DOC, cb)).await;
+    let id = sent.headers["location"].to_str().unwrap().strip_prefix("/consent?request=").unwrap();
+    let yes = s.call("POST", &format!("/auth/consent/{id}"), &j.cookie, json!({ "allow": true })).await;
+    let back = yes.body["redirect"].as_str().unwrap();
+    let code = back.split("code=").nth(1).unwrap().split('&').next().unwrap();
+    let fields = [fields[0], fields[1], ("code", code), fields[3], fields[4]];
+    let got = s.form("/oauth/token", None, &fields).await;
+    let refresh = got.body["refresh_token"].as_str().unwrap();
+    s.clock.advance(25 * 3600);
+    let again = [("grant_type", "refresh_token"), ("client_id", DOC), ("refresh_token", refresh)];
+    let next = s.form("/oauth/token", None, &again).await;
+    assert_eq!(next.status, StatusCode::OK, "reads the old client document again");
 }
 
 #[tokio::test]

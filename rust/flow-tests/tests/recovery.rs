@@ -174,6 +174,8 @@ fn recovery_key() {
         let known = recovery::key_start(&w.ctx(), &w.store, &mut draws, Some(p.id), NAMES).await.unwrap();
         assert_eq!(unknown.ceremony.len(), known.ceremony.len(), "the same shape");
         assert_eq!(unknown.exclude, known.exclude);
+        let again = recovery::key_start(&w.ctx(), &w.store, &mut draws, None, NAMES).await.unwrap();
+        assert_eq!(unknown.user_id, again.user_id, "asking twice shows nothing");
         assert_eq!(Outbox::TABLE.name, "outbox");
     });
 }

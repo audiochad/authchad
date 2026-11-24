@@ -259,7 +259,8 @@ pub fn first_key(ctx: &Ctx<'_>, user: UserId, verifier: [u8; 32]) -> Result<Writ
     Ok(Write::insert(RecoveryKey { user, verifier, created: ctx.now }))
 }
 
-/// Starts a recovery with the recovery key. An unknown user gives an answer of the same shape.
+/// Starts a recovery with the recovery key. For an unknown user, pass `None` and the typed name: the answer has the same
+/// shape, and the same user ID each time.
 pub async fn key_start(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
@@ -267,8 +268,10 @@ pub async fn key_start(
     user: Option<UserId>,
     names: Names<'_>,
 ) -> Result<CreationOptions, Error> {
-    let nobody = UserId(draws.bytes("nobody"));
-    let user = user.unwrap_or(nobody);
+    let mac = ctx.keys.link_mac(&[b"nobody", &ctx.tenant.0, names.user_name.as_bytes()])?;
+    let mut nobody = [0; 16];
+    nobody.copy_from_slice(mac.get(..16).unwrap_or(&[0; 16]));
+    let user = user.unwrap_or(UserId(nobody));
     reader.get::<RecoveryKey>(&[user.store()]).await?;
     let started = ceremony::start(ctx, draws, "recovery_key", Data { user, hash: [0; 32] })?;
     Ok(creation_options(ctx, started, user, names, &[]))

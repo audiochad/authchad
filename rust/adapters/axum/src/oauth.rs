@@ -203,7 +203,6 @@ async fn authorize_page<A: Service>(
     };
     match found {
         Ok(id) => redirect(&format!("{}?request={id}", p.paths.consent)),
-        Err(AuthorizeError::Redirect(url)) => redirect(&url),
         Err(AuthorizeError::Page(code) | AuthorizeError::Failed(code)) => Refused(code).into_response(),
     }
 }
@@ -250,8 +249,10 @@ async fn par<A: Service>(
     let Form(f) = form.map_err(|_| Code::InvalidRequest)?;
     let p = auth.auth();
     let ctx = p.ctx(Tenant::ROOT, ip.as_deref());
+    ensure_client(auth.as_ref(), &f.client.client_id).await?;
     let c = provider::client(&ctx, p.store, &f.client.client_id).await?.row;
-    provider::check_client(&ctx, p.replay, &c, f.client.client_assertion.as_deref(), &p.config.issuer)?;
+    let urls = [p.config.issuer.as_ref(), &format!("{}/token", base(auth.as_ref()))];
+    provider::check_client(&ctx, p.replay, &c, f.client.client_assertion.as_deref(), &urls)?;
     let r = f.parameters;
     let parameters = Parameters {
         response_type: r.response_type,
@@ -355,7 +356,10 @@ async fn token<A: Service>(
                 (code, verifier, redirect_uri) = (need(&f.code)?, need(&f.code_verifier)?, need(&f.redirect_uri)?);
                 TokenRequest::Code { code: &code, verifier: &verifier, redirect_uri: &redirect_uri }
             };
-            let client = ClientAuth { client_id: &client_id, assertion: f.client_assertion.as_deref() };
+            ensure_client(auth.as_ref(), &client_id).await?;
+            let url = format!("{}/token", base(auth.as_ref()));
+            let assertion = f.client_assertion.as_deref();
+            let client = ClientAuth { client_id: &client_id, assertion, token_endpoint: &url };
             let call = Exchange { auth: client, request, proof: proof.as_ref() };
             let d = provider::exchange(&ctx, p.store, &mut draws, p.replay, p.provider, call).await?;
             p.store.commit(d.writes).await?;
@@ -379,8 +383,10 @@ async fn revoke<A: Service>(
 ) -> core::result::Result<StatusCode, Token> {
     let p = auth.auth();
     let ctx = p.ctx(Tenant::ROOT, ip.as_deref());
+    ensure_client(auth.as_ref(), &f.client.client_id).await?;
     let c = provider::client(&ctx, p.store, &f.client.client_id).await?.row;
-    provider::check_client(&ctx, p.replay, &c, f.client.client_assertion.as_deref(), &p.config.issuer)?;
+    let urls = [p.config.issuer.as_ref(), &format!("{}/token", base(auth.as_ref()))];
+    provider::check_client(&ctx, p.replay, &c, f.client.client_assertion.as_deref(), &urls)?;
     let d = provider::revoke(&ctx, p.store, &c.id, &f.token).await?;
     p.store.commit(d.writes).await?;
     Ok(StatusCode::OK)

@@ -142,7 +142,7 @@ impl<S: Store> Auth<S> {
             replay: MemoryReplay::default(),
             provider: Provider::default(),
             paths,
-            limiter: Some(Limiter::new(30)),
+            limiter: Some(Limiter::new(120)),
             secure,
         })
     }

@@ -9,7 +9,7 @@ use auth_chad_jose::{KeySet, Unverified};
 use serde::Deserialize;
 
 const DOCUMENT_SECS: u64 = 24 * 60 * 60;
-const REGISTERED_SECS: u64 = 90 * 24 * 60 * 60;
+pub(crate) const REGISTERED_SECS: u64 = 90 * 24 * 60 * 60;
 const MAX_REDIRECTS: usize = 10;
 const MAX_URL: usize = 2048;
 
@@ -181,7 +181,7 @@ pub fn check_client(
     replay: &impl Replay,
     client: &Client,
     assertion: Option<&str>,
-    audience: &str,
+    audiences: &[&str],
 ) -> Result<(), Error> {
     let refused = Error(Code::InvalidClient);
     match (&client.jwks, assertion) {
@@ -190,7 +190,8 @@ pub fn check_client(
             let keys: KeySet = serde_json::from_str(jwks).map_err(|_| refused)?;
             let jws = Unverified::parse(text).map_err(|_| refused)?;
             let key = keys.find(jws.header().kid.as_deref(), &jws.header().alg).ok_or(refused)?;
-            verify_assertion(ctx, replay, text, &key, &client.id, audience).map_err(|_| refused)
+            let fits = |aud: &&str| verify_assertion(ctx, replay, text, &key, &client.id, aud).is_ok();
+            if audiences.iter().any(fits) { Ok(()) } else { Err(refused) }
         }
         _ => Err(refused),
     }

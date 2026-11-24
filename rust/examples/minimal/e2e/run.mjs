@@ -10,8 +10,8 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const dir = mkdtempSync(join(tmpdir(), "auth-chad-"));
 const children = [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function until(what, f) {
-  for (let i = 0; i < 200; i++) {
+async function until(what, f, seconds = 15) {
+  for (let i = 0; i < seconds * 20; i++) {
     try { const v = await f(); if (v) return v; } catch {}
     await sleep(50);
   }
@@ -23,7 +23,7 @@ try {
   await until("server", async () => (await fetch("http://localhost:3000/")).ok);
   const flags = ["--headless=new", "--remote-debugging-port=0", "--no-first-run", "--no-sandbox", `--user-data-dir=${join(dir, "chrome")}`, "about:blank"];
   children.push(spawn(process.env.CHROMIUM ?? "chromium", flags, { stdio: "ignore" }));
-  const port = await until("devtools", () => readFileSync(join(dir, "chrome/DevToolsActivePort"), "utf8").split("\n")[0]);
+  const port = await until("devtools", () => readFileSync(join(dir, "chrome/DevToolsActivePort"), "utf8").split("\n")[0], 90);
   const target = await until("page", async () => (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === "page"));
   const ws = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((r) => (ws.onopen = r));

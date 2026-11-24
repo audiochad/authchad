@@ -46,10 +46,8 @@ pub(crate) struct Saved {
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum AuthorizeError {
-    /// Show an error page. Never redirect: the client or its address is not known to be right.
+    /// Show an error page. Never redirect.
     Page(Code),
-    /// Send the browser here.
-    Redirect(String),
     Failed(Code),
 }
 
@@ -90,25 +88,25 @@ fn names(scope: &str) -> impl Iterator<Item = &str> {
     scope.split(' ').filter(|s| !s.is_empty())
 }
 
-/// Checks a request. The order matters: the client and its redirect URI first, so that nothing else redirects to an
-/// unknown address.
-fn check(ctx: &Ctx<'_>, provider: &Provider, c: &Client, r: &Parameters) -> Result<(), AuthorizeError> {
+/// Checks a request. Anyone can register a client, so a bad request never redirects: that would make this server an open
+/// redirector. Only the user's own choice redirects.
+fn check(provider: &Provider, c: &Client, r: &Parameters) -> Result<(), AuthorizeError> {
     if !allows_redirect(c, &r.redirect_uri) {
         return Err(AuthorizeError::Page(Code::InvalidRequest));
     }
-    let refuse = |code: &str| Err(AuthorizeError::Redirect(answer(ctx, r, &[("error", code)])));
+    let refuse = |code| Err(AuthorizeError::Page(code));
     let short = [&r.scope, &r.code_challenge, &r.resource].iter().all(|f| f.len() <= MAX_FIELD)
         && r.state.as_ref().is_none_or(|s| s.len() <= MAX_FIELD)
         && r.nonce.as_ref().is_none_or(|s| s.len() <= MAX_FIELD);
     if r.response_type != "code" {
-        return refuse("unsupported_response_type");
+        return refuse(Code::InvalidRequest);
     }
     let challenge_ok = r.code_challenge.len() == 43 && auth_chad_core::encoding::unb64(&r.code_challenge).is_ok();
     if !short || r.code_challenge_method != "S256" || !challenge_ok {
-        return refuse("invalid_request");
+        return refuse(Code::InvalidRequest);
     }
     if !provider.audiences.contains(&r.resource) {
-        return refuse("invalid_target");
+        return refuse(Code::InvalidTarget);
     }
     let first = c.kind == ClientKind::Configured;
     let scope_ok = |name: &str| {
@@ -116,7 +114,7 @@ fn check(ctx: &Ctx<'_>, provider: &Provider, c: &Client, r: &Parameters) -> Resu
             || provider.scope(name).is_some_and(|s| first || s.connected)
     };
     if names(&r.scope).next().is_none() || !names(&r.scope).all(scope_ok) {
-        return refuse("invalid_scope");
+        return refuse(Code::InvalidScope);
     }
     Ok(())
 }
@@ -150,7 +148,7 @@ pub async fn authorize(
         Err(Error(Code::InvalidClient)) => return Err(AuthorizeError::Page(Code::InvalidClient)),
         Err(e) => return Err(e.into()),
     };
-    check(ctx, provider, &c.row, request)?;
+    check(provider, &c.row, request)?;
     if c.row.kind == ClientKind::Configured {
         return Err(AuthorizeError::Page(Code::InvalidRequest));
     }
@@ -169,7 +167,9 @@ pub fn push(
     if request.client_id != c.id {
         return Err(Code::InvalidClient.into());
     }
-    check(ctx, provider, c, request).map_err(|_| Code::InvalidRequest)?;
+    check(provider, c, request).map_err(|e| match e {
+        AuthorizeError::Page(code) | AuthorizeError::Failed(code) => code,
+    })?;
     let (id, write) = save(ctx, draws, c, request)?;
     Ok(Decision { out: id, writes: [write].into() })
 }

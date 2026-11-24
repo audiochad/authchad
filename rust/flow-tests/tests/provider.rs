@@ -2,7 +2,7 @@
 
 use auth_chad_core::encoding::b64;
 use auth_chad_core::rows::Client;
-use auth_chad_core::{Authenticated, Code, Error, Level, Limits, Store, Write};
+use auth_chad_core::{Authenticated, Code, Error, Level, Limits, Reader, Store, Write};
 use auth_chad_dpop::Proof;
 use auth_chad_flow_tests::*;
 use auth_chad_jose::{KeySet, Unverified};
@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 const API: &str = "https://api.example.com/mcp";
 const DOC: &str = "https://app.example.org/client.json";
 const CB: &str = "https://app.example.org/cb";
+const TOKEN_URL: &str = "https://api.example.com/oauth/token";
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 
 fn scope(name: &str, connected: bool, write: bool) -> Scope {
@@ -120,7 +121,7 @@ impl Set {
     }
 }
 
-const AUTH: ClientAuth<'static> = ClientAuth { client_id: DOC, assertion: None };
+const AUTH: ClientAuth<'static> = ClientAuth { client_id: DOC, assertion: None, token_endpoint: TOKEN_URL };
 
 #[test]
 fn a_connected_app_gets_a_limited_bearer_token() {
@@ -161,19 +162,17 @@ fn requests_are_checked_before_any_redirect() {
             assert!(matches!(s.authorize(&r).await, Err(AuthorizeError::Page(_))), "{r:?}");
         }
         for (r, error) in [
-            (Parameters { response_type: "token".into(), ..ask() }, "unsupported_response_type"),
-            (Parameters { code_challenge_method: "plain".into(), ..ask() }, "invalid_request"),
-            (Parameters { code_challenge: String::new(), ..ask() }, "invalid_request"),
-            (Parameters { state: Some("x".repeat(1025)), ..ask() }, "invalid_request"),
-            (Parameters { resource: String::new(), ..ask() }, "invalid_target"),
-            (Parameters { resource: "https://other.example".into(), ..ask() }, "invalid_target"),
-            (Parameters { scope: String::new(), ..ask() }, "invalid_scope"),
-            (Parameters { scope: "read admin".into(), ..ask() }, "invalid_scope"),
-            (Parameters { scope: "nope".into(), ..ask() }, "invalid_scope"),
+            (Parameters { response_type: "token".into(), ..ask() }, Code::InvalidRequest),
+            (Parameters { code_challenge_method: "plain".into(), ..ask() }, Code::InvalidRequest),
+            (Parameters { code_challenge: String::new(), ..ask() }, Code::InvalidRequest),
+            (Parameters { state: Some("x".repeat(1025)), ..ask() }, Code::InvalidRequest),
+            (Parameters { resource: String::new(), ..ask() }, Code::InvalidTarget),
+            (Parameters { resource: "https://other.example".into(), ..ask() }, Code::InvalidTarget),
+            (Parameters { scope: String::new(), ..ask() }, Code::InvalidScope),
+            (Parameters { scope: "read admin".into(), ..ask() }, Code::InvalidScope),
+            (Parameters { scope: "nope".into(), ..ask() }, Code::InvalidScope),
         ] {
-            let Err(AuthorizeError::Redirect(url)) = s.authorize(&r).await else { panic!("{r:?}") };
-            assert!(url.starts_with(CB));
-            assert_eq!(param(&url, "error").as_deref(), Some(error));
+            assert_eq!(s.authorize(&r).await, Err(AuthorizeError::Page(error)), "{r:?}");
         }
         let id = s.authorize(&ask()).await.unwrap();
         let no = s.decide(&id, Choice::Deny).await.unwrap();
@@ -195,7 +194,7 @@ fn codes_are_bound_short_and_single_use() {
         assert_eq!(s.exchange(AUTH, with(VERIFIER, "https://app.example.org/other"), None).await, refused);
         let other = provider::register(&s.w.ctx(), &mut s.w.draws(), r#"{"redirect_uris":["https://b.example/cb"]}"#);
         let other = done(&s.w, other.unwrap()).await;
-        let theirs = ClientAuth { client_id: &other.id, assertion: None };
+        let theirs = ClientAuth { client_id: &other.id, assertion: None, token_endpoint: TOKEN_URL };
         assert_eq!(s.exchange(theirs, with(VERIFIER, CB), None).await, refused, "another client");
         let t = s.redeem(&code).await.unwrap();
         assert!(s.bearer(&t.access_token, API).await.is_ok());
@@ -291,7 +290,7 @@ fn clients_with_keys_must_use_them() {
             let auth = ClientAuth { assertion: Some(&text), ..AUTH };
             assert_eq!(s.exchange(auth, request, None).await, Err(Code::InvalidClient));
         }
-        let text = make(&key, ISSUER);
+        let text = make(&key, TOKEN_URL);
         let auth = ClientAuth { assertion: Some(&text), ..AUTH };
         assert!(s.exchange(auth, request, None).await.is_ok());
         assert_eq!(s.exchange(auth, request, None).await, Err(Code::InvalidClient), "an assertion works once");
@@ -361,9 +360,9 @@ fn first_party_apps_push_their_requests_and_bind_tokens() {
         let request = TokenRequest::Code { code: &code, verifier: VERIFIER, redirect_uri: "https://tenant.example/cb" };
         let auth_text = || auth_chad_dpop::assertion(&key, s.w.ctx().now, &mut s.w.draws(), &c.id, ISSUER).unwrap();
         let (one, two) = (auth_text(), auth_text());
-        let auth = ClientAuth { client_id: &c.id, assertion: Some(&one) };
+        let auth = ClientAuth { client_id: &c.id, assertion: Some(&one), token_endpoint: TOKEN_URL };
         assert_eq!(s.exchange(auth, request, None).await, Err(Code::InvalidGrant), "needs a key");
-        let auth = ClientAuth { client_id: &c.id, assertion: Some(&two) };
+        let auth = ClientAuth { client_id: &c.id, assertion: Some(&two), token_endpoint: TOKEN_URL };
         let bound = proof(&s.w, &SigningKey::ed25519(&[91; 32]), None);
         let t = s.exchange(auth, request, Some(&bound)).await.unwrap();
         let id_token = t.id_token.unwrap();
@@ -427,4 +426,31 @@ fn metadata() {
     assert_eq!((&api["resource"], &api["authorization_servers"]), (&json!(API), &json!([ISSUER])));
     let plain = provider::authorization_server(&w.ctx(), &Provider::default(), "x");
     assert!(plain.get("jwks_uri").is_none() && plain.get("registration_endpoint").is_none());
+}
+
+#[test]
+fn a_registered_client_in_use_does_not_expire() {
+    block_on(async {
+        let s = set().await;
+        let made = provider::register(&s.w.ctx(), &mut s.w.draws(), &format!(r#"{{"redirect_uris":["{CB}"]}}"#));
+        let c = done(&s.w, made.unwrap()).await;
+        let auth = ClientAuth { client_id: &c.id, ..AUTH };
+        let code = s.code(&Parameters { client_id: c.id.clone(), ..ask() }).await;
+        let request = TokenRequest::Code { code: &code, verifier: VERIFIER, redirect_uri: CB };
+        let mut refresh = s.exchange(auth, request, None).await.unwrap().refresh_token.unwrap();
+        for _ in 0..5 {
+            s.w.clock.advance(60 * 24 * 3600);
+            let request = TokenRequest::Refresh { refresh_token: &refresh };
+            refresh = s.exchange(auth, request, None).await.unwrap().refresh_token.unwrap();
+        }
+        s.w.clock.advance(90 * 24 * 3600);
+        assert_eq!(
+            code_of(s.w.store.get::<Client>(&[auth_chad_core::Value::Text(c.id.clone())]).await.unwrap(), &s),
+            None
+        );
+    });
+}
+
+fn code_of(c: Option<auth_chad_core::Stored<Client>>, s: &Set) -> Option<()> {
+    c.filter(|c| c.row.expires > s.w.ctx().now).map(|_| ())
 }

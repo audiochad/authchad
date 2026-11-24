@@ -6,6 +6,8 @@ An OAuth 2.1 authorization server with two fixed levels ([thesis](../THESIS.md))
 
 - Authorization code with PKCE `S256` only. A code lives 60 seconds, works once, and reuse revokes what it gave.
 - Redirect URIs match exactly. Loopback addresses (RFC 8252) may differ in port only.
+- A bad request shows an error page and never redirects: anyone can register a client, so a redirect without the user's
+  choice would make the server an open redirector.
 - `iss` in every authorization response (RFC 9207). Metadata per RFC 8414.
 - `resource` (RFC 8707) is required. A token has one audience, and an API MUST check it.
 - Tokens are opaque. ID tokens exist only for `openid` requests, are signed, and are for the client only.
