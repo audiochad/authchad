@@ -26,6 +26,7 @@ description: Add authentication to a Rust application with the auth-chad library
 | Several tenants | `tenants.md` | `session` |
 | End-to-end encryption | `e2ee.md` | `e2ee` |
 | Tests | `testing.md` | dev-dependency `auth-chad-testing` |
+| A Loco or SeaORM application | `../loco.md` | crate `auth-chad-loco`, or `sea-orm` |
 
 ## The model in five lines
 

@@ -23,7 +23,7 @@ type St<A> = State<Arc<A>>;
 type Result<T> = core::result::Result<T, Refused>;
 
 /// `OAuth` endpoints at fixed paths.
-pub(crate) fn router<A: Service>(auth: Arc<A>) -> Router {
+pub(crate) fn router<A: Service, T>(auth: Arc<A>) -> Router<T> {
     Router::new()
         .route("/.well-known/oauth-authorization-server", get(server_metadata::<A>))
         .route("/.well-known/openid-configuration", get(server_metadata::<A>))

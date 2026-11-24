@@ -2,7 +2,8 @@
 //!
 //! 1. Make an [`Auth`] with a [`Config`] and a store.
 //! 2. Mount [`Auth::router`] below `/auth`.
-//! 3. Add [`FirstParty`] or [`FreshLogin`] to the arguments of a handler.
+//! 3. Add [`Auth::layer`] to the application's routes.
+//! 4. Add [`FirstParty`] or [`FreshLogin`] to the arguments of a handler, with any state.
 //!
 //! `examples/minimal` is a whole application.
 
@@ -21,8 +22,8 @@ use auth_chad_provider::Provider;
 use auth_chad_signup::Created;
 
 pub use auth_chad_core::{Limiter, MemoryReplay};
-pub use error::Refused;
-pub use extract::{ConnectedApp, FirstParty, FreshLogin, HasAuth};
+pub use error::{Refused, RefusedApp, status};
+pub use extract::{Caller, ConnectedApp, FirstParty, FreshLogin, authenticate};
 
 /// What the application decides. Every method has a default.
 pub trait Hooks<S: Store>: Send + Sync + 'static {
@@ -97,7 +98,7 @@ pub struct Paths {
     /// The page that approves devices. It gets `?user_code=<code>`.
     pub device: Box<str>,
     /// The audience of bearer tokens that [`ConnectedApp`] accepts.
-    pub audience: Box<str>,
+    pub audience: Arc<str>,
 }
 
 pub struct Auth<S, H = NoHooks, C = SystemClock, D = OsDraws, R = MemoryReplay> {
@@ -130,7 +131,7 @@ impl<S: Store> Auth<S> {
             mount: "/auth".into(),
             consent: "/consent".into(),
             device: "/device".into(),
-            audience: config.issuer.clone(),
+            audience: config.issuer.as_ref().into(),
         };
         Ok(Self {
             config,
@@ -310,17 +311,32 @@ where
     }
 }
 
+/// The API below [`Paths::mount`], for a single tenant.
+pub fn router<A: Service, T: Clone + Send + Sync + 'static>(auth: Arc<A>) -> axum::Router<T> {
+    routes::router(auth)
+}
+
+/// The `OAuth` endpoints and metadata, at fixed paths: merge it at the root.
+pub fn oauth_router<A: Service, T: Clone + Send + Sync + 'static>(auth: Arc<A>) -> axum::Router<T> {
+    oauth::router(auth)
+}
+
 impl<S, H, C, D, R> Auth<S, H, C, D, R>
 where
     Self: Service,
 {
     /// The API below [`Paths::mount`], for a single tenant.
-    pub fn router(self: &Arc<Self>) -> axum::Router {
+    pub fn router<T: Clone + Send + Sync + 'static>(self: &Arc<Self>) -> axum::Router<T> {
         routes::router(Arc::clone(self))
     }
 
     /// The OAuth endpoints and metadata, at fixed paths: merge it at the root.
-    pub fn oauth_router(self: &Arc<Self>) -> axum::Router {
+    pub fn oauth_router<T: Clone + Send + Sync + 'static>(self: &Arc<Self>) -> axum::Router<T> {
         oauth::router(Arc::clone(self))
+    }
+
+    /// Adds [`authenticate`] to the routes that `router` has now. Their handlers can use the extractors.
+    pub fn layer<T: Clone + Send + Sync + 'static>(self: &Arc<Self>, router: axum::Router<T>) -> axum::Router<T> {
+        router.layer(axum::middleware::from_fn_with_state(Arc::clone(self), authenticate::<Self>))
     }
 }

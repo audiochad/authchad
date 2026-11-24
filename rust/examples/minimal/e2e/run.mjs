@@ -1,6 +1,6 @@
-// Drives the example in headless Chromium with a virtual passkey. Needs no packages.
+// Drives an example in headless Chromium with a virtual passkey: `run.mjs` or `run.mjs loco`. Needs no packages.
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,6 +8,8 @@ import assert from "node:assert/strict";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const dir = mkdtempSync(join(tmpdir(), "auth-chad-"));
+const loco = process.argv[2] === "loco";
+const url = loco ? "http://localhost:5150/" : "http://localhost:3000/";
 const children = [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(what, f, seconds = 15) {
@@ -19,8 +21,11 @@ async function until(what, f, seconds = 15) {
 }
 
 try {
-  children.push(spawn(join(root, "target/debug/example-minimal"), [], { cwd: dir, stdio: "inherit" }));
-  await until("server", async () => (await fetch("http://localhost:3000/")).ok);
+  if (loco) cpSync(join(root, "loco/example/config"), join(dir, "config"), { recursive: true });
+  const env = { ...process.env, AUTH_CHAD_MASTER: Buffer.alloc(32, 1).toString("base64url") };
+  const [bin, args] = loco ? ["loco/target/debug/example-loco", ["start"]] : ["target/debug/example-minimal", []];
+  children.push(spawn(join(root, bin), args, { cwd: dir, env, stdio: "inherit" }));
+  await until("server", async () => (await fetch(url)).ok);
   const flags = ["--headless=new", "--remote-debugging-port=0", "--no-first-run", "--no-sandbox", `--user-data-dir=${join(dir, "chrome")}`, "about:blank"];
   children.push(spawn(process.env.CHROMIUM ?? "chromium", flags, { stdio: "ignore" }));
   const port = await until("devtools", () => readFileSync(join(dir, "chrome/DevToolsActivePort"), "utf8").split("\n")[0], 90);
@@ -39,7 +44,7 @@ try {
   await send("WebAuthn.enable");
   const options = { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true };
   await send("WebAuthn.addVirtualAuthenticator", { options });
-  await send("Page.navigate", { url: "http://localhost:3000/" });
+  await send("Page.navigate", { url });
   const out = () => js("document.querySelector('#out')?.textContent");
   const click = (id) => js(`document.querySelector("${id}").click()`);
   const shows = (text) => until(text, async () => (await out())?.includes(text));

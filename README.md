@@ -20,6 +20,7 @@ in an application.
 | [LAYOUT.md](LAYOUT.md) | Repository, crates, dependency rules, budgets, order of work |
 | [spec/](spec/README.md) | The normative specification |
 | [docs/recipes/](docs/recipes/README.md) | How to add one thing |
+| [docs/loco.md](docs/loco.md) | With Loco and SeaORM: wiring, examples, gaps |
 | [docs/extraction.md](docs/extraction.md) | How the first consumer moves its code here |
 
 The specification and its test traces are the product. Each language is an implementation of them. Rust is the first.

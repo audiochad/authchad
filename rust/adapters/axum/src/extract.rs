@@ -1,33 +1,20 @@
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use auth_chad_core::{Authenticated, Code, Fresh, Store, Tenant, UserId};
+use auth_chad_core::{Authenticated, Code, Fresh, Level, Store, Tenant, UnixTime, UserId};
 use auth_chad_dpop::{Proof, Target};
 use auth_chad_session as session;
-use axum::extract::{ConnectInfo, FromRequestParts};
+use axum::extract::{ConnectInfo, FromRequestParts, OptionalFromRequestParts, Request, State};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, Method, header};
+use axum::http::{HeaderMap, HeaderValue, Method, header};
+use axum::middleware::Next;
+use axum::response::Response;
 
-use crate::{Refused, Service};
+use crate::{Refused, RefusedApp, Service};
 
 pub const COOKIE: &str = "__Host-session";
 /// Browsers refuse `__Host-` cookies without TLS, so local development has another name.
 pub const LOCAL_COOKIE: &str = "session";
-
-/// The state of a router whose handlers use the extractors.
-pub trait HasAuth {
-    type Auth: Service;
-
-    fn shared(&self) -> Arc<Self::Auth>;
-}
-
-impl<T: Service> HasAuth for Arc<T> {
-    type Auth = T;
-
-    fn shared(&self) -> Arc<T> {
-        Self::clone(self)
-    }
-}
 
 pub(crate) fn cookie_name(secure: bool) -> &'static str {
     if secure { COOKIE } else { LOCAL_COOKIE }
@@ -81,43 +68,152 @@ pub(crate) fn proof<A: Service>(auth: &A, parts: &Parts, token: Option<&str>) ->
     Ok(auth_chad_dpop::verify(&p.ctx(Tenant::ROOT, None), p.replay, text, target)?)
 }
 
-/// The checked caller, kept in the request: two extractors must not use one proof twice.
-#[derive(Clone)]
-struct Checked(Authenticated);
-
-pub(crate) async fn first_party<A: Service>(
-    auth: &A,
-    parts: &mut Parts,
-    tenant: Tenant,
-) -> Result<Authenticated, Refused> {
-    if let Some(Checked(who)) = parts.extensions.get::<Checked>().filter(|c| c.0.tenant() == tenant) {
-        return Ok(who.clone());
-    }
-    let p = auth.auth();
-    let ip = client_ip(parts);
-    let ctx = p.ctx(tenant, ip.as_deref());
-    let authorization = single(&parts.headers, "authorization")?;
-    let who = if let Some(token) = authorization.and_then(|a| a.strip_prefix("DPoP ")) {
-        let proof = proof(auth, parts, Some(token))?;
-        session::authenticate_key(&ctx, p.store, token, &proof).await?
-    } else {
-        let value = cookie(&parts.headers, cookie_name(p.secure)).ok_or(Code::Unauthenticated)?;
-        same_origin(&parts.method, &parts.headers, &p.config.origins)?;
-        let decided = session::authenticate_cookie(&ctx, p.store, value).await?;
-        if !decided.writes.is_empty() {
-            // Another request can renew the session at the same time. Both are authenticated.
-            p.store.commit(decided.writes).await.ok();
-        }
-        decided.out
-    };
-    if !who.is_first_party() {
-        return Err(Refused(Code::Forbidden));
-    }
-    parts.extensions.insert(Checked(who.clone()));
-    Ok(who)
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Via {
+    Nothing,
+    Cookie,
+    Key,
+    Bearer,
 }
 
-/// A user or device of the application itself, by cookie or by `DPoP`.
+/// Who sends this request. [`authenticate`] puts it into the request once, for extractors and middleware.
+#[derive(Clone, Debug)]
+pub struct Caller {
+    who: Result<Authenticated, Refused>,
+    via: Via,
+    now: UnixTime,
+    audience: Arc<str>,
+    proof: Option<Proof>,
+}
+
+impl Caller {
+    /// The caller of any level, or why there is none. An extractor for one level is safer.
+    pub const fn who(&self) -> Result<&Authenticated, Refused> {
+        match &self.who {
+            Ok(who) => Ok(who),
+            Err(e) => Err(*e),
+        }
+    }
+
+    pub fn first_party(&self) -> Result<&Authenticated, Refused> {
+        if self.via == Via::Bearer {
+            return Err(Refused(Code::Unauthenticated));
+        }
+        let who = self.who()?;
+        if who.is_first_party() { Ok(who) } else { Err(Refused(Code::Forbidden)) }
+    }
+
+    pub fn fresh<const SECS: u64>(&self) -> Result<Fresh<SECS>, Refused> {
+        Ok(self.first_party()?.fresh::<SECS>(self.now)?)
+    }
+
+    pub fn connected(&self) -> Result<&Authenticated, Refused> {
+        if !matches!(self.via, Via::Key | Via::Bearer) {
+            return Err(Refused(Code::Unauthenticated));
+        }
+        let who = self.who()?;
+        match who.level() {
+            Level::Connected { audience, .. } if audience.as_str() == self.audience.as_ref() => Ok(who),
+            _ => Err(Refused(Code::Forbidden)),
+        }
+    }
+
+    /// The time of the request, for checks of the application.
+    pub const fn now(&self) -> UnixTime {
+        self.now
+    }
+
+    pub(crate) const fn proof(&self) -> Option<&Proof> {
+        self.proof.as_ref()
+    }
+
+    /// Without the middleware there is no caller. That is a mistake of the application, and nobody enters.
+    pub fn of(parts: &Parts) -> Result<&Self, Refused> {
+        parts.extensions.get::<Self>().ok_or(Refused(Code::Backend))
+    }
+}
+
+async fn caller<A: Service>(auth: &A, parts: &Parts) -> Caller {
+    let p = auth.auth();
+    let tenant = parts.extensions.get::<Tenant>().copied().unwrap_or(Tenant::ROOT);
+    let ip = client_ip(parts);
+    let ctx = p.ctx(tenant, ip.as_deref());
+    let mut found = Caller {
+        who: Err(Refused(Code::Unauthenticated)),
+        via: Via::Nothing,
+        now: p.now,
+        audience: Arc::clone(&p.paths.audience),
+        proof: None,
+    };
+    // An `Authorization` header wins: another site's page can send a cookie, but not this header.
+    match single(&parts.headers, "authorization") {
+        Err(e) => found.who = Err(e),
+        Ok(Some(text)) => {
+            if let Some(token) = text.strip_prefix("DPoP ") {
+                found.via = Via::Key;
+                match proof(auth, parts, Some(token)) {
+                    Err(e) => found.who = Err(e),
+                    Ok(proof) => {
+                        let who = session::authenticate_key(&ctx, p.store, token, &proof).await;
+                        found.who = who.map_err(Refused::from);
+                        found.proof = Some(proof);
+                    }
+                }
+            } else if let Some(token) = text.strip_prefix("Bearer ") {
+                found.via = Via::Bearer;
+                let who = session::authenticate_bearer(&ctx, p.store, token, &p.paths.audience).await;
+                found.who = who.map_err(Refused::from);
+            }
+        }
+        Ok(None) => {
+            if let Some(value) = cookie(&parts.headers, cookie_name(p.secure)) {
+                found.via = Via::Cookie;
+                found.who = match same_origin(&parts.method, &parts.headers, &p.config.origins) {
+                    Err(e) => Err(e),
+                    Ok(()) => match session::authenticate_cookie(&ctx, p.store, value).await {
+                        Err(e) => Err(e.into()),
+                        Ok(decided) => {
+                            if !decided.writes.is_empty() {
+                                // Another request can renew the session at the same time. Both are authenticated.
+                                p.store.commit(decided.writes).await.ok();
+                            }
+                            Ok(decided.out)
+                        }
+                    },
+                };
+            }
+        }
+    }
+    found
+}
+
+/// Middleware: finds the [`Caller`], once per request. It refuses nothing: the extractors do.
+///
+/// Use [`Auth::layer`](crate::Auth::layer), or `axum::middleware::from_fn_with_state(auth, authenticate)`.
+pub async fn authenticate<A: Service>(State(auth): State<Arc<A>>, req: Request, next: Next) -> Response {
+    let (mut parts, body) = req.into_parts();
+    let dpop = parts.headers.contains_key("dpop");
+    if parts.extensions.get::<Caller>().is_none() {
+        let found = caller(auth.as_ref(), &parts).await;
+        parts.extensions.insert(found);
+    }
+    let mut res = next.run(Request::from_parts(parts, body)).await;
+    if dpop {
+        add_nonce(auth.as_ref(), &mut res);
+    }
+    res
+}
+
+pub(crate) fn add_nonce<A: Service>(auth: &A, res: &mut Response) {
+    let p = auth.auth();
+    if let Ok(nonce) = auth_chad_dpop::nonce(p.keys, p.now)
+        && let Ok(value) = HeaderValue::from_str(&nonce)
+    {
+        res.headers_mut().insert("dpop-nonce", value);
+    }
+}
+
+/// A user or device of the application itself, by cookie or by `DPoP`. `Option<FirstParty>` also admits visitors.
 #[derive(Clone, Debug)]
 pub struct FirstParty(pub Authenticated);
 
@@ -127,15 +223,23 @@ impl FirstParty {
     }
 }
 
-impl<T> FromRequestParts<T> for FirstParty
-where
-    T: HasAuth + Send + Sync,
-{
+impl<S: Sync> FromRequestParts<S> for FirstParty {
     type Rejection = Refused;
 
-    async fn from_request_parts(parts: &mut Parts, state: &T) -> Result<Self, Refused> {
-        let auth = state.shared();
-        first_party(auth.as_ref(), parts, Tenant::ROOT).await.map(FirstParty)
+    fn from_request_parts(parts: &mut Parts, _: &S) -> impl Future<Output = Result<Self, Refused>> + Send {
+        std::future::ready(Caller::of(parts).and_then(|c| c.first_party().cloned().map(Self)))
+    }
+}
+
+impl<S: Sync> OptionalFromRequestParts<S> for FirstParty {
+    type Rejection = Refused;
+
+    fn from_request_parts(parts: &mut Parts, _: &S) -> impl Future<Output = Result<Option<Self>, Refused>> + Send {
+        std::future::ready(match Caller::of(parts).and_then(|c| c.first_party().cloned()) {
+            Ok(who) => Ok(Some(Self(who))),
+            Err(Refused(Code::Unauthenticated)) => Ok(None),
+            Err(e) => Err(e),
+        })
     }
 }
 
@@ -143,16 +247,11 @@ where
 #[derive(Clone, Debug)]
 pub struct FreshLogin<const SECS: u64>(pub Fresh<SECS>);
 
-impl<T, const SECS: u64> FromRequestParts<T> for FreshLogin<SECS>
-where
-    T: HasAuth + Send + Sync,
-{
+impl<S: Sync, const SECS: u64> FromRequestParts<S> for FreshLogin<SECS> {
     type Rejection = Refused;
 
-    async fn from_request_parts(parts: &mut Parts, state: &T) -> Result<Self, Refused> {
-        let auth = state.shared();
-        let who = first_party(auth.as_ref(), parts, Tenant::ROOT).await?;
-        Ok(Self(who.fresh::<SECS>(auth.auth().now)?))
+    fn from_request_parts(parts: &mut Parts, _: &S) -> impl Future<Output = Result<Self, Refused>> + Send {
+        std::future::ready(Caller::of(parts).and_then(Caller::fresh::<SECS>).map(Self))
     }
 }
 
@@ -160,30 +259,17 @@ where
 #[derive(Clone, Debug)]
 pub struct ConnectedApp(pub Authenticated);
 
-impl<T> FromRequestParts<T> for ConnectedApp
-where
-    T: HasAuth + Send + Sync,
-{
-    type Rejection = Refused;
+impl<S: Sync> FromRequestParts<S> for ConnectedApp {
+    type Rejection = RefusedApp;
 
-    async fn from_request_parts(parts: &mut Parts, state: &T) -> Result<Self, Refused> {
-        let auth = state.shared();
-        let p = auth.auth();
-        let ip = client_ip(parts);
-        let ctx = p.ctx(Tenant::ROOT, ip.as_deref());
-        let authorization = single(&parts.headers, "authorization")?.ok_or(Code::Unauthenticated)?;
-        let who = if let Some(token) = authorization.strip_prefix("DPoP ") {
-            let proof = proof(auth.as_ref(), parts, Some(token))?;
-            session::authenticate_key(&ctx, p.store, token, &proof).await?
-        } else {
-            let token = authorization.strip_prefix("Bearer ").ok_or(Code::Unauthenticated)?;
-            session::authenticate_bearer(&ctx, p.store, token, &p.paths.audience).await?
-        };
-        let audience = match who.level() {
-            auth_chad_core::Level::Connected { audience, .. } => audience == p.paths.audience.as_ref(),
-            auth_chad_core::Level::FirstParty => false,
-        };
-        if audience { Ok(Self(who)) } else { Err(Refused(Code::Forbidden)) }
+    fn from_request_parts(parts: &mut Parts, _: &S) -> impl Future<Output = Result<Self, RefusedApp>> + Send {
+        std::future::ready(match Caller::of(parts) {
+            Err(refused) => Err(RefusedApp { refused, audience: "".into() }),
+            Ok(c) => match c.connected() {
+                Ok(who) => Ok(Self(who.clone())),
+                Err(refused) => Err(RefusedApp { refused, audience: Arc::clone(&c.audience) }),
+            },
+        })
     }
 }
 

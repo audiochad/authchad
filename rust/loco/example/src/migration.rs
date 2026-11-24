@@ -1,0 +1,62 @@
+use auth_chad::Prefix;
+use sea_orm_migration::prelude::*;
+use sea_orm_migration::schema::{big_integer, pk_auto, string, string_null, uuid_null};
+
+pub struct Migrator;
+
+#[async_trait::async_trait]
+impl MigratorTrait for Migrator {
+    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
+        vec![Box::new(Auth), Box::new(Tables)]
+    }
+}
+
+struct Auth;
+
+impl MigrationName for Auth {
+    fn name(&self) -> &'static str {
+        "m20261124_000001_auth_chad"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for Auth {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        let prefix = Prefix::new("auth_").map_err(|e| DbErr::Custom(e.to_string()))?;
+        auth_chad::sea_orm::create(m.get_connection(), &prefix).await
+    }
+}
+
+struct Tables;
+
+impl MigrationName for Tables {
+    fn name(&self) -> &'static str {
+        "m20261124_000002_tables"
+    }
+}
+
+fn table(name: &'static str) -> TableCreateStatement {
+    Table::create().table(Alias::new(name)).to_owned()
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for Tables {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        let id = || pk_auto("id").big_integer().to_owned();
+        let mut users = table("users");
+        users.col(id()).col(uuid_null("pid").unique_key()).col(string("name"));
+        users.col(string_null("email").unique_key()).col(string_null("password_hash"));
+        m.create_table(users).await?;
+        m.create_table(table("orgs").col(id()).col(string("name")).to_owned()).await?;
+        let mut members = table("memberships");
+        members.col(id()).col(big_integer("org_id")).col(big_integer("user_id")).col(string("role"));
+        members.index(Index::create().unique().name("memberships_one").col("org_id").col("user_id"));
+        m.create_table(members).await?;
+        let mut notes = table("notes");
+        m.create_table(notes.col(id()).col(big_integer("org_id")).col(string("title")).to_owned()).await?;
+        let mut audit = table("audit");
+        audit.col(id()).col(uuid_null("actor")).col(string("action")).col(big_integer("status"));
+        m.create_table(audit).await?;
+        Ok(())
+    }
+}

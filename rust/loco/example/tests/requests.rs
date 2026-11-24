@@ -1,0 +1,270 @@
+#![allow(clippy::unwrap_used)]
+
+use auth_chad::core::encoding::{b64, unb64_array};
+use auth_chad::dpop::{Target, prove};
+use auth_chad::keys::SigningKey;
+use auth_chad_testing::{SeqDraws, SoftAuthenticator};
+use axum::http::StatusCode;
+use example_loco::app::App;
+use example_loco::models::{audit, memberships, notes, users};
+use loco_rs::app::AppContext;
+use loco_rs::testing::prelude::*;
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, Set};
+use serde_json::{Value, json};
+
+const ORIGIN: &str = "http://localhost:5150";
+
+fn with_app<F, Fut>(test: F)
+where
+    F: FnOnce(Site, AppContext) -> Fut,
+    Fut: Future<Output = ()>,
+{
+    assert!(std::env::var_os("AUTH_CHAD_MASTER").is_some(), "see rust/loco/.cargo/config.toml");
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    rt.block_on(request_with_create_db::<App, _, _>(|server, ctx| test(Site { server }, ctx)));
+}
+
+struct Site {
+    server: axum_test::TestServer,
+}
+
+struct Answer {
+    status: StatusCode,
+    cookie: Option<String>,
+    body: Value,
+    challenge: String,
+}
+
+impl Site {
+    async fn call(&self, method: &str, path: &str, cookie: &str, body: Value) -> Answer {
+        let mut req = self.server.method(method.parse().unwrap(), path);
+        req = req.add_header("origin", ORIGIN).add_header("sec-fetch-site", "same-origin");
+        if !cookie.is_empty() {
+            req = req.add_header("cookie", cookie);
+        }
+        let res = req.json(&body).await;
+        let header = |name| res.maybe_header(name).and_then(|v| v.to_str().ok().map(ToOwned::to_owned));
+        let text = res.text();
+        Answer {
+            status: res.status_code(),
+            cookie: header("set-cookie").and_then(|c| c.split(';').next().map(ToOwned::to_owned)),
+            body: serde_json::from_str(&text).unwrap_or(Value::String(text)),
+            challenge: header("www-authenticate").unwrap_or_default(),
+        }
+    }
+
+    async fn join(&self, seed: u8, name: &str, invite: Option<&str>) -> Answer {
+        let soft = SoftAuthenticator::new(seed, "localhost", ORIGIN).unwrap();
+        let options =
+            self.call("POST", "/auth/signup/start", "", json!({ "display_name": name, "invite": invite })).await;
+        assert_eq!(options.status, StatusCode::OK, "{}", options.body);
+        let made = soft.create(&unb64_array::<32>(options.body["challenge"].as_str().unwrap()).unwrap());
+        let body = json!({ "ceremony": options.body["ceremony"], "credential": { "id": b64(&soft.credential_id),
+            "client_data_json": b64(&made.client_data_json), "attestation_object": b64(&made.attestation_object) } });
+        self.call("POST", "/auth/signup/finish", "", body).await
+    }
+
+    async fn org(&self, cookie: &str) -> i64 {
+        self.call("GET", "/api/orgs", cookie, Value::Null).await.body[0].as_i64().unwrap()
+    }
+}
+
+#[test]
+fn signup_makes_the_users_row_in_the_same_transaction() {
+    with_app(|s, ctx| async move {
+        let jane = s.join(1, "Jane", None).await;
+        assert_eq!(jane.status, StatusCode::OK, "{}", jane.body);
+        let cookie = jane.cookie.unwrap();
+        assert_eq!(s.call("GET", "/secret", &cookie, Value::Null).await.body, "hello Jane");
+        assert_eq!(users::Entity::find().count(&ctx.db).await.unwrap(), 1);
+        assert_eq!(s.call("GET", "/greeting", &cookie, Value::Null).await.body, "welcome back");
+        assert_eq!(s.call("GET", "/greeting", "", Value::Null).await.body, "hello, visitor");
+        let out = s.call("GET", "/secret", "", Value::Null).await;
+        assert_eq!((out.status, &out.body["error"]), (StatusCode::UNAUTHORIZED, &json!("unauthenticated")));
+        assert!(out.challenge.starts_with("DPoP "), "Loco does not remove the challenge");
+        assert_eq!(s.call("POST", "/danger", &cookie, Value::Null).await.status, StatusCode::OK);
+        assert_eq!(s.call("DELETE", "/auth/session", &cookie, Value::Null).await.status, StatusCode::NO_CONTENT);
+        assert_eq!(s.call("GET", "/secret", &cookie, Value::Null).await.status, StatusCode::UNAUTHORIZED);
+    });
+}
+
+#[test]
+fn a_failed_insert_leaves_no_account() {
+    with_app(|s, ctx| async move {
+        sea_orm::ConnectionTrait::execute_unprepared(&ctx.db, "DROP TABLE memberships").await.unwrap();
+        let jane = s.join(1, "Jane", None).await;
+        assert_eq!((jane.status, jane.cookie), (StatusCode::SERVICE_UNAVAILABLE, None));
+        assert_eq!(users::Entity::find().count(&ctx.db).await.unwrap(), 0);
+        let rows = sea_orm::Statement::from_string(sea_orm::DbBackend::Sqlite, "SELECT 1 FROM auth_users");
+        assert!(sea_orm::ConnectionTrait::query_all_raw(&ctx.db, rows).await.unwrap().is_empty());
+    });
+}
+
+#[test]
+fn organizations_are_closed_to_others() {
+    with_app(|s, ctx| async move {
+        let jane = s.join(1, "Jane", None).await.cookie.unwrap();
+        let bob = s.join(2, "Bob", None).await.cookie.unwrap();
+        let org = s.org(&jane).await;
+        let notes_of = format!("/api/orgs/{org}/notes");
+        let note = json!({ "title": "plan" });
+        assert_eq!(s.call("POST", &notes_of, &jane, note.clone()).await.status, StatusCode::OK);
+        assert_eq!(s.call("GET", &notes_of, &bob, Value::Null).await.status, StatusCode::NOT_FOUND);
+        assert_eq!(s.call("GET", &notes_of, "", Value::Null).await.status, StatusCode::UNAUTHORIZED);
+        let bob_id =
+            users::Entity::find().filter(users::Column::Name.eq("Bob")).one(&ctx.db).await.unwrap().unwrap().id;
+        let reader = memberships::ActiveModel {
+            org_id: Set(org),
+            user_id: Set(bob_id),
+            role: Set("reader".into()),
+            ..Default::default()
+        };
+        reader.insert(&ctx.db).await.unwrap();
+        assert_eq!(s.call("GET", &notes_of, &bob, Value::Null).await.body[0]["title"], "plan");
+        let refused = s.call("POST", &notes_of, &bob, note).await;
+        assert_eq!((refused.status, &refused.body["error"]), (StatusCode::FORBIDDEN, &json!("forbidden")));
+        let path = format!("/api/orgs/{org}");
+        assert_eq!(s.call("DELETE", &path, &bob, Value::Null).await.status, StatusCode::FORBIDDEN);
+        assert_eq!(notes::Entity::find().count(&ctx.db).await.unwrap(), 1);
+        assert_eq!(s.call("DELETE", &path, &jane, Value::Null).await.status, StatusCode::NO_CONTENT);
+        assert_eq!(notes::Entity::find().count(&ctx.db).await.unwrap(), 0);
+    });
+}
+
+#[test]
+fn another_site_cannot_use_the_cookie() {
+    with_app(|s, _| async move {
+        let jane = s.join(1, "Jane", None).await.cookie.unwrap();
+        let org = s.org(&jane).await;
+        let req = s.server.post(&format!("/api/orgs/{org}/notes")).add_header("cookie", jane);
+        let res = req.add_header("origin", "https://evil.example").json(&json!({ "title": "x" })).await;
+        assert_eq!(res.status_code(), StatusCode::FORBIDDEN);
+    });
+}
+
+#[test]
+fn the_audit_middleware_sees_the_caller() {
+    with_app(|s, ctx| async move {
+        let jane = s.join(1, "Jane", None).await.cookie.unwrap();
+        let org = s.org(&jane).await;
+        s.call("POST", &format!("/api/orgs/{org}/notes"), &jane, json!({ "title": "x" })).await;
+        let rows = audit::Entity::find().all(&ctx.db).await.unwrap();
+        let last = rows.last().unwrap();
+        assert_eq!((last.action.as_str(), last.status), ("POST /api/orgs/{org}/notes", 200));
+        let pid = users::Entity::find().one(&ctx.db).await.unwrap().unwrap().pid;
+        assert!(pid.is_some() && last.actor == pid);
+        assert!(rows.first().unwrap().actor.is_none(), "the signup itself has no caller yet");
+    });
+}
+
+#[test]
+fn the_address_comes_from_locos_remote_ip() {
+    with_app(|s, ctx| async move {
+        let req = s.server.post("/auth/signup/start").add_header("x-forwarded-for", "203.0.113.9");
+        assert_eq!(req.json(&json!({ "display_name": "Jane" })).await.status_code(), StatusCode::OK);
+        let mut status = StatusCode::OK;
+        for _ in 0..400 {
+            let req = s.server.post("/auth/login/start").add_header("x-forwarded-for", "203.0.113.9");
+            status = req.json(&json!({})).await.status_code();
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                break;
+            }
+        }
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        let other = s.server.post("/auth/login/start").add_header("x-forwarded-for", "203.0.113.10");
+        assert_eq!(other.json(&json!({})).await.status_code(), StatusCode::OK, "another address behind the proxy");
+        drop(ctx);
+    });
+}
+
+#[test]
+fn locos_middleware_is_around_the_account_routes() {
+    with_app(|s, _| async move {
+        let res = s.server.get("/auth/auth-chad.js").await;
+        assert!(res.maybe_header("x-request-id").is_some() && res.maybe_header("x-powered-by").is_some());
+        assert_eq!(s.server.get("/.well-known/oauth-authorization-server").await.status_code(), StatusCode::OK);
+        assert_eq!(s.server.get("/_ping").await.status_code(), StatusCode::OK, "Loco's own routes");
+    });
+}
+
+#[test]
+fn a_key_session_works_on_loco_routes() {
+    with_app(|s, _| async move {
+        let key = SigningKey::es256(&[7; 32]).unwrap();
+        let now = || auth_chad::core::Clock::now(&auth_chad::axum::SystemClock);
+        let mut draws = SeqDraws::default();
+        let nonce = s.server.get("/oauth/jwks").await.header("dpop-nonce").to_str().unwrap().to_owned();
+        let mut proof = |method, path, token| {
+            prove(&key, now(), &mut draws, ORIGIN, Target { method, path, token }, Some(&nonce)).unwrap()
+        };
+        let soft = SoftAuthenticator::new(1, "localhost", ORIGIN).unwrap();
+        let options = s.call("POST", "/auth/signup/start", "", json!({ "display_name": "Jane" })).await.body;
+        let made = soft.create(&unb64_array::<32>(options["challenge"].as_str().unwrap()).unwrap());
+        let body = json!({ "ceremony": options["ceremony"], "credential": { "id": b64(&soft.credential_id),
+            "client_data_json": b64(&made.client_data_json), "attestation_object": b64(&made.attestation_object) } });
+        let req = s.server.post("/auth/signup/finish").add_header("dpop", proof("POST", "/auth/signup/finish", None));
+        let done: Value = req.json(&body).await.json();
+        let token = done["access_token"].as_str().unwrap();
+        let text = proof("GET", "/secret", Some(token));
+        let get = || {
+            let req = s.server.get("/secret").add_header("authorization", format!("DPoP {token}"));
+            req.add_header("dpop", text.clone())
+        };
+        assert_eq!(get().await.text(), "hello Jane");
+        let again = get().await;
+        assert_eq!(again.status_code(), StatusCode::UNAUTHORIZED, "a proof works once");
+        assert!(again.maybe_header("dpop-nonce").is_some());
+        let bearer = s.server.get("/secret").add_header("authorization", format!("Bearer {token}")).await;
+        assert_eq!(bearer.status_code(), StatusCode::UNAUTHORIZED);
+    });
+}
+
+#[test]
+fn connected_apps_find_the_authorization_server() {
+    with_app(|s, _| async move {
+        let refused = s.call("POST", "/mcp", "", Value::Null).await;
+        assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
+        let want = format!("resource_metadata=\"{ORIGIN}/.well-known/oauth-protected-resource/mcp\"");
+        assert!(refused.challenge.contains(&want), "{}", refused.challenge);
+        let found = s.call("GET", "/.well-known/oauth-protected-resource/mcp", "", Value::Null).await;
+        assert_eq!(found.body["resource"], format!("{ORIGIN}/mcp"));
+        let jane = s.join(1, "Jane", None).await.cookie.unwrap();
+        assert_eq!(s.call("POST", "/mcp", &jane, Value::Null).await.status, StatusCode::UNAUTHORIZED);
+    });
+}
+
+#[test]
+fn an_account_with_a_password_moves_to_a_passkey() {
+    with_app(|s, ctx| async move {
+        let old = users::ActiveModel {
+            name: Set("Old".into()),
+            email: Set(Some("old@example.com".into())),
+            password_hash: Set(Some(loco_rs::hash::hash_password("correct horse").unwrap())),
+            ..Default::default()
+        };
+        let old = old.insert(&ctx.db).await.unwrap();
+        let ask = |password: &str| json!({ "email": "old@example.com", "password": password });
+        assert_eq!(s.call("POST", "/api/legacy/start", "", ask("wrong")).await.status, StatusCode::UNAUTHORIZED);
+        let first = s.call("POST", "/api/legacy/start", "", ask("correct horse")).await.body;
+        let second = s.call("POST", "/api/legacy/start", "", ask("correct horse")).await.body;
+        let moved = s.join(1, "Other name", first["invite"].as_str()).await;
+        let cookie = moved.cookie.unwrap();
+        assert_eq!(s.call("GET", "/secret", &cookie, Value::Null).await.body, "hello Old");
+        let row = users::Entity::find_by_id(old.id).one(&ctx.db).await.unwrap().unwrap();
+        assert!(row.pid.is_some() && row.password_hash.is_none());
+        let taken = s.join(2, "Thief", second["invite"].as_str()).await;
+        assert!(taken.cookie.is_none(), "a second invite for the same row does not take it over");
+        assert_eq!(s.call("POST", "/api/legacy/start", "", ask("correct horse")).await.status, 401);
+        let open = s.call("POST", "/auth/signup/start", "", json!({ "display_name": "x", "invite": "made up" })).await;
+        assert!(!open.status.is_success());
+    });
+}
+
+#[test]
+fn the_prune_task_runs() {
+    with_app(|_, ctx| async move {
+        let mut tasks = loco_rs::task::Tasks::default();
+        <App as loco_rs::app::Hooks>::register_tasks(&mut tasks);
+        tasks.run(&ctx, "auth_prune", &loco_rs::task::Vars::default()).await.unwrap();
+    });
+}

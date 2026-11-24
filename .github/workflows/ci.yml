@@ -59,7 +59,7 @@ jobs:
           done
       - name: each feature builds alone
         run: |
-          for f in passkey session signup recovery device provider rs256-sign oidc e2ee sqlite postgres axum; do
+          for f in passkey session signup recovery device provider rs256-sign oidc e2ee sqlite postgres sea-orm axum; do
             cargo check --quiet -p auth-chad --no-default-features --features $f
           done
 
@@ -76,6 +76,39 @@ jobs:
       - run: cargo build -p example-minimal
       - run: CHROMIUM=google-chrome node examples/minimal/e2e/run.mjs
 
+  loco:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: loco_test
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 15
+    defaults:
+      run:
+        working-directory: rust/loco
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust/loco
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+      - run: cargo test --workspace
+        env:
+          DATABASE_URL: postgres://postgres:test@localhost:5432/loco_test
+          DB_IDLE_MS: "500"
+      - run: cargo build
+      - run: CHROMIUM=google-chrome node ../examples/minimal/e2e/run.mjs loco
+
   deny:
     runs-on: ubuntu-latest
     steps:
@@ -83,3 +116,6 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           manifest-path: rust/Cargo.toml
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: rust/loco/Cargo.toml

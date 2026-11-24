@@ -67,14 +67,12 @@ fn site_with(edit: impl Fn(Config) -> Config, limit: Option<u32>) -> Site {
     let auth =
         auth.with_hooks(App).with_sources(clock.clone(), draws.clone()).with_provider(provider).with_limit(limit);
     let auth = Arc::new(auth);
-    let router = Router::new()
+    let app = Router::new()
         .route("/hello", get(|w: FirstParty| async move { w.user().unwrap().to_string() }))
         .route("/change", post(|_: FirstParty| async { "changed" }))
         .route("/delete", post(|f: FreshLogin<60>| async move { f.0.user().to_string() }))
-        .route("/mcp", post(|a: ConnectedApp| async move { if a.0.has_scope("read") { "data" } else { "no" } }))
-        .with_state(Arc::clone(&auth))
-        .merge(auth.router())
-        .merge(auth.oauth_router());
+        .route("/mcp", post(|a: ConnectedApp| async move { if a.0.has_scope("read") { "data" } else { "no" } }));
+    let router = auth.layer(app).merge(auth.router()).merge(auth.oauth_router());
     Site { router, clock, draws }
 }
 
@@ -402,6 +400,10 @@ async fn a_connected_app_finds_its_way_from_the_api() {
     let s = site();
     let j = join(&s).await;
     let get = async |path: &str| s.send(Request::get(path).body(Body::empty()).unwrap()).await;
+    let refused = s.send(Request::post("/mcp").body(Body::empty()).unwrap()).await;
+    let challenge = refused.headers["www-authenticate"].to_str().unwrap();
+    let at = challenge.split("resource_metadata=\"").nth(1).unwrap().trim_end_matches('"');
+    assert_eq!(at, "https://api.example.com/.well-known/oauth-protected-resource/mcp");
     let api = get("/.well-known/oauth-protected-resource/mcp").await;
     assert_eq!((&api.body["resource"], &api.body["authorization_servers"][0]), (&json!(MCP), &json!(ISSUER)));
     let meta = get("/.well-known/oauth-authorization-server").await;
@@ -491,4 +493,55 @@ async fn limits_and_bad_requests() {
     let js = s.send(Request::get("/auth/auth-chad.js").body(Body::empty()).unwrap()).await;
     assert!(js.headers["content-type"].to_str().unwrap().starts_with("text/javascript"));
     assert!(UserId::parse("x").is_none());
+}
+
+#[tokio::test]
+async fn the_caller_is_found_once_for_every_layer() {
+    let s = site();
+    let j = join(&s).await;
+    let config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap();
+    let bare = Arc::new(Auth::new(config, &[1; 32], MemStore::default()).unwrap());
+    let routes = || {
+        Router::new()
+            .route("/me", get(|_: FirstParty| async { "in" }))
+            .route("/page", get(|w: Option<FirstParty>| async move { if w.is_some() { "user" } else { "visitor" } }))
+    };
+    let ask = |router: Router, path: &str, cookie: &str| {
+        let req = Request::get(path.to_owned()).header("cookie", cookie.to_owned()).body(Body::empty()).unwrap();
+        async move { router.oneshot(req).await.unwrap() }
+    };
+    let forgot = ask(routes(), "/me", &j.cookie).await;
+    assert_eq!(forgot.status(), StatusCode::SERVICE_UNAVAILABLE, "no layer: nobody enters");
+    assert_eq!(ask(routes(), "/page", &j.cookie).await.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let twice = bare.layer(bare.layer(routes()));
+    let text = |r: axum::response::Response| async { r.into_body().collect().await.unwrap().to_bytes() };
+    assert_eq!(text(ask(twice.clone(), "/page", "").await).await, "visitor");
+    assert_eq!(text(ask(twice.clone(), "/page", "__Host-session=old").await).await, "visitor", "a stale cookie");
+    assert_eq!(ask(twice, "/me", "__Host-session=old").await.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_key_caller_gets_a_nonce_from_any_route_and_renews() {
+    let s = site();
+    let key = SigningKey::ed25519(&[8; 32]);
+    let soft = World::passkey(1);
+    let options = s.call("POST", "/auth/signup/start", "", json!({ "display_name": "Jane" })).await;
+    let proof = s.proof(&key, "POST", "/auth/signup/finish", None).await;
+    let req = Request::post("/auth/signup/finish").header("content-type", "application/json").header("dpop", proof);
+    let done = s.send(req.body(Body::from(created(&soft, &options.body).to_string())).unwrap()).await;
+    let token = done.body["access_token"].as_str().unwrap().to_owned();
+    let with = |method: &str, path: &str, token: &str, proof: String| {
+        let req = Request::builder().method(method).uri(path).header("authorization", format!("DPoP {token}"));
+        req.header("dpop", proof).body(Body::empty()).unwrap()
+    };
+    let proof = s.proof(&key, "GET", "/hello", Some(&token)).await;
+    assert_eq!(s.send(with("GET", "/hello", &token, proof.clone())).await.status, StatusCode::OK);
+    let again = s.send(with("GET", "/hello", &token, proof)).await;
+    assert_eq!((again.status, again.headers.contains_key("dpop-nonce")), (StatusCode::UNAUTHORIZED, true), "replay");
+    let proof = s.proof(&key, "POST", "/auth/session", Some(&token)).await;
+    let next = s.send(with("POST", "/auth/session", &token, proof)).await;
+    assert_eq!(next.status, StatusCode::OK, "{}", next.body);
+    let token = next.body["access_token"].as_str().unwrap().to_owned();
+    let proof = s.proof(&key, "GET", "/hello", Some(&token)).await;
+    assert_eq!(s.send(with("GET", "/hello", &token, proof)).await.status, StatusCode::OK);
 }

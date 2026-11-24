@@ -12,7 +12,9 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
-use crate::extract::{FirstParty, FreshLogin, MaybeProof, Public, cookie_name, same_origin};
+use crate::extract::{
+    Caller, FirstParty, FreshLogin, MaybeProof, Public, add_nonce, authenticate, cookie_name, same_origin,
+};
 use crate::{Hooks, Parts, Refused, Service};
 
 type St<A> = State<Arc<A>>;
@@ -22,7 +24,7 @@ const SCRIPT: &str = include_str!("../js/auth-chad.js");
 /// The longest age of a login for sensitive endpoints, in seconds.
 const SENSITIVE: u64 = 900;
 
-pub(crate) fn router<A: Service>(auth: Arc<A>) -> Router {
+pub(crate) fn router<A: Service, T>(auth: Arc<A>) -> Router<T> {
     let routes = Router::new()
         .route("/auth-chad.js", get(script))
         .route("/signup/start", post(signup_start::<A>))
@@ -43,6 +45,7 @@ pub(crate) fn router<A: Service>(auth: Arc<A>) -> Router {
     let mount = auth.auth().paths.mount.clone();
     Router::new()
         .nest(&mount, crate::oauth::account_routes(routes))
+        .layer(axum::middleware::from_fn_with_state(Arc::clone(&auth), authenticate::<A>))
         .layer(axum::middleware::from_fn_with_state(Arc::clone(&auth), nonce::<A>))
         .with_state(auth)
 }
@@ -53,12 +56,7 @@ pub(crate) async fn nonce<A: Service>(
     next: axum::middleware::Next,
 ) -> Response {
     let mut res = next.run(req).await;
-    let p = auth.auth();
-    if let Ok(nonce) = auth_chad_dpop::nonce(p.keys, p.now)
-        && let Ok(value) = HeaderValue::from_str(&nonce)
-    {
-        res.headers_mut().insert("dpop-nonce", value);
-    }
+    add_nonce(auth.as_ref(), &mut res);
     res.headers_mut().entry(header::CACHE_CONTROL).or_insert(HeaderValue::from_static("no-store"));
     res
 }
@@ -199,13 +197,16 @@ async fn renew<A: Service>(State(auth): St<A>, req: axum::extract::Request) -> R
     let (parts, _) = req.into_parts();
     let authorization = crate::extract::single(&parts.headers, "authorization")?;
     let token = authorization.and_then(|a| a.strip_prefix("DPoP ")).ok_or(Code::Unauthenticated)?;
-    let proof = crate::extract::proof(auth.as_ref(), &parts, Some(token))?;
+    let caller = Caller::of(&parts)?;
+    let Some(proof) = caller.proof() else {
+        return Err(caller.who().err().unwrap_or(Refused(Code::DpopProof)));
+    };
     let p = auth.auth();
     let ctx = p.ctx(Tenant::ROOT, None);
-    let next = session::renew(&ctx, p.store, &mut p.draws(), token, &proof).await?;
+    let next = session::renew(&ctx, p.store, &mut p.draws(), token, proof).await?;
     p.store.commit(next.writes).await?;
     let opened = next.out;
-    let user = session::authenticate_key(&ctx, p.store, &opened.token, &proof).await?.user()?;
+    let user = session::authenticate_key(&ctx, p.store, &opened.token, proof).await?.user()?;
     Ok(Json(SessionBody {
         user,
         session: opened.session,

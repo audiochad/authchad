@@ -27,12 +27,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut master = [0; 32];
     getrandom::fill(&mut master).map_err(|e| e.to_string())?;
     let auth = Arc::new(Auth::new(config, &master, store)?);
-    let app = axum::Router::new()
-        .route("/", get(home))
-        .route("/secret", get(secret))
-        .route("/danger", post(danger))
-        .with_state(Arc::clone(&auth))
-        .merge(auth.router());
+    let app = axum::Router::new().route("/", get(home)).route("/secret", get(secret)).route("/danger", post(danger));
+    let app = auth.layer(app).merge(auth.router());
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await?;
     Ok(())
 }

@@ -1,0 +1,31 @@
+logger:
+  enable: true
+  pretty_backtrace: false
+  level: warn
+  format: compact
+server:
+  port: 5150
+  binding: localhost
+  host: http://localhost
+  middlewares:
+    fallback:
+      enable: false
+    remote_ip:
+      enable: true
+workers:
+  mode: ForegroundBlocking
+database:
+  uri: "<%= get_env(name='DATABASE_URL', default='sqlite::memory:') %>"
+  enable_logging: false
+  min_connections: 1
+  max_connections: 1
+  connect_timeout: 2000
+  idle_timeout: <%= get_env(name="DB_IDLE_MS", default="600000") %>
+  auto_migrate: true
+settings:
+  auth_chad:
+    namespace: example-loco/v1
+    issuer: http://localhost:5150
+    rp_id: localhost
+    rp_name: Loco example
+    origins: ["http://localhost:5150"]

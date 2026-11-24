@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["formats/*", "flows/*", "adapters/sqlite", "adapters/postgres", "adapters/axum", "auth-chad", "cli", "testing", "flow-tests", "recipes", "examples/*"]
+members = ["formats/*", "flows/*", "adapters/sqlite", "adapters/postgres", "adapters/sea-orm", "adapters/axum", "auth-chad", "cli", "testing", "flow-tests", "recipes", "examples/*"]
 
 [workspace.package]
 version = "0.0.0"
@@ -26,6 +26,7 @@ auth-chad-oidc = { path = "flows/oidc" }
 auth-chad-e2ee = { path = "flows/e2ee" }
 auth-chad-sqlite = { path = "adapters/sqlite" }
 auth-chad-postgres = { path = "adapters/postgres" }
+auth-chad-sea-orm = { path = "adapters/sea-orm" }
 auth-chad-axum = { path = "adapters/axum" }
 auth-chad = { path = "auth-chad" }
 auth-chad-testing = { path = "testing" }
@@ -47,6 +48,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "json",
 getrandom = "0.4"
 http-body-util = "0.1"
 rusqlite = { version = "0.43", features = ["bundled"] }
+sea-orm = { version = "2", default-features = false }
 tokio = { version = "1.54", default-features = false }
 tokio-postgres = { version = "0.7", default-features = false, features = ["runtime"] }
 ureq = { version = "3.5", default-features = false, features = ["rustls"] }

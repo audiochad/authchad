@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use auth_chad_core::{Code, CommitError, Error, StoreError};
 use axum::Json;
 use axum::http::{HeaderValue, StatusCode, header};
@@ -60,6 +62,36 @@ impl IntoResponse for Refused {
             res.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static(text));
         }
         res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        res
+    }
+}
+
+/// A refusal of a connected app. It says where the app can ask for access (RFC 9728), as MCP clients need.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RefusedApp {
+    pub refused: Refused,
+    pub(crate) audience: Arc<str>,
+}
+
+fn metadata(audience: &str) -> Option<String> {
+    let (scheme, rest) = audience.split_once("://")?;
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let end = if path.is_empty() { String::new() } else { format!("/{path}") };
+    Some(format!("{scheme}://{host}/.well-known/oauth-protected-resource{end}"))
+}
+
+impl IntoResponse for RefusedApp {
+    fn into_response(self) -> Response {
+        let mut res = self.refused.into_response();
+        let code = self.refused.0;
+        if matches!(code, Code::Unauthenticated | Code::Forbidden)
+            && let Some(url) = metadata(&self.audience)
+        {
+            let error = if code == Code::Forbidden { r#"error="insufficient_scope", "# } else { "" };
+            if let Ok(value) = HeaderValue::from_str(&format!(r#"Bearer {error}resource_metadata="{url}""#)) {
+                res.headers_mut().insert(header::WWW_AUTHENTICATE, value);
+            }
+        }
         res
     }
 }

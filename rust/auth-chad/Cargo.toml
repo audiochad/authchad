@@ -21,6 +21,7 @@ oidc = ["dep:auth-chad-oidc"]
 e2ee = ["passkey", "dep:auth-chad-e2ee"]
 sqlite = ["dep:auth-chad-sqlite"]
 postgres = ["dep:auth-chad-postgres"]
+sea-orm = ["dep:auth-chad-sea-orm"]
 axum = ["signup", "session", "device", "provider", "dep:auth-chad-axum"]
 
 [dependencies]
@@ -37,6 +38,7 @@ auth-chad-provider = { workspace = true, optional = true }
 auth-chad-recovery = { workspace = true, optional = true }
 auth-chad-session = { workspace = true, optional = true }
 auth-chad-signup = { workspace = true, optional = true }
+auth-chad-sea-orm = { workspace = true, optional = true }
 auth-chad-sqlite = { workspace = true, optional = true }
 
 [lints]

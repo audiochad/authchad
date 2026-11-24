@@ -30,4 +30,5 @@ cd rust
 cargo fmt --all && cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo nextest run --workspace --all-features     # PostgreSQL tests run if AUTH_CHAD_TEST_PG is set
 cargo build -p example-minimal && node examples/minimal/e2e/run.mjs
+cd loco && cargo clippy --workspace --all-targets -- -D warnings && cargo test
 ```

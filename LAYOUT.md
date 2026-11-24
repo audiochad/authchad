@@ -28,12 +28,14 @@ auth-chad/
 │   ├── adapters/           all I/O
 │   │   ├── sqlite
 │   │   ├── postgres
+│   │   ├── sea-orm         SQLite or PostgreSQL, on the application's connection
 │   │   └── axum            HTTP API, extractors, browser code
 │   ├── auth-chad           re-exports by feature
 │   ├── cli                 schema and doctor
 │   ├── testing             soft authenticator, memory store, storage tests
 │   ├── flow-tests          every flow together
-│   └── examples
+│   ├── examples
+│   └── loco                own workspace: adapter for Loco, and an example
 ├── zig/  go/  swift/       later
 └── docs/recipes/          one page for each task
 ```

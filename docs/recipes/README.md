@@ -14,5 +14,6 @@
 | Tenants | [tenants](tenants.md) |
 | End-to-end encryption | [e2ee](e2ee.md) |
 | Tests | [testing](testing.md) |
+| Loco and SeaORM | [loco](../loco.md) |
 
 The Rust code on these pages compiles: `rust/recipes` includes each page as a documentation test.

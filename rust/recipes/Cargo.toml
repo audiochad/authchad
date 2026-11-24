@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 auth-chad = { workspace = true, features = ["axum", "recovery", "oidc", "e2ee", "sqlite", "postgres"] }
 auth-chad-testing.workspace = true
+axum.workspace = true
 
 [lints]
 workspace = true

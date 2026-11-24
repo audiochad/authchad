@@ -13,7 +13,7 @@
 //! | `rs256-sign` | RS256 ID tokens |
 //! | `oidc` | Identity proof from another provider |
 //! | `e2ee` | Identity keys that the server cannot read |
-//! | `sqlite`, `postgres` | Storage |
+//! | `sqlite`, `postgres`, `sea-orm` | Storage |
 //! | `axum` | HTTP API, extractors, browser code |
 #![no_std]
 
@@ -42,6 +42,8 @@ pub use auth_chad_postgres as postgres;
 pub use auth_chad_provider as provider;
 #[cfg(feature = "recovery")]
 pub use auth_chad_recovery as recovery;
+#[cfg(feature = "sea-orm")]
+pub use auth_chad_sea_orm as sea_orm;
 #[cfg(feature = "session")]
 pub use auth_chad_session as session;
 #[cfg(feature = "signup")]
