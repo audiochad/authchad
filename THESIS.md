@@ -1,0 +1,69 @@
+# Thesis
+
+> **Login is proof of a key. Anything that can be copied must be short-lived, single-use or limited.**
+
+A stolen database, log line or token must not let a thief log in as a user.
+
+## Rules
+
+1. **People use passkeys, machines use device keys.** A secret that a person can type into the wrong page is not a
+   login. There are no password logins and no codes by SMS or authenticator app.
+2. **Tokens are bound to a key where the platform allows it.** Where it does not (page loads, third-party apps), tokens
+   are short-lived, hashed at rest, limited in what they can do, and never able to change a credential.
+3. **Identity is not a credential.** An email address or an account at another provider can prove who a person is, for
+   an invite, an account link or a company rule. It does not log them in by itself.
+4. **One profile, no choices.** A release has one set of algorithms, checks and upper limits. An application cannot
+   select an algorithm, turn off a check or accept a weaker flow. A better standard arrives as a new profile with a
+   migration path.
+5. **Policies only tighten.** Instance, tenant and route policies combine, and the strictest value wins.
+6. **The application owns its data.** Its types, tables, transactions, screens and routes. Auth data lives in the
+   application's database, next to its own.
+7. **Nothing hidden.** The clock, randomness, storage, network and mail are inputs. The library writes no logs. It
+   returns audit events, and the application decides what to do with them.
+8. **The specification is the product.** Each behavior is written down and has a trace that every language replays.
+
+## Authentication only
+
+The library answers: **who, how, how recently, with which key, in which tenant.** The application answers: **may they
+do this.** Roles, permissions and sharing are out of scope. A tenant boundary is in scope, because a session belongs to
+a tenant.
+
+## Two levels of client
+
+| | First-party | Connected app |
+|---|---|---|
+| Who | The application's own web app, native apps, CLIs and machines | Apps from others, with the user's consent |
+| Token | Bound to a key (DPoP), or a `__Host-` cookie on page loads | Bearer, short, one audience, scoped; key-bound if the client supports it |
+| Can change credentials, sessions or recovery | Yes, after a fresh login | Never |
+
+There is no third level and no compatibility mode.
+
+## What we refuse
+
+| Refused | Reason |
+|---|---|
+| Passwords, SMS codes, TOTP as login | They can be phished or copied |
+| Sign-in by email link alone | The mailbox becomes the credential |
+| Sign-in at another provider alone | That provider, or its account recovery, becomes the credential |
+| OAuth implicit and password grants, PKCE `plain` | Replaced by RFC 9700 |
+| SAML | XML signatures are a large attack surface |
+| Algorithm negotiation, `alg: none` | Downgrade attacks |
+| Long-lived API keys in plain form | A device key does the same without a copyable secret |
+
+An application with old passwords checks one itself, then uses the result as permission to create a passkey.
+
+## What we write and what we use
+
+We write protocol logic and small, strict parsers, because they must match in every language. We use well-reviewed
+libraries for curves, hashes, ciphers, TLS and database drivers, behind traits. Fewer dependencies is a goal; own
+cryptography is not.
+
+## Confidence
+
+An application that runs its own authentication needs more than code:
+
+- a working example that is short enough to read;
+- a `doctor` command that checks domains, headers, cookies, clock and keys;
+- ready screens for login, devices and recovery, that the application can replace;
+- runbooks: key rotation, stolen database, lost passkeys;
+- an external security review before 1.0.

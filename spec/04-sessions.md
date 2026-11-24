@@ -1,0 +1,45 @@
+# 04 Sessions
+
+## Key-bound sessions
+
+For JavaScript clients, native apps and CLIs. The client makes a key pair for the session and proves it with DPoP
+(RFC 9449).
+
+- The server requires a nonce in each proof, and accepts each `jti` once in the proof's window.
+- `htm`, `htu`, `iat`, `nonce` and, with a token, `ath` are checked. The key's thumbprint (RFC 7638) is in the token
+  record.
+- The access token is opaque: 256 random bits. The server stores its hash.
+- A renewal needs a proof with the session's key. It gives a new token and does not extend the absolute limit.
+- Platform hardware keys SHOULD be used where they exist. That is why the profile has ES256.
+
+## Cookie sessions
+
+For page loads, where a browser cannot send a proof.
+
+- Name `__Host-…`, with `Secure`, `HttpOnly`, `Path=/`, `SameSite=Strict`. An application that needs to arrive
+  logged in from a link MAY use `Lax`.
+- The value is 256 random bits, stored as a hash. It changes at login, at step-up and when the tenant changes.
+- A request that can change state MUST have an allowed `Origin`, and `Sec-Fetch-Site: same-origin` if the header is
+  present. `GET` changes nothing.
+- A cookie session reaches sensitive handlers only with a fresh login.
+
+## Fresh login
+
+A fresh login is a new passkey assertion, bound to the session and to the action's name. It satisfies `Fresh<n>` for at
+most `n` seconds. Sensitive actions include: credentials, recovery, sessions of others, account deletion, approving a
+device, and consent to a connected app with write scopes.
+
+## Media and downloads
+
+Some players and download managers send neither a proof nor a safe cookie. The application can create a **signed
+link**: one path, one method, one subject, at most 10 minutes†, MAC with a purpose label. It gives no session.
+
+## Ending
+
+Logout ends one session. "Log out everywhere" ends all sessions, tokens and connected-app grants of the user, and can
+keep device keys. Both are commits: after them, no token works.
+
+## Refused
+
+Tokens in URLs, tokens in `localStorage` without encryption, sessions without an absolute limit, and "remember me" that
+skips the passkey.

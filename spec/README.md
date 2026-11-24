@@ -1,0 +1,21 @@
+# Specification
+
+Draft 0, profile `AC1`. The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119 and RFC 8174.
+
+| File | Content |
+|---|---|
+| [00-conventions](00-conventions.md) | Encodings, algorithms, labels, the profile |
+| [01-model](01-model.md) | Realms, tenants, users, credentials, proofs, policies |
+| [02-flows](02-flows.md) | How a flow decides, preconditions, effects |
+| [03-passkeys](03-passkeys.md) | Registration and login |
+| [04-sessions](04-sessions.md) | Cookies, key-bound tokens, fresh login |
+| [05-signup](05-signup.md) | Open, invite only, external proof |
+| [06-recovery](06-recovery.md) | Recovery key, owners, email |
+| [07-devices](07-devices.md) | CLIs and machines |
+| [08-provider](08-provider.md) | First-party and connected apps |
+| [09-external-identity](09-external-identity.md) | OpenID Connect at another provider |
+| [10-storage](10-storage.md) | Schema, table prefix, transactions |
+| [11-traces](11-traces.md) | Trace format |
+| [12-e2ee](12-e2ee.md) | Identity keys for end-to-end encryption |
+
+Values marked † are proposals that need a review before the profile is final.
