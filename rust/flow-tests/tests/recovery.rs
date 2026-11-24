@@ -179,3 +179,43 @@ fn recovery_key() {
         assert_eq!(Outbox::TABLE.name, "outbox");
     });
 }
+
+struct Post {
+    fail: std::sync::atomic::AtomicBool,
+    sent: std::sync::atomic::AtomicU32,
+}
+
+impl recovery::Mailer for Post {
+    fn send(&self, _: recovery::Mail<'_>) -> impl Future<Output = bool> + Send {
+        let fails = self.fail.load(std::sync::atomic::Ordering::Relaxed);
+        if !fails {
+            self.sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        std::future::ready(!fails)
+    }
+}
+
+#[test]
+fn the_outbox_is_sent_once_and_never_keeps_a_secret() {
+    block_on(async {
+        let mut w = World::default();
+        w.config.email_recovery = true;
+        let p = Person::join(&w, 1, "jane").await;
+        let post = Post { fail: true.into(), sent: 0.into() };
+        request(&w, &p).await.unwrap();
+        for left in [2, 2, 2, 2, 0] {
+            assert_eq!(recovery::deliver(&w.store, &post).await.unwrap(), 0);
+            assert_eq!(w.store.count("outbox"), left);
+        }
+        let who = p.who(&w).await.unwrap();
+        attempt(&w, recovery::cancel(&w.ctx(), &mut w.draws(), &who)).await.unwrap();
+        request(&w, &p).await.unwrap();
+        recovery::deliver(&w.store, &post).await.unwrap();
+        post.fail.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(recovery::deliver(&w.store, &post).await.unwrap(), 2);
+        assert_eq!((recovery::deliver(&w.store, &post).await.unwrap(), w.store.count("outbox")), (0, 0));
+        assert_eq!(post.sent.load(std::sync::atomic::Ordering::Relaxed), 2);
+        let status = recovery::status(&w.ctx(), &w.store, &who).await.unwrap();
+        assert!(status.ready_at.is_some() && status.hold_until.is_none() && !status.has_key);
+    });
+}

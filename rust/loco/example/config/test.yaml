@@ -12,6 +12,8 @@ server:
       enable: false
     remote_ip:
       enable: true
+mailer:
+  stub: true
 workers:
   mode: ForegroundBlocking
 database:

@@ -18,7 +18,7 @@ auth-chad = { workspace = true, features = ["axum", "sea-orm"] }
 auth-chad-loco = { workspace = true, features = ["sqlite", "postgres"] }
 async-trait.workspace = true
 axum.workspace = true
-loco-rs = { workspace = true, features = ["auth", "cli", "db-sqlite", "db-postgres", "multi-tenancy"] }
+loco-rs = { workspace = true, features = ["auth", "cli", "db-sqlite", "db-postgres", "mailer", "multi-tenancy"] }
 sea-orm.workspace = true
 sea-orm-migration.workspace = true
 serde.workspace = true

@@ -223,7 +223,9 @@ pub async fn finish(
         }
         Err(_) => None,
     };
+    let mut proved = Proved::assert(user.id, passkey.id.clone(), ctx.now);
     if let Some(e) = data.external {
+        proved = proved.with_external(&e.issuer);
         writes.push(Write::insert(ExternalIdentity {
             issuer: e.issuer,
             subject: e.subject,
@@ -233,7 +235,6 @@ pub async fn finish(
             checked: ctx.now,
         }));
     }
-    let proved = Proved::assert(user.id, passkey.id.clone(), ctx.now);
     writes.push(Write::insert(passkey));
     writes.push(Write::insert(ctx.event(draws, Some(user.id), "signup")));
     Ok(Decision { out: Created { user, display_name: data.display_name, proved, invite: used }, writes })

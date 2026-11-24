@@ -13,7 +13,8 @@ use auth_chad_core::encoding::b64;
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::{ExternalIdentity, User};
 use auth_chad_core::{Code, Ctx, Decision, Draws, Error, Fresh, Reader, Stored, UserId, Write};
-use auth_chad_jose::{Audience, KeySet, SKEW_SECS, Unverified};
+pub use auth_chad_jose::KeySet;
+use auth_chad_jose::{Audience, SKEW_SECS, Unverified};
 use serde::{Deserialize, Serialize};
 
 const MAX_ID_TOKEN_AGE_SECS: u64 = 600;
@@ -230,6 +231,42 @@ pub fn verify(
     let email = claims.email.filter(|e| verified && trusted(provider, e));
     let out = Identity { issuer: claims.iss, subject: claims.sub, email, purpose: pending.purpose };
     Ok(Decision { out, writes: [pending.used].into() })
+}
+
+#[derive(Serialize, Deserialize)]
+struct Carried {
+    issuer: String,
+    subject: String,
+    email: Option<String>,
+    purpose: String,
+}
+
+/// Takes a checked identity from the callback to the page that uses it, in a `__Host-` cookie: the callback comes from
+/// another site, so the browser does not send the session there.
+pub fn carry(ctx: &Ctx<'_>, draws: &mut impl Draws, who: &Identity) -> Result<String, Error> {
+    let data = Carried {
+        issuer: who.issuer.clone(),
+        subject: who.subject.clone(),
+        email: who.email.clone(),
+        purpose: who.purpose.clone(),
+    };
+    Ok(ceremony::start(ctx, draws, "external_checked", data)?.ceremony)
+}
+
+/// The identity of [`carry`], for one purpose. Commit the writes if it must work once.
+pub fn carried(ctx: &Ctx<'_>, text: &str, purpose: &str) -> Result<Decision<Identity>, Error> {
+    let state = ceremony::finish::<Carried>(ctx, "external_checked", text)?;
+    let d = state.data;
+    if d.purpose != purpose {
+        return Err(Code::Ceremony.into());
+    }
+    let out = Identity { issuer: d.issuer, subject: d.subject, email: d.email, purpose: d.purpose };
+    Ok(Decision { out, writes: [state.used].into() })
+}
+
+/// The identities that the user linked.
+pub async fn linked(reader: &impl Reader, user: UserId) -> Result<Vec<Stored<ExternalIdentity>>, Error> {
+    Ok(reader.find_by::<ExternalIdentity>("user", user.store()).await?)
 }
 
 async fn stored(reader: &impl Reader, who: &Identity) -> Result<Option<Stored<ExternalIdentity>>, Error> {

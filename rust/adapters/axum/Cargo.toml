@@ -13,14 +13,17 @@ auth-chad-core = { workspace = true, features = ["std"] }
 auth-chad-device.workspace = true
 auth-chad-dpop.workspace = true
 auth-chad-jose.workspace = true
+auth-chad-oidc.workspace = true
 auth-chad-passkey.workspace = true
 auth-chad-provider.workspace = true
+auth-chad-recovery.workspace = true
 auth-chad-session.workspace = true
 auth-chad-signup.workspace = true
 axum.workspace = true
 getrandom.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tokio = { workspace = true, features = ["rt"] }
 
 [dev-dependencies]
 auth-chad-keys.workspace = true

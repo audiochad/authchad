@@ -1,6 +1,6 @@
 //! The application's side of its accounts: one row in `users` for each auth-chad user.
 
-use auth_chad::axum::Hooks;
+use auth_chad::axum::{Hooks, Mail};
 use auth_chad::core::CommitError;
 use auth_chad::core::config::SignupMode;
 use auth_chad::provider::{Provider, Scope};
@@ -10,6 +10,7 @@ use auth_chad::{UserId, Write};
 use auth_chad_loco::LocoAuth;
 use loco_rs::Result;
 use loco_rs::app::AppContext;
+use loco_rs::mailer::{Email, EmailSender};
 use sea_orm::prelude::Uuid;
 use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseTransaction, DbErr, EntityTrait, QueryFilter, Set};
 
@@ -22,8 +23,9 @@ pub const fn pid(user: UserId) -> Uuid {
     Uuid::from_bytes(user.0)
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct Accounts;
+pub struct Accounts {
+    mailer: Option<EmailSender>,
+}
 
 pub fn build(ctx: &AppContext) -> Result<AppAuth> {
     let mcp = format!("{}/mcp", auth_chad_loco::Settings::load(ctx)?.issuer);
@@ -38,7 +40,9 @@ pub fn build(ctx: &AppContext) -> Result<AppAuth> {
         id_token_keys: vec![],
         dynamic_registration: true,
     };
-    let auth = auth_chad_loco::build(ctx, Accounts, |mut config| {
+    let accounts = Accounts { mailer: ctx.mailer.clone() };
+    let auth = auth_chad_loco::build(ctx, accounts, |config| {
+        let mut config = config.with_email_recovery();
         config.policy.signup = vec![SignupMode::Open, SignupMode::Invite];
         config
     })?;
@@ -83,5 +87,25 @@ impl Hooks<SeaOrmStore> for Accounts {
         apply(&tx, store.sql(), writes).await?;
         add_user(&tx, created).await.map_err(|_| CommitError::Backend)?;
         tx.commit().await.map_err(|_| CommitError::Backend)
+    }
+
+    async fn verified_address(&self, store: &SeaOrmStore, address: &str) -> Option<UserId> {
+        let user = users::Entity::find().filter(users::Column::Email.eq(address)).one(store.db()).await.ok()??;
+        user.pid.map(|pid| UserId(pid.into_bytes()))
+    }
+
+    async fn send(&self, mail: Mail<'_>) -> bool {
+        let (to, subject, text) = match mail {
+            Mail::Link { to, token } => {
+                let link = format!("http://localhost:5150/recover#{token}");
+                (to, "Your new passkey", format!("It works after one day: {link}"))
+            }
+            Mail::Notice { to, ready_at } => {
+                (to, "Someone asked for a new passkey", format!("Log in to cancel it. It works at {}.", ready_at.0))
+            }
+        };
+        let email = Email { to: to.into(), subject: subject.into(), html: text.clone(), text, ..Default::default() };
+        let Some(mailer) = &self.mailer else { return false };
+        mailer.mail(&email).await.is_ok()
     }
 }

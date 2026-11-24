@@ -11,7 +11,8 @@ use auth_chad_core::encoding::labelled;
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::{Outbox, Passkey, Recovery, RecoveryKey, RecoveryMethod, Session, Token, User};
 use auth_chad_core::{
-    Authenticated, Code, Ctx, Decision, Draws, Error, Fresh, Proved, Reader, Stored, UserId, Write, token_hash,
+    Authenticated, Code, CommitError, Ctx, Decision, Draws, Error, Fresh, Proved, Reader, Store, Stored, UnixTime,
+    UserId, Write, token_hash,
 };
 use auth_chad_keys::{PublicKey, SigningKey};
 use auth_chad_passkey::{CreationOptions, Names, NewCredential, check_new, creation_options};
@@ -35,6 +36,75 @@ fn mail(ctx: &Ctx<'_>, draws: &mut impl Draws, kind: &str, to: &str, data: Strin
         data,
         created: ctx.now,
         attempts: 0,
+    })
+}
+
+const MAX_ATTEMPTS: u32 = 5;
+
+/// A message that the application sends. It chooses the words.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mail<'a> {
+    /// `token` is a secret, for a link to a page with a button. It works after the wait.
+    Link { to: &'a str, token: &'a str },
+    /// Someone asked for a recovery. The owner can cancel it until then.
+    Notice { to: &'a str, ready_at: UnixTime },
+}
+
+/// Sends messages for [`deliver`].
+pub trait Mailer: Sync {
+    fn send(&self, mail: Mail<'_>) -> impl Future<Output = bool> + Send;
+}
+
+fn read(row: &Outbox) -> Option<Mail<'_>> {
+    match row.kind.as_str() {
+        RECOVERY_LINK => Some(Mail::Link { to: &row.to, token: &row.data }),
+        RECOVERY_NOTICE => Some(Mail::Notice { to: &row.to, ready_at: UnixTime(row.data.parse().ok()?) }),
+        _ => None,
+    }
+}
+
+/// Sends what is in the outbox. An entry that fails is sent again at the next call, five times at most, and then removed:
+/// it can have a secret. Two calls at once do not send an entry twice.
+pub async fn deliver<S: Store>(store: &S, mailer: &impl Mailer) -> Result<u32, Error> {
+    let mut sent = 0;
+    for attempts in (0..MAX_ATTEMPTS).rev() {
+        for entry in store.find_by::<Outbox>("attempts", attempts.store()).await? {
+            let Some(mail) = read(&entry.row) else { continue };
+            let claimed = Outbox { attempts: attempts + 1, ..entry.row.clone() };
+            match store.commit([entry.replace(claimed.clone())].into()).await {
+                Ok(()) => {}
+                Err(CommitError::Stale(_)) => continue,
+                Err(e) => return Err(e.into()),
+            }
+            let done = mailer.send(mail).await;
+            if done || attempts + 1 == MAX_ATTEMPTS {
+                let last = Stored { row: claimed, version: entry.version + 1 };
+                store.commit([last.delete()].into()).await?;
+            }
+            sent += u32::from(done);
+        }
+    }
+    Ok(sent)
+}
+
+/// What the owner of an account sees about its recovery.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize)]
+pub struct Status {
+    /// A recovery that someone started, and when its link works.
+    pub ready_at: Option<UnixTime>,
+    /// The account was recovered. Until then, an older passkey can undo it.
+    pub hold_until: Option<UnixTime>,
+    pub has_key: bool,
+}
+
+pub async fn status(ctx: &Ctx<'_>, reader: &impl Reader, who: &Authenticated) -> Result<Status, Error> {
+    let user = who.user()?;
+    let owner = active(reader, user).await?;
+    let open = reader.find_by::<Recovery>("user", user.store()).await?;
+    Ok(Status {
+        ready_at: open.iter().filter(|r| r.row.expires > ctx.now).map(|r| r.row.ready_at).min(),
+        hold_until: owner.row.hold_until.filter(|until| ctx.now < *until),
+        has_key: reader.get::<RecoveryKey>(&[user.store()]).await?.is_some(),
     })
 }
 

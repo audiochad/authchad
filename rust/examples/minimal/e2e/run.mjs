@@ -60,6 +60,20 @@ try {
   await click("#login");
   await shows("hello ");
   assert.equal(await out(), hello, "the same user");
+  if (!loco) {
+    await click("#key");
+    const key = await until("key", () => js("document.querySelector('#text').value"));
+    assert.match(key, /^([0-9A-Z]{4}-){13}[0-9A-Z]{4}$/);
+    await click("#logout");
+    await shows("logged out");
+    await js(`document.querySelector("#text").value = "${key.slice(0, -1) + (key.endsWith("0") ? "1" : "0")}"`);
+    await click("#recover");
+    await shows("recovery_key_invalid");
+    await js(`document.querySelector("#text").value = "${key.toLowerCase().replaceAll("-", " ")}"`);
+    await click("#recover");
+    await shows("hello ");
+    assert.equal(await out(), hello, "the same user after a recovery");
+  }
   console.log("all ok");
 } finally {
   for (const c of children) c.kill();

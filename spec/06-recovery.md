@@ -21,7 +21,8 @@ methods; policy can only remove some.
 
 ## Email
 
-1. A request gives the same answer for known and unknown addresses.
+1. A request gives the same answer, after the same time, for known and unknown addresses.
+   A message that cannot be sent is tried five times and then removed: it has a secret.
 2. The account waits 24 hours†. Notices go out at the start. Any logged-in session can cancel.
 3. After the wait, a single-use link allows one passkey registration.
 

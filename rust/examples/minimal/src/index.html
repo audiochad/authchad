@@ -5,13 +5,16 @@
 <title>Minimal</title>
 <button id="signup">Sign up</button> <button id="login">Log in</button> <button id="danger">Danger</button>
 <button id="logout">Log out</button>
+<button id="key">Recovery key</button> <input id="text"> <button id="recover">Recover</button>
 <pre id="out"></pre>
 <script type="module">
-  import { signup, login, logout, session, stepUp } from "/auth/auth-chad.js";
+  import { signup, login, logout, newRecoveryKey, recoverWithKey, session, stepUp } from "/auth/auth-chad.js";
   const out = (t) => (document.querySelector("#out").textContent = t);
   const on = (id, f) => document.querySelector(id).addEventListener("click", () => f().then(show, (e) => out(e.code ?? e)));
   const show = async () => out((await session()) ? await (await fetch("/secret")).text() : "logged out");
-  on("#signup", () => signup({ displayName: "Jane Doe" }));
+  on("#signup", () => signup({ displayName: "Jane Doe", identifier: "jane" }));
+  on("#key", async () => { document.querySelector("#text").value = await newRecoveryKey(); });
+  on("#recover", () => recoverWithKey({ identifier: "jane", displayName: "Jane Doe", key: document.querySelector("#text").value }));
   on("#login", login);
   on("#logout", logout);
   on("#danger", async () => {

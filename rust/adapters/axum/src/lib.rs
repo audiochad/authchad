@@ -8,21 +8,29 @@
 //! `examples/minimal` is a whole application.
 
 mod error;
+mod external;
 mod extract;
 mod oauth;
+mod recover;
 mod routes;
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use auth_chad_core::Value;
+use auth_chad_core::rows::User;
 use auth_chad_core::{
     Authenticated, Clock, CommitError, Config, Ctx, Draws, Error, Keys, Replay, Store, Tenant, UnixTime, UserId, Writes,
 };
+use auth_chad_jose::KeySet;
 use auth_chad_provider::Provider;
+use auth_chad_recovery::Mailer;
 use auth_chad_signup::Created;
 
 pub use auth_chad_core::{Limiter, MemoryReplay};
+pub use auth_chad_recovery::Mail;
 pub use error::{Refused, RefusedApp, status};
+pub use external::External;
 pub use extract::{Caller, ConnectedApp, FirstParty, FreshLogin, authenticate};
 
 /// What the application decides. Every method has a default.
@@ -50,6 +58,52 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
     /// May this user approve a device with this scope and data?
     fn may_approve(&self, _who: &Authenticated, _scope: &str, _data: &str) -> impl Future<Output = bool> + Send {
         std::future::ready(true)
+    }
+
+    /// The user with this verified address, for a recovery by email. Never a user that only typed it.
+    fn verified_address(&self, _store: &S, _address: &str) -> impl Future<Output = Option<UserId>> + Send {
+        std::future::ready(None)
+    }
+
+    /// The user with this name, for a recovery with a key.
+    fn find_account(&self, store: &S, name: &str) -> impl Future<Output = Option<UserId>> + Send {
+        let name = Value::Text(name.into());
+        async move { store.find_by::<User>("identifier", name).await.ok()?.pop().map(|u| u.row.id) }
+    }
+
+    /// May this user approve the recovery of that user? For example an owner of the same organization.
+    fn may_recover(&self, _who: &Authenticated, _user: UserId) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
+
+    /// Commits a recovery. Add a notice to every address of the user.
+    fn commit_recovery(
+        &self,
+        store: &S,
+        _user: UserId,
+        writes: Writes,
+    ) -> impl Future<Output = Result<(), CommitError>> + Send {
+        store.commit(writes)
+    }
+
+    /// Sends a message. `false` tries again later.
+    fn send(&self, _mail: Mail<'_>) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
+
+    /// Posts `form` to the token endpoint of an external provider, with the client's secret or key, and returns
+    /// `id_token`. Use a timeout, no redirects, and a limit for the size.
+    fn exchange(
+        &self,
+        _provider: &External,
+        _form: &[(&'static str, String)],
+    ) -> impl Future<Output = Option<String>> + Send {
+        std::future::ready(None)
+    }
+
+    /// The keys of an external provider. Fetch them, and keep them for some minutes.
+    fn provider_keys(&self, _provider: &External) -> impl Future<Output = Option<KeySet>> + Send {
+        std::future::ready(None)
     }
 
     /// A client metadata document (an `https` URL), for connected apps. The application fetches it: public addresses
@@ -97,6 +151,8 @@ pub struct Paths {
     pub consent: Box<str>,
     /// The page that approves devices. It gets `?user_code=<code>`.
     pub device: Box<str>,
+    /// The page that continues after another provider. It gets `?purpose=<purpose>`, or `?error=<code>`.
+    pub external: Box<str>,
     /// The audience of bearer tokens that [`ConnectedApp`] accepts.
     pub audience: Arc<str>,
 }
@@ -110,6 +166,7 @@ pub struct Auth<S, H = NoHooks, C = SystemClock, D = OsDraws, R = MemoryReplay> 
     pub(crate) draws: D,
     pub(crate) replay: R,
     pub(crate) provider: Provider,
+    pub(crate) external: Vec<External>,
     pub(crate) paths: Paths,
     pub(crate) limiter: Option<Limiter>,
     pub(crate) secure: bool,
@@ -131,6 +188,7 @@ impl<S: Store> Auth<S> {
             mount: "/auth".into(),
             consent: "/consent".into(),
             device: "/device".into(),
+            external: "/".into(),
             audience: config.issuer.as_ref().into(),
         };
         Ok(Self {
@@ -142,6 +200,7 @@ impl<S: Store> Auth<S> {
             draws: OsDraws,
             replay: MemoryReplay::default(),
             provider: Provider::default(),
+            external: Vec::new(),
             paths,
             limiter: Some(Limiter::new(120)),
             secure,
@@ -160,6 +219,7 @@ impl<S, H, C, D, R> Auth<S, H, C, D, R> {
             draws: self.draws,
             replay: self.replay,
             provider: self.provider,
+            external: self.external,
             paths: self.paths,
             limiter: self.limiter,
             secure: self.secure,
@@ -177,6 +237,7 @@ impl<S, H, C, D, R> Auth<S, H, C, D, R> {
             draws,
             replay: self.replay,
             provider: self.provider,
+            external: self.external,
             paths: self.paths,
             limiter: self.limiter,
             secure: self.secure,
@@ -194,6 +255,7 @@ impl<S, H, C, D, R> Auth<S, H, C, D, R> {
             draws: self.draws,
             replay,
             provider: self.provider,
+            external: self.external,
             paths: self.paths,
             limiter: self.limiter,
             secure: self.secure,
@@ -214,6 +276,14 @@ impl<S, H, C, D, R> Auth<S, H, C, D, R> {
     pub fn with_pages(mut self, consent: &str, device: &str) -> Self {
         self.paths.consent = consent.into();
         self.paths.device = device.into();
+        self
+    }
+
+    /// Other providers that prove a claim. `page` continues after them.
+    #[must_use]
+    pub fn with_external(mut self, providers: Vec<External>, page: &str) -> Self {
+        self.external = providers;
+        self.paths.external = page.into();
         self
     }
 
@@ -261,6 +331,7 @@ pub struct Parts<'a, T: Service + ?Sized> {
     pub hooks: &'a T::Hooks,
     pub replay: &'a T::Replay,
     pub provider: &'a Provider,
+    pub external: &'a [External],
     pub paths: &'a Paths,
     pub now: UnixTime,
     pub millis: u16,
@@ -301,6 +372,7 @@ where
             hooks: &self.hooks,
             replay: &self.replay,
             provider: &self.provider,
+            external: &self.external,
             paths: &self.paths,
             now: self.clock.now(),
             millis: u16::try_from(millis).unwrap_or(0),
@@ -309,6 +381,20 @@ where
             draws: &self.draws,
         }
     }
+}
+
+struct Sender<'a, A: Service>(&'a A::Hooks);
+
+impl<A: Service> Mailer for Sender<'_, A> {
+    fn send(&self, mail: Mail<'_>) -> impl Future<Output = bool> + Send {
+        self.0.send(mail)
+    }
+}
+
+/// Sends the mails that wait. Call it every few minutes: a mail that failed is sent again.
+pub async fn deliver<A: Service>(auth: &A) -> Result<u32, Error> {
+    let p = auth.auth();
+    auth_chad_recovery::deliver(p.store, &Sender::<A>(p.hooks)).await
 }
 
 /// The API below [`Paths::mount`], for a single tenant.

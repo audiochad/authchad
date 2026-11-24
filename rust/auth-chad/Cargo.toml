@@ -22,7 +22,7 @@ e2ee = ["passkey", "dep:auth-chad-e2ee"]
 sqlite = ["dep:auth-chad-sqlite"]
 postgres = ["dep:auth-chad-postgres"]
 sea-orm = ["dep:auth-chad-sea-orm"]
-axum = ["signup", "session", "device", "provider", "dep:auth-chad-axum"]
+axum = ["signup", "session", "device", "provider", "recovery", "oidc", "dep:auth-chad-axum"]
 
 [dependencies]
 auth-chad-axum = { workspace = true, optional = true }

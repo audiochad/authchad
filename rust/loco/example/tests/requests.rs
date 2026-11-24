@@ -268,3 +268,30 @@ fn the_prune_task_runs() {
         tasks.run(&ctx, "auth_prune", &loco_rs::task::Vars::default()).await.unwrap();
     });
 }
+
+#[test]
+fn recovery_mails_go_through_locos_mailer() {
+    with_app(|s, ctx| async move {
+        s.join(1, "Jane", None).await;
+        let jane = users::Entity::find().one(&ctx.db).await.unwrap().unwrap();
+        let mut jane: users::ActiveModel = jane.into();
+        jane.email = Set(Some("jane@example.com".into()));
+        jane.update(&ctx.db).await.unwrap();
+        let deliveries = || ctx.mailer.as_ref().unwrap().deliveries();
+        for address in ["nobody@example.com", "jane@example.com"] {
+            let got = s.call("POST", "/auth/recovery/email", "", json!({ "address": address })).await;
+            assert_eq!(got.status, StatusCode::ACCEPTED);
+        }
+        for _ in 0..200 {
+            if deliveries().count >= 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(deliveries().count, 2, "a link and a notice");
+        let mut tasks = loco_rs::task::Tasks::default();
+        <App as loco_rs::app::Hooks>::register_tasks(&mut tasks);
+        tasks.run(&ctx, "auth_mail", &loco_rs::task::Vars::default()).await.unwrap();
+        assert_eq!(deliveries().count, 2, "nothing waits");
+    });
+}

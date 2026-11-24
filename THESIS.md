@@ -28,6 +28,11 @@ The library answers: **who, how, how recently, with which key, in which tenant.*
 do this.** Roles, permissions and sharing are out of scope. A tenant boundary is in scope, because a session belongs to
 a tenant.
 
+## One server
+
+The design is for one server process with its database. Replay protection and rate limits are in its memory. An application
+that needs several servers puts a shared limiter in front, and gives its own `Replay`. We do not build that.
+
 ## Two levels of client
 
 | | First-party | Connected app |

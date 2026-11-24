@@ -89,7 +89,7 @@ pub async fn open(
     proved: &Proved,
     bind: Bind,
 ) -> Result<Decision<Opened>, Error> {
-    for issuer in &ctx.config.policy.external {
+    for issuer in ctx.config.policy.external.iter().filter(|i| proved.external() != Some(i.as_ref())) {
         let found = reader.find_by::<ExternalIdentity>("user", proved.user().store()).await?;
         let recent = |i: &Stored<ExternalIdentity>| {
             i.row.issuer.as_str() == issuer.as_ref() && i.row.checked.age(ctx.now) <= EXTERNAL_MAX_AGE_SECS

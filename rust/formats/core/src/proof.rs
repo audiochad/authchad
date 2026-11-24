@@ -129,13 +129,26 @@ pub struct Proved {
     user: UserId,
     credential: Vec<u8>,
     at: UnixTime,
+    external: Option<String>,
 }
 
 impl Proved {
     /// For passkey code and tests. An application never calls this.
     #[doc(hidden)]
     pub const fn assert(user: UserId, credential: Vec<u8>, at: UnixTime) -> Self {
-        Self { user, credential, at }
+        Self { user, credential, at, external: None }
+    }
+
+    /// For signup code: the issuer that gave the permission. Its row is in the same commit, so a reader cannot see it.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_external(mut self, issuer: &str) -> Self {
+        self.external = Some(issuer.into());
+        self
+    }
+
+    pub fn external(&self) -> Option<&str> {
+        self.external.as_deref()
     }
 
     pub const fn user(&self) -> UserId {

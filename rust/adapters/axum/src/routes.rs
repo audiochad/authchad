@@ -22,7 +22,7 @@ type Result<T> = core::result::Result<T, Refused>;
 
 const SCRIPT: &str = include_str!("../js/auth-chad.js");
 /// The longest age of a login for sensitive endpoints, in seconds.
-const SENSITIVE: u64 = 900;
+pub(crate) const SENSITIVE: u64 = 900;
 
 pub(crate) fn router<A: Service, T>(auth: Arc<A>) -> Router<T> {
     let routes = Router::new()
@@ -44,7 +44,7 @@ pub(crate) fn router<A: Service, T>(auth: Arc<A>) -> Router<T> {
         .route("/events", get(events::<A>));
     let mount = auth.auth().paths.mount.clone();
     Router::new()
-        .nest(&mount, crate::oauth::account_routes(routes))
+        .nest(&mount, crate::external::routes(crate::recover::routes(crate::oauth::account_routes(routes))))
         .layer(axum::middleware::from_fn_with_state(Arc::clone(&auth), authenticate::<A>))
         .layer(axum::middleware::from_fn_with_state(Arc::clone(&auth), nonce::<A>))
         .with_state(auth)
@@ -67,7 +67,7 @@ async fn script() -> impl IntoResponse {
 }
 
 /// A page's request. A request without a proof gets a cookie, so it must come from an allowed page.
-fn page<A: Service>(p: &Parts<'_, A>, headers: &HeaderMap, proof: &MaybeProof) -> Result<Bind> {
+pub(crate) fn page<A: Service>(p: &Parts<'_, A>, headers: &HeaderMap, proof: &MaybeProof) -> Result<Bind> {
     match &proof.0 {
         Some(proof) => Ok(Bind::Key { jkt: proof.jkt, native: !headers.contains_key(header::ORIGIN) }),
         None => same_origin(&Method::POST, headers, &p.config.origins).map(|()| Bind::Cookie),
@@ -90,7 +90,7 @@ fn set_cookie(secure: bool, value: &str, max_age: u64) -> Option<HeaderValue> {
     HeaderValue::from_str(&text).ok()
 }
 
-fn opened<A: Service>(p: &Parts<'_, A>, user: UserId, opened: Opened, bind: Bind) -> Response {
+pub(crate) fn opened<A: Service>(p: &Parts<'_, A>, user: UserId, opened: Opened, bind: Bind) -> Response {
     let cookie = match bind {
         Bind::Cookie => set_cookie(p.secure, &opened.token, opened.expires_in),
         Bind::Key { .. } => None,
@@ -115,15 +115,26 @@ struct SignupStart {
     #[serde(default)]
     identifier: Option<String>,
     display_name: String,
+    /// A login at another provider gives the permission.
+    #[serde(default)]
+    external: bool,
 }
 
 async fn signup_start<A: Service>(
     State(auth): St<A>,
     Public(ip): Public,
+    headers: HeaderMap,
     Json(body): Json<SignupStart>,
 ) -> Result<Json<CreationOptions>> {
     let p = auth.auth();
-    let permission = body.invite.as_deref().map_or(Permission::Open, Permission::Invite);
+    // Creating the user uses the identity up: it can belong to one user only.
+    let who = if body.external { Some(crate::external::checked(&p, &headers, "signup")?.0) } else { None };
+    let permission = match (&who, body.invite.as_deref()) {
+        (Some(_), Some(_)) => return Err(Refused(Code::InvalidRequest)),
+        (Some(w), None) => Permission::External { issuer: w.issuer(), subject: w.subject(), email: w.verified_email() },
+        (None, Some(token)) => Permission::Invite(token),
+        (None, None) => Permission::Open,
+    };
     let user_name = body.identifier.as_deref().unwrap_or(&body.display_name);
     let names = Names { user_name, display_name: &body.display_name };
     let ctx = p.ctx(Tenant::ROOT, ip.as_deref());
@@ -132,9 +143,9 @@ async fn signup_start<A: Service>(
 }
 
 #[derive(Deserialize)]
-struct Finish<T> {
-    ceremony: String,
-    credential: T,
+pub(crate) struct Finish<T> {
+    pub(crate) ceremony: String,
+    pub(crate) credential: T,
 }
 
 async fn signup_finish<A: Service>(

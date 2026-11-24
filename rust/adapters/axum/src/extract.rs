@@ -20,7 +20,7 @@ pub(crate) fn cookie_name(secure: bool) -> &'static str {
     if secure { COOKIE } else { LOCAL_COOKIE }
 }
 
-fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+pub(crate) fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     let mut found = headers
         .get_all(header::COOKIE)
         .iter()

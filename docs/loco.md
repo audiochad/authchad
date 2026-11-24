@@ -40,7 +40,8 @@ fn middlewares(ctx: &AppContext) -> Vec<Box<dyn MiddlewareLayer>> {
     auth::middlewares::<AppAuth>(ctx)                           // Loco's, and the caller
 }
 fn register_tasks(tasks: &mut Tasks) {
-    tasks.register(auth::Prune::<AppAuth>::default());          // schedule it
+    tasks.register(auth::Prune::<AppAuth>::default());          // schedule both
+    tasks.register(auth::SendMail::<AppAuth>::default());       // recovery mails
 }
 ```
 
@@ -83,9 +84,8 @@ Exclude the tables from `cargo loco db entities`: add them to `ignore-tables` in
 
 | Gap | Effect | Plan |
 |---|---|---|
-| No HTTP routes for recovery and for login with another provider | The application writes these routes with the flows | Add to `adapters/axum`, and an outbox task for Loco's mailer |
 | The router serves one tenant (the root) | Separate logins need own routes. The extractors already use a `Tenant` in the request | Tenant from the request in `adapters/axum` |
-| Replay guard and rate limits are in memory, and `Replay` is not async | With several servers, limits count per server, and a stolen proof can be used once on each other server while its nonce is valid | An async `Replay`, then Redis or the database |
+| Replay guard and rate limits are in memory | One server process | By design: see `THESIS.md` |
 | A read of the database for each request with a credential | Slower than a JWT; a logout works at once | Accepted |
 | `cargo loco routes` does not list `/auth` and `/oauth` | Only the list | Loco lists its own routes only |
 | Each command, also `db migrate`, needs the master key | CI needs a value | Accepted: a missing key must not be found later |

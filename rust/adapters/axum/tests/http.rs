@@ -1,12 +1,14 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::unused_async_trait_impl)]
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use auth_chad_axum::{Auth, ConnectedApp, FirstParty, FreshLogin, Hooks};
+use auth_chad_axum::{Auth, ConnectedApp, External, FirstParty, FreshLogin, Hooks, Mail};
 use auth_chad_core::encoding::{b64, unb64_array};
 use auth_chad_core::policy::Policy;
-use auth_chad_core::{Authenticated, Clock as _, Config, UserId};
+use auth_chad_core::rows::User;
+use auth_chad_core::{Authenticated, Clock as _, Config, Reader as _, SignupMode, UserId};
 use auth_chad_dpop::{Target, prove};
+use auth_chad_jose::{Header, KeySet, sign};
 use auth_chad_keys::SigningKey;
 use auth_chad_provider::{Provider, Scope};
 use auth_chad_testing::{FakeClock, ISSUER, MemStore, ORIGIN, RP_ID, SeqDraws, SoftAuthenticator, World};
@@ -21,8 +23,16 @@ use tower::ServiceExt;
 const MCP: &str = "https://api.example.com/mcp";
 const DOC: &str = "https://app.example.org/client.json";
 
-#[derive(Clone)]
-struct App;
+#[derive(Clone, Default)]
+struct App {
+    mails: Arc<Mutex<Vec<String>>>,
+    /// The provider's next answer.
+    id_token: Arc<Mutex<Option<String>>>,
+}
+
+fn idp() -> SigningKey {
+    SigningKey::es256(&[77; 32]).unwrap()
+}
 
 impl Hooks<MemStore> for App {
     async fn may_invite(&self, who: &Authenticated) -> bool {
@@ -31,6 +41,35 @@ impl Hooks<MemStore> for App {
 
     async fn may_approve(&self, _: &Authenticated, scope: &str, _: &str) -> bool {
         scope != "forbidden"
+    }
+
+    async fn verified_address(&self, store: &MemStore, address: &str) -> Option<UserId> {
+        let name = address.strip_suffix("@example.com")?;
+        Some(store.find_by::<User>("identifier", auth_chad_core::Value::Text(name.into())).await.ok()?.pop()?.row.id)
+    }
+
+    async fn may_recover(&self, who: &Authenticated, user: UserId) -> bool {
+        who.user() != Ok(user)
+    }
+
+    async fn send(&self, mail: Mail<'_>) -> bool {
+        let text = match mail {
+            Mail::Link { to, token } => format!("link {to} {token}"),
+            Mail::Notice { to, ready_at } => format!("notice {to} {}", ready_at.0),
+        };
+        self.mails.lock().unwrap().push(text);
+        true
+    }
+
+    async fn exchange(&self, provider: &External, form: &[(&'static str, String)]) -> Option<String> {
+        let value = |name| form.iter().find(|(k, _)| *k == name).map(|(_, v)| v.as_str());
+        assert_eq!(value("redirect_uri"), Some("https://api.example.com/auth/external/company/callback"));
+        assert_eq!((value("code"), provider.id.as_str()), (Some("c0de"), "company"));
+        self.id_token.lock().unwrap().take()
+    }
+
+    async fn provider_keys(&self, _: &External) -> Option<KeySet> {
+        Some(KeySet { keys: vec![idp().public().jwk().named("k1")] })
     }
 
     async fn fetch_client(&self, url: &str) -> Option<String> {
@@ -45,6 +84,7 @@ struct Site {
     router: Router,
     clock: FakeClock,
     draws: SeqDraws,
+    app: App,
 }
 
 struct Answer {
@@ -64,8 +104,22 @@ fn site_with(edit: impl Fn(Config) -> Config, limit: Option<u32>) -> Site {
         dynamic_registration: true,
     };
     let auth = Auth::new(config, &[1; 32], MemStore::default()).unwrap();
-    let auth =
-        auth.with_hooks(App).with_sources(clock.clone(), draws.clone()).with_provider(provider).with_limit(limit);
+    let hooks = App::default();
+    let company = External {
+        id: "company".into(),
+        issuer: "https://idp.example.org".into(),
+        client_id: "client".into(),
+        authorization_endpoint: "https://idp.example.org/authorize".into(),
+        token_endpoint: "https://idp.example.org/token".into(),
+        sends_iss: true,
+        authoritative_for: vec!["example.org".into()],
+    };
+    let auth = auth.with_external(vec![company], "/welcome");
+    let auth = auth
+        .with_hooks(hooks.clone())
+        .with_sources(clock.clone(), draws.clone())
+        .with_provider(provider)
+        .with_limit(limit);
     let auth = Arc::new(auth);
     let app = Router::new()
         .route("/hello", get(|w: FirstParty| async move { w.user().unwrap().to_string() }))
@@ -73,7 +127,7 @@ fn site_with(edit: impl Fn(Config) -> Config, limit: Option<u32>) -> Site {
         .route("/delete", post(|f: FreshLogin<60>| async move { f.0.user().to_string() }))
         .route("/mcp", post(|a: ConnectedApp| async move { if a.0.has_scope("read") { "data" } else { "no" } }));
     let router = auth.layer(app).merge(auth.router()).merge(auth.oauth_router());
-    Site { router, clock, draws }
+    Site { router, clock, draws, app: hooks }
 }
 
 fn site() -> Site {
@@ -544,4 +598,223 @@ async fn a_key_caller_gets_a_nonce_from_any_route_and_renews() {
     let token = next.body["access_token"].as_str().unwrap().to_owned();
     let proof = s.proof(&key, "GET", "/hello", Some(&token)).await;
     assert_eq!(s.send(with("GET", "/hello", &token, proof)).await.status, StatusCode::OK);
+}
+
+async fn named(s: &Site, seed: u8, name: &str) -> Jane {
+    let soft = World::passkey(seed);
+    let body = json!({ "display_name": name, "identifier": name });
+    let options = s.call("POST", "/auth/signup/start", "", body).await;
+    let done = s.call("POST", "/auth/signup/finish", "", created(&soft, &options.body)).await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+    Jane { soft, user: done.body["user"].as_str().unwrap().to_owned(), cookie: cookie(&done) }
+}
+
+async fn mails(s: &Site, count: usize) -> Vec<String> {
+    for _ in 0..200 {
+        let found = s.app.mails.lock().unwrap().clone();
+        if found.len() >= count {
+            return found;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    s.app.mails.lock().unwrap().clone()
+}
+
+async fn use_link(s: &Site, token: &str, seed: u8) -> (SoftAuthenticator, Answer) {
+    let soft = World::passkey(seed);
+    let body = json!({ "token": token, "user_name": "jane", "display_name": "Jane" });
+    let options = s.call("POST", "/auth/recovery/link/start", "", body).await;
+    if options.status != StatusCode::OK {
+        return (soft, options);
+    }
+    let done = s.call("POST", "/auth/recovery/link/finish", "", created(&soft, &options.body)).await;
+    (soft, done)
+}
+
+#[tokio::test]
+async fn recovery_by_email() {
+    let s = site_with(Config::with_email_recovery, None);
+    let j = named(&s, 1, "jane").await;
+    for address in ["nobody@example.com", "jane@example.com", "jane@example.com"] {
+        let got = s.call("POST", "/auth/recovery/email", "", json!({ "address": address })).await;
+        assert_eq!((got.status, got.body), (StatusCode::ACCEPTED, json!("")), "the same answer");
+    }
+    let sent = mails(&s, 2).await;
+    assert_eq!(sent.len(), 2, "one link and one notice: {sent:?}");
+    let token = sent.iter().find_map(|m| m.strip_prefix("link jane@example.com ")).unwrap().to_owned();
+    let seen = s.call("GET", "/auth/recovery", &j.cookie, json!(null)).await.body;
+    assert_eq!((&seen["ready_at"], &seen["has_key"]), (&json!(s.clock.now().0 + 86_400), &json!(false)));
+    assert_eq!(use_link(&s, &token, 2).await.1.body["error"], "authorization_pending");
+    s.clock.advance(86_400);
+    let (_, done) = use_link(&s, &token, 2).await;
+    assert_eq!((done.status, &done.body["user"]), (StatusCode::OK, &json!(j.user)));
+    let next = cookie(&done);
+    assert_eq!(s.call("GET", "/hello", &next, json!(null)).await.status, StatusCode::OK);
+    assert_eq!(s.call("GET", "/hello", &j.cookie, json!(null)).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(use_link(&s, &token, 3).await.1.status, StatusCode::NOT_FOUND, "once");
+    let refused = s.call("POST", "/auth/recovery/undo", &next, json!({})).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "the new passkey cannot keep the account for itself");
+    let mine = cookie(&login(&s, &j, 1).await);
+    assert!(s.call("GET", "/auth/recovery", &mine, json!(null)).await.body["hold_until"].is_u64());
+    assert_eq!(s.call("POST", "/auth/recovery/undo", &mine, json!({})).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(s.call("GET", "/hello", &next, json!(null)).await.status, StatusCode::UNAUTHORIZED);
+    s.call("POST", "/auth/recovery/email", "", json!({ "address": "jane@example.com" })).await;
+    assert_eq!(mails(&s, 4).await.len(), 4);
+    assert_eq!(s.call("POST", "/auth/recovery/cancel", &mine, json!({})).await.status, StatusCode::NO_CONTENT);
+    s.clock.advance(86_400);
+    let token =
+        mails(&s, 4).await.iter().rev().find_map(|m| m.strip_prefix("link jane@example.com ")).unwrap().to_owned();
+    assert_eq!(use_link(&s, &token, 4).await.1.status, StatusCode::NOT_FOUND, "cancelled");
+    let off = site().call("POST", "/auth/recovery/email", "", json!({ "address": "jane@example.com" })).await;
+    assert_eq!(off.status, StatusCode::FORBIDDEN, "off by default");
+}
+
+#[tokio::test]
+async fn recovery_with_a_key_or_an_owner() {
+    let s = site();
+    let j = named(&s, 1, "jane").await;
+    let key = auth_chad_recovery::recovery_signer("test/v1", &[5; 32]).unwrap();
+    let jwk = serde_json::to_value(key.public().jwk()).unwrap();
+    let set = s.call("PUT", "/auth/recovery/key", &j.cookie, json!({ "verifier": jwk["x"] })).await;
+    assert_eq!(set.status, StatusCode::NO_CONTENT, "{}", set.body);
+    s.clock.advance(901);
+    let late = s.call("PUT", "/auth/recovery/key", &j.cookie, json!({ "verifier": jwk["x"] })).await;
+    assert_eq!(late.body["error"], "step_up_required");
+    let start = async |name: &str| {
+        s.call("POST", "/auth/recovery/key/start", "", json!({ "identifier": name, "display_name": "J" })).await.body
+    };
+    let shape = |v: &Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    let (known, unknown) = (start("jane").await, start("nobody").await);
+    assert_eq!(shape(&known), shape(&unknown));
+    let finish = async |options: &Value, seed: u8, signer: &SigningKey| {
+        let soft = World::passkey(seed);
+        let challenge = unb64_array::<32>(options["challenge"].as_str().unwrap()).unwrap();
+        let user = UserId::parse(options["user_id"].as_str().unwrap()).unwrap();
+        let message = auth_chad_recovery::recovery_message("test/v1", &challenge, user);
+        let mut body = created(&soft, options);
+        body["signature"] = json!(b64(&signer.sign(&message)));
+        s.call("POST", "/auth/recovery/key/finish", "", body).await
+    };
+    assert_eq!(finish(&unknown, 8, &key).await.status, StatusCode::FORBIDDEN);
+    let other = auth_chad_recovery::recovery_signer("test/v1", &[6; 32]).unwrap();
+    assert_eq!(finish(&known, 8, &other).await.status, StatusCode::FORBIDDEN);
+    let done = finish(&known, 2, &key).await;
+    assert_eq!((done.status, &done.body["user"]), (StatusCode::OK, &json!(j.user)), "{}", done.body);
+
+    let bob = named(&s, 3, "bob").await;
+    let ask =
+        async |cookie: &str, user: &str| s.call("POST", "/auth/recovery/owner", cookie, json!({ "user": user })).await;
+    assert_eq!(ask(&bob.cookie, &bob.user).await.status, StatusCode::FORBIDDEN);
+    let token = ask(&bob.cookie, &j.user).await.body["token"].as_str().unwrap().to_owned();
+    let (_, done) = use_link(&s, &token, 4).await;
+    assert_eq!((done.status, &done.body["user"]), (StatusCode::OK, &json!(j.user)));
+}
+
+struct Trip {
+    back: Answer,
+    cookie: String,
+}
+
+fn param(url: &str, name: &str) -> String {
+    url.split(['?', '&']).find_map(|p| p.strip_prefix(&format!("{name}="))).unwrap().to_owned()
+}
+
+/// Goes to the provider and comes back.
+async fn trip(s: &Site, purpose: &str, subject: &str, query: impl Fn(&str) -> String) -> Trip {
+    let go = s.call("POST", "/auth/external/company/start", "", json!({ "purpose": purpose })).await;
+    assert_eq!(go.status, StatusCode::OK, "{}", go.body);
+    let set = go.headers["set-cookie"].to_str().unwrap().to_owned();
+    assert!(set.starts_with("__Host-external=") && set.contains("SameSite=Lax") && set.contains("HttpOnly"), "{set}");
+    let url = go.body["redirect"].as_str().unwrap();
+    let now = s.clock.now().0;
+    let claims = json!({ "iss": "https://idp.example.org", "sub": subject, "aud": "client", "iat": now,
+        "exp": now + 300, "nonce": param(url, "nonce"), "email": "jane@example.org", "email_verified": true });
+    let text = sign(&idp(), &Header::new(&idp(), "JWT").with_kid("k1"), &claims).unwrap();
+    *s.app.id_token.lock().unwrap() = Some(text);
+    let path = format!("/auth/external/company/callback?{}", query(&param(url, "state")));
+    let req = Request::get(path).header("cookie", cookie(&go)).header("sec-fetch-site", "cross-site");
+    let back = s.send(req.body(Body::empty()).unwrap()).await;
+    let cookie = cookie(&back);
+    Trip { back, cookie }
+}
+
+fn good(state: &str) -> String {
+    format!("code=c0de&state={state}&iss=https%3A%2F%2Fidp.example.org")
+}
+
+#[tokio::test]
+async fn another_provider_gives_permission_and_never_a_login() {
+    let open = |c: Config| {
+        let policy = Policy { signup: vec![SignupMode::External], ..c.policy.clone() };
+        c.with_policy(policy)
+    };
+    let s = site_with(open, None);
+    let closed = s.call("POST", "/auth/signup/start", "", json!({ "display_name": "J" })).await;
+    assert_eq!(closed.body["error"], "signup_closed");
+    let body = json!({ "display_name": "J", "external": true });
+    assert_eq!(s.call("POST", "/auth/signup/start", "", body.clone()).await.body["error"], "ceremony_invalid");
+    let t = trip(&s, "signup", "s1", good).await;
+    assert_eq!(t.back.headers["location"], "/welcome?purpose=signup");
+    assert!(!t.back.headers["set-cookie"].to_str().unwrap().contains("session="), "no session");
+    let options = s.call("POST", "/auth/signup/start", &t.cookie, body.clone()).await;
+    assert_eq!(options.status, StatusCode::OK, "{}", options.body);
+    let soft = World::passkey(1);
+    let done = s.call("POST", "/auth/signup/finish", "", created(&soft, &options.body)).await;
+    let mine = cookie(&done);
+    let rows = s.call("GET", "/auth/external", &mine, json!(null)).await.body;
+    assert_eq!((&rows[0]["provider"], &rows[0]["email"]), (&json!("company"), &json!("jane@example.org")));
+    assert_eq!(s.call("POST", "/auth/signup/start", &t.cookie, body).await.body["error"], "taken");
+    let wrong = s.call("POST", "/auth/external/link", &format!("{mine}; {}", t.cookie), json!({})).await;
+    assert_eq!(wrong.body["error"], "ceremony_invalid", "a signup trip cannot link");
+
+    let t = trip(&s, "link", "s2", good).await;
+    let both = format!("{mine}; {}", t.cookie);
+    assert_eq!(s.call("POST", "/auth/external/link", &both, json!({})).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(s.call("POST", "/auth/external/link", &both, json!({})).await.status, StatusCode::CONFLICT, "once");
+    let gone = json!({ "issuer": "https://idp.example.org", "subject": "s2" });
+    assert_eq!(s.call("POST", "/auth/external/unlink", &mine, gone).await.status, StatusCode::NO_CONTENT);
+
+    for (name, query) in [
+        ("state", "code=c0de&state=x&iss=https%3A%2F%2Fidp.example.org".to_owned()),
+        ("error", "error=access_denied".to_owned()),
+    ] {
+        let t = trip(&s, "link", "s3", |_| query.clone()).await;
+        let to = t.back.headers["location"].to_str().unwrap();
+        assert!(to.starts_with("/welcome?error="), "{name}: {to}");
+    }
+    let other = trip(&s, "link", "s3", |state| format!("code=c0de&state={state}&iss=https%3A%2F%2Fevil.example")).await;
+    assert_eq!(other.back.headers["location"], "/welcome?error=external_identity_refused");
+    assert_eq!(s.call("POST", "/auth/external/unknown/start", "", json!({ "purpose": "link" })).await.status, 404);
+    let bad = Request::post("/auth/external/company/start").header("content-type", "application/json");
+    let bad = bad.header("origin", "https://evil.example").body(Body::from(r#"{"purpose":"link"}"#)).unwrap();
+    assert_eq!(s.send(bad).await.status, StatusCode::FORBIDDEN, "another site cannot start a trip");
+}
+
+#[tokio::test]
+async fn a_policy_that_needs_a_company_login() {
+    let s = site_with(
+        |c| {
+            let policy = Policy {
+                signup: vec![SignupMode::External],
+                external: vec!["https://idp.example.org".into()],
+                ..c.policy.clone()
+            };
+            c.with_policy(policy)
+        },
+        None,
+    );
+    let t = trip(&s, "signup", "s1", good).await;
+    let body = json!({ "display_name": "J", "external": true });
+    let options = s.call("POST", "/auth/signup/start", &t.cookie, body).await;
+    let soft = World::passkey(1);
+    let done = s.call("POST", "/auth/signup/finish", "", created(&soft, &options.body)).await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+    let j = Jane { soft, user: done.body["user"].as_str().unwrap().to_owned(), cookie: cookie(&done) };
+    s.clock.advance(86_401);
+    assert_eq!(login(&s, &j, 1).await.body["error"], "external_identity_refused");
+    let t = trip(&s, "refresh", "s1", good).await;
+    assert_eq!(t.back.headers["location"], "/welcome?purpose=refresh");
+    assert_eq!(login(&s, &j, 2).await.status, StatusCode::OK);
+    let t = trip(&s, "refresh", "stranger", good).await;
+    assert_eq!(t.back.headers["location"], "/welcome?error=external_identity_refused");
 }
