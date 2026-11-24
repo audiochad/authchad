@@ -43,3 +43,16 @@ keep device keys. Both are commits: after them, no token works.
 
 Tokens in URLs, tokens in `localStorage` without encryption, sessions without an absolute limit, and "remember me" that
 skips the passkey.
+
+## View as another user
+
+A person can see the application as another user, for example for support. The application decides who may.
+
+- It needs a fresh login, and is a session of the user with the person (`actor`) and the person's session (`parent`).
+- It is valid only with the parent session, for one hour†, and not longer than the parent. It opens no other view.
+- It is not a proof of the user: there is no time of a proof, so nothing that needs a fresh login accepts it. Functions that
+  change an account, a session or a credential, or make a link or a grant, refuse it.
+- A read-only view allows safe methods only.
+- With cookies, it has its own cookie beside the person's cookie. If it is there and not valid, the request is refused, and
+  not treated as the person's own.
+- Both users have an event that names the other. The user sees it in the list of sessions, and can end it.

@@ -28,7 +28,7 @@ pub use error::{Code, Error};
 pub use id::{DeviceId, GrantId, SessionId, Tenant, UserId};
 #[cfg(feature = "std")]
 pub use memory::{Limiter, MemoryReplay};
-pub use proof::{Authenticated, Binding, Fresh, Level, Proved, Subject};
+pub use proof::{Authenticated, Binding, Fresh, Level, Proved, Subject, View};
 pub use row::{Row, Value};
 pub use schema::Prefix;
 pub use store::{CommitError, Decision, Reader, Store, StoreError, Stored, Write, Writes};

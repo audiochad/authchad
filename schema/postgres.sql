@@ -1,5 +1,5 @@
 CREATE TABLE "public"."auth_meta" ("version" BIGINT NOT NULL);
-INSERT INTO "public"."auth_meta" VALUES (1);
+INSERT INTO "public"."auth_meta" VALUES (2);
 
 CREATE TABLE "public"."auth_users" (
     "id" BYTEA NOT NULL,
@@ -37,11 +37,17 @@ CREATE TABLE "public"."auth_sessions" (
     "created" BIGINT NOT NULL,
     "renewed" BIGINT NOT NULL,
     "proved_at" BIGINT NOT NULL,
+    "parent" BYTEA,
+    "actor" BYTEA,
+    "read_only" BIGINT NOT NULL,
+    "expires" BIGINT NOT NULL,
     "version" BIGINT NOT NULL,
     PRIMARY KEY ("id")
 );
 CREATE INDEX "auth_sessions_user" ON "public"."auth_sessions" ("user");
 CREATE INDEX "auth_sessions_credential" ON "public"."auth_sessions" ("credential");
+CREATE INDEX "auth_sessions_parent" ON "public"."auth_sessions" ("parent");
+CREATE INDEX "auth_sessions_expires" ON "public"."auth_sessions" ("expires");
 
 CREATE TABLE "public"."auth_tokens" (
     "hash" BYTEA NOT NULL,

@@ -13,6 +13,7 @@
 | Another provider | [external-login](external-login.md) |
 | Tenants | [tenants](tenants.md) |
 | End-to-end encryption | [e2ee](e2ee.md) |
+| Support (view as a user) | [view-as](view-as.md) |
 | Tests | [testing](testing.md) |
 | Loco and SeaORM | [loco](../loco.md) |
 

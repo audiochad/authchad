@@ -295,3 +295,31 @@ fn recovery_mails_go_through_locos_mailer() {
         assert_eq!(deliveries().count, 2, "nothing waits");
     });
 }
+
+#[test]
+fn support_sees_the_application_as_a_user() {
+    with_app(|s, ctx| async move {
+        let jane = s.join(1, "Jane", None).await.cookie.unwrap();
+        let admin = s.join(2, "Admin", None).await.cookie.unwrap();
+        let row = |name: &'static str| users::Entity::find().filter(users::Column::Name.eq(name)).one(&ctx.db);
+        let (jane_row, admin_row) = (row("Jane").await.unwrap().unwrap(), row("Admin").await.unwrap().unwrap());
+        let body = json!({ "user": b64(jane_row.pid.unwrap().as_bytes()) });
+        assert_eq!(s.call("POST", "/auth/view", &admin, body.clone()).await.status, StatusCode::FORBIDDEN);
+        let mut support: users::ActiveModel = admin_row.clone().into();
+        support.support = Set(true);
+        support.update(&ctx.db).await.unwrap();
+        let got = s.call("POST", "/auth/view", &admin, body).await;
+        assert_eq!(got.status, StatusCode::OK, "{}", got.body);
+        let both = format!("{admin}; {}", got.cookie.unwrap());
+        assert_eq!(s.call("GET", "/secret", &both, Value::Null).await.body, "hello Jane");
+        let org = s.org(&both).await;
+        assert_eq!(org, s.org(&jane).await);
+        s.call("POST", &format!("/api/orgs/{org}/notes"), &both, json!({ "title": "x" })).await;
+        let last = audit::Entity::find().all(&ctx.db).await.unwrap().pop().unwrap();
+        assert_eq!((last.actor, last.viewer), (jane_row.pid, admin_row.pid), "both people");
+        let refused = s.call("DELETE", &format!("/api/orgs/{org}"), &both, Value::Null).await;
+        assert_eq!((refused.status, &refused.body["error"]), (StatusCode::FORBIDDEN, &json!("not_while_viewing")));
+        assert_eq!(s.call("DELETE", "/auth/view", &both, Value::Null).await.status, StatusCode::NO_CONTENT);
+        assert_eq!(s.call("GET", "/secret", &admin, Value::Null).await.body, "hello Admin");
+    });
+}

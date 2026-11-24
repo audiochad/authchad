@@ -13,9 +13,10 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
 use crate::extract::{
-    Caller, FirstParty, FreshLogin, MaybeProof, Public, add_nonce, authenticate, cookie_name, same_origin,
+    Caller, FirstParty, FreshLogin, InPerson, MaybeProof, Public, add_nonce, authenticate, cookie_name, same_origin,
+    view_cookie_name,
 };
-use crate::{Hooks, Parts, Refused, Service};
+use crate::{Hooks, Parts, Refused, Service, ViewMode};
 
 type St<A> = State<Arc<A>>;
 type Result<T> = core::result::Result<T, Refused>;
@@ -41,6 +42,7 @@ pub(crate) fn router<A: Service, T>(auth: Arc<A>) -> Router<T> {
         .route("/passkeys/{id}", delete(remove::<A>))
         .route("/invites", get(invites::<A>).post(invite::<A>))
         .route("/invites/{id}", get(check_invite::<A>).delete(cancel_invite::<A>))
+        .route("/view", post(view::<A>).delete(end_view::<A>))
         .route("/events", get(events::<A>));
     let mount = auth.auth().paths.mount.clone();
     Router::new()
@@ -84,7 +86,10 @@ struct SessionBody {
 }
 
 fn set_cookie(secure: bool, value: &str, max_age: u64) -> Option<HeaderValue> {
-    let name = cookie_name(secure);
+    named_cookie(cookie_name(secure), secure, value, max_age)
+}
+
+fn named_cookie(name: &str, secure: bool, value: &str, max_age: u64) -> Option<HeaderValue> {
     let flag = if secure { "; Secure" } else { "" };
     let text = format!("{name}={value}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}{flag}");
     HeaderValue::from_str(&text).ok()
@@ -104,6 +109,10 @@ pub(crate) fn opened<A: Service>(p: &Parts<'_, A>, user: UserId, opened: Opened,
     let mut res = Json(body).into_response();
     if let Some(value) = cookie {
         res.headers_mut().insert(header::SET_COOKIE, value);
+        // A new login is nobody's view.
+        if let Some(value) = named_cookie(view_cookie_name(p.secure), p.secure, "", 0) {
+            res.headers_mut().append(header::SET_COOKIE, value);
+        }
     }
     res
 }
@@ -197,11 +206,21 @@ struct Me {
     user: UserId,
     session: Option<SessionId>,
     proved_at: Option<UnixTime>,
+    /// Someone views as this user. Show it on every page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    view: Option<ViewBody>,
+}
+
+#[derive(Serialize)]
+struct ViewBody {
+    by: UserId,
+    read_only: bool,
 }
 
 async fn me<A: Service>(who: FirstParty, State(_): St<A>) -> Result<Json<Me>> {
     let w = &who.0;
-    Ok(Json(Me { user: w.user()?, session: w.session(), proved_at: w.proved_at() }))
+    let view = w.view().map(|v| ViewBody { by: v.by, read_only: v.read_only });
+    Ok(Json(Me { user: w.user()?, session: w.session(), proved_at: w.proved_at(), view }))
 }
 
 async fn renew<A: Service>(State(auth): St<A>, req: axum::extract::Request) -> Result<Json<SessionBody>> {
@@ -227,11 +246,67 @@ async fn renew<A: Service>(State(auth): St<A>, req: axum::extract::Request) -> R
 }
 
 fn forget<A: Service>(p: &Parts<'_, A>) -> Response {
-    let mut res = axum::http::StatusCode::NO_CONTENT.into_response();
+    let mut res = forget_view(p);
     if let Some(value) = set_cookie(p.secure, "", 0) {
+        res.headers_mut().append(header::SET_COOKIE, value);
+    }
+    res
+}
+
+fn forget_view<A: Service>(p: &Parts<'_, A>) -> Response {
+    let mut res = axum::http::StatusCode::NO_CONTENT.into_response();
+    if let Some(value) = named_cookie(view_cookie_name(p.secure), p.secure, "", 0) {
         res.headers_mut().insert(header::SET_COOKIE, value);
     }
     res
+}
+
+#[derive(Deserialize)]
+struct ViewStart {
+    user: UserId,
+}
+
+async fn view<A: Service>(
+    who: InPerson,
+    fresh: FreshLogin<SENSITIVE>,
+    State(auth): St<A>,
+    Json(b): Json<ViewStart>,
+) -> Result<Response> {
+    let p = auth.auth();
+    let mode = p.hooks.may_view(&who.0, b.user).await.ok_or(Code::Forbidden)?;
+    let ctx = p.ctx(who.0.tenant(), None);
+    let read_only = mode == ViewMode::ReadOnly;
+    let done = session::view_as(&ctx, p.store, &mut p.draws(), fresh.0, b.user, read_only).await?;
+    p.store.commit(done.writes).await?;
+    let by_cookie = who.0.binding() == auth_chad_core::Binding::Cookie;
+    let cookie = by_cookie
+        .then(|| named_cookie(view_cookie_name(p.secure), p.secure, &done.out.token, done.out.expires_in))
+        .flatten();
+    let body = SessionBody {
+        user: b.user,
+        session: done.out.session,
+        access_token: cookie.is_none().then_some(done.out.token),
+        expires_in: done.out.expires_in,
+    };
+    let mut res = Json(body).into_response();
+    if let Some(value) = cookie {
+        res.headers_mut().insert(header::SET_COOKIE, value);
+    }
+    Ok(res)
+}
+
+/// Also works if the view is read-only or over.
+async fn end_view<A: Service>(State(auth): St<A>, req: axum::extract::Request) -> Result<Response> {
+    let (parts, _) = req.into_parts();
+    let p = auth.auth();
+    let caller = Caller::of(&parts)?;
+    if let Some(who) = caller.view() {
+        let done = session::end_view(&p.ctx(who.tenant(), None), p.store, &mut p.draws(), who).await?;
+        p.store.commit(done.writes).await?;
+    } else {
+        same_origin(&Method::DELETE, &parts.headers, &p.config.origins)?;
+    }
+    Ok(forget_view(&p))
 }
 
 async fn end<A: Service>(auth: &A, who: &Authenticated, id: SessionId) -> Result<()> {
@@ -240,14 +315,14 @@ async fn end<A: Service>(auth: &A, who: &Authenticated, id: SessionId) -> Result
     Ok(p.store.commit(done.writes).await?)
 }
 
-async fn logout<A: Service>(who: FirstParty, State(auth): St<A>) -> Result<Response> {
+async fn logout<A: Service>(who: InPerson, State(auth): St<A>) -> Result<Response> {
     let id = who.0.session().ok_or(Code::Forbidden)?;
     end(auth.as_ref(), &who.0, id).await?;
     Ok(forget(&auth.auth()))
 }
 
 async fn end_session<A: Service>(
-    who: FirstParty,
+    who: InPerson,
     State(auth): St<A>,
     Path(id): Path<String>,
 ) -> Result<axum::http::StatusCode> {
@@ -255,7 +330,7 @@ async fn end_session<A: Service>(
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
-async fn logout_everywhere<A: Service>(who: FirstParty, State(auth): St<A>) -> Result<Response> {
+async fn logout_everywhere<A: Service>(who: InPerson, State(auth): St<A>) -> Result<Response> {
     let p = auth.auth();
     let done = session::logout_everywhere(&p.ctx(Tenant::ROOT, None), &mut p.draws(), &who.0)?;
     p.store.commit(done.writes).await?;
@@ -269,9 +344,11 @@ struct SessionRow {
     created: UnixTime,
     renewed: UnixTime,
     current: bool,
+    /// Someone else views as this user.
+    view: bool,
 }
 
-async fn sessions<A: Service>(who: FirstParty, State(auth): St<A>) -> Result<Json<Vec<SessionRow>>> {
+async fn sessions<A: Service>(who: InPerson, State(auth): St<A>) -> Result<Json<Vec<SessionRow>>> {
     let p = auth.auth();
     let rows = session::list(p.store, who.user()?).await?;
     let row = |s: auth_chad_core::rows::Session| SessionRow {
@@ -280,6 +357,7 @@ async fn sessions<A: Service>(who: FirstParty, State(auth): St<A>) -> Result<Jso
         created: s.created,
         renewed: s.renewed,
         current: Some(s.id) == who.0.session(),
+        view: s.actor.is_some(),
     };
     Ok(Json(rows.into_iter().map(|s| row(s.row)).collect()))
 }
@@ -290,7 +368,7 @@ struct Action {
 }
 
 async fn step_up_start<A: Service>(
-    who: FirstParty,
+    who: InPerson,
     State(auth): St<A>,
     Json(body): Json<Action>,
 ) -> Result<Json<RequestOptions>> {
@@ -306,7 +384,7 @@ struct StepUpFinish {
 }
 
 async fn step_up_finish<A: Service>(
-    who: FirstParty,
+    who: InPerson,
     State(auth): St<A>,
     Json(b): Json<StepUpFinish>,
 ) -> Result<Response> {
@@ -334,7 +412,7 @@ struct PasskeyRow {
     syncs: bool,
 }
 
-async fn passkeys<A: Service>(who: FirstParty, State(auth): St<A>) -> Result<Json<Vec<PasskeyRow>>> {
+async fn passkeys<A: Service>(who: InPerson, State(auth): St<A>) -> Result<Json<Vec<PasskeyRow>>> {
     let p = auth.auth();
     let rows = passkey::list(p.store, who.user()?).await?;
     let row = |r: auth_chad_core::rows::Passkey| PasskeyRow {
@@ -398,7 +476,7 @@ struct InviteBody {
     data: String,
 }
 
-async fn invite<A: Service>(who: FirstParty, State(auth): St<A>, Json(b): Json<InviteBody>) -> Result<Json<NewInvite>> {
+async fn invite<A: Service>(who: InPerson, State(auth): St<A>, Json(b): Json<InviteBody>) -> Result<Json<NewInvite>> {
     let user = inviter(auth.as_ref(), &who.0).await?;
     let p = auth.auth();
     let ctx = p.ctx(Tenant::ROOT, None);
@@ -414,7 +492,7 @@ struct InviteRow {
     expires: UnixTime,
 }
 
-async fn invites<A: Service>(who: FirstParty, State(auth): St<A>) -> Result<Json<Vec<InviteRow>>> {
+async fn invites<A: Service>(who: InPerson, State(auth): St<A>) -> Result<Json<Vec<InviteRow>>> {
     inviter(auth.as_ref(), &who.0).await?;
     let p = auth.auth();
     let rows = signup::invites(&p.ctx(Tenant::ROOT, None), p.store).await?;
@@ -434,7 +512,7 @@ async fn check_invite<A: Service>(
 }
 
 async fn cancel_invite<A: Service>(
-    who: FirstParty,
+    who: InPerson,
     State(auth): St<A>,
     Path(id): Path<String>,
 ) -> Result<axum::http::StatusCode> {
@@ -462,11 +540,7 @@ struct EventRow {
     ip: Option<String>,
 }
 
-async fn events<A: Service>(
-    who: FirstParty,
-    State(auth): St<A>,
-    Query(q): Query<Cursor>,
-) -> Result<Json<Vec<EventRow>>> {
+async fn events<A: Service>(who: InPerson, State(auth): St<A>, Query(q): Query<Cursor>) -> Result<Json<Vec<EventRow>>> {
     use auth_chad_core::row::{Field, Row};
     use auth_chad_core::rows::Event;
     use auth_chad_core::{Reader, store};

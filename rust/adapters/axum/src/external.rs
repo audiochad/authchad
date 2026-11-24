@@ -9,7 +9,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
-use crate::extract::{FirstParty, FreshLogin, Public, cookie, same_origin};
+use crate::extract::{FreshLogin, InPerson, Public, cookie, same_origin};
 use crate::routes::SENSITIVE;
 use crate::{Hooks, Parts, Refused, Service};
 
@@ -205,7 +205,7 @@ struct Row {
     linked: UnixTime,
 }
 
-async fn list<A: Service>(who: FirstParty, State(auth): St<A>) -> Result<Json<Vec<Row>>> {
+async fn list<A: Service>(who: InPerson, State(auth): St<A>) -> Result<Json<Vec<Row>>> {
     let p = auth.auth();
     let rows = oidc::linked(p.store, who.user()?).await?;
     let row = |i: auth_chad_core::rows::ExternalIdentity| Row {

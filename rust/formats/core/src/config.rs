@@ -28,6 +28,8 @@ pub struct Limits {
     pub device_code: u64,
     pub fresh: u64,
     pub link: u64,
+    /// How long a person can view as another user.
+    pub view: u64,
     /// Waiting time before an email recovery works. A lower limit, not an upper one.
     pub recovery_wait: u64,
     pub recovery_hold: u64,
@@ -51,6 +53,7 @@ impl Limits {
         device_code: 15 * MINUTE,
         fresh: 15 * MINUTE,
         link: 10 * MINUTE,
+        view: HOUR,
         recovery_wait: DAY,
         recovery_hold: 3 * DAY,
     };
@@ -71,6 +74,7 @@ impl Limits {
             device_code: self.device_code.min(other.device_code),
             fresh: self.fresh.min(other.fresh),
             link: self.link.min(other.link),
+            view: self.view.min(other.view),
             recovery_wait: self.recovery_wait.max(other.recovery_wait),
             recovery_hold: self.recovery_hold.max(other.recovery_hold),
         }

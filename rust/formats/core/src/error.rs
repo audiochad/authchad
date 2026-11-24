@@ -36,6 +36,10 @@ codes! {
     LastPasskey => "last_passkey",
     /// The account was recovered a short time ago.
     OnHold => "on_hold",
+    /// A person who views as another user may not do this.
+    Viewing => "not_while_viewing",
+    /// The time to view as another user is over, or someone ended it.
+    ViewEnded => "view_ended",
     DpopProof => "invalid_dpop_proof",
     DpopNonce => "use_dpop_nonce",
     InvalidClient => "invalid_client",

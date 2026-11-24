@@ -16,7 +16,7 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::extract::{FirstParty, FreshLogin, MaybeProof, Public};
+use crate::extract::{FreshLogin, InPerson, MaybeProof, Public};
 use crate::{Hooks, Refused, Service};
 
 type St<A> = State<Arc<A>>;
@@ -471,11 +471,7 @@ struct ScopeBody {
     write: bool,
 }
 
-async fn consent<A: Service>(
-    _who: FirstParty,
-    State(auth): St<A>,
-    Path(id): Path<String>,
-) -> Result<Json<ConsentBody>> {
+async fn consent<A: Service>(_who: InPerson, State(auth): St<A>, Path(id): Path<String>) -> Result<Json<ConsentBody>> {
     let p = auth.auth();
     let c = provider::consent(&p.ctx(Tenant::ROOT, None), p.store, p.provider, &id).await?;
     let scope = |s: provider::Scope| ScopeBody { name: s.name, description: s.description, write: s.write };
@@ -496,7 +492,7 @@ struct DecideBody {
 }
 
 async fn decide<A: Service>(
-    who: FirstParty,
+    who: InPerson,
     State(auth): St<A>,
     Path(id): Path<String>,
     Json(b): Json<DecideBody>,
@@ -518,7 +514,7 @@ struct AppRow {
     last_used: UnixTime,
 }
 
-async fn apps<A: Service>(who: FirstParty, State(auth): St<A>) -> Result<Json<Vec<AppRow>>> {
+async fn apps<A: Service>(who: InPerson, State(auth): St<A>) -> Result<Json<Vec<AppRow>>> {
     let rows = provider::grants(auth.auth().store, who.user()?).await?;
     let row = |g: auth_chad_core::rows::Grant| AppRow {
         id: g.id,
@@ -530,7 +526,7 @@ async fn apps<A: Service>(who: FirstParty, State(auth): St<A>) -> Result<Json<Ve
     Ok(Json(rows.into_iter().map(row).collect()))
 }
 
-async fn end_app<A: Service>(who: FirstParty, State(auth): St<A>, Path(id): Path<String>) -> Result<StatusCode> {
+async fn end_app<A: Service>(who: InPerson, State(auth): St<A>, Path(id): Path<String>) -> Result<StatusCode> {
     let p = auth.auth();
     let id = GrantId::parse(&id).ok_or(Code::NotFound)?;
     let ctx = p.ctx(Tenant::ROOT, None);
@@ -551,11 +547,7 @@ struct WaitingBody {
     created: UnixTime,
 }
 
-async fn waiting<A: Service>(
-    who: FirstParty,
-    State(auth): St<A>,
-    Path(code): Path<String>,
-) -> Result<Json<WaitingBody>> {
+async fn waiting<A: Service>(who: InPerson, State(auth): St<A>, Path(code): Path<String>) -> Result<Json<WaitingBody>> {
     who.user()?;
     let p = auth.auth();
     if p.limiter.is_some_and(|l| !l.allow(&who.user().map_or_else(|_| String::new(), |u| u.to_string()), p.now)) {
@@ -582,7 +574,7 @@ struct ApproveBody {
 }
 
 async fn approve<A: Service>(
-    who: FirstParty,
+    who: InPerson,
     fresh: FreshLogin<900>,
     State(auth): St<A>,
     Path(code): Path<String>,
@@ -600,7 +592,7 @@ async fn approve<A: Service>(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn deny<A: Service>(who: FirstParty, State(auth): St<A>, Path(code): Path<String>) -> Result<StatusCode> {
+async fn deny<A: Service>(who: InPerson, State(auth): St<A>, Path(code): Path<String>) -> Result<StatusCode> {
     let p = auth.auth();
     let ctx = p.ctx(Tenant::ROOT, None);
     let w = device::find(&ctx, p.store, &code).await?;
@@ -619,7 +611,7 @@ struct DeviceRow {
     revoked: bool,
 }
 
-async fn devices<A: Service>(who: FirstParty, State(auth): St<A>) -> Result<Json<Vec<DeviceRow>>> {
+async fn devices<A: Service>(who: InPerson, State(auth): St<A>) -> Result<Json<Vec<DeviceRow>>> {
     let rows = device::list(auth.auth().store, who.user()?).await?;
     let row = |d: auth_chad_core::rows::Device| DeviceRow {
         id: d.id,
@@ -632,7 +624,7 @@ async fn devices<A: Service>(who: FirstParty, State(auth): St<A>) -> Result<Json
     Ok(Json(rows.into_iter().map(row).collect()))
 }
 
-async fn revoke_device<A: Service>(who: FirstParty, State(auth): St<A>, Path(id): Path<String>) -> Result<StatusCode> {
+async fn revoke_device<A: Service>(who: InPerson, State(auth): St<A>, Path(id): Path<String>) -> Result<StatusCode> {
     let user = who.user()?;
     let p = auth.auth();
     let id = DeviceId::parse(&id).ok_or(Code::NotFound)?;

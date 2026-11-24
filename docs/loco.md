@@ -9,7 +9,7 @@ It works with Loco 1.1 to 1.3 and SeaORM 2, on SQLite and PostgreSQL. A whole ap
 | Users rows in the signup transaction | [`src/accounts.rs`](../rust/loco/example/src/accounts.rs) |
 | The migration | [`src/migration.rs`](../rust/loco/example/src/migration.rs) |
 | Extractors for the user's row and the organization | [`src/extractors/mod.rs`](../rust/loco/example/src/extractors/mod.rs) |
-| Middleware that knows the caller (audit) | [`src/middleware/mod.rs`](../rust/loco/example/src/middleware/mod.rs) |
+| Middleware that knows the caller, and who views (audit) | [`src/middleware/mod.rs`](../rust/loco/example/src/middleware/mod.rs) |
 | Routes with a user, a visitor, a recent passkey | [`src/controllers/home.rs`](../rust/loco/example/src/controllers/home.rs) |
 | Data of an organization, with Loco's tenant scope | [`src/controllers/notes.rs`](../rust/loco/example/src/controllers/notes.rs) |
 | A role and a recent passkey together | [`src/controllers/orgs.rs`](../rust/loco/example/src/controllers/orgs.rs) |
@@ -90,7 +90,6 @@ Exclude the tables from `cargo loco db entities`: add them to `ignore-tables` in
 | `cargo loco routes` does not list `/auth` and `/oauth` | Only the list | Loco lists its own routes only |
 | Each command, also `db migrate`, needs the master key | CI needs a value | Accepted: a missing key must not be found later |
 | No bearer API keys | Machines use a device with its own key, and need DPoP | Deliberate |
-| No "view as" for support | See below | Needs a decision |
 | No typed audit details | The example records method, path, status and user | Needs a decision |
 | `rusqlite` (`auth-chad-sqlite`) and SQLx share one `libsqlite3-sys` | SQLx needs a version below 0.41 and `rusqlite` 0.43 has 0.40, so both build together today. A newer `rusqlite` can break that | Use one of them in an application |
 | The SeaORM adapter has more dependencies than the others | 183 crates with both drivers, and 84 for `auth-chad-postgres` | An application with SeaORM has them already |
@@ -103,13 +102,12 @@ Taken:
 - An optional caller, for pages that visitors also see.
 - An extractor for the organization that is the only place that decides membership.
 - An audit middleware inside the authentication layer.
+- View as, for support. It is a property of `Authenticated`, so `Fresh` refuses it, and there is no list of paths that
+  someone must keep complete. See [view-as](recipes/view-as.md).
 - `resource_metadata` in the challenge of an API for MCP clients. The adapter did not send it, and MCP clients need it.
 
 Worth a decision:
 
-- **View as.** A support session has two people: who acts and who is shown, ends after an hour, and can be read-only. Here
-  it can be a property of `Authenticated`. Then `Fresh` refuses it, so no sensitive action accepts it, without a list of
-  paths that someone must keep complete.
 - **Audit details from the handler.** A handle in the request that a handler fills, and the middleware stores.
 
 Not taken: stateless JWT sessions, bearer tokens for first-party apps, and API keys that work for whoever has them.

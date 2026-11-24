@@ -21,10 +21,11 @@ description: Add authentication to a Rust application with the auth-chad library
 | Your own tables in the same transaction | `own-tables.md` | `sqlite`, `postgres` |
 | A CLI, device or machine | `devices.md` | `axum` |
 | Claude, ChatGPT or other apps as clients (MCP) | `connected-apps.md` | `axum` |
-| A way back into an account | `recovery.md` | `recovery` |
-| "Sign in with…", company login | `external-login.md` | `oidc` |
+| A way back into an account | `recovery.md` | `axum` |
+| "Sign in with…", company login | `external-login.md` | `axum` |
 | Several tenants | `tenants.md` | `session` |
 | End-to-end encryption | `e2ee.md` | `e2ee` |
+| Support staff that see the application as a user | `view-as.md` | `axum` |
 | Tests | `testing.md` | dev-dependency `auth-chad-testing` |
 | A Loco or SeaORM application | `../loco.md` | crate `auth-chad-loco`, or `sea-orm` |
 
@@ -48,6 +49,7 @@ end-to-end keys. Ask the person before you choose them for production.
 | `step_up_required` | The passkey was used too long ago | Call `stepUp("name")` from a click, repeat the request |
 | `unauthenticated` | No session, ended, or another tenant | Log in |
 | `forbidden` on a POST with a cookie | `Origin` is not in `Config.origins` | Add the exact origin |
+| `not_while_viewing`, `view_ended` | Someone views as the user | Call `endView()`, see `view-as.md` |
 | `conflict` | Someone changed the same thing | Run the flow again |
 | `ceremony_invalid` | Older than 5 minutes, used, or a restart with a new master key | Start again |
 | `passkey_refused` | Deliberately not precise | Check `rp_id` and `origins` |

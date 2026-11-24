@@ -1,18 +1,20 @@
 //! The application's side of its accounts: one row in `users` for each auth-chad user.
 
-use auth_chad::axum::{Hooks, Mail};
+use auth_chad::axum::{Hooks, Mail, ViewMode};
 use auth_chad::core::CommitError;
 use auth_chad::core::config::SignupMode;
 use auth_chad::provider::{Provider, Scope};
 use auth_chad::sea_orm::{SeaOrmStore, apply};
 use auth_chad::signup::Created;
-use auth_chad::{UserId, Write};
+use auth_chad::{Authenticated, UserId, Write};
 use auth_chad_loco::LocoAuth;
 use loco_rs::Result;
 use loco_rs::app::AppContext;
 use loco_rs::mailer::{Email, EmailSender};
 use sea_orm::prelude::Uuid;
-use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseTransaction, DbErr, EntityTrait, QueryFilter, Set};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, DatabaseConnection, DatabaseTransaction, DbErr, EntityTrait, QueryFilter, Set,
+};
 
 use crate::models::{memberships, orgs, users};
 
@@ -24,6 +26,7 @@ pub const fn pid(user: UserId) -> Uuid {
 }
 
 pub struct Accounts {
+    db: DatabaseConnection,
     mailer: Option<EmailSender>,
 }
 
@@ -40,7 +43,7 @@ pub fn build(ctx: &AppContext) -> Result<AppAuth> {
         id_token_keys: vec![],
         dynamic_registration: true,
     };
-    let accounts = Accounts { mailer: ctx.mailer.clone() };
+    let accounts = Accounts { db: ctx.db.clone(), mailer: ctx.mailer.clone() };
     let auth = auth_chad_loco::build(ctx, accounts, |config| {
         let mut config = config.with_email_recovery();
         config.policy.signup = vec![SignupMode::Open, SignupMode::Invite];
@@ -87,6 +90,13 @@ impl Hooks<SeaOrmStore> for Accounts {
         apply(&tx, store.sql(), writes).await?;
         add_user(&tx, created).await.map_err(|_| CommitError::Backend)?;
         tx.commit().await.map_err(|_| CommitError::Backend)
+    }
+
+    /// Support staff can see the application as a user, and change what that user can change.
+    async fn may_view(&self, who: &Authenticated, _: UserId) -> Option<ViewMode> {
+        let id = pid(who.in_person().ok()?);
+        let user = users::Entity::find().filter(users::Column::Pid.eq(id)).one(&self.db).await.ok()??;
+        user.support.then_some(ViewMode::Write)
     }
 
     async fn verified_address(&self, store: &SeaOrmStore, address: &str) -> Option<UserId> {

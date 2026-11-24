@@ -23,6 +23,15 @@ pub enum Level {
     Connected { grant: GrantId, client: String, audience: String },
 }
 
+/// A person who sees the application as another user, for example for support.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct View {
+    pub by: UserId,
+    /// The person's own session.
+    pub parent: SessionId,
+    pub read_only: bool,
+}
+
 /// Proof that a request was authenticated. Only [`Authenticated::assert`] makes one, and only session code calls it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Authenticated {
@@ -34,6 +43,7 @@ pub struct Authenticated {
     device: Option<DeviceId>,
     proved_at: Option<UnixTime>,
     scopes: Vec<String>,
+    view: Option<View>,
 }
 
 #[derive(Clone, Debug)]
@@ -46,6 +56,7 @@ pub struct Claims {
     pub device: Option<DeviceId>,
     pub proved_at: Option<UnixTime>,
     pub scopes: Vec<String>,
+    pub view: Option<View>,
 }
 
 impl Authenticated {
@@ -61,6 +72,7 @@ impl Authenticated {
             device: c.device,
             proved_at: c.proved_at,
             scopes: c.scopes,
+            view: c.view,
         }
     }
 
@@ -104,7 +116,20 @@ impl Authenticated {
         matches!(self.level, Level::FirstParty)
     }
 
-    /// The user, on the first-party level only.
+    /// Someone else who sees the application as this user. Record it with everything that this request does.
+    pub const fn view(&self) -> Option<&View> {
+        self.view.as_ref()
+    }
+
+    /// The user in person, and not someone who views as the user. Account changes need it.
+    pub const fn in_person(&self) -> Result<UserId, Error> {
+        match self.view {
+            Some(_) => Err(Error(Code::Viewing)),
+            None => self.user(),
+        }
+    }
+
+    /// The user, on the first-party level only. It can be someone who views as the user: see [`Self::view`].
     pub const fn user(&self) -> Result<UserId, Error> {
         match (self.subject, &self.level) {
             (Subject::User(u), Level::FirstParty) => Ok(u),
@@ -115,7 +140,7 @@ impl Authenticated {
     /// Proof of a passkey assertion in the last `SECS` seconds. At most 900 compiles.
     pub fn fresh<const SECS: u64>(&self, now: UnixTime) -> Result<Fresh<SECS>, Error> {
         const { assert!(SECS <= crate::Limits::PROFILE.fresh, "the profile allows at most 900 seconds") };
-        let user = self.user()?;
+        let user = self.in_person()?;
         match self.proved_at {
             Some(at) if at.age(now) <= SECS && at <= now => Ok(Fresh { user, session: self.session }),
             _ => Err(Error(Code::StepUp)),
@@ -195,6 +220,7 @@ mod tests {
             device: None,
             proved_at: proved_at.map(UnixTime),
             scopes: Vec::new(),
+            view: None,
         })
     }
 

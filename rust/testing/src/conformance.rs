@@ -73,6 +73,10 @@ pub async fn rows_round_trip(store: impl Store) {
         created: UnixTime(1),
         renewed: UnixTime(2),
         proved_at: UnixTime(3),
+        parent: Some(SessionId([3; 16])),
+        actor: None,
+        read_only: true,
+        expires: UnixTime(4),
     };
     let i = Invite {
         hash: [4; 32],

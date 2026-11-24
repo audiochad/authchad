@@ -35,7 +35,7 @@ table! {
 text_enum! { SessionKind { Browser => "browser", Cookie => "cookie", Native => "native" } }
 
 table! {
-    Session = "sessions", unique(), index(user, credential) {
+    Session = "sessions", unique(), index(user, credential, parent, expires) {
         key { id: SessionId }
         user: UserId,
         tenant: Tenant,
@@ -46,6 +46,13 @@ table! {
         created: UnixTime,
         renewed: UnixTime,
         proved_at: UnixTime,
+        /// The session of the person who views as this user. This session ends with it.
+        parent: Option<SessionId>,
+        /// The person who views as this user.
+        actor: Option<UserId>,
+        read_only: bool,
+        /// After it, the session cannot be used in any case.
+        expires: UnixTime,
     }
 }
 

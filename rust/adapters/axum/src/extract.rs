@@ -1,7 +1,7 @@
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use auth_chad_core::{Authenticated, Code, Fresh, Level, Store, Tenant, UnixTime, UserId};
+use auth_chad_core::{Authenticated, Code, Ctx, Error, Fresh, Level, Store, Tenant, UnixTime, UserId};
 use auth_chad_dpop::{Proof, Target};
 use auth_chad_session as session;
 use axum::extract::{ConnectInfo, FromRequestParts, OptionalFromRequestParts, Request, State};
@@ -15,6 +15,14 @@ use crate::{Refused, RefusedApp, Service};
 pub const COOKIE: &str = "__Host-session";
 /// Browsers refuse `__Host-` cookies without TLS, so local development has another name.
 pub const LOCAL_COOKIE: &str = "session";
+
+/// A view as another user has its own cookie, beside the person's own.
+const VIEW_COOKIE: &str = "__Host-view";
+const LOCAL_VIEW_COOKIE: &str = "view";
+
+pub(crate) const fn view_cookie_name(secure: bool) -> &'static str {
+    if secure { VIEW_COOKIE } else { LOCAL_VIEW_COOKIE }
+}
 
 pub(crate) fn cookie_name(secure: bool) -> &'static str {
     if secure { COOKIE } else { LOCAL_COOKIE }
@@ -80,6 +88,8 @@ enum Via {
 #[derive(Clone, Debug)]
 pub struct Caller {
     who: Result<Authenticated, Refused>,
+    /// A view, also if this request is refused because it is read-only.
+    view: Option<Authenticated>,
     via: Via,
     now: UnixTime,
     audience: Arc<str>,
@@ -101,6 +111,19 @@ impl Caller {
         }
         let who = self.who()?;
         if who.is_first_party() { Ok(who) } else { Err(Refused(Code::Forbidden)) }
+    }
+
+    /// The user in person, and not someone who views as the user.
+    pub fn in_person(&self) -> Result<&Authenticated, Refused> {
+        let who = self.first_party()?;
+        match who.view() {
+            Some(_) => Err(Refused(Code::Viewing)),
+            None => Ok(who),
+        }
+    }
+
+    pub(crate) const fn view(&self) -> Option<&Authenticated> {
+        self.view.as_ref()
     }
 
     pub fn fresh<const SECS: u64>(&self) -> Result<Fresh<SECS>, Refused> {
@@ -140,6 +163,7 @@ async fn caller<A: Service>(auth: &A, parts: &Parts) -> Caller {
     let ctx = p.ctx(tenant, ip.as_deref());
     let mut found = Caller {
         who: Err(Refused(Code::Unauthenticated)),
+        view: None,
         via: Via::Nothing,
         now: p.now,
         audience: Arc::clone(&p.paths.audience),
@@ -170,21 +194,44 @@ async fn caller<A: Service>(auth: &A, parts: &Parts) -> Caller {
                 found.via = Via::Cookie;
                 found.who = match same_origin(&parts.method, &parts.headers, &p.config.origins) {
                     Err(e) => Err(e),
-                    Ok(()) => match session::authenticate_cookie(&ctx, p.store, value).await {
-                        Err(e) => Err(e.into()),
-                        Ok(decided) => {
-                            if !decided.writes.is_empty() {
-                                // Another request can renew the session at the same time. Both are authenticated.
-                                p.store.commit(decided.writes).await.ok();
-                            }
-                            Ok(decided.out)
-                        }
-                    },
+                    Ok(()) => by_cookie(p.store, &ctx, value).await,
                 };
+                if let Some(value) = cookie(&parts.headers, view_cookie_name(p.secure)) {
+                    found.who = match found.who {
+                        Err(e) => Err(e),
+                        Ok(own) => viewed(p.store, &ctx, &own, value).await,
+                    };
+                }
             }
         }
     }
+    if let Ok(who) = &found.who
+        && let Some(view) = who.view()
+    {
+        found.view = Some(who.clone());
+        if view.read_only && !parts.method.is_safe() {
+            found.who = Err(Refused(Code::Viewing));
+        }
+    }
     found
+}
+
+async fn by_cookie(store: &impl Store, ctx: &Ctx<'_>, value: &str) -> Result<Authenticated, Refused> {
+    let decided = session::authenticate_cookie(ctx, store, value).await?;
+    if !decided.writes.is_empty() {
+        // Another request can renew the session at the same time. Both are authenticated.
+        store.commit(decided.writes).await.ok();
+    }
+    if decided.out.view().is_some() { Err(Refused(Code::Unauthenticated)) } else { Ok(decided.out) }
+}
+
+/// A view that ended never becomes the person's own session without a word: the next request could change something.
+async fn viewed(store: &impl Store, ctx: &Ctx<'_>, own: &Authenticated, value: &str) -> Result<Authenticated, Refused> {
+    match session::authenticate_cookie(ctx, store, value).await {
+        Ok(d) if d.out.view().is_some_and(|v| Some(v.parent) == own.session()) => Ok(d.out),
+        Ok(_) | Err(Error(Code::Unauthenticated | Code::ViewEnded)) => Err(Refused(Code::ViewEnded)),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Middleware: finds the [`Caller`], once per request. It refuses nothing: the extractors do.
@@ -213,7 +260,8 @@ pub(crate) fn add_nonce<A: Service>(auth: &A, res: &mut Response) {
     }
 }
 
-/// A user or device of the application itself, by cookie or by `DPoP`. `Option<FirstParty>` also admits visitors.
+/// A user or device of the application itself, by cookie or by `DPoP`. It can be someone who views as the user: see
+/// `Authenticated::view`. For what only the user may do, take [`InPerson`]. `Option<FirstParty>` also admits visitors.
 #[derive(Clone, Debug)]
 pub struct FirstParty(pub Authenticated);
 
@@ -240,6 +288,24 @@ impl<S: Sync> OptionalFromRequestParts<S> for FirstParty {
             Err(Refused(Code::Unauthenticated)) => Ok(None),
             Err(e) => Err(e),
         })
+    }
+}
+
+/// The user in person: not a machine, and not someone who views as the user.
+#[derive(Clone, Debug)]
+pub struct InPerson(pub Authenticated);
+
+impl InPerson {
+    pub const fn user(&self) -> Result<UserId, auth_chad_core::Error> {
+        self.0.user()
+    }
+}
+
+impl<S: Sync> FromRequestParts<S> for InPerson {
+    type Rejection = Refused;
+
+    fn from_request_parts(parts: &mut Parts, _: &S) -> impl Future<Output = Result<Self, Refused>> + Send {
+        std::future::ready(Caller::of(parts).and_then(|c| c.in_person().cloned().map(Self)))
     }
 }
 

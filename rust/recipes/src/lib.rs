@@ -23,3 +23,5 @@ pub mod start {}
 pub mod tenants {}
 #[doc = include_str!("../../../docs/recipes/testing.md")]
 pub mod testing {}
+#[doc = include_str!("../../../docs/recipes/view-as.md")]
+pub mod view_as {}

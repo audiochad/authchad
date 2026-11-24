@@ -191,7 +191,7 @@ pub fn step_up_start(
     who: &Authenticated,
     action: &str,
 ) -> Result<RequestOptions, Error> {
-    let data = StepUp { user: who.user()?, session: who.session(), action: action.into() };
+    let data = StepUp { user: who.in_person()?, session: who.session(), action: action.into() };
     ceremony::start(ctx, draws, "step_up", data).map(|s| request_options(ctx, s))
 }
 
@@ -211,7 +211,7 @@ pub async fn step_up_finish(
     assertion: &Assertion,
 ) -> Result<Decision<Proved>, Error> {
     let state = ceremony::finish::<StepUp>(ctx, "step_up", ceremony)?;
-    let user = who.user()?;
+    let user = who.in_person()?;
     if state.data.user != user || state.data.session != who.session() || state.data.action != action {
         return Err(Code::Ceremony.into());
     }

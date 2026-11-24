@@ -98,7 +98,7 @@ pub struct Status {
 }
 
 pub async fn status(ctx: &Ctx<'_>, reader: &impl Reader, who: &Authenticated) -> Result<Status, Error> {
-    let user = who.user()?;
+    let user = who.in_person()?;
     let owner = active(reader, user).await?;
     let open = reader.find_by::<Recovery>("user", user.store()).await?;
     Ok(Status {
@@ -155,7 +155,7 @@ pub async fn email_start(
 
 /// Any logged-in session of the account can cancel.
 pub fn cancel(ctx: &Ctx<'_>, draws: &mut impl Draws, who: &Authenticated) -> Result<Decision<()>, Error> {
-    let user = who.user()?;
+    let user = who.in_person()?;
     let event = ctx.event(draws, Some(user), "recovery_cancel");
     let writes = [Write::delete_where::<Recovery>("user", user.store()), Write::insert(event)].into();
     Ok(Decision { out: (), writes })
@@ -265,7 +265,7 @@ pub async fn undo(
     draws: &mut impl Draws,
     who: &Authenticated,
 ) -> Result<Decision<()>, Error> {
-    let user = who.user()?;
+    let user = who.in_person()?;
     let session = who.session().ok_or(Code::Forbidden)?;
     let session = reader.get::<Session>(&[session.store()]).await?.ok_or(Code::Unauthenticated)?;
     let owner = active(reader, user).await?;

@@ -1,5 +1,5 @@
 CREATE TABLE "auth_meta" ("version" INTEGER NOT NULL);
-INSERT INTO "auth_meta" VALUES (1);
+INSERT INTO "auth_meta" VALUES (2);
 
 CREATE TABLE "auth_users" (
     "id" BLOB NOT NULL,
@@ -37,11 +37,17 @@ CREATE TABLE "auth_sessions" (
     "created" INTEGER NOT NULL,
     "renewed" INTEGER NOT NULL,
     "proved_at" INTEGER NOT NULL,
+    "parent" BLOB,
+    "actor" BLOB,
+    "read_only" INTEGER NOT NULL,
+    "expires" INTEGER NOT NULL,
     "version" INTEGER NOT NULL,
     PRIMARY KEY ("id")
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX "auth_sessions_user" ON "auth_sessions" ("user");
 CREATE INDEX "auth_sessions_credential" ON "auth_sessions" ("credential");
+CREATE INDEX "auth_sessions_parent" ON "auth_sessions" ("parent");
+CREATE INDEX "auth_sessions_expires" ON "auth_sessions" ("expires");
 
 CREATE TABLE "auth_tokens" (
     "hash" BLOB NOT NULL,

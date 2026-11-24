@@ -6,7 +6,7 @@ use crate::row::{Kind, Table};
 use crate::rows::TABLES;
 
 /// Version of the reference schema.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// Start of every table and index name.
 #[derive(Clone, PartialEq, Eq, Debug)]

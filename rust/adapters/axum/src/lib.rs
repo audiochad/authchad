@@ -31,7 +31,7 @@ pub use auth_chad_core::{Limiter, MemoryReplay};
 pub use auth_chad_recovery::Mail;
 pub use error::{Refused, RefusedApp, status};
 pub use external::External;
-pub use extract::{Caller, ConnectedApp, FirstParty, FreshLogin, authenticate};
+pub use extract::{Caller, ConnectedApp, FirstParty, FreshLogin, InPerson, authenticate};
 
 /// What the application decides. Every method has a default.
 pub trait Hooks<S: Store>: Send + Sync + 'static {
@@ -69,6 +69,11 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
     fn find_account(&self, store: &S, name: &str) -> impl Future<Output = Option<UserId>> + Send {
         let name = Value::Text(name.into());
         async move { store.find_by::<User>("identifier", name).await.ok()?.pop().map(|u| u.row.id) }
+    }
+
+    /// May this person see the application as that user, for example for support? Nobody may, by default.
+    fn may_view(&self, _who: &Authenticated, _user: UserId) -> impl Future<Output = Option<ViewMode>> + Send {
+        std::future::ready(None)
     }
 
     /// May this user approve the recovery of that user? For example an owner of the same organization.
@@ -111,6 +116,15 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
     fn fetch_client(&self, _url: &str) -> impl Future<Output = Option<String>> + Send {
         std::future::ready(None)
     }
+}
+
+/// How a person may see the application as another user.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ViewMode {
+    /// Only `GET`, `HEAD`, `OPTIONS` and `TRACE`.
+    ReadOnly,
+    /// What the user may do, without account changes and without anything that needs a recent passkey.
+    Write,
 }
 
 /// Every default.

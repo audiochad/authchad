@@ -9,6 +9,7 @@ pub struct Model {
     pub name: String,
     pub email: Option<String>,
     pub password_hash: Option<String>,
+    pub support: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

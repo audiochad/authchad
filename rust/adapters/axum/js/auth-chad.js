@@ -186,3 +186,9 @@ export async function external(provider, purpose) {
 export const linkExternal = () => call("POST", "external/link");
 export const externals = () => call("GET", "external");
 export const unlinkExternal = (issuer, subject) => call("POST", "external/unlink", { issuer, subject });
+
+// Sees the application as another user, for support. Needs a recent passkey. `session()` then has `view`: show it.
+export const viewAs = (user) => call("POST", "view", { user });
+
+// Back to your own session. Also after `view_ended`.
+export const endView = () => call("DELETE", "view");

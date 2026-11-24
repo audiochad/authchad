@@ -233,7 +233,7 @@ pub async fn decide(
     id: &str,
     choice: Choice,
 ) -> Result<Decision<String>, Error> {
-    let user = who.user()?;
+    let user = who.in_person()?;
     let (found, saved) = load(ctx, reader, id).await?;
     let r = &saved.request;
     if choice == Choice::Deny {

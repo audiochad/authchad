@@ -6,6 +6,8 @@ pub struct Model {
     #[sea_orm(primary_key)]
     pub id: i64,
     pub actor: Option<Uuid>,
+    /// Who viewed as the actor.
+    pub viewer: Option<Uuid>,
     pub action: String,
     pub status: i64,
 }

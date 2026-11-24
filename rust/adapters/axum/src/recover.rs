@@ -12,7 +12,7 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
-use crate::extract::{FirstParty, FreshLogin, MaybeProof, Public};
+use crate::extract::{FreshLogin, InPerson, MaybeProof, Public};
 use crate::routes::{Finish, SENSITIVE, opened, page};
 use crate::{Hooks, Parts, Refused, Service, deliver};
 
@@ -40,7 +40,7 @@ struct StatusBody {
     namespace: Box<str>,
 }
 
-async fn status<A: Service>(who: FirstParty, State(auth): St<A>) -> Result<Json<StatusBody>> {
+async fn status<A: Service>(who: InPerson, State(auth): St<A>) -> Result<Json<StatusBody>> {
     let p = auth.auth();
     let status = recovery::status(&p.ctx(who.0.tenant(), None), p.store, &who.0).await?;
     Ok(Json(StatusBody { status, namespace: p.config.namespace.clone() }))
@@ -201,7 +201,7 @@ struct Token {
 }
 
 async fn owner<A: Service>(
-    who: FirstParty,
+    who: InPerson,
     fresh: FreshLogin<SENSITIVE>,
     State(auth): St<A>,
     Json(b): Json<Whose>,
@@ -216,14 +216,14 @@ async fn owner<A: Service>(
     Ok(Json(Token { token: done.out }))
 }
 
-async fn cancel<A: Service>(who: FirstParty, State(auth): St<A>) -> Result<StatusCode> {
+async fn cancel<A: Service>(who: InPerson, State(auth): St<A>) -> Result<StatusCode> {
     let p = auth.auth();
     let done = recovery::cancel(&p.ctx(Tenant::ROOT, None), &mut p.draws(), &who.0)?;
     p.store.commit(done.writes).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn undo<A: Service>(who: FirstParty, State(auth): St<A>) -> Result<StatusCode> {
+async fn undo<A: Service>(who: InPerson, State(auth): St<A>) -> Result<StatusCode> {
     let p = auth.auth();
     let ctx = p.ctx(Tenant::ROOT, None);
     let done = recovery::undo(&ctx, p.store, &mut p.draws(), &who.0).await?;

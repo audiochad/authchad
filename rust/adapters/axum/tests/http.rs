@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use auth_chad_axum::{Auth, ConnectedApp, External, FirstParty, FreshLogin, Hooks, Mail};
+use auth_chad_axum::{Auth, ConnectedApp, External, FirstParty, FreshLogin, Hooks, InPerson, Mail, ViewMode};
 use auth_chad_core::encoding::{b64, unb64_array};
 use auth_chad_core::policy::Policy;
 use auth_chad_core::rows::User;
@@ -26,6 +26,7 @@ const DOC: &str = "https://app.example.org/client.json";
 #[derive(Clone, Default)]
 struct App {
     mails: Arc<Mutex<Vec<String>>>,
+    view: Arc<std::sync::atomic::AtomicU8>,
     /// The provider's next answer.
     id_token: Arc<Mutex<Option<String>>>,
 }
@@ -46,6 +47,14 @@ impl Hooks<MemStore> for App {
     async fn verified_address(&self, store: &MemStore, address: &str) -> Option<UserId> {
         let name = address.strip_suffix("@example.com")?;
         Some(store.find_by::<User>("identifier", auth_chad_core::Value::Text(name.into())).await.ok()?.pop()?.row.id)
+    }
+
+    async fn may_view(&self, _: &Authenticated, user: UserId) -> Option<ViewMode> {
+        match self.view.load(std::sync::atomic::Ordering::Relaxed) {
+            0 => None,
+            1 => Some(ViewMode::ReadOnly),
+            _ => (user != UserId([0; 16])).then_some(ViewMode::Write),
+        }
     }
 
     async fn may_recover(&self, who: &Authenticated, user: UserId) -> bool {
@@ -124,6 +133,7 @@ fn site_with(edit: impl Fn(Config) -> Config, limit: Option<u32>) -> Site {
     let app = Router::new()
         .route("/hello", get(|w: FirstParty| async move { w.user().unwrap().to_string() }))
         .route("/change", post(|_: FirstParty| async { "changed" }))
+        .route("/mine", post(|_: InPerson| async { "mine" }))
         .route("/delete", post(|f: FreshLogin<60>| async move { f.0.user().to_string() }))
         .route("/mcp", post(|a: ConnectedApp| async move { if a.0.has_scope("read") { "data" } else { "no" } }));
     let router = auth.layer(app).merge(auth.router()).merge(auth.oauth_router());
@@ -797,7 +807,7 @@ async fn a_policy_that_needs_a_company_login() {
             let policy = Policy {
                 signup: vec![SignupMode::External],
                 external: vec!["https://idp.example.org".into()],
-                ..c.policy.clone()
+                ..c.policy
             };
             c.with_policy(policy)
         },
@@ -817,4 +827,145 @@ async fn a_policy_that_needs_a_company_login() {
     assert_eq!(login(&s, &j, 2).await.status, StatusCode::OK);
     let t = trip(&s, "refresh", "stranger", good).await;
     assert_eq!(t.back.headers["location"], "/welcome?error=external_identity_refused");
+}
+
+fn view_cookie(a: &Answer) -> String {
+    let all = a.headers.get_all("set-cookie").iter().map(|v| v.to_str().unwrap());
+    all.into_iter().find(|c| c.starts_with("__Host-view=")).unwrap().split(';').next().unwrap().to_owned()
+}
+
+fn allow(s: &Site, mode: u8) {
+    s.app.view.store(mode, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[tokio::test]
+async fn a_view_changes_no_account() {
+    let s = site();
+    let (jane, admin) = (named(&s, 1, "jane").await, named(&s, 2, "admin").await);
+    let ask = async || s.call("POST", "/auth/view", &admin.cookie, json!({ "user": jane.user })).await;
+    assert_eq!(ask().await.status, StatusCode::FORBIDDEN, "nobody may, by default");
+    allow(&s, 2);
+    let own = s.call("POST", "/auth/view", &admin.cookie, json!({ "user": admin.user })).await;
+    assert_eq!(own.status, StatusCode::FORBIDDEN);
+    let nobody = s.call("POST", "/auth/view", &admin.cookie, json!({ "user": b64(&[9; 16]) })).await;
+    assert_eq!(nobody.status, StatusCode::NOT_FOUND);
+    let got = ask().await;
+    assert_eq!(got.status, StatusCode::OK, "{}", got.body);
+    assert!(got.body.get("access_token").is_none());
+    let both = format!("{}; {}", admin.cookie, view_cookie(&got));
+    assert_eq!(s.call("GET", "/hello", &both, json!(null)).await.body, json!(jane.user));
+    assert_eq!(s.call("POST", "/change", &both, json!({})).await.body, "changed");
+    let me = s.call("GET", "/auth/session", &both, json!(null)).await.body;
+    assert_eq!(me["view"], json!({ "by": admin.user, "read_only": false }));
+    assert_eq!(me["proved_at"], json!(null));
+    for (method, path, body) in [
+        ("POST", "/mine", json!({})),
+        ("POST", "/delete", json!({})),
+        ("POST", "/auth/view", json!({ "user": jane.user })),
+        ("POST", "/auth/step-up/start", json!({ "action": "x" })),
+        ("GET", "/auth/sessions", json!(null)),
+        ("DELETE", "/auth/sessions", json!(null)),
+        ("DELETE", "/auth/session", json!(null)),
+        ("GET", "/auth/passkeys", json!(null)),
+        ("POST", "/auth/passkeys/start", json!({ "user_name": "a", "display_name": "a" })),
+        ("POST", "/auth/invites", json!({})),
+        ("GET", "/auth/events", json!(null)),
+        ("GET", "/auth/devices", json!(null)),
+        ("GET", "/auth/apps", json!(null)),
+        ("GET", "/auth/recovery", json!(null)),
+        ("POST", "/auth/recovery/cancel", json!({})),
+        ("PUT", "/auth/recovery/key", json!({ "verifier": "x" })),
+        ("GET", "/auth/external", json!(null)),
+        ("GET", "/auth/consent/x", json!(null)),
+    ] {
+        let refused = s.call(method, path, &both, body).await;
+        assert_eq!(
+            (refused.status, &refused.body["error"]),
+            (StatusCode::FORBIDDEN, &json!("not_while_viewing")),
+            "{path}"
+        );
+    }
+    let alone = s.call("GET", "/hello", &view_cookie(&got), json!(null)).await;
+    assert_eq!(alone.status, StatusCode::UNAUTHORIZED, "only with the person's own session");
+    let as_own = view_cookie(&got).replace("__Host-view", "__Host-session");
+    assert_eq!(s.call("GET", "/hello", &as_own, json!(null)).await.status, StatusCode::UNAUTHORIZED);
+    let others = format!("{}; {}", jane.cookie, view_cookie(&got));
+    assert_eq!(s.call("GET", "/hello", &others, json!(null)).await.body["error"], "view_ended");
+
+    let rows = s.call("GET", "/auth/sessions", &jane.cookie, json!(null)).await.body;
+    let seen = rows.as_array().unwrap().iter().find(|r| r["view"] == true).unwrap();
+    let events = s.call("GET", "/auth/events", &jane.cookie, json!(null)).await.body;
+    let viewed = events.as_array().unwrap().iter().find(|e| e["action"] == "viewed").unwrap();
+    assert_eq!(viewed["target"], json!(admin.user), "the user sees who");
+    let path = format!("/auth/sessions/{}", seen["id"].as_str().unwrap());
+    assert_eq!(s.call("DELETE", &path, &jane.cookie, json!(null)).await.status, StatusCode::NO_CONTENT);
+    let ended = s.call("POST", "/change", &both, json!({})).await;
+    assert_eq!(
+        (ended.status, &ended.body["error"]),
+        (StatusCode::FORBIDDEN, &json!("view_ended")),
+        "never as the admin"
+    );
+    let back = s.call("DELETE", "/auth/view", &both, json!(null)).await;
+    assert_eq!(back.status, StatusCode::NO_CONTENT);
+    assert!(back.headers["set-cookie"].to_str().unwrap().starts_with("__Host-view=;"));
+    assert_eq!(s.call("GET", "/hello", &admin.cookie, json!(null)).await.body, json!(admin.user));
+}
+
+#[tokio::test]
+async fn a_view_ends() {
+    let s = site();
+    let (jane, admin) = (named(&s, 1, "jane").await, named(&s, 2, "admin").await);
+    allow(&s, 1);
+    let start = async |cookie: &str| {
+        let got = s.call("POST", "/auth/view", cookie, json!({ "user": jane.user })).await;
+        assert_eq!(got.status, StatusCode::OK, "{}", got.body);
+        format!("{cookie}; {}", view_cookie(&got))
+    };
+    let both = start(&admin.cookie).await;
+    assert_eq!(s.call("GET", "/hello", &both, json!(null)).await.body, json!(jane.user));
+    assert_eq!(s.call("POST", "/change", &both, json!({})).await.body["error"], "not_while_viewing", "read-only");
+    let cross = Request::delete("/auth/view").header("cookie", &both).header("origin", "https://evil.example");
+    assert_eq!(s.send(cross.body(Body::empty()).unwrap()).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(s.call("DELETE", "/auth/view", &both, json!(null)).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(s.call("GET", "/hello", &both, json!(null)).await.body["error"], "view_ended");
+
+    let both = start(&admin.cookie).await;
+    s.clock.advance(901);
+    let late = s.call("POST", "/auth/view", &admin.cookie, json!({ "user": jane.user })).await;
+    assert_eq!(late.body["error"], "step_up_required");
+    s.clock.advance(2698);
+    assert_eq!(s.call("GET", "/hello", &both, json!(null)).await.status, StatusCode::OK);
+    s.clock.advance(1);
+    assert_eq!(s.call("GET", "/hello", &both, json!(null)).await.body["error"], "view_ended", "after an hour");
+
+    let own = cookie(&login(&s, &admin, 1).await);
+    let both = start(&own).await;
+    assert_eq!(s.call("DELETE", "/auth/session", &own, json!(null)).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(s.call("GET", "/hello", &both, json!(null)).await.status, StatusCode::UNAUTHORIZED, "with the login");
+}
+
+#[tokio::test]
+async fn a_view_with_a_key() {
+    let s = site();
+    let jane = named(&s, 1, "jane").await;
+    allow(&s, 1);
+    let (key, soft) = (SigningKey::ed25519(&[8; 32]), World::passkey(3));
+    let options = s.call("POST", "/auth/signup/start", "", json!({ "display_name": "Admin" })).await;
+    let proof = s.proof(&key, "POST", "/auth/signup/finish", None).await;
+    let req = Request::post("/auth/signup/finish").header("content-type", "application/json").header("dpop", proof);
+    let done = s.send(req.body(Body::from(created(&soft, &options.body).to_string())).unwrap()).await;
+    let token = done.body["access_token"].as_str().unwrap().to_owned();
+    let send = async |method: &str, path: &str, token: &str, body: Value| {
+        let proof = s.proof(&key, method, path, Some(token)).await;
+        let req = Request::builder().method(method).uri(path).header("authorization", format!("DPoP {token}"));
+        let req = req.header("dpop", proof).header("content-type", "application/json");
+        s.send(req.body(Body::from(body.to_string())).unwrap()).await
+    };
+    let got = send("POST", "/auth/view", &token, json!({ "user": jane.user })).await;
+    let view = got.body["access_token"].as_str().unwrap().to_owned();
+    assert_eq!(send("GET", "/hello", &view, json!(null)).await.body, json!(jane.user));
+    assert_eq!(send("POST", "/change", &view, json!({})).await.body["error"], "not_while_viewing");
+    assert_eq!(send("GET", "/hello", &token, json!(null)).await.body, done.body["user"], "the own token still works");
+    assert_eq!(send("DELETE", "/auth/view", &view, json!(null)).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(send("GET", "/hello", &view, json!(null)).await.status, StatusCode::UNAUTHORIZED);
 }

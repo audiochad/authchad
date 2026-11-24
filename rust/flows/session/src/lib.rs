@@ -3,7 +3,7 @@
 extern crate alloc;
 
 use alloc::format;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use auth_chad_core::crypto::equal;
@@ -12,8 +12,8 @@ use auth_chad_core::proof::Claims;
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::{ExternalIdentity, Grant, Session, SessionKind, Token, TokenKind, User};
 use auth_chad_core::{
-    Authenticated, Binding, Code, Ctx, Decision, Draws, Error, Level, Proved, Reader, SessionId, Stored, Subject,
-    UnixTime, UserId, Write, token_hash,
+    Authenticated, Binding, Code, Ctx, Decision, Draws, Error, Fresh, Level, Proved, Reader, SessionId, Stored,
+    Subject, UnixTime, UserId, View, Write, token_hash,
 };
 use auth_chad_dpop::Proof;
 use serde::{Deserialize, Serialize};
@@ -47,11 +47,25 @@ fn limits(ctx: &Ctx<'_>, kind: SessionKind) -> (u64, u64) {
     }
 }
 
+/// The last moment of a session that is not renewed again.
+fn end(ctx: &Ctx<'_>, s: &Session) -> UnixTime {
+    let (idle, absolute) = limits(ctx, s.kind);
+    let end = s.renewed.plus(idle).0.min(s.created.0.saturating_add(absolute));
+    UnixTime(if s.actor.is_some() { end.min(s.created.plus(ctx.config.limits.view).0) } else { end })
+}
+
+fn renewed(ctx: &Ctx<'_>, s: &Session) -> Session {
+    let mut next = Session { renewed: ctx.now, ..s.clone() };
+    next.expires = end(ctx, &next);
+    next
+}
+
 fn alive(ctx: &Ctx<'_>, s: &Session) -> bool {
     let (idle, absolute) = limits(ctx, s.kind);
     let proof_ok = s.proved_at.age(ctx.now) <= ctx.config.policy.max_proof_age;
     let key_ok = s.kind != SessionKind::Cookie || !ctx.config.policy.key_bound;
-    s.renewed.age(ctx.now) < idle && s.created.age(ctx.now) < absolute && proof_ok && key_ok
+    let view_ok = s.actor.is_none() || s.created.age(ctx.now) < ctx.config.limits.view;
+    s.renewed.age(ctx.now) < idle && s.created.age(ctx.now) < absolute && proof_ok && key_ok && view_ok
 }
 
 fn token_row(ctx: &Ctx<'_>, token: &str, s: &Session) -> Token {
@@ -104,7 +118,7 @@ pub async fn open(
         Bind::Cookie if ctx.config.policy.key_bound => return Err(Code::Forbidden.into()),
         Bind::Cookie => (SessionKind::Cookie, None),
     };
-    let session = Session {
+    let mut session = Session {
         id: SessionId(draws.bytes("session")),
         user: proved.user(),
         tenant: ctx.tenant,
@@ -114,7 +128,12 @@ pub async fn open(
         created: ctx.now,
         renewed: ctx.now,
         proved_at: proved.at(),
+        parent: None,
+        actor: None,
+        read_only: false,
+        expires: ctx.now,
     };
+    session.expires = end(ctx, &session);
     let token = draws.token("token");
     let writes = [Write::insert(token_row(ctx, &token, &session)), Write::insert(session.clone())].into();
     Ok(Decision { out: opened(ctx, &session, token), writes })
@@ -133,7 +152,13 @@ async fn load_token(
 
 async fn load_session(ctx: &Ctx<'_>, reader: &impl Reader, id: SessionId) -> Result<Stored<Session>, Error> {
     let found = reader.get::<Session>(&[id.store()]).await?;
-    found.filter(|s| alive(ctx, &s.row)).ok_or_else(|| Code::Unauthenticated.into())
+    let found = found.filter(|s| alive(ctx, &s.row)).ok_or(Code::Unauthenticated)?;
+    if let Some(parent) = found.row.parent {
+        let own = reader.get::<Session>(&[parent.store()]).await?;
+        let own = own.filter(|p| alive(ctx, &p.row) && Some(p.row.user) == found.row.actor && p.row.actor.is_none());
+        own.ok_or(Code::ViewEnded)?;
+    }
+    Ok(found)
 }
 
 fn first_party(s: &Session, binding: Binding) -> Authenticated {
@@ -144,8 +169,10 @@ fn first_party(s: &Session, binding: Binding) -> Authenticated {
         binding,
         session: Some(s.id),
         device: None,
-        proved_at: Some(s.proved_at),
+        // A viewer did not prove to be this user.
+        proved_at: s.actor.is_none().then_some(s.proved_at),
         scopes: Vec::new(),
+        view: s.actor.zip(s.parent).map(|(by, parent)| View { by, parent, read_only: s.read_only }),
     })
 }
 
@@ -160,6 +187,7 @@ async fn connected(ctx: &Ctx<'_>, reader: &impl Reader, t: &Token, binding: Bind
         session: None,
         device: None,
         proved_at: None,
+        view: None,
         scopes: grant.scope.split(' ').filter(|s| !s.is_empty()).map(Into::into).collect(),
     }))
 }
@@ -188,6 +216,7 @@ pub async fn authenticate_key(
             device: Some(device),
             proved_at: None,
             scopes: Vec::new(),
+            view: None,
         })),
         (_, None, None) => Err(Code::Unauthenticated.into()),
     }
@@ -221,7 +250,7 @@ pub async fn authenticate_cookie(
     let id = t.session.filter(|_| t.expires > ctx.now).ok_or(Code::Unauthenticated)?;
     let session = load_session(ctx, reader, id).await?;
     let stale = session.row.renewed.age(ctx.now) >= TOUCH_SECS;
-    let writes = stale.then(|| session.replace(Session { renewed: ctx.now, ..session.row.clone() }));
+    let writes = stale.then(|| session.replace(renewed(ctx, &session.row)));
     Ok(Decision { out: first_party(&session.row, Binding::Cookie), writes: writes.into_iter().collect() })
 }
 
@@ -237,10 +266,7 @@ pub async fn renew(
     let id = t.session.filter(|_| t.jkt == Some(proof.jkt)).ok_or(Code::Unauthenticated)?;
     let session = load_session(ctx, reader, id).await?;
     let next = draws.token("token");
-    let writes = [
-        session.replace(Session { renewed: ctx.now, ..session.row.clone() }),
-        Write::insert(token_row(ctx, &next, &session.row)),
-    ];
+    let writes = [session.replace(renewed(ctx, &session.row)), Write::insert(token_row(ctx, &next, &session.row))];
     Ok(Decision { out: opened(ctx, &session.row, next), writes: writes.into() })
 }
 
@@ -252,7 +278,7 @@ pub async fn step_up(
     who: &Authenticated,
     proved: &Proved,
 ) -> Result<Decision<Option<Opened>>, Error> {
-    let id = who.session().filter(|_| who.user() == Ok(proved.user())).ok_or(Code::Forbidden)?;
+    let id = who.session().filter(|_| who.in_person() == Ok(proved.user())).ok_or(Code::Forbidden)?;
     let session = load_session(ctx, reader, id).await?;
     let mut next = session.row.clone();
     next.proved_at = proved.at();
@@ -279,7 +305,7 @@ pub async fn logout(
     who: &Authenticated,
     session: SessionId,
 ) -> Result<Decision<()>, Error> {
-    let user = who.user()?;
+    let user = who.in_person()?;
     let found = reader.get::<Session>(&[session.store()]).await?.filter(|s| s.row.user == user);
     let found = found.ok_or(Code::NotFound)?;
     let event = ctx.event(draws, Some(user), "logout");
@@ -299,9 +325,69 @@ pub fn end_everything(user: UserId) -> [Write; 3] {
 
 /// Ends every session, token and connected-app grant of the caller.
 pub fn logout_everywhere(ctx: &Ctx<'_>, draws: &mut impl Draws, who: &Authenticated) -> Result<Decision<()>, Error> {
-    let user = who.user()?;
+    let user = who.in_person()?;
     let mut writes = Vec::from(end_everything(user));
     writes.push(Write::insert(ctx.event(draws, Some(user), "logout_everywhere")));
+    Ok(Decision { out: (), writes })
+}
+
+/// Opens a session in which the caller sees the application as `user`. The application decides who may, and tells the user
+/// if it wants to. It ends after an hour, with the caller's own session, or when the user ends it.
+///
+/// Such a session changes no account, opens no other session and is never fresh.
+pub async fn view_as<const S: u64>(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    by: Fresh<S>,
+    user: UserId,
+    read_only: bool,
+) -> Result<Decision<Opened>, Error> {
+    let own = load_session(ctx, reader, by.session().ok_or(Code::Forbidden)?).await?;
+    let found = reader.get::<User>(&[user.store()]).await?.filter(|u| !u.row.disabled).ok_or(Code::NotFound)?;
+    if own.row.actor.is_some() || own.row.user != by.user() || by.user() == user {
+        return Err(Code::Forbidden.into());
+    }
+    let mut session = Session {
+        id: SessionId(draws.bytes("session")),
+        user,
+        created: ctx.now,
+        renewed: ctx.now,
+        parent: Some(own.row.id),
+        actor: Some(by.user()),
+        read_only,
+        ..own.row.clone()
+    };
+    session.expires = end(ctx, &session);
+    let token = draws.token("token");
+    let mut seen = ctx.event(draws, Some(user), "viewed");
+    seen.target = Some(by.user().to_string());
+    let mut did = ctx.event(draws, Some(by.user()), "view_as");
+    did.target = Some(user.to_string());
+    let writes = [
+        own.require(),
+        found.require(),
+        Write::insert(token_row(ctx, &token, &session)),
+        Write::insert(session.clone()),
+        Write::insert(seen),
+        Write::insert(did),
+    ];
+    Ok(Decision { out: opened(ctx, &session, token), writes: writes.into() })
+}
+
+/// Ends a view, by the person who views.
+pub async fn end_view(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    who: &Authenticated,
+) -> Result<Decision<()>, Error> {
+    let view = who.view().ok_or(Code::Forbidden)?;
+    let id = who.session().ok_or(Code::Forbidden)?;
+    let found = reader.get::<Session>(&[id.store()]).await?.ok_or(Code::NotFound)?;
+    let mut event = ctx.event(draws, Some(view.by), "view_end");
+    event.target = Some(found.row.user.to_string());
+    let writes = [Write::delete_where::<Token>("session", id.store()), found.delete(), Write::insert(event)].into();
     Ok(Decision { out: (), writes })
 }
 
@@ -330,7 +416,7 @@ fn link_mac(ctx: &Ctx<'_>, method: &str, path: &str, expires: u64, user: UserId)
 /// A link for a player or a download manager that cannot send a proof: one method, one path, one user, a short time.
 /// It returns the query to add to the path.
 pub fn sign_link(ctx: &Ctx<'_>, who: &Authenticated, method: &str, path: &str) -> Result<String, Error> {
-    let user = who.user()?;
+    let user = who.in_person()?;
     let expires = ctx.now.plus(ctx.config.limits.link).0;
     let mac = link_mac(ctx, method, path, expires, user)?;
     Ok(format!("u={user}&e={expires}&s={}", b64(&mac)))

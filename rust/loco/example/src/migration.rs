@@ -1,6 +1,6 @@
 use auth_chad::Prefix;
 use sea_orm_migration::prelude::*;
-use sea_orm_migration::schema::{big_integer, pk_auto, string, string_null, uuid_null};
+use sea_orm_migration::schema::{big_integer, boolean, pk_auto, string, string_null, uuid_null};
 
 pub struct Migrator;
 
@@ -46,6 +46,7 @@ impl MigrationTrait for Tables {
         let mut users = table("users");
         users.col(id()).col(uuid_null("pid").unique_key()).col(string("name"));
         users.col(string_null("email").unique_key()).col(string_null("password_hash"));
+        users.col(boolean("support").default(false));
         m.create_table(users).await?;
         m.create_table(table("orgs").col(id()).col(string("name")).to_owned()).await?;
         let mut members = table("memberships");
@@ -55,7 +56,12 @@ impl MigrationTrait for Tables {
         let mut notes = table("notes");
         m.create_table(notes.col(id()).col(big_integer("org_id")).col(string("title")).to_owned()).await?;
         let mut audit = table("audit");
-        audit.col(id()).col(uuid_null("actor")).col(string("action")).col(big_integer("status"));
+        audit
+            .col(id())
+            .col(uuid_null("actor"))
+            .col(uuid_null("viewer"))
+            .col(string("action"))
+            .col(big_integer("status"));
         m.create_table(audit).await?;
         Ok(())
     }
