@@ -195,6 +195,20 @@ pub async fn prune(client: &impl GenericClient, sql: &Sql, now: UnixTime) -> Res
     Ok(removed)
 }
 
+/// Removes account events before `events`, and the addresses of events before `ips`.
+pub async fn prune_events(
+    client: &impl GenericClient,
+    sql: &Sql,
+    events: UnixTime,
+    ips: UnixTime,
+) -> Result<(), StoreError> {
+    for (text, time) in sql.prune_events().iter().zip([events, ips]) {
+        let time = i64::try_from(time.0).map_err(|_| StoreError)?;
+        client.execute(text.as_str(), &[&time]).await.map_err(|_| StoreError)?;
+    }
+    Ok(())
+}
+
 struct Inner {
     sql: Sql,
     clients: Vec<Mutex<Client>>,

@@ -208,7 +208,15 @@ impl World {
 
     pub fn ctx_in(&self, tenant: Tenant) -> Ctx<'_> {
         let millis = u16::try_from(self.ticks.fetch_add(1, Ordering::Relaxed) % 1000).unwrap();
-        Ctx { now: self.clock.now(), millis, tenant, config: &self.config, keys: &self.keys, ip: Some("203.0.113.7") }
+        Ctx {
+            now: self.clock.now(),
+            millis,
+            tenant,
+            config: &self.config,
+            keys: &self.keys,
+            ip: Some("203.0.113.7"),
+            device: None,
+        }
     }
 
     pub fn draws(&self) -> SeqDraws {

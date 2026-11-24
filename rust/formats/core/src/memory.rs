@@ -1,7 +1,8 @@
+use std::boxed::Box;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use auth_chad_core::{Replay, UnixTime};
+use crate::{Replay, UnixTime};
 
 const PRUNE_AT: usize = 4096;
 
@@ -55,6 +56,7 @@ impl Limiter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::string::ToString;
 
     #[test]
     fn replay() {

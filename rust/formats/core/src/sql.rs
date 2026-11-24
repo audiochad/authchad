@@ -2,7 +2,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::row::Table;
+use crate::row::{Row as _, Table};
 use crate::rows::TABLES;
 use crate::schema::{Dialect, Prefix};
 use crate::store::{Query, Write};
@@ -139,6 +139,15 @@ impl Sql {
         Some(format!(
             "DELETE FROM {name} WHERE \"{key}\" IN (SELECT \"{key}\" FROM {name} WHERE \"expires\" <= {mark}1 LIMIT 500)"
         ))
+    }
+
+    /// Deletes account events before a time, and addresses before another time.
+    pub fn prune_events(&self) -> [String; 2] {
+        let (name, mark) = (self.name(crate::rows::Event::TABLE), self.mark());
+        [
+            format!("DELETE FROM {name} WHERE \"time\" < {mark}1"),
+            format!("UPDATE {name} SET \"ip\" = NULL WHERE \"ip\" IS NOT NULL AND \"time\" < {mark}1"),
+        ]
     }
 
     pub fn version(&self) -> String {

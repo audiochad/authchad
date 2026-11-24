@@ -8,6 +8,10 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# In-memory replay guard and rate limiter.
+std = []
+
 [dependencies]
 base64.workspace = true
 hkdf.workspace = true

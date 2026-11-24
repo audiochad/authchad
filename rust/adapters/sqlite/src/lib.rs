@@ -128,6 +128,15 @@ pub fn prune(conn: &Connection, sql: &Sql, now: UnixTime) -> Result<u64, StoreEr
     Ok(removed)
 }
 
+/// Removes account events before `events`, and the addresses of events before `ips`.
+pub fn prune_events(conn: &Connection, sql: &Sql, events: UnixTime, ips: UnixTime) -> Result<(), StoreError> {
+    for (text, time) in sql.prune_events().iter().zip([events, ips]) {
+        let time = i64::try_from(time.0).map_err(|_| StoreError)?;
+        conn.execute(text, [time]).map_err(|_| StoreError)?;
+    }
+    Ok(())
+}
+
 struct Inner {
     sql: Sql,
     writer: Mutex<Connection>,

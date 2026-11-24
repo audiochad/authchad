@@ -100,7 +100,7 @@ pub struct Config {
 pub enum ConfigError {
     #[error("namespace must be like example/v1: lower-case letters, digits, '-', '/'")]
     Namespace,
-    #[error("{0} is not an https origin without a path (http is allowed for localhost only)")]
+    #[error("{0} is not an https origin without a path (http is allowed on this computer only)")]
     Origin(String),
     #[error("origin {0} is not in the domain of the rp_id")]
     RpId(String),
@@ -109,7 +109,7 @@ pub enum ConfigError {
 }
 
 fn host(origin: &str) -> Option<&str> {
-    let local = |h: &str| h == "localhost" || h.ends_with(".localhost");
+    let local = |h: &str| h == "localhost" || h == "127.0.0.1" || h.ends_with(".localhost");
     let (rest, secure) = match (origin.strip_prefix("https://"), origin.strip_prefix("http://")) {
         (Some(r), _) => (r, true),
         (_, Some(r)) => (r, false),

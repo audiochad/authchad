@@ -195,6 +195,11 @@ pub fn step_up_start(
     ceremony::start(ctx, draws, "step_up", data).map(|s| request_options(ctx, s))
 }
 
+/// The challenge of a step-up, for an application that signs it with a key of its own.
+pub fn step_up_challenge(ctx: &Ctx<'_>, ceremony: &str) -> Result<[u8; 32], Error> {
+    ceremony::finish::<StepUp>(ctx, "step_up", ceremony).map(|s| s.challenge)
+}
+
 /// Proves the same user again.
 pub async fn step_up_finish(
     ctx: &Ctx<'_>,

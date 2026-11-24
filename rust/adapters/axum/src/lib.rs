@@ -8,7 +8,6 @@
 
 mod error;
 mod extract;
-mod memory;
 mod oauth;
 mod routes;
 
@@ -21,9 +20,9 @@ use auth_chad_core::{
 use auth_chad_provider::Provider;
 use auth_chad_signup::Created;
 
+pub use auth_chad_core::{Limiter, MemoryReplay};
 pub use error::Refused;
 pub use extract::{ConnectedApp, FirstParty, FreshLogin, HasAuth};
-pub use memory::{Limiter, MemoryReplay};
 
 /// What the application decides. Every method has a default.
 pub trait Hooks<S: Store>: Send + Sync + 'static {
@@ -271,7 +270,7 @@ pub struct Parts<'a, T: Service + ?Sized> {
 
 impl<T: Service + ?Sized> Parts<'_, T> {
     pub fn ctx<'a>(&'a self, tenant: Tenant, ip: Option<&'a str>) -> Ctx<'a> {
-        Ctx { now: self.now, millis: self.millis, tenant, config: self.config, keys: self.keys, ip }
+        Ctx { now: self.now, millis: self.millis, tenant, config: self.config, keys: self.keys, ip, device: None }
     }
 
     pub fn draws(&self) -> T::Draws {

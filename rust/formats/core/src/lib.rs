@@ -2,7 +2,7 @@
 
 extern crate alloc;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "std"))]
 extern crate std;
 
 pub mod ceremony;
@@ -11,6 +11,8 @@ pub mod crypto;
 pub mod encoding;
 mod error;
 pub mod id;
+#[cfg(feature = "std")]
+mod memory;
 pub mod policy;
 pub mod proof;
 pub mod row;
@@ -24,6 +26,8 @@ pub use config::{Config, Limits, SignupMode};
 pub use crypto::{Keys, token_hash};
 pub use error::{Code, Error};
 pub use id::{DeviceId, GrantId, SessionId, Tenant, UserId};
+#[cfg(feature = "std")]
+pub use memory::{Limiter, MemoryReplay};
 pub use proof::{Authenticated, Binding, Fresh, Level, Proved, Subject};
 pub use row::{Row, Value};
 pub use schema::Prefix;
@@ -79,6 +83,8 @@ pub struct Ctx<'a> {
     pub config: &'a Config,
     pub keys: &'a Keys,
     pub ip: Option<&'a str>,
+    /// The device that the caller uses, for events.
+    pub device: Option<DeviceId>,
 }
 
 impl Ctx<'_> {
@@ -88,7 +94,7 @@ impl Ctx<'_> {
             tenant: self.tenant,
             time: self.now,
             user,
-            device: None,
+            device: self.device,
             action: action.into(),
             target: None,
             ip: self.ip.map(Into::into),
