@@ -1,3 +1,4 @@
+#![allow(clippy::doc_markdown)]
 #[doc = include_str!("../../../docs/recipes/connected-apps.md")]
 pub mod connected_apps {}
 #[doc = include_str!("../../../docs/recipes/devices.md")]
