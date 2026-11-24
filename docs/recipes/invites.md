@@ -1,0 +1,26 @@
+# Invites
+
+```rust
+use auth_chad::core::policy::Policy;
+use auth_chad::{Authenticated, Config, Store};
+use auth_chad::axum::Hooks;
+
+fn invite_only(config: Config) -> Config {
+    config.with_policy(Policy::invite_only())
+}
+
+#[derive(Clone)]
+struct App;
+
+impl<S: Store> Hooks<S> for App {
+    async fn may_invite(&self, who: &Authenticated) -> bool {
+        who.is_first_party()   // replace with: is this user an admin of your application?
+    }
+}
+```
+
+`POST /auth/invites` gives a token once. The link is `https://app.example.com/signup?invite=<token>`, for one account and
+7 days. `GET` lists and `DELETE /auth/invites/{id}` cancels.
+
+The first account, from the host: `signup::create_invite(&ctx, &mut draws, None, None, "admin")`, then commit. The last
+argument is your own data: it comes back in `Created.invite` at signup.

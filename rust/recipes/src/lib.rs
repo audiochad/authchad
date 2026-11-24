@@ -1,0 +1,24 @@
+#[doc = include_str!("../../../docs/recipes/connected-apps.md")]
+pub mod connected_apps {}
+#[doc = include_str!("../../../docs/recipes/devices.md")]
+pub mod devices {}
+#[doc = include_str!("../../../docs/recipes/e2ee.md")]
+pub mod e2ee {}
+#[doc = include_str!("../../../docs/recipes/external-login.md")]
+pub mod external_login {}
+#[doc = include_str!("../../../docs/recipes/invites.md")]
+pub mod invites {}
+#[doc = include_str!("../../../docs/recipes/own-tables.md")]
+pub mod own_tables {}
+#[doc = include_str!("../../../docs/recipes/protect-a-route.md")]
+pub mod protect_a_route {}
+#[doc = include_str!("../../../docs/recipes/recovery.md")]
+pub mod recovery {}
+#[doc = include_str!("../../../docs/recipes/sensitive-action.md")]
+pub mod sensitive_action {}
+#[doc = include_str!("../../../docs/recipes/start.md")]
+pub mod start {}
+#[doc = include_str!("../../../docs/recipes/tenants.md")]
+pub mod tenants {}
+#[doc = include_str!("../../../docs/recipes/testing.md")]
+pub mod testing {}

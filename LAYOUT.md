@@ -5,12 +5,14 @@ One repository for all languages: a rule, its traces and its code change togethe
 ```
 auth-chad/
 ├── spec/                   normative text
-├── traces/                 JSON traces that every language replays
+├── traces/                 JSON traces that every language replays (later)
 ├── schema/                 reference database schema (SQLite, PostgreSQL)
-├── conformance/            black-box runner against a live server
+├── conformance/            black-box runner against a live server (later)
+├── skills/                 for coding agents
 ├── rust/
 │   ├── formats/            pure parsing and checking
-│   │   ├── core            types, encodings, time, errors, proof types, policies
+│   │   ├── core            types, rows, schema, policies, proof types
+│   │   ├── keys            ES256, Ed25519, RS256, JWK
 │   │   ├── webauthn        registration and assertion checks
 │   │   ├── jose            JWS, JWK, JWT (strict subset)
 │   │   └── dpop            proofs, nonces, replay rules
@@ -26,18 +28,14 @@ auth-chad/
 │   ├── adapters/           all I/O
 │   │   ├── sqlite
 │   │   ├── postgres
-│   │   ├── axum
-│   │   ├── fetch           HTTP client
-│   │   ├── mail            SMTP
-│   │   └── web             WASM: passkey calls, key storage, screens
+│   │   └── axum            HTTP API, extractors, browser code
 │   ├── auth-chad           re-exports by feature
-│   ├── client              login for CLIs and native apps
-│   ├── doctor              deployment check
-│   └── testing             soft authenticator, storage tests, trace runner
+│   ├── cli                 schema and doctor
+│   ├── testing             soft authenticator, memory store, storage tests
+│   ├── flow-tests          every flow together
+│   └── examples
 ├── zig/  go/  swift/       later
-└── examples/
-    ├── minimal
-    └── multi-tenant
+└── docs/recipes/          one page for each task
 ```
 
 A port moves to its own repository only if its package manager needs that.
@@ -45,7 +43,8 @@ A port moves to its own repository only if its package manager needs that.
 ## Dependency rules
 
 1. `formats` depends on `formats` only. `flows` depends on `formats`. `adapters` depend on both.
-2. A flow does not depend on another flow. Shared types are in `core`.
+2. A flow depends on no other flow, with two exceptions: `signup` and `recovery` use `passkey`, and `recovery` uses
+   `session` to end sessions. Shared types are in `core`.
 3. `formats` and `flows` are `no_std` with `alloc`. No async, no clock, no randomness, no environment.
 4. Only adapters name a database, a web framework or an async runtime.
 5. Nothing here knows an application's domain.
@@ -55,22 +54,22 @@ A port moves to its own repository only if its package manager needs that.
 A flow decides. It does not read or write ([spec 02](spec/02-flows.md)).
 
 ```rust
-let reads = passkey::finish_signup_reads(&input);
-let loaded = store.load(reads).await?;
-let step = passkey::finish_signup(&ctx, loaded, input, draws)?;
-store.commit(step.writes, |tx| create_first_project(tx, user)).await?;
+let made = signup::finish(&ctx, &store, &mut draws, &ceremony, &credential).await?;
+let session = session::open(&ctx, &store, &mut draws, &made.out.proved, Bind::Cookie).await?.and(made.writes);
+store.commit_with(session.writes, |tx| create_first_project(tx, user)).await?;
 ```
 
-`commit` checks the preconditions, stores the writes and the application's own writes, all or nothing.
+Writes are plain data with preconditions. `commit_with` checks them, stores them and the application's own writes, all or
+nothing. An application with its own connections calls `apply(tx, &sql, writes)` in its own transaction.
 
 A handler asks for the proof it needs. Only the library can create one.
 
 ```rust
-async fn read(who: Authenticated<App>) { /* … */ }
-async fn delete_account(who: Authenticated<App, Fresh<300>>) { /* … */ }
+async fn read(who: FirstParty) { /* … */ }
+async fn delete_account(fresh: FreshLogin<300>) { /* … */ }
 ```
 
-`App` is the application's set of types: user ID, tenant ID, scopes. An application without tenants uses `()`.
+User and tenant IDs are 16 bytes. An application maps its own IDs to them.
 
 ## Table prefix
 

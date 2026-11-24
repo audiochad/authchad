@@ -1,0 +1,55 @@
+---
+name: auth-chad
+description: Add authentication to a Rust application with the auth-chad library - passkey signup and login, sessions, invites, sensitive actions, CLI or device login, API access for other apps (OAuth, MCP), account recovery, sign-in with another provider, multi-tenant login, or end-to-end encryption keys. Use when an application that has auth-chad, or that should get it, needs any of these.
+---
+
+# auth-chad
+
+## Before you write code
+
+1. Find the recipe in the table. Read only that page of `docs/recipes/`.
+2. Never write passwords, JWT sessions, CSRF tokens or your own login tables next to this library. It has what replaces
+   them.
+3. Never print or log the master key, tokens, invite links, recovery keys or the database. Tests use fake ones.
+
+| You need | Recipe | Feature |
+|---|---|---|
+| Passkey accounts in a new application | `start.md` | `axum`, `sqlite` or `postgres` |
+| A handler that needs a user | `protect-a-route.md` | `axum` |
+| A sensitive action | `sensitive-action.md` | `axum` |
+| Invite only, admins | `invites.md` | `axum` |
+| Your own tables in the same transaction | `own-tables.md` | `sqlite`, `postgres` |
+| A CLI, device or machine | `devices.md` | `axum` |
+| Claude, ChatGPT or other apps as clients (MCP) | `connected-apps.md` | `axum` |
+| A way back into an account | `recovery.md` | `recovery` |
+| "Sign in with…", company login | `external-login.md` | `oidc` |
+| Several tenants | `tenants.md` | `session` |
+| End-to-end encryption | `e2ee.md` | `e2ee` |
+| Tests | `testing.md` | dev-dependency `auth-chad-testing` |
+
+## The model in five lines
+
+- A **flow** (`signup::finish`, `passkey::login_finish`, …) returns a `Decision { out, writes }`. Nothing happened yet.
+- **Commit** the writes, then use `out`. Join decisions with `.and(writes)`.
+- `Authenticated` proves a request; `Fresh<SECS>` proves a passkey use a moment ago. Only the library makes them.
+- Two levels: **first-party** (your app) and **connected** (others' apps). Connected apps never change an account.
+- Policies and limits only get stricter. There is no switch that weakens a check.
+
+## Choices that are fixed forever
+
+`Config::new(namespace, issuer, rp_id, …)`: a new `rp_id` ends every passkey. A new `namespace` ends stored
+end-to-end keys. Ask the person before you choose them for production.
+
+## When something fails
+
+| Code | Meaning | Do |
+|---|---|---|
+| `step_up_required` | The passkey was used too long ago | Call `stepUp("name")` from a click, repeat the request |
+| `unauthenticated` | No session, ended, or another tenant | Log in |
+| `forbidden` on a POST with a cookie | `Origin` is not in `Config.origins` | Add the exact origin |
+| `conflict` | Someone changed the same thing | Run the flow again |
+| `ceremony_invalid` | Older than 5 minutes, used, or a restart with a new master key | Start again |
+| `passkey_refused` | Deliberately not precise | Check `rp_id` and `origins` |
+| `SchemaMissing` at start | Tables are not there, or the prefix is wrong | Run the migration; never `create` at start in production |
+
+`auth-chad doctor https://app.example.com --json` checks a deployment and says what to fix.

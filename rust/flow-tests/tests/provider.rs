@@ -412,7 +412,7 @@ fn the_user_and_the_app_can_end_a_grant() {
         let refresh = t.refresh_token.unwrap();
         attempt(&s.w, provider::revoke(&s.w.ctx(), &s.w.store, DOC, &refresh).await).await.unwrap();
         assert!(s.bearer(&t.access_token, API).await.is_err() && s.refresh(&refresh).await.is_err());
-        assert!(provider::revoke(&s.w.ctx(), &s.w.store, DOC, "unknown").await.unwrap().writes.is_empty());
+        assert_eq!(provider::revoke(&s.w.ctx(), &s.w.store, DOC, "unknown").await.unwrap().writes, []);
     });
 }
 

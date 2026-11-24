@@ -1,0 +1,10 @@
+# auth-chad
+
+> Authentication parts for Rust applications: passkeys, sessions, signup, recovery, devices, OAuth provider, OIDC,
+> end-to-end encryption. No passwords. The application owns its database.
+
+- [How to use it](skills/auth-chad/SKILL.md): start here
+- [Recipes](docs/recipes/README.md): one page for each task, with code that compiles
+- [Whole example](rust/examples/minimal/src/main.rs)
+- [What it refuses, and why](THESIS.md)
+- [Specification](spec/README.md)

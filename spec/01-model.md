@@ -3,8 +3,8 @@
 ## Realm and tenant
 
 - A **realm** is one set of users, one WebAuthn RP ID and one login origin.
-- A **tenant** belongs to one realm. A realm has one or more tenants. An application without tenants has one, and its
-  tenant type is the unit type.
+- A **tenant** belongs to one realm and has a 16-byte ID. An application without tenants uses the root tenant: 16 zero
+  bytes.
 - A passkey belongs to a realm, because it is bound to the RP ID. Tenants on other domains use the provider
   ([08](08-provider.md)) and send the user to the login origin. Implementations MUST NOT use related origins to share
   passkeys between tenants.
@@ -18,7 +18,7 @@
 
 ## User
 
-A user has an ID (16 random bytes by default; the application can use its own type), a state (`active` or `disabled`)
+A user has an ID (16 bytes, random by default; an application maps its own IDs to 16 bytes), a state (`active` or `disabled`)
 and credentials. Names, addresses and profile data belong to the application. An identifier such as a handle or an
 email address is optional, and unique in the realm if used.
 

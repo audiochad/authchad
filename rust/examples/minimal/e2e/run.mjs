@@ -1,0 +1,64 @@
+// Drives the example in headless Chromium with a virtual passkey. Needs no packages.
+import { spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import assert from "node:assert/strict";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+const dir = mkdtempSync(join(tmpdir(), "auth-chad-"));
+const children = [];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(what, f) {
+  for (let i = 0; i < 200; i++) {
+    try { const v = await f(); if (v) return v; } catch {}
+    await sleep(50);
+  }
+  throw new Error("timeout: " + what);
+}
+
+try {
+  children.push(spawn(join(root, "target/debug/example-minimal"), [], { cwd: dir, stdio: "inherit" }));
+  await until("server", async () => (await fetch("http://localhost:3000/")).ok);
+  const flags = ["--headless=new", "--remote-debugging-port=0", "--no-first-run", "--no-sandbox", `--user-data-dir=${join(dir, "chrome")}`, "about:blank"];
+  children.push(spawn(process.env.CHROMIUM ?? "chromium", flags, { stdio: "ignore" }));
+  const port = await until("devtools", () => readFileSync(join(dir, "chrome/DevToolsActivePort"), "utf8").split("\n")[0]);
+  const target = await until("page", async () => (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === "page"));
+  const ws = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((r) => (ws.onopen = r));
+  let next = 0;
+  const waiting = new Map();
+  ws.onmessage = (m) => { const d = JSON.parse(m.data); waiting.get(d.id)?.(d); };
+  const send = (method, params = {}) => new Promise((r, x) => {
+    const id = ++next;
+    waiting.set(id, (d) => (d.error ? x(new Error(d.error.message)) : r(d.result)));
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+  const js = async (expression) => (await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true, userGesture: true })).result.value;
+  await send("WebAuthn.enable");
+  const options = { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true };
+  await send("WebAuthn.addVirtualAuthenticator", { options });
+  await send("Page.navigate", { url: "http://localhost:3000/" });
+  const out = () => js("document.querySelector('#out')?.textContent");
+  const click = (id) => js(`document.querySelector("${id}").click()`);
+  const shows = (text) => until(text, async () => (await out())?.includes(text));
+  await shows("logged out");
+  await click("#signup");
+  await shows("hello ");
+  const hello = await out();
+  assert.equal(await js("document.cookie"), "", "scripts cannot read the cookie");
+  await click("#danger");
+  await shows("proved it a moment ago");
+  await click("#logout");
+  await shows("logged out");
+  await click("#login");
+  await shows("hello ");
+  assert.equal(await out(), hello, "the same user");
+  console.log("all ok");
+} finally {
+  for (const c of children) c.kill();
+  await sleep(300);
+  rmSync(dir, { recursive: true, force: true });
+}
+process.exit(0);

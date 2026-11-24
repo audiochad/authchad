@@ -38,5 +38,6 @@ client's host name, because a name in a document proves nothing.
 
 ## Relation to other profiles
 
-First-party clients follow the direction of FAPI 2.0, plus rules for public clients. A provider that signs with ES256
-only is not a complete OpenID Provider: OpenID Connect Core requires RS256. This is an open decision.
+First-party clients follow the direction of FAPI 2.0, plus rules for public clients. ID tokens are signed with ES256. An
+application whose clients need RS256 adds an RSA key, which OpenID Connect Core requires of a provider. Other parts of
+OpenID Connect (userinfo, dynamic scopes, front-channel logout) do not exist, so this is not a certified provider.

@@ -3,7 +3,15 @@
 Authentication parts that an application can combine and run itself, without a third-party provider. Strict about
 security, open about everything else.
 
-**Status: design.** There is no code yet. The documents are drafts for review.
+**Status: before a first release.** The Rust crates work and are tested. There was no external security review yet, and
+the specification has values that need one (†).
+
+```sh
+cargo run -p example-minimal   # in rust/: a whole application with passkeys, on http://localhost:3000
+```
+
+For coding agents: [AGENTS.md](AGENTS.md) to work on this repository, [skills/auth-chad](skills/auth-chad/SKILL.md) to use it
+in an application.
 
 | Document | Content |
 |---|---|
@@ -11,6 +19,7 @@ security, open about everything else.
 | [THREATS.md](THREATS.md) | What the design protects against, and what it does not |
 | [LAYOUT.md](LAYOUT.md) | Repository, crates, dependency rules, budgets, order of work |
 | [spec/](spec/README.md) | The normative specification |
+| [docs/recipes/](docs/recipes/README.md) | How to add one thing |
 | [docs/extraction.md](docs/extraction.md) | How the first consumer moves its code here |
 
 The specification and its test traces are the product. Each language is an implementation of them. Rust is the first.

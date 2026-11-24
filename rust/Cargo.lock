@@ -224,6 +224,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "auth-chad-recipes"
+version = "0.0.0"
+dependencies = [
+ "auth-chad",
+ "auth-chad-testing",
+]
+
+[[package]]
 name = "auth-chad-recovery"
 version = "0.0.0"
 dependencies = [
@@ -679,9 +687,7 @@ dependencies = [
 name = "example-minimal"
 version = "0.0.0"
 dependencies = [
- "auth-chad-axum",
- "auth-chad-core",
- "auth-chad-sqlite",
+ "auth-chad",
  "axum",
  "getrandom 0.4.3",
  "tokio",

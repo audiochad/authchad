@@ -1,0 +1,33 @@
+# Contributor guide
+
+Read `THESIS.md` and the part of `spec/` that you change. The spec is the contract: change it in the same commit as the
+behavior.
+
+## Where things are
+
+| Task | Place |
+|---|---|
+| A table or column | `rust/formats/core/src/rows.rs`, then `AUTH_CHAD_BLESS=1 cargo test -p auth-chad-sqlite -p auth-chad-postgres` |
+| A limit or a policy | `rust/formats/core/src/{config,policy}.rs` |
+| A login, session or OAuth rule | `rust/flows/*` |
+| An HTTP route or extractor | `rust/adapters/axum/src` |
+| A refusal code | `rust/formats/core/src/error.rs` and `adapters/axum/src/error.rs` |
+
+## Rules
+
+- A flow decides and returns writes. It reads through `Reader`, takes time from `Ctx` and random bytes from `Draws`.
+- Every read that a security decision depends on has a write with its version in the same commit (`require`, `replace`,
+  `touch`), or cannot become harmful.
+- Refusals that could show if an account exists have one code.
+- No logging, no `unsafe`, no `unwrap` outside tests, no comments that repeat the code.
+- Static dispatch. Borrow before own.
+- A new dependency needs a reason in the pull request. Never write cryptography.
+
+## Checks
+
+```sh
+cd rust
+cargo fmt --all && cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo nextest run --workspace --all-features     # PostgreSQL tests run if AUTH_CHAD_TEST_PG is set
+cargo build -p example-minimal && node examples/minimal/e2e/run.mjs
+```

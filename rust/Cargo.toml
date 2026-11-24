@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["formats/*", "flows/*", "adapters/sqlite", "adapters/postgres", "adapters/axum", "auth-chad", "cli", "testing", "flow-tests", "examples/*"]
+members = ["formats/*", "flows/*", "adapters/sqlite", "adapters/postgres", "adapters/axum", "auth-chad", "cli", "testing", "flow-tests", "recipes", "examples/*"]
 
 [workspace.package]
 version = "0.0.0"

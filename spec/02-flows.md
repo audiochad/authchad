@@ -2,20 +2,21 @@
 
 ## Contract
 
-A flow step is a pure function:
+A flow step is a function that decides:
 
 ```
-reads(input)                               -> what to load
-step(context, loaded, input, draws)        -> decision
-context  = time, realm, tenant, policy, settings
-decision = outcome, writes, effects
-outcome  = response | refusal
+step(context, reader, draws, input) -> decision | refusal
+context  = time, realm, tenant, policy, settings, caller's address
+decision = output, writes
+refusal  = code
 ```
 
-- The same arguments give the same decision, in every language.
-- A step MUST NOT read a clock, a random source, storage, the network or the environment.
-- `draws` are random values by name ([11](11-traces.md)). Each name is used once.
-- A refusal can have writes, for example a used challenge or an audit event.
+- A step reads through `reader` only, and gets random bytes from `draws` only. With the same answers from both it gives
+  the same decision, in every language.
+- A step MUST NOT read a clock, a random source, the network or the environment, and MUST NOT write.
+- A decision has no effect until its writes are committed. The output MUST NOT be used before that.
+- A refusal changes nothing. A step that must change state and answer with an error (a poll that is too early, a reused
+  token) returns a decision whose output is the error.
 
 ## Writes and preconditions
 
@@ -23,22 +24,26 @@ Between `reads` and commit, another request can change the state. Each write the
 
 | Write | Precondition |
 |---|---|
-| `insert(row)` | No row with this key |
-| `replace(row, expect)` | The stored version is `expect` |
-| `delete(key, expect)` | The stored version is `expect` |
-| `consume(token)` | The token is unused and not expired at the commit time |
-| `require(key, expect)` | The row has the version `expect` (no change) |
+| `insert(row)` | No row with this key or unique value |
+| `replace(row, version)` | The stored row has this version |
+| `delete(key, version)` | The stored row has this version |
+| `require(key, version)` | The stored row has this version (no change) |
+| `delete_where(column, value)` | None |
+
+Writes are plain data. An application can add them to its own transaction. Each row has a version that grows with every
+change. Writes apply in order.
 
 `commit(writes, app_writes)` runs in one transaction. If a precondition fails, nothing is stored and the result is
-`conflict`. A caller MAY run the flow again from `reads`, at most three times. It MUST use new draws.
+`conflict`. A caller MAY run the flow again, at most three times. It MUST use new draws.
 
 Security decisions MUST depend only on loaded state that a precondition protects, or on state that cannot become less
 permissive in a harmful way. Each flow lists its protected reads.
 
 ## Single use
 
-Challenges, invites, codes and refresh tokens are used with `consume`, in the same commit as their result. Of two
-requests with one token, exactly one succeeds.
+A challenge is used by inserting its hash. An invite or a device request is deleted, and a code or a refresh token is
+marked as used, with its version. This is in the same commit as the result. Of two requests with one token, exactly one
+succeeds.
 
 ## Effects
 
@@ -48,11 +53,11 @@ a mail is in the outbox only until it is sent.
 
 ## Audit
 
-Every decision that changes or refuses something gives an event: time, tenant, subject, action, target, client address
+Every decision that changes an account gives an event: time, tenant, subject, action, target, client address
 if given, and method. Events have no secrets, no names and no free text from a client. They are writes, so a change
 without its event cannot exist.
 
 ## Ceremonies
 
 A ceremony spans two requests. Its state is in a MAC-protected token that the client returns, with the challenge, kind,
-tenant and expiry. The challenge is stored as used at the end ([consume](#single-use)), so a ceremony works once.
+tenant and expiry. The challenge is stored as used at the end ([single use](#single-use)), so a ceremony works once.

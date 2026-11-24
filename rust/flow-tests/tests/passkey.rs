@@ -211,7 +211,7 @@ fn invites_work_once_for_one_tenant_and_seven_days() {
         assert!(signup::invite(&a, &w.store, hash).await.is_ok());
         assert_eq!(code(signup::invite(&w.ctx(), &w.store, hash).await), Some(Code::NotFound), "another tenant");
         assert_eq!(signup::invites(&a, &w.store).await.unwrap().len(), 1);
-        assert!(signup::invites(&w.ctx(), &w.store).await.unwrap().is_empty());
+        assert_eq!(signup::invites(&w.ctx(), &w.store).await.unwrap(), []);
         w.clock.advance(Limits::PROFILE.invite);
         let late = w.ctx_in(Tenant([1; 16]));
         assert!(signup::invite(&late, &w.store, hash).await.is_err());

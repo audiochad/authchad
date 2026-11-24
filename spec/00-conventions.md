@@ -15,9 +15,10 @@ A profile is a fixed set. A deployment runs one profile. There is no negotiation
 
 | Use | Algorithms |
 |---|---|
-| Passkey signatures | ES256, Ed25519 (COSE -7, -8) |
+| Passkey signatures | ES256, Ed25519, RS256 (COSE -7, -8, -257) |
 | DPoP and device signatures | ES256, Ed25519 |
-| Tokens signed by the provider | ES256 |
+| ID tokens of other providers, client assertions | ES256, Ed25519, RS256 |
+| ID tokens of this provider | ES256, or RS256 if the application adds an RSA key |
 | Hash of tokens at rest | SHA-256 over 256 bits of entropy |
 | Derivation | HKDF-SHA256 |
 | MAC | HMAC-SHA256 |
@@ -27,7 +28,8 @@ The key fixes the algorithm. A verifier MUST NOT take the algorithm from a messa
 with the key's and rejects a difference. `alg: none` and symmetric `alg` values are always rejected.
 
 ECDSA: keys are uncompressed P-256 points on the curve. Ed25519: verification is strict, and small-order keys are
-rejected.
+rejected. RSA: 2048 to 4096 bits, exponent 65537, PKCS #1 v1.5 with SHA-256. Only passkeys and other parties use RSA:
+this profile never makes an RSA key for a user, a device or a session.
 
 ## Labels
 
@@ -35,7 +37,7 @@ Every derivation, MAC and signature has a label `<namespace>/<purpose>`. The app
 example `example/v1`. Two purposes never share a label.
 
 ```
-aad(label, parts…) = label || 0x00 || for each part: u32_be(len) || part
+input(label, parts…) = label || for each part: u32_be(len) || part
 ```
 
 ## Server keys

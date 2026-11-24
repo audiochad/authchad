@@ -1,9 +1,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use auth_chad_axum::{Auth, FirstParty, FreshLogin};
-use auth_chad_core::{Config, Prefix};
-use auth_chad_sqlite::SqliteStore;
+use auth_chad::axum::{Auth, FirstParty, FreshLogin};
+use auth_chad::sqlite::SqliteStore;
+use auth_chad::{Config, Prefix};
 use axum::response::Html;
 use axum::routing::{get, post};
 

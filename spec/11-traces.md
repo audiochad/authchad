@@ -15,16 +15,10 @@ every trace.
       "flow": "signup.start",
       "time": 1700000000,
       "tenant": "t1",
-      "draws": { "challenge": "AAEC…", "user": "AwQF…" },
-      "loaded": [ { "invite": { "id": "…", "version": 1, "expires": 1700600000 } } ],
+      "draws": [ ["user", "AwQF…"], ["challenge", "AAEC…"] ],
+      "reads": [ { "get": "invites", "key": ["…"], "row": { "…": "…" }, "version": 1 } ],
       "input": { "invite": "…" },
-      "expect": {
-        "reads": [ { "invite": "…" } ],
-        "response": { "…": "…" },
-        "writes": [],
-        "effects": [],
-        "events": []
-      }
+      "expect": { "output": { "…": "…" }, "writes": [] }
     }
   ]
 }
@@ -32,15 +26,17 @@ every trace.
 
 (The values in this example are shortened.)
 
+**State:** the format is a draft. Traces are not recorded yet; the Rust tests cover the same flows in memory.
+
 ## Rules
 
-- `time` and `draws` are the only sources of time and randomness. A draw has a name and a fixed length. A step that asks
-  for a draw that is not in the trace fails, and so does a step that leaves one unused.
-- `loaded` is exactly what `reads` asked for, in the same order. A row that does not exist is `null`.
+- `time` and `draws` are the only sources of time and randomness. Draws have a name and a length, and come in order. A
+  step that asks for another draw fails, and so does a step that leaves one unused.
+- `reads` are in order, with their answers. A row that does not exist is `null`.
 - Comparison is exact, on canonical JSON (RFC 8785). `writes` are in order and include preconditions.
 - Signatures in traces are deterministic: Ed25519, and ECDSA as in RFC 6979.
 - A trace MUST NOT have data of a real person or a live key.
-- A `refusal` replaces `response` in a refused step. Its code is compared, not its text.
+- A `refusal` replaces `output` in a refused step. Its code is compared, not its text.
 
 ## Coverage
 
