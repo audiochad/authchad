@@ -52,7 +52,7 @@ fn world() -> World {
 
 impl World {
     fn ctx(&self, now: UnixTime) -> Ctx<'_> {
-        Ctx { now, tenant: Tenant::ROOT, config: &self.config, keys: &self.keys, ip: None }
+        Ctx { now, millis: 0, tenant: Tenant::ROOT, config: &self.config, keys: &self.keys, ip: None }
     }
 
     fn check(&self, now: UnixTime, proof: &str, target: Target<'_>) -> Result<Proof, Error> {

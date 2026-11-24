@@ -73,6 +73,8 @@ pub trait Replay {
 #[derive(Clone, Copy, Debug)]
 pub struct Ctx<'a> {
     pub now: UnixTime,
+    /// Milliseconds of the current second. Only for the order of events.
+    pub millis: u16,
     pub tenant: Tenant,
     pub config: &'a Config,
     pub keys: &'a Keys,
@@ -82,7 +84,7 @@ pub struct Ctx<'a> {
 impl Ctx<'_> {
     pub fn event(&self, draws: &mut impl Draws, user: Option<UserId>, action: &'static str) -> rows::Event {
         rows::Event {
-            id: id::sortable(self.now, draws.bytes("event")),
+            id: id::sortable(self.now, self.millis, draws.bytes("event")),
             tenant: self.tenant,
             time: self.now,
             user,

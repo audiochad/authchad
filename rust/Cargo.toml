@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["formats/*", "flows/*", "adapters/sqlite", "adapters/postgres", "testing"]
+members = ["formats/*", "flows/*", "adapters/sqlite", "adapters/postgres", "adapters/axum", "auth-chad", "cli", "testing", "flow-tests", "examples/*"]
 
 [workspace.package]
 version = "0.0.0"
@@ -27,6 +27,7 @@ auth-chad-e2ee = { path = "flows/e2ee" }
 auth-chad-sqlite = { path = "adapters/sqlite" }
 auth-chad-postgres = { path = "adapters/postgres" }
 auth-chad-axum = { path = "adapters/axum" }
+auth-chad = { path = "auth-chad" }
 auth-chad-testing = { path = "testing" }
 
 base64 = { version = "0.23", default-features = false, features = ["alloc"] }
@@ -35,7 +36,6 @@ ed25519-dalek = { version = "3", default-features = false, features = ["fast", "
 hkdf = { version = "0.13", default-features = false }
 hmac = { version = "0.13", default-features = false }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "alloc"] }
-rand_core = { version = "0.10", default-features = false }
 rsa = { version = "0.10", default-features = false, features = ["pkcs1v15"] }
 serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
 serde_json = { version = "1", default-features = false, features = ["alloc"] }
@@ -43,11 +43,13 @@ sha2 = { version = "0.11", default-features = false }
 thiserror = { version = "2", default-features = false }
 zeroize = { version = "1.9", default-features = false, features = ["alloc", "derive"] }
 
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query", "form"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query", "form", "original-uri"] }
+getrandom = "0.4"
 http-body-util = "0.1"
 rusqlite = { version = "0.43", features = ["bundled"] }
 tokio = { version = "1.54", default-features = false }
 tokio-postgres = { version = "0.7", default-features = false, features = ["runtime"] }
+ureq = { version = "3.5", default-features = false, features = ["rustls"] }
 tower = { version = "0.5", default-features = false }
 ciborium = { version = "0.2", default-features = false, features = ["std"] }
 proptest = { version = "1.12", default-features = false, features = ["std"] }
@@ -74,6 +76,7 @@ large_types_passed_by_value = "deny"
 needless_pass_by_value = "deny"
 trivially_copy_pass_by_ref = "deny"
 module_name_repetitions = "allow"
+similar_names = "allow"
 must_use_candidate = "allow"
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"

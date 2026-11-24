@@ -26,6 +26,16 @@ pub enum TokenRequest<'a> {
     Refresh { refresh_token: &'a str },
 }
 
+/// One call of the token endpoint.
+#[derive(Clone, Copy, Debug)]
+pub struct Exchange<'a> {
+    pub auth: ClientAuth<'a>,
+    pub request: TokenRequest<'a>,
+    pub proof: Option<&'a Proof>,
+}
+
+type Answer = Decision<Result<TokenResponse, Code>>;
+
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct TokenResponse {
     pub access_token: String,
@@ -91,18 +101,25 @@ pub async fn exchange(
     draws: &mut impl Draws,
     replay: &impl Replay,
     provider: &Provider,
-    auth: ClientAuth<'_>,
-    request: TokenRequest<'_>,
-    proof: Option<&Proof>,
-) -> Result<Decision<Result<TokenResponse, Code>>, Error> {
-    let c = client(ctx, reader, auth.client_id).await?.row;
-    check_client(ctx, replay, &c, auth.assertion, &ctx.config.issuer)?;
-    match request {
+    call: Exchange<'_>,
+) -> Result<Answer, Error> {
+    let c = client(ctx, reader, call.auth.client_id).await?.row;
+    check_client(ctx, replay, &c, call.auth.assertion, &ctx.config.issuer)?;
+    match call.request {
         TokenRequest::Code { code, verifier, redirect_uri } => {
-            from_code(ctx, reader, draws, provider, &c, code, verifier, redirect_uri, proof).await
+            let presented = Presented { code, verifier, redirect_uri };
+            from_code(ctx, reader, draws, provider, &c, presented, call.proof).await
         }
-        TokenRequest::Refresh { refresh_token } => from_refresh(ctx, reader, draws, &c.id, refresh_token, proof).await,
+        TokenRequest::Refresh { refresh_token } => {
+            from_refresh(ctx, reader, draws, &c.id, refresh_token, call.proof).await
+        }
     }
+}
+
+struct Presented<'a> {
+    code: &'a str,
+    verifier: &'a str,
+    redirect_uri: &'a str,
 }
 
 async fn from_code(
@@ -111,11 +128,10 @@ async fn from_code(
     draws: &mut impl Draws,
     provider: &Provider,
     c: &auth_chad_core::rows::Client,
-    code: &str,
-    verifier: &str,
-    redirect_uri: &str,
+    presented: Presented<'_>,
     proof: Option<&Proof>,
-) -> Result<Decision<Result<TokenResponse, Code>>, Error> {
+) -> Result<Answer, Error> {
+    let Presented { code, verifier, redirect_uri } = presented;
     let refused = Error(Code::InvalidGrant);
     let found = reader.get::<AuthCode>(&[token_hash(code).store()]).await?;
     let found = found.filter(|f| f.row.kind == CodeKind::Code && f.row.tenant == ctx.tenant).ok_or(refused)?;
@@ -178,7 +194,7 @@ async fn from_refresh(
     client_id: &str,
     refresh: &str,
     proof: Option<&Proof>,
-) -> Result<Decision<Result<TokenResponse, Code>>, Error> {
+) -> Result<Answer, Error> {
     let refused = Error(Code::InvalidGrant);
     let found = reader.get::<Token>(&[token_hash(refresh).store()]).await?;
     let found = found.filter(|t| t.row.kind == TokenKind::Refresh && t.row.tenant == ctx.tenant).ok_or(refused)?;

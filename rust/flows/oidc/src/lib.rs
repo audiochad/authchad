@@ -1,14 +1,11 @@
-//! Another OpenID provider proves a claim: permission to sign up, a link, a company rule. It never logs a user in.
+//! Another `OpenID` provider proves a claim: permission to sign up, a link, a company rule. It never logs a user in.
 #![no_std]
 
 extern crate alloc;
 
-#[cfg(test)]
-extern crate std;
-
-use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::fmt::Write as _;
 
 use auth_chad_core::ceremony;
 use auth_chad_core::crypto::sha256;
@@ -58,7 +55,7 @@ pub fn encode(text: &str, out: &mut String) {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
             out.push(char::from(b));
         } else {
-            *out += &format!("%{b:02X}");
+            write!(out, "%{b:02X}").ok();
         }
     }
 }
@@ -290,6 +287,3 @@ pub async fn unlink<const S: u64>(
     let event = ctx.event(draws, Some(fresh.user()), "identity_unlink");
     Ok(Decision { out: (), writes: [found.delete(), Write::insert(event)].into() })
 }
-
-#[cfg(test)]
-mod tests;

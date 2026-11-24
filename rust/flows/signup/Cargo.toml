@@ -13,9 +13,5 @@ auth-chad-core.workspace = true
 auth-chad-passkey.workspace = true
 serde.workspace = true
 
-[dev-dependencies]
-auth-chad-testing.workspace = true
-auth-chad-session.workspace = true
-
 [lints]
 workspace = true

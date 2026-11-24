@@ -19,7 +19,7 @@ use auth_chad_keys::SigningKey;
 pub use authorize::{AuthorizeError, Choice, Consent, Parameters, authorize, consent, decide, push, resume};
 pub use client::{check_client, client, configured, from_document, redirect_ok, register};
 pub use metadata::{authorization_server, protected_resource};
-pub use token::{ClientAuth, TokenRequest, TokenResponse, exchange, grants, revoke, revoke_grant};
+pub use token::{ClientAuth, Exchange, TokenRequest, TokenResponse, exchange, grants, revoke, revoke_grant};
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Scope {
@@ -60,6 +60,3 @@ impl Provider {
         self.scopes.iter().find(|s| s.name == name)
     }
 }
-
-#[cfg(test)]
-mod tests;

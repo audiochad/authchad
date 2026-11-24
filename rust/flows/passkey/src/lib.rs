@@ -291,6 +291,3 @@ pub async fn remove<const S: u64>(
     writes.push(Write::insert(ctx.event(draws, Some(user), "passkey_remove")));
     Ok(Decision { out: (), writes })
 }
-
-#[cfg(test)]
-mod tests;

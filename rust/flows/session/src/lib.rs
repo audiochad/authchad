@@ -25,7 +25,7 @@ pub const EXTERNAL_MAX_AGE_SECS: u64 = 24 * 60 * 60;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Bind {
-    /// For JavaScript clients and native apps: the key of their DPoP proofs.
+    /// For `JavaScript` clients and native apps: the key of their `DPoP` proofs.
     Key { jkt: [u8; 32], native: bool },
     /// For page loads.
     Cookie,
@@ -254,7 +254,9 @@ pub async fn step_up(
 ) -> Result<Decision<Option<Opened>>, Error> {
     let id = who.session().filter(|_| who.user() == Ok(proved.user())).ok_or(Code::Forbidden)?;
     let session = load_session(ctx, reader, id).await?;
-    let next = Session { proved_at: proved.at(), credential: proved.credential().to_vec(), ..session.row.clone() };
+    let mut next = session.row.clone();
+    next.proved_at = proved.at();
+    next.credential = proved.credential().to_vec();
     let mut writes = Vec::from([session.replace(next)]);
     let out = (session.row.kind == SessionKind::Cookie).then(|| {
         let token = draws.token("token");
@@ -344,6 +346,3 @@ pub fn check_link(ctx: &Ctx<'_>, method: &str, path: &str, query: &str) -> Resul
     let ok = equal(&link_mac(ctx, method, path, expires, user)?, &given);
     if ok && UnixTime(expires) > ctx.now { Ok(user) } else { Err(refused) }
 }
-
-#[cfg(test)]
-mod tests;

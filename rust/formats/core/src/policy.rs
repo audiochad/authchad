@@ -53,6 +53,8 @@ impl Policy {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::redundant_clone)]
+
     use super::*;
     use proptest::prelude::*;
 

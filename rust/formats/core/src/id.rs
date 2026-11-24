@@ -54,11 +54,11 @@ impl From<u64> for UserId {
     }
 }
 
-/// An ID that sorts by time.
-pub fn sortable(time: UnixTime, random: [u8; 8]) -> [u8; 16] {
+/// An ID that sorts by time, in milliseconds.
+pub fn sortable(time: UnixTime, millis: u16, random: [u8; 8]) -> [u8; 16] {
     let mut out = [0; 16];
     let (head, tail) = out.split_at_mut(8);
-    head.copy_from_slice(&time.0.to_be_bytes());
+    head.copy_from_slice(&time.0.saturating_mul(1000).saturating_add(u64::from(millis.min(999))).to_be_bytes());
     tail.copy_from_slice(&random);
     out
 }

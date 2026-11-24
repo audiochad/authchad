@@ -246,7 +246,9 @@ impl SigningKey {
                 let sig: p256::ecdsa::Signature = k.sign(message);
                 sig.to_der().as_bytes().to_vec()
             }
-            _ => self.sign(message),
+            Secret::Ed25519(_) => self.sign(message),
+            #[cfg(feature = "rs256-sign")]
+            Secret::Rs256(_) => self.sign(message),
         }
     }
 

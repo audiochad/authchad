@@ -182,6 +182,7 @@ pub struct World {
     pub clock: FakeClock,
     pub draws: SeqDraws,
     pub replay: MemReplay,
+    ticks: AtomicU64,
     pub config: Config,
     pub keys: Keys,
 }
@@ -193,6 +194,7 @@ impl Default for World {
             clock: FakeClock::default(),
             draws: SeqDraws::default(),
             replay: MemReplay::default(),
+            ticks: AtomicU64::new(0),
             config: Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap(),
             keys: Keys::new(&[7; 32], "test/v1").unwrap(),
         }
@@ -205,7 +207,8 @@ impl World {
     }
 
     pub fn ctx_in(&self, tenant: Tenant) -> Ctx<'_> {
-        Ctx { now: self.clock.now(), tenant, config: &self.config, keys: &self.keys, ip: Some("203.0.113.7") }
+        let millis = u16::try_from(self.ticks.fetch_add(1, Ordering::Relaxed) % 1000).unwrap();
+        Ctx { now: self.clock.now(), millis, tenant, config: &self.config, keys: &self.keys, ip: Some("203.0.113.7") }
     }
 
     pub fn draws(&self) -> SeqDraws {

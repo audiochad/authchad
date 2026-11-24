@@ -234,6 +234,3 @@ pub async fn finish(
     writes.push(Write::insert(ctx.event(draws, Some(user.id), "signup")));
     Ok(Decision { out: Created { user, proved, invite: used }, writes })
 }
-
-#[cfg(test)]
-mod tests;

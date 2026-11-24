@@ -29,7 +29,7 @@ async fn active(reader: &impl Reader, user: UserId) -> Result<Stored<User>, Erro
 
 fn mail(ctx: &Ctx<'_>, draws: &mut impl Draws, kind: &str, to: &str, data: String) -> Write {
     Write::insert(Outbox {
-        id: auth_chad_core::id::sortable(ctx.now, draws.bytes("outbox")),
+        id: auth_chad_core::id::sortable(ctx.now, ctx.millis, draws.bytes("outbox")),
         kind: kind.into(),
         to: to.into(),
         data,
@@ -292,6 +292,3 @@ pub async fn key_finish(
     let done = complete(ctx, reader, draws, user, &state.challenge, credential).await?;
     Ok(done.and([state.used, stored.require(), Write::delete_where::<Recovery>("user", user.store())]))
 }
-
-#[cfg(test)]
-mod tests;

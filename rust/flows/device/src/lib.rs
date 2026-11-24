@@ -326,6 +326,3 @@ pub async fn revoke(
         [device.replace(next.clone()), Write::delete_where::<Token>("device", id.store()), Write::insert(event)];
     Ok(Decision { out: next, writes: writes.into() })
 }
-
-#[cfg(test)]
-mod tests;
