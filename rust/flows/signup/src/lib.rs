@@ -1,0 +1,239 @@
+#![no_std]
+
+extern crate alloc;
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use auth_chad_core::ceremony;
+use auth_chad_core::row::{Field, Row};
+use auth_chad_core::rows::{ExternalIdentity, Invite, User};
+use auth_chad_core::store::Query;
+use auth_chad_core::{
+    Code, Ctx, Decision, Draws, Error, Proved, Reader, SignupMode, Stored, UnixTime, UserId, Write, token_hash,
+};
+use auth_chad_passkey::{CreationOptions, Names, NewCredential, check_new, creation_options};
+use serde::{Deserialize, Serialize};
+
+const MAX_IDENTIFIER: usize = 254;
+const MAX_NAME: usize = 64;
+
+/// Why this person may sign up.
+#[derive(Clone, Copy, Debug)]
+pub enum Permission<'a> {
+    Open,
+    Invite(&'a str),
+    /// A checked login at another provider.
+    External {
+        issuer: &'a str,
+        subject: &'a str,
+        email: Option<&'a str>,
+    },
+    /// The application decided, for example after it checked an old password.
+    App,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct NewInvite {
+    pub token: String,
+    pub expires: UnixTime,
+}
+
+/// The application decides who may call this. The token is shown once.
+pub fn create_invite(
+    ctx: &Ctx<'_>,
+    draws: &mut impl Draws,
+    creator: Option<UserId>,
+    identifier: Option<&str>,
+    data: &str,
+) -> Decision<NewInvite> {
+    let token = draws.token("invite");
+    let expires = ctx.now.plus(ctx.config.limits.invite);
+    let row = Invite {
+        hash: token_hash(&token),
+        tenant: ctx.tenant,
+        creator,
+        identifier: identifier.map(Into::into),
+        data: data.into(),
+        created: ctx.now,
+        expires,
+    };
+    let writes = [Write::insert(row), Write::insert(ctx.event(draws, creator, "invite_create"))].into();
+    Decision { out: NewInvite { token, expires }, writes }
+}
+
+pub async fn invites(ctx: &Ctx<'_>, reader: &impl Reader) -> Result<Vec<Invite>, Error> {
+    let query = Query {
+        table: Invite::TABLE,
+        column: "tenant",
+        value: ctx.tenant.store(),
+        descending: false,
+        after: None,
+        limit: 1000,
+    };
+    let mut open: Vec<Invite> =
+        reader.find::<Invite>(query).await?.into_iter().map(|i| i.row).filter(|i| i.expires > ctx.now).collect();
+    open.sort_unstable_by_key(|i| (i.expires, i.hash));
+    Ok(open)
+}
+
+pub async fn invite(ctx: &Ctx<'_>, reader: &impl Reader, hash: [u8; 32]) -> Result<Stored<Invite>, Error> {
+    let found = reader.get::<Invite>(&[hash.store()]).await?;
+    found.filter(|i| i.row.tenant == ctx.tenant && i.row.expires > ctx.now).ok_or_else(|| Code::NotFound.into())
+}
+
+pub async fn cancel_invite(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    by: UserId,
+    hash: [u8; 32],
+) -> Result<Decision<()>, Error> {
+    let found = invite(ctx, reader, hash).await?;
+    let event = ctx.event(draws, Some(by), "invite_cancel");
+    Ok(Decision { out: (), writes: [found.delete(), Write::insert(event)].into() })
+}
+
+#[derive(Serialize, Deserialize)]
+struct External {
+    issuer: String,
+    subject: String,
+    email: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Data {
+    user: UserId,
+    identifier: Option<String>,
+    mode: SignupMode,
+    #[serde(with = "auth_chad_core::encoding::serde_b64")]
+    invite: Vec<u8>,
+    external: Option<External>,
+}
+
+fn text_ok(text: &str, max: usize) -> bool {
+    !text.trim().is_empty() && text.len() <= max && !text.chars().any(char::is_control)
+}
+
+/// Starts a signup. `identifier` is unique in the realm, if the application uses one.
+pub async fn start(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    permission: Permission<'_>,
+    identifier: Option<&str>,
+    names: Names<'_>,
+) -> Result<CreationOptions, Error> {
+    let (mode, hash, external) = match permission {
+        Permission::Open => (SignupMode::Open, None, None),
+        Permission::App => (SignupMode::App, None, None),
+        Permission::Invite(token) => (SignupMode::Invite, Some(token_hash(token)), None),
+        Permission::External { issuer, subject, email } => {
+            let who = External { issuer: issuer.into(), subject: subject.into(), email: email.map(Into::into) };
+            (SignupMode::External, None, Some(who))
+        }
+    };
+    if !ctx.config.policy.allows(mode) {
+        return Err(Code::SignupClosed.into());
+    }
+    let names_ok = text_ok(names.user_name, MAX_NAME * 4) && text_ok(names.display_name, MAX_NAME * 4);
+    if !names_ok || identifier.is_some_and(|i| !text_ok(i, MAX_IDENTIFIER)) {
+        return Err(Code::InvalidRequest.into());
+    }
+    if let Some(hash) = hash {
+        let found = invite(ctx, reader, hash).await?;
+        if found.row.identifier.is_some() && found.row.identifier.as_deref() != identifier {
+            return Err(Code::Forbidden.into());
+        }
+    }
+    if let Some(e) = &external {
+        let key = [e.issuer.clone().store(), e.subject.clone().store()];
+        if reader.get::<ExternalIdentity>(&key).await?.is_some() {
+            return Err(Code::Taken.into());
+        }
+    }
+    if let Some(text) = identifier
+        && !reader.find_by::<User>("identifier", text.to_owned_value()).await?.is_empty()
+    {
+        return Err(Code::Taken.into());
+    }
+    let user = UserId(draws.bytes("user"));
+    let data = Data {
+        user,
+        identifier: identifier.map(Into::into),
+        mode,
+        invite: hash.map_or_else(Vec::new, Vec::from),
+        external,
+    };
+    let started = ceremony::start(ctx, draws, "signup", data)?;
+    Ok(creation_options(ctx, started, user, names, &[]))
+}
+
+trait ToValue {
+    fn to_owned_value(&self) -> auth_chad_core::Value;
+}
+
+impl ToValue for str {
+    fn to_owned_value(&self) -> auth_chad_core::Value {
+        String::from(self).store()
+    }
+}
+
+/// A created user. `proved` opens a session in the same commit.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Created {
+    pub user: User,
+    pub proved: Proved,
+    /// The invite that was used, with the application's data.
+    pub invite: Option<Invite>,
+}
+
+/// Creates the user. Add a session, a recovery method and the application's own rows to the same commit.
+pub async fn finish(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    ceremony: &str,
+    credential: &NewCredential,
+) -> Result<Decision<Created>, Error> {
+    let state = ceremony::finish::<Data>(ctx, "signup", ceremony)?;
+    let data = state.data;
+    if !ctx.config.policy.allows(data.mode) {
+        return Err(Code::SignupClosed.into());
+    }
+    let passkey = check_new(ctx, &state.challenge, credential, data.user)?;
+    let user = User {
+        id: data.user,
+        identifier: data.identifier,
+        created: ctx.now,
+        disabled: false,
+        hold_until: None,
+        recovered_at: None,
+    };
+    let mut writes = Vec::from([state.used, Write::insert(user.clone())]);
+    let used = match <[u8; 32]>::try_from(data.invite) {
+        Ok(hash) => {
+            let found = invite(ctx, reader, hash).await?;
+            writes.push(found.delete());
+            Some(found.row)
+        }
+        Err(_) => None,
+    };
+    if let Some(e) = data.external {
+        writes.push(Write::insert(ExternalIdentity {
+            issuer: e.issuer,
+            subject: e.subject,
+            user: user.id,
+            email: e.email,
+            linked: ctx.now,
+            checked: ctx.now,
+        }));
+    }
+    let proved = Proved::assert(user.id, passkey.id.clone(), ctx.now);
+    writes.push(Write::insert(passkey));
+    writes.push(Write::insert(ctx.event(draws, Some(user.id), "signup")));
+    Ok(Decision { out: Created { user, proved, invite: used }, writes })
+}
+
+#[cfg(test)]
+mod tests;

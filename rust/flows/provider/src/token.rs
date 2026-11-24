@@ -1,0 +1,240 @@
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+use auth_chad_core::encoding::b64;
+use auth_chad_core::row::Field;
+use auth_chad_core::rows::{AuthCode, ClientKind, CodeKind, Grant, Token, TokenKind, User};
+use auth_chad_core::{Code, Ctx, Decision, Draws, Error, GrantId, Reader, Replay, Stored, UserId, Write, token_hash};
+use auth_chad_dpop::Proof;
+use auth_chad_jose::{Header, sign};
+use serde::{Deserialize, Serialize};
+
+use crate::Provider;
+use crate::authorize::{Saved, challenge};
+use crate::client::{check_client, client};
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ClientAuth<'a> {
+    pub client_id: &'a str,
+    /// `private_key_jwt`.
+    pub assertion: Option<&'a str>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum TokenRequest<'a> {
+    Code { code: &'a str, verifier: &'a str, redirect_uri: &'a str },
+    Refresh { refresh_token: &'a str },
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct TokenResponse {
+    pub access_token: String,
+    pub token_type: String,
+    pub expires_in: u64,
+    pub scope: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id_token: Option<String>,
+}
+
+fn issue(ctx: &Ctx<'_>, draws: &mut impl Draws, grant: &Grant) -> (TokenResponse, [Write; 2]) {
+    let (access, refresh) = (draws.token("access"), draws.token("refresh"));
+    let lifetime = ctx.config.limits.connected_access;
+    let row = |text: &str, kind, secs| Token {
+        hash: token_hash(text),
+        kind,
+        tenant: ctx.tenant,
+        user: Some(grant.user),
+        device: None,
+        session: None,
+        grant: Some(grant.id),
+        jkt: grant.jkt,
+        used: false,
+        expires: ctx.now.plus(secs),
+    };
+    let writes = [
+        Write::insert(row(&access, TokenKind::Connected, lifetime)),
+        Write::insert(row(&refresh, TokenKind::Refresh, ctx.config.limits.connected_refresh)),
+    ];
+    let out = TokenResponse {
+        access_token: access,
+        token_type: if grant.jkt.is_some() { "DPoP" } else { "Bearer" }.into(),
+        expires_in: lifetime,
+        scope: grant.scope.clone(),
+        refresh_token: Some(refresh),
+        id_token: None,
+    };
+    (out, writes)
+}
+
+#[derive(Serialize)]
+struct IdToken<'a> {
+    iss: &'a str,
+    sub: String,
+    aud: &'a str,
+    iat: u64,
+    exp: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nonce: Option<&'a str>,
+}
+
+fn end_grant(id: GrantId) -> Write {
+    Write::delete_where::<Token>("grant", id.store())
+}
+
+/// `out` is the response or the error of the token endpoint. Commit the decision in both cases: reuse of a code or of a
+/// refresh token ends the grant.
+pub async fn exchange(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    replay: &impl Replay,
+    provider: &Provider,
+    auth: ClientAuth<'_>,
+    request: TokenRequest<'_>,
+    proof: Option<&Proof>,
+) -> Result<Decision<Result<TokenResponse, Code>>, Error> {
+    let c = client(ctx, reader, auth.client_id).await?.row;
+    check_client(ctx, replay, &c, auth.assertion, &ctx.config.issuer)?;
+    match request {
+        TokenRequest::Code { code, verifier, redirect_uri } => {
+            from_code(ctx, reader, draws, provider, &c, code, verifier, redirect_uri, proof).await
+        }
+        TokenRequest::Refresh { refresh_token } => from_refresh(ctx, reader, draws, &c.id, refresh_token, proof).await,
+    }
+}
+
+async fn from_code(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    provider: &Provider,
+    c: &auth_chad_core::rows::Client,
+    code: &str,
+    verifier: &str,
+    redirect_uri: &str,
+    proof: Option<&Proof>,
+) -> Result<Decision<Result<TokenResponse, Code>>, Error> {
+    let refused = Error(Code::InvalidGrant);
+    let found = reader.get::<AuthCode>(&[token_hash(code).store()]).await?;
+    let found = found.filter(|f| f.row.kind == CodeKind::Code && f.row.tenant == ctx.tenant).ok_or(refused)?;
+    if let Some(grant) = found.row.grant {
+        let grant_row = reader.get::<Grant>(&[grant.store()]).await?;
+        let mut writes = Vec::from([end_grant(grant)]);
+        writes.extend(grant_row.map(|g| g.delete()));
+        return Ok(Decision { out: Err(Code::InvalidGrant), writes });
+    }
+    let saved: Saved = serde_json::from_str(&found.row.data).map_err(|_| Code::Backend)?;
+    let r = &saved.request;
+    let bound = r.dpop_jkt.as_deref().is_none_or(|want| proof.is_some_and(|p| b64(&p.jkt) == want));
+    let matches = found.row.client == c.id
+        && r.redirect_uri == redirect_uri
+        && challenge(verifier).as_deref() == Some(r.code_challenge.as_str())
+        && bound;
+    let key_needed = c.kind == ClientKind::Configured && proof.is_none();
+    if !matches || key_needed || found.row.expires <= ctx.now {
+        return Err(refused);
+    }
+    let user = found.row.user.ok_or(refused)?;
+    let owner = reader.get::<User>(&[user.store()]).await?.filter(|u| !u.row.disabled).ok_or(refused)?;
+    let grant = Grant {
+        id: GrantId(draws.bytes("grant")),
+        tenant: ctx.tenant,
+        user,
+        client: c.id.clone(),
+        scope: r.scope.clone(),
+        audience: r.resource.clone(),
+        jkt: proof.map(|p| p.jkt),
+        created: ctx.now,
+        last_used: ctx.now,
+    };
+    let (mut out, writes) = issue(ctx, draws, &grant);
+    if r.scope.split(' ').any(|s| s == "openid")
+        && let Some(signer) = provider.id_token_keys.first()
+    {
+        let claims = IdToken {
+            iss: &ctx.config.issuer,
+            sub: user.to_string(),
+            aud: &c.id,
+            iat: ctx.now.0,
+            exp: ctx.now.plus(ctx.config.limits.ceremony).0,
+            nonce: r.nonce.as_deref(),
+        };
+        let header = Header::new(&signer.key, "JWT").with_kid(&signer.kid);
+        out.id_token = Some(sign(&signer.key, &header, &claims).map_err(|_| Code::Backend)?);
+    }
+    let used =
+        AuthCode { grant: Some(grant.id), expires: ctx.now.plus(ctx.config.limits.ceremony), ..found.row.clone() };
+    let mut all = Vec::from([owner.require(), found.replace(used), Write::insert(grant)]);
+    all.extend(writes);
+    Ok(Decision { out: Ok(out), writes: all })
+}
+
+async fn from_refresh(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    client_id: &str,
+    refresh: &str,
+    proof: Option<&Proof>,
+) -> Result<Decision<Result<TokenResponse, Code>>, Error> {
+    let refused = Error(Code::InvalidGrant);
+    let found = reader.get::<Token>(&[token_hash(refresh).store()]).await?;
+    let found = found.filter(|t| t.row.kind == TokenKind::Refresh && t.row.tenant == ctx.tenant).ok_or(refused)?;
+    let id = found.row.grant.ok_or(refused)?;
+    let grant: Stored<Grant> = reader.get(&[id.store()]).await?.ok_or(refused)?;
+    if grant.row.client != client_id {
+        return Err(refused);
+    }
+    if found.row.used {
+        let mut event = ctx.event(draws, Some(grant.row.user), "refresh_reuse");
+        event.target = Some(grant.row.client.clone());
+        let writes = [end_grant(id), grant.delete(), Write::insert(event)].into();
+        return Ok(Decision { out: Err(Code::InvalidGrant), writes });
+    }
+    if found.row.expires <= ctx.now || (grant.row.jkt.is_some() && grant.row.jkt != proof.map(|p| p.jkt)) {
+        return Err(refused);
+    }
+    let owner = reader.get::<User>(&[grant.row.user.store()]).await?.filter(|u| !u.row.disabled).ok_or(refused)?;
+    let next = Grant { last_used: ctx.now, jkt: proof.map_or(grant.row.jkt, |p| Some(p.jkt)), ..grant.row.clone() };
+    let (out, writes) = issue(ctx, draws, &next);
+    let mut all =
+        Vec::from([owner.require(), found.replace(Token { used: true, ..found.row.clone() }), grant.replace(next)]);
+    all.extend(writes);
+    Ok(Decision { out: Ok(out), writes: all })
+}
+
+/// RFC 7009. An unknown token gives the same answer.
+pub async fn revoke(ctx: &Ctx<'_>, reader: &impl Reader, client_id: &str, token: &str) -> Result<Decision<()>, Error> {
+    let nothing = Decision { out: (), writes: Vec::new() };
+    let Some(found) = reader.get::<Token>(&[token_hash(token).store()]).await? else { return Ok(nothing) };
+    let Some(id) = found.row.grant.filter(|_| found.row.tenant == ctx.tenant) else { return Ok(nothing) };
+    let Some(grant) = reader.get::<Grant>(&[id.store()]).await?.filter(|g| g.row.client == client_id) else {
+        return Ok(nothing);
+    };
+    let writes = match found.row.kind {
+        TokenKind::Refresh => [end_grant(id), grant.delete()].into(),
+        _ => [found.delete()].into(),
+    };
+    Ok(Decision { out: (), writes })
+}
+
+/// The apps that a user connected.
+pub async fn grants(reader: &impl Reader, user: UserId) -> Result<Vec<Grant>, Error> {
+    Ok(reader.find_by::<Grant>("user", user.store()).await?.into_iter().map(|g| g.row).collect())
+}
+
+/// The user ends a grant.
+pub async fn revoke_grant(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    user: UserId,
+    id: GrantId,
+) -> Result<Decision<()>, Error> {
+    let grant = reader.get::<Grant>(&[id.store()]).await?.filter(|g| g.row.user == user).ok_or(Code::NotFound)?;
+    let mut event = ctx.event(draws, Some(user), "grant_revoke");
+    event.target = Some(grant.row.client.clone());
+    Ok(Decision { out: (), writes: [end_grant(id), grant.delete(), Write::insert(event)].into() })
+}

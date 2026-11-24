@@ -1,0 +1,297 @@
+#![no_std]
+
+extern crate alloc;
+
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+use auth_chad_core::ceremony;
+use auth_chad_core::crypto::hkdf;
+use auth_chad_core::encoding::labelled;
+use auth_chad_core::row::Field;
+use auth_chad_core::rows::{Outbox, Passkey, Recovery, RecoveryKey, RecoveryMethod, Session, Token, User};
+use auth_chad_core::{
+    Authenticated, Code, Ctx, Decision, Draws, Error, Fresh, Proved, Reader, Stored, UserId, Write, token_hash,
+};
+use auth_chad_keys::{PublicKey, SigningKey};
+use auth_chad_passkey::{CreationOptions, Names, NewCredential, check_new, creation_options};
+use auth_chad_session::end_everything;
+use serde::{Deserialize, Serialize};
+
+/// Kinds of outbox entries. `data` of `RECOVERY_LINK` is a secret: remove the entry when the mail is sent.
+pub const RECOVERY_LINK: &str = "recovery_link";
+pub const RECOVERY_NOTICE: &str = "recovery_notice";
+pub const RECOVERED: &str = "recovered";
+
+async fn active(reader: &impl Reader, user: UserId) -> Result<Stored<User>, Error> {
+    reader.get::<User>(&[user.store()]).await?.filter(|u| !u.row.disabled).ok_or_else(|| Code::Forbidden.into())
+}
+
+fn mail(ctx: &Ctx<'_>, draws: &mut impl Draws, kind: &str, to: &str, data: String) -> Write {
+    Write::insert(Outbox {
+        id: auth_chad_core::id::sortable(ctx.now, draws.bytes("outbox")),
+        kind: kind.into(),
+        to: to.into(),
+        data,
+        created: ctx.now,
+        attempts: 0,
+    })
+}
+
+/// An account and a verified address of it, which the application looked up.
+#[derive(Clone, Copy, Debug)]
+pub struct Account<'a> {
+    pub user: UserId,
+    pub address: &'a str,
+}
+
+/// Starts a recovery by email. The caller gives the same answer if there is no account: pass `None`.
+pub async fn email_start(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    account: Option<Account<'_>>,
+) -> Result<Decision<()>, Error> {
+    if !ctx.config.email_recovery {
+        return Err(Code::Forbidden.into());
+    }
+    let token = draws.token("recovery");
+    let Some(account) = account else { return Ok(Decision { out: (), writes: Vec::new() }) };
+    let Ok(user) = active(reader, account.user).await else {
+        return Ok(Decision { out: (), writes: Vec::new() });
+    };
+    let ready_at = ctx.now.plus(ctx.config.limits.recovery_wait);
+    let open = reader.find_by::<Recovery>("user", account.user.store()).await?;
+    if open.iter().any(|r| r.row.method == RecoveryMethod::Email && r.row.expires > ctx.now) {
+        return Ok(Decision { out: (), writes: Vec::new() });
+    }
+    let row = Recovery {
+        hash: token_hash(&token),
+        user: account.user,
+        method: RecoveryMethod::Email,
+        created: ctx.now,
+        ready_at,
+        expires: ready_at.plus(ctx.config.limits.recovery_wait),
+    };
+    let writes = [
+        user.touch(),
+        Write::insert(row),
+        mail(ctx, draws, RECOVERY_LINK, account.address, token),
+        mail(ctx, draws, RECOVERY_NOTICE, account.address, ready_at.0.to_string()),
+        Write::insert(ctx.event(draws, Some(account.user), "recovery_start")),
+    ];
+    Ok(Decision { out: (), writes: writes.into() })
+}
+
+/// Any logged-in session of the account can cancel.
+pub fn cancel(ctx: &Ctx<'_>, draws: &mut impl Draws, who: &Authenticated) -> Result<Decision<()>, Error> {
+    let user = who.user()?;
+    let event = ctx.event(draws, Some(user), "recovery_cancel");
+    let writes = [Write::delete_where::<Recovery>("user", user.store()), Write::insert(event)].into();
+    Ok(Decision { out: (), writes })
+}
+
+/// A recovery that an owner of the tenant approves. The application decides who is one. It works at once, so the two
+/// people must check each other over another channel.
+pub async fn owner_start<const S: u64>(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    owner: Fresh<S>,
+    user: UserId,
+) -> Result<Decision<String>, Error> {
+    if owner.user() == user {
+        return Err(Code::Forbidden.into());
+    }
+    let found = active(reader, user).await?;
+    let token = draws.token("recovery");
+    let row = Recovery {
+        hash: token_hash(&token),
+        user,
+        method: RecoveryMethod::Owner,
+        created: ctx.now,
+        ready_at: ctx.now,
+        expires: ctx.now.plus(ctx.config.limits.recovery_wait),
+    };
+    let mut event = ctx.event(draws, Some(user), "recovery_approve");
+    event.target = Some(owner.user().to_string());
+    Ok(Decision { out: token, writes: [found.require(), Write::insert(row), Write::insert(event)].into() })
+}
+
+#[derive(Serialize, Deserialize)]
+struct Data {
+    user: UserId,
+    #[serde(with = "auth_chad_core::encoding::serde_b64::array")]
+    hash: [u8; 32],
+}
+
+async fn ready(ctx: &Ctx<'_>, reader: &impl Reader, hash: [u8; 32]) -> Result<Stored<Recovery>, Error> {
+    let found = reader.get::<Recovery>(&[hash.store()]).await?.filter(|r| r.row.expires > ctx.now);
+    let found = found.ok_or(Code::NotFound)?;
+    if found.row.ready_at > ctx.now {
+        return Err(Code::Pending.into());
+    }
+    Ok(found)
+}
+
+/// Starts the passkey registration of a recovery by link.
+pub async fn link_start(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    token: &str,
+    names: Names<'_>,
+) -> Result<CreationOptions, Error> {
+    let found = ready(ctx, reader, token_hash(token)).await?;
+    let user = found.row.user;
+    active(reader, user).await?;
+    let existing = auth_chad_passkey::list(reader, user).await?;
+    let started = ceremony::start(ctx, draws, "recovery_link", Data { user, hash: found.row.hash })?;
+    Ok(creation_options(ctx, started, user, names, &existing))
+}
+
+pub async fn link_finish(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    ceremony: &str,
+    credential: &NewCredential,
+) -> Result<Decision<Proved>, Error> {
+    let state = ceremony::finish::<Data>(ctx, "recovery_link", ceremony)?;
+    let found = ready(ctx, reader, state.data.hash).await?;
+    let done = complete(ctx, reader, draws, state.data.user, &state.challenge, credential).await?;
+    Ok(done.and([state.used, found.delete(), Write::delete_where::<Recovery>("user", state.data.user.store())]))
+}
+
+/// Adds the passkey, ends every session and holds older credentials. The caller has checked the permission: this is for
+/// recovery methods of the application, for example a proof with an end-to-end key.
+pub async fn complete(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    user: UserId,
+    challenge: &[u8; 32],
+    credential: &NewCredential,
+) -> Result<Decision<Proved>, Error> {
+    let owner = active(reader, user).await?;
+    let passkey = check_new(ctx, challenge, credential, user)?;
+    let proved = Proved::assert(user, passkey.id.clone(), ctx.now);
+    let held = User {
+        hold_until: Some(ctx.now.plus(ctx.config.limits.recovery_hold)),
+        recovered_at: Some(ctx.now),
+        ..owner.row.clone()
+    };
+    let mut writes = Vec::from([owner.replace(held)]);
+    writes.extend(end_everything(user));
+    writes.push(Write::insert(passkey));
+    writes.push(Write::insert(ctx.event(draws, Some(user), RECOVERED)));
+    Ok(Decision { out: proved, writes })
+}
+
+/// Undoes a recovery, with a passkey that is older than it: removes the newer passkeys and their sessions.
+pub async fn undo(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    who: &Authenticated,
+) -> Result<Decision<()>, Error> {
+    let user = who.user()?;
+    let session = who.session().ok_or(Code::Forbidden)?;
+    let session = reader.get::<Session>(&[session.store()]).await?.ok_or(Code::Unauthenticated)?;
+    let owner = active(reader, user).await?;
+    let held = owner.row.hold_until.is_some_and(|until| ctx.now < until);
+    let at = owner.row.recovered_at.filter(|_| held).ok_or(Code::NotFound)?;
+    let all = auth_chad_passkey::list(reader, user).await?;
+    let mine = all.iter().find(|p| p.row.id == session.row.credential).ok_or(Code::Forbidden)?;
+    if mine.row.created >= at {
+        return Err(Code::Forbidden.into());
+    }
+    let mut writes =
+        Vec::from([owner.replace(User { hold_until: None, recovered_at: None, ..owner.row.clone() }), mine.require()]);
+    for passkey in all.iter().filter(|p: &&Stored<Passkey>| p.row.created >= at) {
+        for s in reader.find_by::<Session>("credential", passkey.row.id.clone().store()).await? {
+            writes.push(Write::delete_where::<Token>("session", s.row.id.store()));
+            writes.push(s.delete());
+        }
+        writes.push(passkey.delete());
+    }
+    writes.push(Write::delete_where::<Recovery>("user", user.store()));
+    writes.push(Write::insert(ctx.event(draws, Some(user), "recovery_undo")));
+    Ok(Decision { out: (), writes })
+}
+
+/// The signing key of a recovery key. The client derives it; the server sees only its public part.
+pub fn recovery_signer(namespace: &str, recovery_key: &[u8; 32]) -> Result<SigningKey, Error> {
+    let seed = hkdf(recovery_key, None, &labelled(&[namespace, "/recovery-key"], &[]))?;
+    Ok(SigningKey::ed25519(&seed))
+}
+
+/// What the client signs to use a recovery key.
+pub fn recovery_message(namespace: &str, challenge: &[u8; 32], user: UserId) -> Vec<u8> {
+    labelled(&[namespace, "/recovery-proof"], &[challenge, &user.0])
+}
+
+/// Sets or replaces the recovery key.
+pub async fn set_key<const S: u64>(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    fresh: Fresh<S>,
+    verifier: [u8; 32],
+) -> Result<Decision<()>, Error> {
+    let user = fresh.user();
+    let owner = active(reader, user).await?;
+    PublicKey::ed25519(&verifier).map_err(|_| Code::InvalidRequest)?;
+    let stored = reader.get::<RecoveryKey>(&[user.store()]).await?;
+    let held = owner.row.hold_until.is_some_and(|until| ctx.now < until);
+    if held && stored.is_some() {
+        return Err(Code::OnHold.into());
+    }
+    let row = RecoveryKey { user, verifier, created: ctx.now };
+    let change = stored.map_or_else(|| Write::insert(row.clone()), |s| s.replace(row.clone()));
+    let event = ctx.event(draws, Some(user), "recovery_key_set");
+    Ok(Decision { out: (), writes: [owner.require(), change, Write::insert(event)].into() })
+}
+
+/// For a signup: the row of a recovery key, for the same commit.
+pub fn first_key(ctx: &Ctx<'_>, user: UserId, verifier: [u8; 32]) -> Result<Write, Error> {
+    PublicKey::ed25519(&verifier).map_err(|_| Code::InvalidRequest)?;
+    Ok(Write::insert(RecoveryKey { user, verifier, created: ctx.now }))
+}
+
+/// Starts a recovery with the recovery key. An unknown user gives an answer of the same shape.
+pub async fn key_start(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    user: Option<UserId>,
+    names: Names<'_>,
+) -> Result<CreationOptions, Error> {
+    let nobody = UserId(draws.bytes("nobody"));
+    let user = user.unwrap_or(nobody);
+    reader.get::<RecoveryKey>(&[user.store()]).await?;
+    let started = ceremony::start(ctx, draws, "recovery_key", Data { user, hash: [0; 32] })?;
+    Ok(creation_options(ctx, started, user, names, &[]))
+}
+
+pub async fn key_finish(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    ceremony: &str,
+    signature: &[u8],
+    credential: &NewCredential,
+) -> Result<Decision<Proved>, Error> {
+    let state = ceremony::finish::<Data>(ctx, "recovery_key", ceremony)?;
+    let user = state.data.user;
+    let refused = Error(Code::Forbidden);
+    let stored = reader.get::<RecoveryKey>(&[user.store()]).await?.ok_or(refused)?;
+    let key = PublicKey::ed25519(&stored.row.verifier).map_err(|_| refused)?;
+    let message = recovery_message(&ctx.config.namespace, &state.challenge, user);
+    key.verify(&message, signature).map_err(|_| refused)?;
+    let done = complete(ctx, reader, draws, user, &state.challenge, credential).await?;
+    Ok(done.and([state.used, stored.require(), Write::delete_where::<Recovery>("user", user.store())]))
+}
+
+#[cfg(test)]
+mod tests;

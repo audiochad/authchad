@@ -1,0 +1,270 @@
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::row::{Row, Table};
+use crate::{DeviceId, GrantId, SessionId, Tenant, UnixTime, UserId, table, text_enum};
+
+table! {
+    /// Names and profile data belong to the application.
+    User = "users", unique(identifier), index() {
+        key { id: UserId }
+        /// A handle or an address, if the application uses one. Unique in the realm.
+        identifier: Option<String>,
+        created: UnixTime,
+        disabled: bool,
+        /// Until then, older credentials cannot be removed.
+        hold_until: Option<UnixTime>,
+        recovered_at: Option<UnixTime>,
+    }
+}
+
+table! {
+    Passkey = "passkeys", unique(), index(user) {
+        key { id: Vec<u8> }
+        user: UserId,
+        /// COSE key.
+        public_key: Vec<u8>,
+        sign_count: u32,
+        backup_eligible: bool,
+        aaguid: [u8; 16],
+        created: UnixTime,
+        last_used: Option<UnixTime>,
+    }
+}
+
+text_enum! { SessionKind { Browser => "browser", Cookie => "cookie", Native => "native" } }
+
+table! {
+    Session = "sessions", unique(), index(user, credential) {
+        key { id: SessionId }
+        user: UserId,
+        tenant: Tenant,
+        kind: SessionKind,
+        /// Thumbprint of the session's key.
+        jkt: Option<[u8; 32]>,
+        credential: Vec<u8>,
+        created: UnixTime,
+        renewed: UnixTime,
+        proved_at: UnixTime,
+    }
+}
+
+text_enum! { TokenKind { Access => "access", Cookie => "cookie", Connected => "connected", Refresh => "refresh" } }
+
+table! {
+    /// A token is stored as its hash.
+    Token = "tokens", unique(), index(user, device, session, grant, expires) {
+        key { hash: [u8; 32] }
+        kind: TokenKind,
+        tenant: Tenant,
+        user: Option<UserId>,
+        device: Option<DeviceId>,
+        session: Option<SessionId>,
+        grant: Option<GrantId>,
+        jkt: Option<[u8; 32]>,
+        /// A used refresh token stays until it expires, so that reuse is noticed.
+        used: bool,
+        expires: UnixTime,
+    }
+}
+
+table! {
+    Invite = "invites", unique(), index(tenant, expires) {
+        key { hash: [u8; 32] }
+        tenant: Tenant,
+        creator: Option<UserId>,
+        /// The only identifier that may use it.
+        identifier: Option<String>,
+        /// The application's own data.
+        data: String,
+        created: UnixTime,
+        expires: UnixTime,
+    }
+}
+
+table! {
+    /// Single-use marks.
+    Used = "used", unique(), index(expires) {
+        key { hash: [u8; 32] }
+        expires: UnixTime,
+    }
+}
+
+text_enum! { DeviceKind { User => "user", Machine => "machine" } }
+
+table! {
+    Device = "devices", unique(), index(user, jkt) {
+        key { id: DeviceId }
+        tenant: Tenant,
+        kind: DeviceKind,
+        /// The user that approved it.
+        user: UserId,
+        name: String,
+        /// Canonical JWK.
+        public_key: String,
+        jkt: [u8; 32],
+        scope: String,
+        /// The application's own data.
+        data: String,
+        created: UnixTime,
+        revoked: bool,
+    }
+}
+
+text_enum! { RequestState { Pending => "pending", Approved => "approved", Denied => "denied" } }
+
+table! {
+    DeviceRequest = "device_requests", unique(user_code), index(expires) {
+        key { hash: [u8; 32] }
+        user_code: [u8; 32],
+        tenant: Tenant,
+        device: DeviceId,
+        name: String,
+        public_key: String,
+        jkt: [u8; 32],
+        scope: String,
+        data: String,
+        ip: Option<String>,
+        created: UnixTime,
+        expires: UnixTime,
+        state: RequestState,
+        last_poll: Option<UnixTime>,
+    }
+}
+
+table! {
+    ExternalIdentity = "identities", unique(), index(user) {
+        key { issuer: String, subject: String }
+        user: UserId,
+        email: Option<String>,
+        linked: UnixTime,
+        checked: UnixTime,
+    }
+}
+
+table! {
+    RecoveryKey = "recovery_keys", unique(), index() {
+        key { user: UserId }
+        /// Ed25519 public key that comes from the recovery key.
+        verifier: [u8; 32],
+        created: UnixTime,
+    }
+}
+
+text_enum! { RecoveryMethod { Email => "email", Owner => "owner" } }
+
+table! {
+    Recovery = "recoveries", unique(), index(user, expires) {
+        key { hash: [u8; 32] }
+        user: UserId,
+        method: RecoveryMethod,
+        created: UnixTime,
+        ready_at: UnixTime,
+        expires: UnixTime,
+    }
+}
+
+text_enum! { ClientKind { Configured => "configured", Document => "document", Registered => "registered" } }
+
+table! {
+    /// A connected app.
+    Client = "clients", unique(), index(expires) {
+        key { id: String }
+        kind: ClientKind,
+        name: String,
+        /// JSON array, matched exactly.
+        redirect_uris: String,
+        /// JSON Web Key Set, if the client authenticates with `private_key_jwt`.
+        jwks: Option<String>,
+        created: UnixTime,
+        expires: UnixTime,
+    }
+}
+
+table! {
+    Grant = "grants", unique(), index(user, client) {
+        key { id: GrantId }
+        tenant: Tenant,
+        user: UserId,
+        client: String,
+        scope: String,
+        audience: String,
+        /// Once a grant used a key, it stays with that key.
+        jkt: Option<[u8; 32]>,
+        created: UnixTime,
+        last_used: UnixTime,
+    }
+}
+
+text_enum! { CodeKind { Request => "request", Code => "code" } }
+
+table! {
+    /// Pushed authorization requests and authorization codes.
+    AuthCode = "codes", unique(), index(expires) {
+        key { hash: [u8; 32] }
+        kind: CodeKind,
+        tenant: Tenant,
+        user: Option<UserId>,
+        client: String,
+        /// The request, as JSON.
+        data: String,
+        /// Set when the code was used, so that reuse revokes the grant.
+        grant: Option<GrantId>,
+        expires: UnixTime,
+    }
+}
+
+table! {
+    Event = "events", unique(), index(user, time) {
+        key { id: [u8; 16] }
+        tenant: Tenant,
+        time: UnixTime,
+        user: Option<UserId>,
+        device: Option<DeviceId>,
+        action: String,
+        target: Option<String>,
+        ip: Option<String>,
+    }
+}
+
+table! {
+    /// Work for after the commit. At least once.
+    Outbox = "outbox", unique(), index() {
+        key { id: [u8; 16] }
+        kind: String,
+        to: String,
+        data: String,
+        created: UnixTime,
+        attempts: u32,
+    }
+}
+
+table! {
+    /// End-to-end encryption: the identity key, sealed once for each way to unlock it.
+    Envelope = "envelopes", unique(), index(user) {
+        key { user: UserId, kid: String }
+        method: String,
+        envelope: Vec<u8>,
+        created: UnixTime,
+    }
+}
+
+pub const TABLES: &[&Table] = &[
+    User::TABLE,
+    Passkey::TABLE,
+    Session::TABLE,
+    Token::TABLE,
+    Invite::TABLE,
+    Used::TABLE,
+    Device::TABLE,
+    DeviceRequest::TABLE,
+    ExternalIdentity::TABLE,
+    RecoveryKey::TABLE,
+    Recovery::TABLE,
+    Client::TABLE,
+    Grant::TABLE,
+    AuthCode::TABLE,
+    Event::TABLE,
+    Outbox::TABLE,
+    Envelope::TABLE,
+];

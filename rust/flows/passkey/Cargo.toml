@@ -1,0 +1,20 @@
+[package]
+name = "auth-chad-passkey"
+description = "Register passkeys and log in with them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+auth-chad-core.workspace = true
+auth-chad-webauthn.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+auth-chad-testing.workspace = true
+
+[lints]
+workspace = true

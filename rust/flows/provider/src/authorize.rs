@@ -1,0 +1,271 @@
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use auth_chad_core::encoding::b64;
+use auth_chad_core::row::Field;
+use auth_chad_core::rows::{AuthCode, Client, ClientKind, CodeKind};
+use auth_chad_core::{Authenticated, Code, Ctx, Decision, Draws, Error, Reader, Stored, Write, token_hash};
+use serde::{Deserialize, Serialize};
+
+use crate::client::{allows_redirect, client};
+use crate::{Provider, Scope};
+
+const MAX_FIELD: usize = 1024;
+const OPENID: &str = "openid";
+
+/// The parameters of an authorization request.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct Parameters {
+    #[serde(default)]
+    pub response_type: String,
+    #[serde(default)]
+    pub client_id: String,
+    #[serde(default)]
+    pub redirect_uri: String,
+    #[serde(default)]
+    pub scope: String,
+    #[serde(default)]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub code_challenge: String,
+    #[serde(default)]
+    pub code_challenge_method: String,
+    #[serde(default)]
+    pub resource: String,
+    #[serde(default)]
+    pub nonce: Option<String>,
+    #[serde(default)]
+    pub dpop_jkt: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Saved {
+    pub request: Parameters,
+    pub first_party: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum AuthorizeError {
+    /// Show an error page. Never redirect: the client or its address is not known to be right.
+    Page(Code),
+    /// Send the browser here.
+    Redirect(String),
+    Failed(Code),
+}
+
+impl From<Error> for AuthorizeError {
+    fn from(e: Error) -> Self {
+        Self::Failed(e.code())
+    }
+}
+
+fn encode(text: &str, out: &mut String) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(b));
+        } else {
+            out.push('%');
+            for n in [b >> 4, b & 15] {
+                out.extend(HEX.get(usize::from(n)).map(|c| char::from(*c)));
+            }
+        }
+    }
+}
+
+fn answer(ctx: &Ctx<'_>, r: &Parameters, pairs: &[(&str, &str)]) -> String {
+    let mut url = r.redirect_uri.clone();
+    let state = r.state.as_deref().map(|s| ("state", s));
+    let iss = ("iss", ctx.config.issuer.as_ref());
+    for (name, value) in pairs.iter().copied().chain(state).chain([iss]) {
+        url.push(if url.contains('?') { '&' } else { '?' });
+        url.push_str(name);
+        url.push('=');
+        encode(value, &mut url);
+    }
+    url
+}
+
+fn names(scope: &str) -> impl Iterator<Item = &str> {
+    scope.split(' ').filter(|s| !s.is_empty())
+}
+
+/// Checks a request. The order matters: the client and its redirect URI first, so that nothing else redirects to an
+/// unknown address.
+fn check(ctx: &Ctx<'_>, provider: &Provider, c: &Client, r: &Parameters) -> Result<(), AuthorizeError> {
+    if !allows_redirect(c, &r.redirect_uri) {
+        return Err(AuthorizeError::Page(Code::InvalidRequest));
+    }
+    let refuse = |code: &str| Err(AuthorizeError::Redirect(answer(ctx, r, &[("error", code)])));
+    let short = [&r.scope, &r.code_challenge, &r.resource].iter().all(|f| f.len() <= MAX_FIELD)
+        && r.state.as_ref().is_none_or(|s| s.len() <= MAX_FIELD)
+        && r.nonce.as_ref().is_none_or(|s| s.len() <= MAX_FIELD);
+    if r.response_type != "code" {
+        return refuse("unsupported_response_type");
+    }
+    let challenge_ok = r.code_challenge.len() == 43 && auth_chad_core::encoding::unb64(&r.code_challenge).is_ok();
+    if !short || r.code_challenge_method != "S256" || !challenge_ok {
+        return refuse("invalid_request");
+    }
+    if !provider.audiences.contains(&r.resource) {
+        return refuse("invalid_target");
+    }
+    let first = c.kind == ClientKind::Configured;
+    let scope_ok = |name: &str| {
+        (name == OPENID && !provider.id_token_keys.is_empty())
+            || provider.scope(name).is_some_and(|s| first || s.connected)
+    };
+    if names(&r.scope).next().is_none() || !names(&r.scope).all(scope_ok) {
+        return refuse("invalid_scope");
+    }
+    Ok(())
+}
+
+fn save(ctx: &Ctx<'_>, draws: &mut impl Draws, c: &Client, r: &Parameters) -> Result<(String, Write), Error> {
+    let id = draws.token("request");
+    let saved = Saved { request: r.clone(), first_party: c.kind == ClientKind::Configured };
+    let row = AuthCode {
+        hash: token_hash(&id),
+        kind: CodeKind::Request,
+        tenant: ctx.tenant,
+        user: None,
+        client: c.id.clone(),
+        data: serde_json::to_string(&saved).map_err(|_| Code::Backend)?,
+        grant: None,
+        expires: ctx.now.plus(ctx.config.limits.ceremony),
+    };
+    Ok((id, Write::insert(row)))
+}
+
+/// A request in the browser, from a connected app. First-party apps push theirs. Returns the request's ID.
+pub async fn authorize(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    provider: &Provider,
+    request: &Parameters,
+) -> Result<Decision<String>, AuthorizeError> {
+    let c = match client(ctx, reader, &request.client_id).await {
+        Ok(c) => c,
+        Err(Error(Code::InvalidClient)) => return Err(AuthorizeError::Page(Code::InvalidClient)),
+        Err(e) => return Err(e.into()),
+    };
+    check(ctx, provider, &c.row, request)?;
+    if c.row.kind == ClientKind::Configured {
+        return Err(AuthorizeError::Page(Code::InvalidRequest));
+    }
+    let (id, write) = save(ctx, draws, &c.row, request)?;
+    Ok(Decision { out: id, writes: [write].into() })
+}
+
+/// RFC 9126: a first-party app pushes its request. The caller has checked the client's authentication.
+pub fn push(
+    ctx: &Ctx<'_>,
+    draws: &mut impl Draws,
+    provider: &Provider,
+    c: &Client,
+    request: &Parameters,
+) -> Result<Decision<String>, Error> {
+    if request.client_id != c.id {
+        return Err(Code::InvalidClient.into());
+    }
+    check(ctx, provider, c, request).map_err(|_| Code::InvalidRequest)?;
+    let (id, write) = save(ctx, draws, c, request)?;
+    Ok(Decision { out: id, writes: [write].into() })
+}
+
+/// The ID of a pushed request, from the `request_uri` and `client_id` of the browser's request.
+pub async fn resume(ctx: &Ctx<'_>, reader: &impl Reader, id: &str, client_id: &str) -> Result<(), Error> {
+    let found = load(ctx, reader, id).await?;
+    if found.0.row.client == client_id { Ok(()) } else { Err(Code::InvalidRequest.into()) }
+}
+
+async fn load(ctx: &Ctx<'_>, reader: &impl Reader, id: &str) -> Result<(Stored<AuthCode>, Saved), Error> {
+    let found = reader.get::<AuthCode>(&[token_hash(id).store()]).await?;
+    let found = found
+        .filter(|c| c.row.kind == CodeKind::Request && c.row.tenant == ctx.tenant && c.row.expires > ctx.now)
+        .ok_or(Code::NotFound)?;
+    let saved = serde_json::from_str(&found.row.data).map_err(|_| Code::Backend)?;
+    Ok((found, saved))
+}
+
+/// What the consent page shows. Show the host of `redirect_uri`: a name proves nothing.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Consent {
+    pub client: Client,
+    pub redirect_uri: String,
+    pub audience: String,
+    pub scopes: Vec<Scope>,
+    pub first_party: bool,
+    /// Consent needs a fresh login.
+    pub needs_fresh: bool,
+}
+
+pub async fn consent(ctx: &Ctx<'_>, reader: &impl Reader, provider: &Provider, id: &str) -> Result<Consent, Error> {
+    let (_, saved) = load(ctx, reader, id).await?;
+    let r = saved.request;
+    let c = client(ctx, reader, &r.client_id).await?.row;
+    let scopes: Vec<Scope> = names(&r.scope).filter_map(|n| provider.scope(n).cloned()).collect();
+    let needs_fresh = scopes.iter().any(|s| s.write);
+    Ok(Consent {
+        client: c,
+        redirect_uri: r.redirect_uri,
+        audience: r.resource,
+        scopes,
+        first_party: saved.first_party,
+        needs_fresh,
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Choice {
+    Allow,
+    Deny,
+}
+
+/// The user's choice. Returns the address to send the browser to.
+pub async fn decide(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    provider: &Provider,
+    who: &Authenticated,
+    id: &str,
+    choice: Choice,
+) -> Result<Decision<String>, Error> {
+    let user = who.user()?;
+    let (found, saved) = load(ctx, reader, id).await?;
+    let r = &saved.request;
+    if choice == Choice::Deny {
+        let url = answer(ctx, r, &[("error", "access_denied")]);
+        return Ok(Decision { out: url, writes: [found.delete()].into() });
+    }
+    if names(&r.scope).any(|n| provider.scope(n).is_some_and(|s| s.write)) {
+        let limit = ctx.config.limits.fresh;
+        let recent = who.proved_at().is_some_and(|at| at.age(ctx.now) <= limit);
+        if !recent {
+            return Err(Code::StepUp.into());
+        }
+    }
+    let code = draws.token("code");
+    let row = AuthCode {
+        hash: token_hash(&code),
+        kind: CodeKind::Code,
+        tenant: ctx.tenant,
+        user: Some(user),
+        client: found.row.client.clone(),
+        data: found.row.data.clone(),
+        grant: None,
+        expires: ctx.now.plus(ctx.config.limits.code),
+    };
+    let mut event = ctx.event(draws, Some(user), "consent");
+    event.target = Some(found.row.client.clone());
+    let url = answer(ctx, r, &[("code", &code)]);
+    Ok(Decision { out: url, writes: [found.delete(), Write::insert(row), Write::insert(event)].into() })
+}
+
+pub(crate) fn challenge(verifier: &str) -> Option<String> {
+    let ok = (43..=128).contains(&verifier.len())
+        && verifier.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'));
+    ok.then(|| b64(&auth_chad_core::crypto::sha256(verifier.as_bytes())))
+}
