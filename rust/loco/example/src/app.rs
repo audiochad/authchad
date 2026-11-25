@@ -31,7 +31,7 @@ impl Hooks for App {
     }
 
     async fn after_context(ctx: AppContext) -> Result<AppContext> {
-        auth::install(&ctx, accounts::build(&ctx)?);
+        auth::install(&ctx, accounts::build);
         Ok(ctx)
     }
 

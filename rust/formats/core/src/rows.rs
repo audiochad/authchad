@@ -224,7 +224,7 @@ text_enum! { CodeKind { Request => "request", Code => "code" } }
 
 table! {
     /// Pushed authorization requests and authorization codes.
-    AuthCode = "codes", unique(), index(expires) {
+    AuthCode = "codes", unique(), index(user, expires) {
         key { hash: [u8; 32] }
         kind: CodeKind,
         tenant: Tenant,

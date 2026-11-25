@@ -1,5 +1,5 @@
 CREATE TABLE "public"."auth_meta" ("version" BIGINT NOT NULL);
-INSERT INTO "public"."auth_meta" VALUES (3);
+INSERT INTO "public"."auth_meta" VALUES (4);
 
 CREATE TABLE "public"."auth_users" (
     "id" BYTEA NOT NULL,
@@ -222,6 +222,7 @@ CREATE TABLE "public"."auth_codes" (
     "version" BIGINT NOT NULL,
     PRIMARY KEY ("hash")
 );
+CREATE INDEX "auth_codes_user" ON "public"."auth_codes" ("user");
 CREATE INDEX "auth_codes_expires" ON "public"."auth_codes" ("expires");
 
 CREATE TABLE "public"."auth_events" (

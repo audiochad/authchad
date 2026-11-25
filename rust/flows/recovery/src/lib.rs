@@ -9,7 +9,10 @@ use auth_chad_core::ceremony;
 use auth_chad_core::crypto::hkdf;
 use auth_chad_core::encoding::labelled;
 use auth_chad_core::row::Field;
-use auth_chad_core::rows::{ApiKey, Outbox, Passkey, Recovery, RecoveryKey, RecoveryMethod, Session, Token, User};
+use auth_chad_core::rows::{
+    ApiKey, AuthCode, Device, ExternalIdentity, Grant, Outbox, Passkey, Recovery, RecoveryKey, RecoveryMethod, Session,
+    Token, User,
+};
 use auth_chad_core::{
     Authenticated, Code, CommitError, Ctx, Decision, Draws, Error, Fresh, Proved, Reader, Store, Stored, UnixTime,
     UserId, Write, token_hash,
@@ -258,7 +261,8 @@ pub async fn complete(
     Ok(Decision { out: proved, writes })
 }
 
-/// Undoes a recovery, with a passkey that is older than it: removes the newer passkeys and their sessions.
+/// Undoes a recovery, with a passkey that is older than it. Everything that was added since then goes: passkeys and their
+/// sessions, devices, connected apps, API keys, external identities and a recovery key.
 pub async fn undo(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
@@ -285,6 +289,23 @@ pub async fn undo(
         }
         writes.push(passkey.delete());
     }
+    let devices = reader.find_by::<Device>("user", user.store()).await?;
+    for device in devices.iter().filter(|d| d.row.created >= at && !d.row.revoked) {
+        let mut event = ctx.event(draws, Some(user), "device_revoke");
+        event.target = Some(device.row.id.to_string());
+        writes.push(device.replace(Device { revoked: true, ..device.row.clone() }));
+        writes.push(Write::delete_where::<Token>("device", device.row.id.store()));
+        writes.push(Write::insert(event));
+    }
+    for grant in reader.find_by::<Grant>("user", user.store()).await? {
+        writes.push(Write::delete_where::<Token>("grant", grant.row.id.store()));
+    }
+    let identities = reader.find_by::<ExternalIdentity>("user", user.store()).await?;
+    writes.extend(identities.iter().filter(|i| i.row.linked >= at).map(Stored::delete));
+    let key = reader.get::<RecoveryKey>(&[user.store()]).await?;
+    writes.extend(key.filter(|k| k.row.created >= at).map(|k| k.delete()));
+    writes.push(Write::delete_where::<Grant>("user", user.store()));
+    writes.push(Write::delete_where::<AuthCode>("user", user.store()));
     writes.push(Write::delete_where::<Recovery>("user", user.store()));
     writes.push(Write::delete_where::<ApiKey>("user", user.store()));
     writes.push(Write::insert(ctx.event(draws, Some(user), "recovery_undo")));

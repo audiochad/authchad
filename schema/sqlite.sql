@@ -1,5 +1,5 @@
 CREATE TABLE "auth_meta" ("version" INTEGER NOT NULL);
-INSERT INTO "auth_meta" VALUES (3);
+INSERT INTO "auth_meta" VALUES (4);
 
 CREATE TABLE "auth_users" (
     "id" BLOB NOT NULL,
@@ -222,6 +222,7 @@ CREATE TABLE "auth_codes" (
     "version" INTEGER NOT NULL,
     PRIMARY KEY ("hash")
 ) STRICT, WITHOUT ROWID;
+CREATE INDEX "auth_codes_user" ON "auth_codes" ("user");
 CREATE INDEX "auth_codes_expires" ON "auth_codes" ("expires");
 
 CREATE TABLE "auth_events" (

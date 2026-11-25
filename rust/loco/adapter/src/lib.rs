@@ -11,7 +11,7 @@
 
 use std::marker::PhantomData;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 use auth_chad_axum::{Auth, Hooks, Refused, Service, authenticate, deliver, oauth_router, router};
@@ -105,29 +105,39 @@ pub fn build<H: Hooks<SeaOrmStore>>(
     Ok(auth.with_hooks(hooks))
 }
 
-struct Installed<A>(Arc<A>);
+struct Installed<A> {
+    build: fn(&AppContext) -> Result<A>,
+    auth: Arc<OnceLock<Arc<A>>>,
+}
 
 impl<A> Clone for Installed<A> {
     fn clone(&self) -> Self {
-        Self(Arc::clone(&self.0))
+        Self { build: self.build, auth: Arc::clone(&self.auth) }
     }
 }
 
-/// Puts the [`Auth`] into the context. For `Hooks::after_context`.
-pub fn install<A: Service>(ctx: &AppContext, auth: A) {
-    ctx.shared_store.insert(Installed(Arc::new(auth)));
+/// Tells the context how to make the [`Auth`]. For `Hooks::after_context`, which Loco calls for each command: the master key
+/// is read when the server starts, or when a task needs it, and not for a migration.
+pub fn install<A: Service>(ctx: &AppContext, build: fn(&AppContext) -> Result<A>) {
+    ctx.shared_store.insert(Installed { build, auth: Arc::default() });
 }
 
+/// The [`Auth`] of the application. The first call makes it.
 pub fn get<A: Service>(ctx: &AppContext) -> Result<Arc<A>> {
     let found = ctx.shared_store.get::<Installed<A>>();
-    found.map(|i| i.0).ok_or_else(|| message("not installed in after_context"))
+    let Installed { build, auth } = found.ok_or_else(|| message("not installed in after_context"))?;
+    if let Some(made) = auth.get() {
+        return Ok(Arc::clone(made));
+    }
+    let made = Arc::new(build(ctx)?);
+    Ok(Arc::clone(auth.get_or_init(|| made)))
 }
 
 async fn check<A: Service<Store = SeaOrmStore>>(ctx: &AppContext) -> Result<()> {
     get::<A>(ctx)?.auth().store.check().await.map_err(message)
 }
 
-/// Refuses to start without the tables, and tells `cargo loco doctor`. For `Hooks::initializers`.
+/// Refuses to start without the master key and the tables, and tells `cargo loco doctor`. For `Hooks::initializers`.
 pub struct Tables<A>(PhantomData<fn() -> A>);
 
 impl<A> Default for Tables<A> {
@@ -184,7 +194,7 @@ impl<A: Service> MiddlewareLayer for Authenticate<A> {
     }
 
     fn apply(&self, app: Router<AppContext>) -> Result<Router<AppContext>> {
-        let auth = self.auth.as_ref().ok_or_else(|| message("not installed in after_context"))?;
+        let auth = self.auth.as_ref().ok_or_else(|| message("not installed in after_context, or cannot be made"))?;
         Ok(app.layer(from_fn_with_state(Arc::clone(auth), authenticate::<A>)).layer(from_fn(client_ip)))
     }
 }

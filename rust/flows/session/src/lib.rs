@@ -10,7 +10,7 @@ use auth_chad_core::crypto::equal;
 use auth_chad_core::encoding::{b64, unb64_array};
 use auth_chad_core::proof::Claims;
 use auth_chad_core::row::Field;
-use auth_chad_core::rows::{ApiKey, ExternalIdentity, Grant, Session, SessionKind, Token, TokenKind, User};
+use auth_chad_core::rows::{ApiKey, AuthCode, ExternalIdentity, Grant, Session, SessionKind, Token, TokenKind, User};
 use auth_chad_core::{
     Authenticated, Binding, Code, Ctx, Decision, Draws, Error, Fresh, Level, Proved, Reader, SessionId, Stored,
     Subject, UnixTime, UserId, View, Write, token_hash,
@@ -315,11 +315,12 @@ pub async fn logout(
 }
 
 /// Ends every session, token, connected-app grant and API key of a user. Device keys stay.
-pub fn end_everything(user: UserId) -> [Write; 4] {
+pub fn end_everything(user: UserId) -> [Write; 5] {
     [
         Write::delete_where::<Token>("user", user.store()),
         Write::delete_where::<Session>("user", user.store()),
         Write::delete_where::<Grant>("user", user.store()),
+        Write::delete_where::<AuthCode>("user", user.store()),
         Write::delete_where::<ApiKey>("user", user.store()),
     ]
 }

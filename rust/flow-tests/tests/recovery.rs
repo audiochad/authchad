@@ -1,10 +1,13 @@
 #![allow(clippy::unwrap_used)]
 
 use auth_chad_api_key as api_key;
+use auth_chad_core::row::Field;
 use auth_chad_core::row::Row;
-use auth_chad_core::rows::Outbox;
-use auth_chad_core::{Code, Limits, Reader, Value};
+use auth_chad_core::rows::{DeviceKind, ExternalIdentity, Outbox, Recovery, RecoveryKey};
+use auth_chad_core::{Authenticated, Code, Fresh, Limits, Reader, Store, UnixTime, Value, Write};
+use auth_chad_device as device;
 use auth_chad_flow_tests::*;
+use auth_chad_keys::SigningKey;
 use auth_chad_passkey as passkey;
 use auth_chad_recovery::{self as recovery, Account};
 use auth_chad_session::{self as session, Bind};
@@ -107,6 +110,111 @@ fn the_owner_can_take_the_account_back() {
         assert_eq!(code(by_key), Some(Code::Unauthenticated));
         assert_eq!(code(p.login(&w, &thief, bind, 2).await), Some(Code::Passkey));
         assert_eq!(code(recovery::undo(&w.ctx(), &w.store, &mut draws, &mine).await), Some(Code::NotFound));
+    });
+}
+
+async fn cookie_login(w: &World, p: &Person, soft: &SoftAuthenticator, count: u32) -> Authenticated {
+    let token = p.login(w, soft, Bind::Cookie, count).await.unwrap().token;
+    session::authenticate_cookie(&w.ctx(), &w.store, &token).await.unwrap().out
+}
+
+async fn add_device(w: &World, key: &SigningKey, fresh: Fresh<900>, kind: DeviceKind) -> device::Issued {
+    let ask = device::Request { name: "laptop", scope: "user", data: "{}" };
+    let mut draws = w.draws();
+    let asked = done(w, device::request(&w.ctx(), &mut draws, &proof(w, key, None), ask).unwrap()).await;
+    let waiting = device::find(&w.ctx(), &w.store, &asked.user_code).await.unwrap();
+    let yes = device::approve(&w.ctx(), &w.store, &mut draws, fresh, &waiting, kind).await;
+    attempt(w, yes).await.unwrap();
+    let got = device::poll(&w.ctx(), &w.store, &mut draws, &asked.device_code, &proof(w, key, None)).await;
+    match attempt(w, got).await.unwrap() {
+        device::Poll::Issued(issued) => issued,
+        other => unreachable!("{other:?}"),
+    }
+}
+
+async fn renew(w: &World, key: &SigningKey, of: &device::Issued) -> Result<device::Issued, auth_chad_core::Error> {
+    let url = "https://api.example.com/oauth/token";
+    let text = auth_chad_dpop::assertion(key, w.ctx().now, &mut w.draws(), &of.device.to_string(), url).unwrap();
+    let proof = proof(w, key, None);
+    let got = device::assertion_grant(&w.ctx(), &w.store, &mut w.draws(), &w.replay, &text, &proof, url).await;
+    attempt(w, got).await
+}
+
+async fn uses(w: &World, key: &SigningKey, token: &str) -> bool {
+    session::authenticate_key(&w.ctx(), &w.store, token, &proof(w, key, Some(token))).await.is_ok()
+}
+
+async fn link(w: &World, p: &Person, subject: &str) {
+    let row = ExternalIdentity {
+        issuer: "https://idp.example.com".into(),
+        subject: subject.into(),
+        user: p.id,
+        email: None,
+        linked: w.ctx().now,
+        checked: w.ctx().now,
+    };
+    w.store.commit([Write::insert(row)].into()).await.unwrap();
+}
+
+fn verifier(seed: u8) -> [u8; 32] {
+    let signer = recovery::recovery_signer("test/v1", &[seed; 32]).unwrap();
+    auth_chad_core::encoding::unb64_array(&signer.public().jwk().x.unwrap()).unwrap()
+}
+
+async fn key_made(w: &World, p: &Person) -> Option<UnixTime> {
+    w.store.get::<RecoveryKey>(&[p.id.store()]).await.unwrap().map(|k| k.row.created)
+}
+
+async fn set_key(w: &World, fresh: Fresh<900>, seed: u8) -> Result<(), auth_chad_core::Error> {
+    attempt(w, recovery::set_key(&w.ctx(), &w.store, &mut w.draws(), fresh, verifier(seed)).await).await
+}
+
+#[test]
+fn undo_leaves_the_thief_nothing_and_the_owner_everything() {
+    block_on(async {
+        for own_key in [false, true] {
+            let mut w = World::default();
+            w.config.email_recovery = true;
+            let p = Person::join(&w, 1, "jane").await;
+            let [mine, old, user, machine] = [40, 41, 42, 43].map(|n| SigningKey::ed25519(&[n; 32]));
+            let fresh = p.fresh(&w).await;
+            let before = add_device(&w, &mine, fresh, DeviceKind::User).await;
+            let gone = add_device(&w, &old, fresh, DeviceKind::User).await;
+            let revoked = device::revoke(&w.ctx(), &w.store, &mut w.draws(), p.id, gone.device).await;
+            attempt(&w, revoked).await.unwrap();
+            link(&w, &p, "jane").await;
+            if own_key {
+                set_key(&w, fresh, 5).await.unwrap();
+            }
+            let first = key_made(&w, &p).await;
+            w.clock.advance(1);
+            let token = request(&w, &p).await.unwrap();
+            w.clock.advance(Limits::PROFILE.recovery_wait);
+            let thief = finish(&w, &token, 2).await.unwrap();
+            let theirs = cookie_login(&w, &p, &thief, 1).await;
+            let fresh = theirs.fresh::<900>(w.ctx().now).unwrap();
+            let as_user = add_device(&w, &user, fresh, DeviceKind::User).await;
+            let as_machine = add_device(&w, &machine, fresh, DeviceKind::Machine).await;
+            link(&w, &p, "thief").await;
+            assert_eq!(code(set_key(&w, fresh, 6).await), own_key.then_some(Code::OnHold));
+            assert!(uses(&w, &user, &as_user.access_token).await && uses(&w, &machine, &as_machine.access_token).await);
+            let me = cookie_login(&w, &p, &p.soft, 1).await;
+            let back = attempt(&w, recovery::undo(&w.ctx(), &w.store, &mut w.draws(), &me).await).await;
+            back.unwrap();
+            for (key, issued) in [(&user, &as_user), (&machine, &as_machine)] {
+                assert!(!uses(&w, key, &issued.access_token).await, "the token ended");
+                assert_eq!(code(renew(&w, key, issued).await), Some(Code::InvalidGrant), "and no new one");
+            }
+            let again = renew(&w, &mine, &before).await.unwrap();
+            assert!(uses(&w, &mine, &again.access_token).await, "the owner's own device stays");
+            let linked = w.store.find_by::<ExternalIdentity>("user", p.id.store()).await.unwrap();
+            let linked: Vec<_> = linked.iter().map(|i| i.row.subject.as_str()).collect();
+            assert_eq!(linked, ["jane"]);
+            assert_eq!((key_made(&w, &p).await, first.is_some()), (first, own_key));
+            let all = actions(&w.store, p.id).await;
+            assert_eq!(all.iter().filter(|a| *a == "device_revoke").count(), 3, "two here, one before");
+            assert_eq!(w.store.find_by::<Recovery>("user", p.id.store()).await.unwrap(), []);
+        }
     });
 }
 

@@ -27,11 +27,11 @@ cargo test
 
 ```rust
 async fn after_context(ctx: AppContext) -> Result<AppContext> {
-    auth::install(&ctx, accounts::build(&ctx)?);
+    auth::install(&ctx, accounts::build);
     Ok(ctx)
 }
 async fn initializers(_: &AppContext) -> Result<Vec<Box<dyn Initializer>>> {
-    Ok(vec![Box::new(auth::Tables::<AppAuth>::default())])      // refuses to start without the tables
+    Ok(vec![Box::new(auth::Tables::<AppAuth>::default())])      // refuses to start without the key or the tables
 }
 async fn before_routes(ctx: &AppContext) -> Result<Router<AppContext>> {
     auth::routes::<AppAuth>(ctx)                                // /auth, /oauth, /.well-known
@@ -56,13 +56,15 @@ settings:
 ```
 
 The environment variable `AUTH_CHAD_MASTER` has the master key: 32 random bytes, base64url without padding. It is not in the
-YAML file, because `cargo loco doctor --config` prints the configuration.
+YAML file, because `cargo loco doctor --config` prints the configuration. The server does not start without it. Tasks of
+auth-chad need it too; `db migrate` and other commands do not.
 
 ## Why it is like this
 
 - **`before_routes`, not `after_routes`.** Routes that are added in `after_routes` are outside of Loco's middleware: no
   request ID, no panic handler, no remote IP.
-- **The store does not use the database when it is made.** Loco calls `after_context` before it runs migrations.
+- **`install` takes a function.** Loco calls `after_context` for each command, and before it runs migrations. The function
+  runs once, when the server starts (`Tables`) or when a task needs it.
 - **The middleware is innermost.** It runs after Loco knows the remote IP, and not for static files. Your middleware that
   reads the caller goes to index 0.
 - **Extractors read the request, not the state.** Loco's state is always `AppContext`, a type of Loco.
@@ -88,7 +90,6 @@ Exclude the tables from `cargo loco db entities`: add them to `ignore-tables` in
 | Replay guard and rate limits are in memory | One server process | By design: see `THESIS.md` |
 | A read of the database for each request with a credential | Slower than a JWT; a logout works at once | Accepted |
 | `cargo loco routes` does not list `/auth` and `/oauth` | Only the list | Loco lists its own routes only |
-| Each command, also `db migrate`, needs the master key | CI needs a value | Accepted: a missing key must not be found later |
 | API keys are off | Machines use a device with its own key, and need DPoP | [api-keys](recipes/api-keys.md), if a program can send only a header |
 | No typed audit details | The example records method, path, status and user | Needs a decision |
 | `rusqlite` (`auth-chad-sqlite`) and SQLx share one `libsqlite3-sys` | SQLx needs a version below 0.41 and `rusqlite` 0.43 has 0.40, so both build together today. A newer `rusqlite` can break that | Use one of them in an application |

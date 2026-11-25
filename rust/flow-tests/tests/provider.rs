@@ -1,7 +1,8 @@
 #![allow(clippy::unwrap_used)]
 
 use auth_chad_core::encoding::b64;
-use auth_chad_core::rows::Client;
+use auth_chad_core::row::Field;
+use auth_chad_core::rows::{Client, Grant, Token};
 use auth_chad_core::{Authenticated, Code, Error, Level, Limits, Reader, Store, Write};
 use auth_chad_dpop::Proof;
 use auth_chad_flow_tests::*;
@@ -11,7 +12,8 @@ use auth_chad_provider::{
     self as provider, AuthorizeError, Choice, ClientAuth, Exchange, IdTokenKey, Parameters, Provider, Scope,
     TokenRequest, TokenResponse,
 };
-use auth_chad_session as session;
+use auth_chad_recovery as recovery;
+use auth_chad_session::{self as session, Bind};
 use serde_json::{Value, json};
 
 const API: &str = "https://api.example.com/mcp";
@@ -122,6 +124,71 @@ impl Set {
 }
 
 const AUTH: ClientAuth<'static> = ClientAuth { client_id: DOC, assertion: None, token_endpoint: TOKEN_URL };
+
+async fn recovered(s: &Set) -> Authenticated {
+    let w = &s.w;
+    let olga = Person::join(w, 8, "olga").await;
+    let mut draws = w.draws();
+    let token = recovery::owner_start(&w.ctx(), &w.store, &mut draws, olga.fresh(w).await, s.p.id).await;
+    let token = attempt(w, token).await.unwrap();
+    let options = recovery::link_start(&w.ctx(), &w.store, &mut draws, &token, NAMES).await.unwrap();
+    let soft = World::passkey(9);
+    let new = new_credential(&soft, &options);
+    let end = recovery::link_finish(&w.ctx(), &w.store, &mut draws, &options.ceremony, &new).await;
+    attempt(w, end).await.unwrap();
+    cookie(s, &soft).await
+}
+
+async fn cookie(s: &Set, soft: &SoftAuthenticator) -> Authenticated {
+    let token = s.p.login(&s.w, soft, Bind::Cookie, 1).await.unwrap().token;
+    session::authenticate_cookie(&s.w.ctx(), &s.w.store, &token).await.unwrap().out
+}
+
+#[test]
+fn undo_of_a_recovery_ends_connected_apps_and_open_codes() {
+    block_on(async {
+        let mut s = set().await;
+        s.w.clock.advance(1);
+        s.who = recovered(&s).await;
+        let app = s.redeem(&s.code(&ask()).await).await.unwrap();
+        let open = s.code(&ask()).await;
+        assert!(s.bearer(&app.access_token, API).await.is_ok());
+        let me = cookie(&s, &s.p.soft).await;
+        let grant = s.w.store.find_by::<Grant>("user", s.p.id.store()).await.unwrap().remove(0).row.id;
+        attempt(&s.w, recovery::undo(&s.w.ctx(), &s.w.store, &mut s.w.draws(), &me).await).await.unwrap();
+        assert_eq!(code(s.bearer(&app.access_token, API).await), Some(Code::Unauthenticated));
+        assert_eq!(s.refresh(&app.refresh_token.unwrap()).await.err(), Some(Code::InvalidGrant));
+        assert_eq!(s.redeem(&open).await.err(), Some(Code::InvalidGrant));
+        let left = s.w.store.find_by::<Grant>("user", s.p.id.store()).await.unwrap();
+        assert_eq!((left.len(), s.w.store.count("codes")), (0, 0));
+        assert_eq!(s.w.store.find_by::<Token>("grant", grant.store()).await.unwrap(), []);
+    });
+}
+
+#[test]
+fn logout_everywhere_ends_open_codes() {
+    block_on(async {
+        let s = set().await;
+        let open = s.code(&ask()).await;
+        done(&s.w, session::logout_everywhere(&s.w.ctx(), &mut s.w.draws(), &s.who).unwrap()).await;
+        assert_eq!(s.redeem(&open).await.err(), Some(Code::InvalidGrant));
+    });
+}
+
+#[test]
+fn consent_and_a_change_of_the_account_at_once() {
+    block_on(async {
+        let s = set().await;
+        let id = s.authorize(&ask()).await.unwrap();
+        let (ctx, mut draws) = (s.w.ctx(), s.w.draws());
+        let yes = provider::decide(&ctx, &s.w.store, &mut draws, &s.offers, &s.who, &id, Choice::Allow).await;
+        let off = session::set_disabled(&ctx, &s.w.store, &mut draws, s.p.id, true).await;
+        attempt(&s.w, off).await.unwrap();
+        assert_eq!(code(attempt(&s.w, yes).await), Some(Code::Conflict));
+        let late = provider::decide(&ctx, &s.w.store, &mut draws, &s.offers, &s.who, &id, Choice::Allow).await;
+        assert_eq!(code(late), Some(Code::Forbidden));
+    });
+}
 
 #[test]
 fn a_connected_app_gets_a_limited_bearer_token() {
