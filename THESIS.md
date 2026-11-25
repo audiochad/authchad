@@ -59,7 +59,12 @@ scopes and its own extractor, is stored as a hash, and reaches no first-party ro
 | Algorithm negotiation, `alg: none` | Downgrade attacks |
 | API keys without an end, or that act as the user | A device key does the same without a copyable secret |
 
-An application with old passwords checks one itself, then uses the result as permission to create a passkey.
+## Not now
+
+| Not now | What can change it |
+|---|---|
+| Email links as login | An application that needs them. Then only as an opt-in, with short sessions, no fresh login, and never with E2EE |
+| Passwords | Only to move old accounts: the application checks an old password once, and uses the result as permission to create a passkey. Never as a login |
 
 ## What we write and what we use
 
