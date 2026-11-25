@@ -41,9 +41,9 @@
 <li><strong>Four architectures.</strong> They differ in two things only: how many databases the application data has, and <strong>who asks</strong> for the check.</li>
 <li><strong>The directory server is not a proxy.</strong> It answers one question: may this request enter, as whom, and where? Your own process, a proxy or an application server asks it.</li>
 <li><strong>It cannot be bypassed in any of the four.</strong> An application server has no sessions and no way to check a credential alone.</li>
-<li><strong>Status.</strong> Architecture 1 works today, without tenants in the ready routes. All else is a design for review: no code exists.</li></ul></div><div class="sheet"><div class="scroll"><table class="stack"><thead><tr><th></th><th>Application data</th><th>Who asks for the check</th><th>Status</th></tr></thead><tbody>
+<li><strong>Status.</strong> Architectures 1 and 2 work, with tenants, memberships and places. 3 and 4 are a design for review: no code exists.</li></ul></div><div class="sheet"><div class="scroll"><table class="stack"><thead><tr><th></th><th>Application data</th><th>Who asks for the check</th><th>Status</th></tr></thead><tbody>
 <tr><td><a href="#one"><strong>1. One database</strong></a></td><td>In the same database as users</td><td>Your server, in its own process</td><td><span class="tag warn">Works today</span></td></tr>
-<tr><td><a href="#two"><strong>2. One server</strong></a></td><td>One or many other databases</td><td>Your server, in its own process</td><td><span class="tag ">Design</span></td></tr>
+<tr><td><a href="#two"><strong>2. One server</strong></a></td><td>One or many other databases</td><td>Your server, in its own process</td><td><span class="tag warn">Works today</span></td></tr>
 <tr><td><a href="#three"><strong>3. Front proxy</strong></a></td><td>One or many, behind several application servers</td><td>A proxy in front of all application servers</td><td><span class="tag ">Design</span></td></tr>
 <tr><td><a href="#four"><strong>4. Direct addresses</strong></a></td><td>One or many, behind several application servers</td><td>Each application server</td><td><span class="tag ">Design</span></td></tr></tbody></table></div></div>
 </section>
@@ -96,7 +96,7 @@
   </ol></div>
 </section>
 <section id="two">
-  <div class="head"><h2>2. One server</h2><p><span class="tag ">Design</span></p></div>
+  <div class="head"><h2>2. One server</h2><p><span class="tag warn">Works today</span></p></div>
 <figure class="sheet"><svg viewBox="0 0 760 230" role="img" aria-label="One server checks and works, with a directory database and several application databases" font-size="13" fill="var(--ink)"><rect x="10" y="80" width="170" height="70" fill="var(--cream)" stroke="var(--black)" stroke-width="2"/><g text-anchor="middle" fill="var(--black)"><text x="95.0" y="120" font-weight="650">Client</text></g><path d="M182 115H268" fill="none" stroke="var(--ink)" stroke-width="2" marker-end="url(#arrow)"/><rect x="270" y="80" width="220" height="70" fill="var(--coral)" stroke="var(--black)" stroke-width="2"/><g text-anchor="middle" fill="var(--black)"><text x="380.0" y="111" font-weight="650">Your server</text><text x="380.0" y="129" font-size="12">checks and works</text></g><path d="M492 115H525V42H558" fill="none" stroke="var(--ink)" stroke-width="2" marker-end="url(#arrow)"/><path d="M492 115H558" fill="none" stroke="var(--ink)" stroke-width="2" marker-end="url(#arrow)"/><path d="M525 115V188H558" fill="none" stroke="var(--ink)" stroke-width="2" marker-end="url(#arrow)"/><rect x="560" y="12" width="190" height="60" fill="var(--primary)" stroke="var(--black)" stroke-width="2"/><g text-anchor="middle" fill="var(--cream)"><text x="655.0" y="38" font-weight="650">Directory database</text><text x="655.0" y="56" font-size="12">who and where</text></g><rect x="560" y="86" width="190" height="58" fill="var(--cream)" stroke="var(--black)" stroke-width="2"/><g text-anchor="middle" fill="var(--black)"><text x="655.0" y="120" font-weight="650">App database 1</text></g><rect x="560" y="159" width="190" height="58" fill="var(--cream)" stroke="var(--black)" stroke-width="2"/><g text-anchor="middle" fill="var(--black)"><text x="655.0" y="193" font-weight="650">App database 2</text></g></svg></figure><div class="cols"><div class="sheet"><h3>You get</h3>
 <ul class="plain">
 <li>A database for each customer, or a few large ones, of any kind.</li>
@@ -215,18 +215,18 @@
 <li>All else, with the user ID and tenant ID as plain values.</li>
 <li>Rights on single things: who may edit this document.</li>
 <li>Copies of names only where you need them for a list or a search.</li></ul></div></div><h3>Memberships</h3><div class="sheet"><ul class="plain">
-<li>You run <code>auth-chad scaffold memberships</code>. It writes a migration and a type into your project. <strong>The table is yours.</strong> You can also give it the name of a table that you have.</li>
+<li><code>auth-chad memberships sqlite role:text=member seat:int?</code> prints the migration for your columns and the Rust declaration. <strong>The columns are yours.</strong> Each one needs a default, because the library inserts only its own.</li>
 <li>Four columns are the library’s: <code>tenant</code>, <code>user</code>, <code>state</code>, <code>version</code>. All others are yours: role, seat, department, anything.</li>
-<li>The library reads your columns with each check and hands them to your handler. It does not use them.</li>
-<li><strong>Today</strong> there is no such table: your hook <code>may_enter</code> answers, at login only. The table replaces the hook.</li>
-<li>It changes the four through <code>join</code>, <code>suspend</code> and <code>end</code>, which you can call in your own transaction.</li>
+<li>The library reads your columns with each request in a tenant and hands them to your handler. It does not use them.</li>
+<li>It changes the four through <code>tenant::join</code>, <code>tenant::set_state</code> and <code>tenant::end</code>, which you can add to your own transaction.</li>
 <li><code>end</code> also ends sessions, tokens, devices, grants and API keys of that person in that tenant, in the same commit.</li>
 <li>An application without tenants has no memberships table.</li></ul>
-<pre><code>#[derive(Member)]
-struct Membership { role: Role, seat: Option&lt;u32&gt; }      // your columns
+<pre><code>auth_chad::core::member_columns! {
+    pub struct Membership { role: String, seat: Option&lt;u32&gt; }   // your columns
+}
 
-async fn handler(who: FirstParty, m: Member&lt;Membership&gt;, at: At&lt;Place&gt;) -&gt; Result&lt;Json&lt;Report&gt;&gt; {
-    if m.role &lt; Role::Editor { return Err(Forbidden) }   // your rule
+async fn handler(who: FirstParty, m: Member&lt;Membership&gt;, at: At&lt;Place&gt;) -&gt; Result&lt;Json&lt;Report&gt;, Forbidden&gt; {
+    if m.0.columns.role != &quot;editor&quot; { return Err(Forbidden) }   // your rule
     // open at.place.database
 }</code></pre>
 <p>The same handler works in all four. In 3 and 4 your columns and the place come with the pass, at most 4 KiB† together.</p></div><div class="sheet"><h3>Where is the page that changes a role?</h3>
@@ -240,10 +240,10 @@ async fn handler(who: FirstParty, m: Member&lt;Membership&gt;, at: At&lt;Place&g
 <tr><td>Organizations with own login rules, subdomains or databases</td><td>Tenants, memberships, and place by tenant</td></tr></tbody></table></div></div><div class="cols"><div class="sheet"><h3>Sessions</h3>
 <ul class="plain">
 <li>A login makes a <strong>root session</strong>, for account settings and for choosing a tenant.</li>
-<li><strong>Entering</strong> a tenant makes a child session. It needs a new passkey only if that tenant’s rules are stricter.</li>
+<li><strong>Entering</strong> a tenant makes a child session. Rules of each tenant are not built yet: entering uses the instance’s rules.</li>
 <li>Logging out of the root session ends all child sessions in the same commit.</li>
 <li>An unknown tenant and one that you may not enter give the same 404.</li>
-<li>A tenant on another host gets its session with a one-use login code, as in 4.</li></ul></div><div class="sheet"><h3>Cookies</h3>
+<li>A tenant on its own host gets its session with a one-use code of 60 seconds and a PKCE verifier in a cookie of that host.</li></ul></div><div class="sheet"><h3>Cookies</h3>
 <ul class="plain">
 <li><strong>A subdomain for each tenant</strong> (recommended): <code>__Host-session</code> on that host. Each tenant has its own web origin, and one passkey for the parent domain works on all.</li>
 <li><strong>A path for each tenant:</strong> one <code>__Host-session-&lt;tag&gt;</code> for each, at most 20†. A script flaw in one tenant reaches all that are open. Not in 4.</li></ul></div></div>
@@ -253,13 +253,14 @@ async fn handler(who: FirstParty, m: Member&lt;Membership&gt;, at: At&lt;Place&g
 <div class="sheet"><pre><code>#[derive(Serialize, Deserialize)]
 struct Place { server: String, database: String }   // or a region, or a plan</code></pre>
 <ul class="plain">
-<li><strong>First place:</strong> a function <code>choose(&amp;Key, &amp;Counts) -&gt; Place</code> that you write, for example “where there is room”.</li>
+<li><strong>First place:</strong> <code>Placement::choose(owner)</code>, which you write, for example “where there is room”.</li>
+<li><strong>Your work:</strong> <code>provision</code> and <code>remove</code>. Each call can come again with the same ID, so it must be safe to repeat. <code>run_places</code> runs them.</li>
 <li><strong>In 3 and 4</strong> you register each application server once: name, address, and for 4 its public key. A second function gives the server’s name for a place.</li>
 <li><strong>No credentials in it.</strong> A connection string with a password belongs to the server’s configuration.</li>
-<li><code>doctor</code> lists rows that no longer fit the type.</li></ul></div><h3>Moving</h3><div class="sheet"><ol class="steps">
+<li>A stored place that does not fit the type gives <code>503 unavailable</code>.</li></ul></div><h3>Moving</h3><div class="sheet"><ol class="steps">
     <li><div class="who">Library</div><div class="what"><p>State <code>moving</code>: requests get <code>503</code> with <code>Retry-After</code>.</p></div></li>
     <li><div class="who">You</div><div class="what"><p>Copy the data.</p></div></li>
-    <li><div class="who">Library</div><div class="what"><p>Set the new place. The version grows and the state is <code>active</code>.</p></div></li>
+    <li><div class="who">Library</div><div class="what"><p>Set the new place. The generation grows and the state is <code>active</code>.</p></div></li>
     <li><div class="who">Old server</div><div class="what"><p>A request gets <code>421</code>: in 3 from the server, because the pass has another version, and in 4 from the directory server.</p></div></li>
   </ol></div>
 </section>
@@ -279,10 +280,10 @@ struct Place { server: String, database: String }   // or a region, or a plan</c
 <div class="sheet"><div class="scroll"><table class="stack"><thead><tr><th>You lose or must do</th><th>Why</th><th>What the library gives</th></tr></thead><tbody>
 <tr><td>One transaction for auth and application data</td><td>Two databases cannot commit together</td><td>Outbox: <code>provision(key, place, id)</code> after signup, perhaps more than once. Entering gives <code>503 not_ready</code> until it is done. <code>remove</code> is the same</td></tr>
 <tr><td>Foreign keys and joins to users</td><td>Another database</td><td>Only the user ID</td></tr>
-<tr><td>A consistent backup</td><td>Copied at different times</td><td><code>doctor</code> lists tenants without data, and data without tenants</td></tr>
+<tr><td>A consistent backup</td><td>Copied at different times</td><td><code>place::in_states</code> lists places that wait for their data. A check of data without a tenant is yours</td></tr>
 <tr><td>Availability (3, 4)</td><td>If the directory stops, nobody can use any application server</td><td>SQLite (recommended): you replicate, switch and test. PostgreSQL: its own failover, but still one directory process at a time</td></tr>
 <tr><td>A call for each request (3, 4)</td><td>The check is in another process</td><td>One call. All reads of one check are together</td></tr>
-<tr><td>Old sessions after a restore</td><td>A restored copy has sessions that were ended since</td><td><code>restore</code> ends all sessions, tokens and API keys</td></tr></tbody></table></div></div>
+<tr><td>Old sessions after a restore</td><td>A restored copy has sessions that were ended since</td><td><code>auth-chad after-restore</code> prints the SQL that ends all sessions, tokens, codes and API keys</td></tr></tbody></table></div></div>
 </section>
 <section id="change">
   <div class="head"><h2>From one to another</h2><p>Handlers, users and passkeys stay the same, because <code>Authenticated</code> and the login origin stay the same.</p></div>
@@ -311,18 +312,20 @@ struct Place { server: String, database: String }   // or a region, or a plan</c
 <tr><td>Directory database</td><td>SQLite (recommended and documented) and PostgreSQL</td></tr>
 <tr><td>Cache of answers</td><td>None, also in 4. A logout works from the next request</td></tr>
 <tr><td>WebSocket and event stream</td><td>A new check after 5 minutes† at the latest, in all four</td></tr>
-<tr><td>3 and 4 in one application</td><td>No. We look at it again when an application needs it</td></tr></tbody></table></div></div><h3>Open</h3><div class="sheet"><div class="scroll"><table class="stack"><thead><tr><th>Question</th><th>Recommended</th></tr></thead><tbody>
-<tr><td>What do we build, and when?</td><td>In this order, each one when an application needs it: tenants and memberships in 1, then 2, then the check and the pass with 3, then 4</td></tr></tbody></table></div></div><p class="notice">When 2 is built, two parts of the thesis change: rule 6 (“auth data lives in the application’s database”) and “One server”.</p>
+<tr><td>3 and 4 in one application</td><td>No. We look at it again when an application needs it</td></tr>
+<tr><td>What we build</td><td>1 and 2 now, with tenants, memberships and places. 3 and 4 when an application needs them</td></tr></tbody></table></div></div><p class="notice">With 2, the thesis changed: auth data can be in a directory database, and “what” can be in many databases.</p>
 </section>
 <section id="work">
-  <div class="head"><h2>Tests</h2><p>Each rule needs one before its code is ready.</p></div>
-<div class="sheet"><div class="scroll"><table class="stack"><thead><tr><th>Rule</th><th>Test</th></tr></thead><tbody>
-<tr><td>A session of one tenant opens nothing in another</td><td>Every flow with two tenants; mixed cookies, tokens, devices, invites</td></tr>
-<tr><td>Ending a membership ends access at once</td><td>Random operations against a model</td></tr>
-<tr><td>A pass works for one server, method, address and 30 seconds</td><td>Every claim changed, one by one</td></tr>
-<tr><td>No way around the check</td><td>3: requests without, with an old and with a made-up pass. 4: the directory stopped, slow, and answering for another server</td></tr>
-<tr><td>A cookie of one server is refused at another (4)</td><td>Every pair of servers</td></tr>
-<tr><td>A crash at any step of signup, move or delete is correct</td><td>Crash after each commit and each call</td></tr></tbody></table></div></div>
+  <div class="head"><h2>Tests</h2></div>
+<div class="sheet"><div class="scroll"><table class="stack"><thead><tr><th>Rule</th><th>Test</th><th>Status</th></tr></thead><tbody>
+<tr><td>A session of one tenant opens nothing in another</td><td>Tokens, cookies, API keys and codes of one tenant in another and at the root; host and path tenants over HTTP</td><td><span class="tag warn">Works today</span></td></tr>
+<tr><td>Ending a membership ends access at once</td><td>End, suspend and removal of a tenant; a row left behind; an entry decided before the end</td><td><span class="tag warn">Works today</span></td></tr>
+<tr><td>A place is used only when its data is there</td><td>Each state; work that fails and runs again; the same ID twice</td><td><span class="tag warn">Works today</span></td></tr>
+<tr><td>Migration from version 4</td><td>SQLite, PostgreSQL and SeaORM, with the rows kept</td><td><span class="tag warn">Works today</span></td></tr>
+<tr><td>Ending a membership, against a model</td><td>Random operations against a model</td><td><span class="tag ">Later</span></td></tr>
+<tr><td>A crash at any step of signup, move or delete is correct</td><td>Crash after each commit and each call</td><td><span class="tag ">Later</span></td></tr>
+<tr><td>A pass works for one server, method, address and 30 seconds</td><td>Every claim changed, one by one</td><td><span class="tag ">Design</span></td></tr>
+<tr><td>No way around the check</td><td>3: requests without, with an old and with a made-up pass. 4: the directory stopped, slow, and answering for another server</td><td><span class="tag ">Design</span></td></tr></tbody></table></div></div>
 </section>
   </main>
   <footer class="foot">† is a proposed value. The rules of today are in <a href="../../spec/README.md">spec</a> and <a href="../../THESIS.md">THESIS.md</a>.</footer>

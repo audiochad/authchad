@@ -175,6 +175,19 @@ pub async fn create(conn: &impl ConnectionTrait, prefix: &Prefix) -> Result<(), 
     conn.execute_unprepared(&sql.create()).await.map(|_| ())
 }
 
+/// Adds the tables of newer versions, for a migration of the application.
+pub async fn upgrade(conn: &impl ConnectionTrait, prefix: &Prefix) -> Result<(), OpenError> {
+    let sql = sql(conn.get_database_backend(), prefix)?;
+    match version(conn, &sql).await? {
+        None => Err(OpenError::SchemaMissing(prefix.as_str().into())),
+        Some(v) if v == i64::from(VERSION) => Ok(()),
+        Some(v) => {
+            let up = sql.upgrade(v).ok_or(OpenError::Version(v))?;
+            conn.execute_unprepared(&up).await.map(|_| ()).map_err(OpenError::from)
+        }
+    }
+}
+
 /// Are the tables there, and does this program know them?
 pub async fn check(conn: &impl ConnectionTrait, sql: &Sql) -> Result<(), OpenError> {
     match version(conn, sql).await? {

@@ -2,11 +2,15 @@ use alloc::format;
 use alloc::string::String;
 use core::fmt::Write as _;
 
+use crate::row::Row as _;
 use crate::row::{Kind, Table};
-use crate::rows::TABLES;
+use crate::rows::{Membership, Place, TABLES, TenantRow};
 
 /// Version of the reference schema.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
+
+/// The tables that each version added. Migrations only add.
+const ADDED: &[(u32, &[&Table])] = &[(5, &[TenantRow::TABLE, Membership::TABLE, Place::TABLE])];
 
 /// Start of every table and index name.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -54,7 +58,7 @@ pub enum Dialect {
 }
 
 impl Dialect {
-    const fn kind(self, kind: Kind) -> &'static str {
+    pub(crate) const fn kind(self, kind: Kind) -> &'static str {
         match (self, kind) {
             (Self::Sqlite, Kind::Int) => "INTEGER",
             (Self::Postgres, Kind::Int) => "BIGINT",
@@ -116,6 +120,22 @@ pub fn create(dialect: Dialect, place: &str, prefix: &Prefix) -> String {
     out
 }
 
+/// The SQL that brings a database from version `from` to [`VERSION`]. `None` if no migration exists from there.
+pub fn upgrade(dialect: Dialect, place: &str, prefix: &Prefix, from: u32) -> Option<String> {
+    let first = ADDED.first().map_or(VERSION, |(v, _)| *v);
+    if from >= VERSION || from + 1 < first {
+        return None;
+    }
+    let mut out = String::new();
+    for (_, tables) in ADDED.iter().filter(|(v, _)| *v > from) {
+        for table in *tables {
+            out += &create_table(dialect, place, prefix, table);
+        }
+    }
+    writeln!(out, "UPDATE {place}\"{}\" SET \"version\" = {VERSION};", prefix.name("meta")).ok();
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,6 +148,16 @@ mod tests {
         for bad in ["_", "auth", "Auth_", "1a_", "a\"; DROP TABLE x;_", "abcdefghijklmnop_", "sqlite_x_", "pg_", "a b_"]
         {
             assert!(Prefix::new(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn upgrades_add_the_new_tables_only() {
+        let up = upgrade(Dialect::Sqlite, "", &Prefix::default(), 4).unwrap_or_default();
+        assert!(up.contains("CREATE TABLE \"auth_tenants\"") && up.contains("\"auth_memberships\""));
+        assert!(up.contains("\"auth_places\"") && !up.contains("\"auth_users\"") && up.ends_with("= 5;\n"));
+        for none in [0, 3, 5, 6] {
+            assert_eq!(upgrade(Dialect::Postgres, "", &Prefix::default(), none), None, "{none}");
         }
     }
 

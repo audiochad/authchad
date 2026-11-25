@@ -13,5 +13,7 @@ auth-chad = { workspace = true, features = ["axum", "recovery", "oidc", "e2ee", 
 auth-chad-testing.workspace = true
 axum.workspace = true
 
+serde = { workspace = true, features = ["std"] }
+
 [lints]
 workspace = true

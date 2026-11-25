@@ -127,7 +127,12 @@ fn a_tenant_session_is_for_one_tenant() {
     block_on(async {
         let w = World::default();
         let p = Person::join(&w, 1, "jane").await;
-        let (a, b) = (Tenant([1; 16]), Tenant([2; 16]));
+        let mut tenants = Vec::new();
+        for name in ["a", "b"] {
+            let made = auth_chad_tenant::create(&w.ctx(), &w.store, &mut w.draws(), name, Some(p.id)).await;
+            tenants.push(done(&w, made.unwrap()).await.id);
+        }
+        let (a, b) = (tenants[0], tenants[1]);
         let cookie = p.login_in(&w, a, &p.soft, Bind::Cookie, 1).await.unwrap().token;
         assert!(session::authenticate_cookie(&w.ctx_in(a), &w.store, &cookie).await.is_ok());
         assert!(session::authenticate_cookie(&w.ctx_in(b), &w.store, &cookie).await.is_err());

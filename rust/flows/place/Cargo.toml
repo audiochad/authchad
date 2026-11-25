@@ -1,0 +1,15 @@
+[package]
+name = "auth-chad-place"
+description = "Where the data of a tenant or a user is"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+auth-chad-core.workspace = true
+
+[lints]
+workspace = true

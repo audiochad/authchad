@@ -81,9 +81,6 @@ async fn finish<A: Service>(
 ) -> Result<Response> {
     let ctx = p.ctx(Tenant::ROOT, ip);
     let user = done.out.user();
-    if !p.hooks.may_enter(user, ctx.tenant).await {
-        return Err(Refused(Code::Forbidden));
-    }
     let next = session::open(&ctx, p.store, &mut p.draws(), &done.out, bind).await?;
     // First the recovery: it ends every session of the user.
     let mut writes = done.writes;

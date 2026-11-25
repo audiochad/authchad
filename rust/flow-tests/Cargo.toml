@@ -25,6 +25,8 @@ auth-chad-keys = { workspace = true, features = ["rs256-sign"] }
 auth-chad-oidc.workspace = true
 auth-chad-provider.workspace = true
 auth-chad-recovery.workspace = true
+auth-chad-tenant.workspace = true
+auth-chad-place.workspace = true
 serde_json = { workspace = true, features = ["std"] }
 
 [lints]

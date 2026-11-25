@@ -88,6 +88,7 @@ dependencies = [
  "auth-chad-keys",
  "auth-chad-oidc",
  "auth-chad-passkey",
+ "auth-chad-place",
  "auth-chad-postgres",
  "auth-chad-provider",
  "auth-chad-recovery",
@@ -95,6 +96,7 @@ dependencies = [
  "auth-chad-session",
  "auth-chad-signup",
  "auth-chad-sqlite",
+ "auth-chad-tenant",
 ]
 
 [[package]]
@@ -117,10 +119,12 @@ dependencies = [
  "auth-chad-keys",
  "auth-chad-oidc",
  "auth-chad-passkey",
+ "auth-chad-place",
  "auth-chad-provider",
  "auth-chad-recovery",
  "auth-chad-session",
  "auth-chad-signup",
+ "auth-chad-tenant",
  "auth-chad-testing",
  "axum",
  "getrandom 0.4.3",
@@ -205,10 +209,12 @@ dependencies = [
  "auth-chad-keys",
  "auth-chad-oidc",
  "auth-chad-passkey",
+ "auth-chad-place",
  "auth-chad-provider",
  "auth-chad-recovery",
  "auth-chad-session",
  "auth-chad-signup",
+ "auth-chad-tenant",
  "auth-chad-testing",
  "serde_json",
 ]
@@ -261,6 +267,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "auth-chad-place"
+version = "0.0.0"
+dependencies = [
+ "auth-chad-core",
+]
+
+[[package]]
 name = "auth-chad-postgres"
 version = "0.0.0"
 dependencies = [
@@ -290,6 +303,7 @@ dependencies = [
  "auth-chad",
  "auth-chad-testing",
  "axum",
+ "serde",
 ]
 
 [[package]]
@@ -321,6 +335,7 @@ dependencies = [
  "auth-chad-core",
  "auth-chad-dpop",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -341,6 +356,14 @@ dependencies = [
  "rusqlite",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "auth-chad-tenant"
+version = "0.0.0"
+dependencies = [
+ "auth-chad-core",
+ "auth-chad-session",
 ]
 
 [[package]]

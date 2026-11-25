@@ -83,7 +83,7 @@ pub fn nonce(keys: &Keys, now: UnixTime) -> Result<String, Error> {
     nonce_at(keys, now.0 / NONCE_WINDOW_SECS)
 }
 
-fn checked(ctx: &Ctx<'_>, proof: &str, target: Target<'_>) -> Result<(Proof, Claims), Error> {
+fn checked(ctx: &Ctx<'_>, base: &str, proof: &str, target: Target<'_>) -> Result<(Proof, Claims), Error> {
     let bad = |_| Error(Code::DpopProof);
     let ensure = |ok: bool| if ok { Ok(()) } else { Err(Error(Code::DpopProof)) };
     ensure(proof.len() <= MAX_PROOF)?;
@@ -94,9 +94,8 @@ fn checked(ctx: &Ctx<'_>, proof: &str, target: Target<'_>) -> Result<(Proof, Cla
     let key = jwk.key().map_err(|_| Code::DpopProof)?;
     let claims: Claims = jws.verify(&key).map_err(bad)?;
     ensure(!claims.jti.is_empty() && claims.jti.len() <= MAX_JTI)?;
-    let issuer = &ctx.config.issuer;
     ensure(claims.htm == target.method)?;
-    ensure(claims.htu.strip_prefix(issuer.as_ref()) == Some(target.path))?;
+    ensure(claims.htu.strip_prefix(base) == Some(target.path))?;
     ensure(claims.iat.abs_diff(ctx.now.0) <= SKEW_SECS)?;
     ensure(claims.ath == target.token.map(ath))?;
     Ok((Proof { jkt: key.thumbprint(), key }, claims))
@@ -104,7 +103,18 @@ fn checked(ctx: &Ctx<'_>, proof: &str, target: Target<'_>) -> Result<(Proof, Cla
 
 /// Checks a proof: signature, target, time, token, server nonce, first use.
 pub fn verify(ctx: &Ctx<'_>, replay: &impl Replay, proof: &str, target: Target<'_>) -> Result<Proof, Error> {
-    let (proof, claims) = checked(ctx, proof, target)?;
+    verify_at(ctx, replay, &ctx.config.issuer, proof, target)
+}
+
+/// [`verify`] for a request to another origin of the same server, for example a tenant's own host.
+pub fn verify_at(
+    ctx: &Ctx<'_>,
+    replay: &impl Replay,
+    origin: &str,
+    proof: &str,
+    target: Target<'_>,
+) -> Result<Proof, Error> {
+    let (proof, claims) = checked(ctx, origin, proof, target)?;
     let window = ctx.now.0 / NONCE_WINDOW_SECS;
     let current = nonce_at(ctx.keys, window)?;
     let given = claims.nonce.ok_or(Code::DpopNonce)?;

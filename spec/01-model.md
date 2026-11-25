@@ -26,14 +26,9 @@ Disabling a user ends sessions, tokens and device keys in the same commit.
 
 ## Entering a tenant
 
-The application implements one port:
-
-```
-may_enter(user, tenant) -> yes | no
-```
-
-A session is for one tenant. Entering another tenant creates another session, and can need another login if that
-tenant's policy is stricter. The library stores no roles.
+A user may enter a tenant with an active membership ([14](14-tenants.md)). A session is for one tenant. Entering
+another tenant creates another session, and can need another login if that tenant's policy is stricter. The library
+stores no roles: the application adds its own columns to the memberships table.
 
 ## Credentials
 

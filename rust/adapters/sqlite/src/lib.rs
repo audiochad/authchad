@@ -103,12 +103,12 @@ pub fn apply(tx: &Transaction<'_>, sql: &Sql, writes: Writes) -> Result<(), Comm
     Ok(())
 }
 
-/// Creates the tables, if they do not exist.
+/// Creates the tables, or adds the tables of newer versions.
 pub fn migrate(tx: &Transaction<'_>, sql: &Sql) -> Result<(), OpenError> {
     match version(tx, sql)? {
         None => Ok(tx.execute_batch(&sql.create())?),
         Some(v) if v == i64::from(VERSION) => Ok(()),
-        Some(v) => Err(OpenError::Version(v)),
+        Some(v) => Ok(tx.execute_batch(&sql.upgrade(v).ok_or(OpenError::Version(v))?)?),
     }
 }
 

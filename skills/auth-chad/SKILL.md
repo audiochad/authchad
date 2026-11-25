@@ -24,7 +24,8 @@ description: Add authentication to a Rust application with the auth-chad library
 | An API key for a program that can send only a header (not recommended; offer a device first) | `api-keys.md` | `axum` |
 | A way back into an account | `recovery.md` | `axum` |
 | "Sign in with…", company login | `external-login.md` | `axum` |
-| Several tenants | `tenants.md` | `session` |
+| Organizations or customers with members (tenants) | `tenants.md` | `axum` |
+| Data of each tenant or user in its own database (a separate directory) | `directory.md` | `axum` |
 | End-to-end encryption | `e2ee.md` | `e2ee` |
 | Support staff that see the application as a user | `view-as.md` | `axum` |
 | Tests | `testing.md` | dev-dependency `auth-chad-testing` |

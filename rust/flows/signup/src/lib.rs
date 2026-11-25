@@ -7,10 +7,10 @@ use alloc::vec::Vec;
 
 use auth_chad_core::ceremony;
 use auth_chad_core::row::{Field, Row};
-use auth_chad_core::rows::{ExternalIdentity, Invite, User};
+use auth_chad_core::rows::{ExternalIdentity, Invite, MemberState, Membership, User};
 use auth_chad_core::store::Query;
 use auth_chad_core::{
-    Code, Ctx, Decision, Draws, Error, Proved, Reader, SignupMode, Stored, UnixTime, UserId, Write, token_hash,
+    Code, Ctx, Decision, Draws, Error, Proved, Reader, SignupMode, Stored, Tenant, UnixTime, UserId, Write, token_hash,
 };
 use auth_chad_passkey::{CreationOptions, Names, NewCredential, check_new, creation_options};
 use serde::{Deserialize, Serialize};
@@ -134,7 +134,7 @@ pub async fn start(
             (SignupMode::External, None, Some(who))
         }
     };
-    if !ctx.config.policy.allows(mode) {
+    if !ctx.config.policy.allows(mode) || (ctx.tenant != Tenant::ROOT && hash.is_none()) {
         return Err(Code::SignupClosed.into());
     }
     let names_ok = text_ok(names.user_name, MAX_NAME * 4) && text_ok(names.display_name, MAX_NAME * 4);
@@ -192,7 +192,8 @@ pub struct Created {
     pub invite: Option<Invite>,
 }
 
-/// Creates the user. Add a session, a recovery method and the application's own rows to the same commit.
+/// Creates the user. Add a session, a recovery method and the application's own rows to the same commit. In a tenant,
+/// only an invite of that tenant gives the permission, and the user becomes its member.
 pub async fn finish(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
@@ -234,6 +235,13 @@ pub async fn finish(
             linked: ctx.now,
             checked: ctx.now,
         }));
+    }
+    if ctx.tenant != Tenant::ROOT {
+        if used.is_none() {
+            return Err(Code::SignupClosed.into());
+        }
+        writes.push(Write::insert(Membership { tenant: ctx.tenant, user: user.id, state: MemberState::Active }));
+        proved = proved.with_membership(ctx.tenant);
     }
     writes.push(Write::insert(passkey));
     writes.push(Write::insert(ctx.event(draws, Some(user.id), "signup")));

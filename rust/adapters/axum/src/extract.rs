@@ -11,6 +11,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, header};
 use axum::middleware::Next;
 use axum::response::Response;
 
+use crate::tenant::{Here, cookie_for, tenant_origin};
 use crate::{Refused, RefusedApp, Service};
 
 pub const COOKIE: &str = "__Host-session";
@@ -58,23 +59,39 @@ pub(crate) fn client_ip(parts: &Parts) -> Option<String> {
 
 /// A request that changes something and has only a cookie must come from an allowed page.
 pub(crate) fn same_origin(method: &Method, headers: &HeaderMap, origins: &[Box<str>]) -> Result<(), Refused> {
+    same_origin_or(method, headers, origins, None)
+}
+
+/// [`same_origin`], where the page can also be on a tenant's own host.
+fn same_origin_or(
+    method: &Method,
+    headers: &HeaderMap,
+    origins: &[Box<str>],
+    also: Option<&str>,
+) -> Result<(), Refused> {
     if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
         return Ok(());
     }
     let site = single(headers, "sec-fetch-site")?;
     let origin = single(headers, "origin")?;
     let site_ok = site.is_none_or(|s| s == "same-origin" || s == "same-site");
-    let origin_ok = origin.is_some_and(|o| origins.iter().any(|a| a.as_ref() == o));
+    let origin_ok = origin.is_some_and(|o| origins.iter().any(|a| a.as_ref() == o) || also == Some(o));
     if site_ok && origin_ok { Ok(()) } else { Err(Refused(Code::Forbidden)) }
 }
 
-/// The `DPoP` proof of a request, checked.
+/// The `DPoP` proof of a request, checked. On a tenant's own host, the proof names that host.
 pub(crate) fn proof<A: Service>(auth: &A, parts: &Parts, token: Option<&str>) -> Result<Proof, Refused> {
     let p = auth.auth();
     let text = single(&parts.headers, "dpop")?.ok_or(Code::DpopProof)?;
     let path = parts.extensions.get::<axum::extract::OriginalUri>().map_or(parts.uri.path(), |u| u.0.path());
     let target = Target { method: parts.method.as_str(), path, token };
-    Ok(auth_chad_dpop::verify(&p.ctx(Tenant::ROOT, None), p.replay, text, target)?)
+    let host = parts
+        .extensions
+        .get::<Here>()
+        .and_then(|h| h.name.as_deref())
+        .and_then(|n| tenant_origin(p.tenancy, p.secure, n));
+    let ctx = p.ctx(Tenant::ROOT, None);
+    Ok(auth_chad_dpop::verify_at(&ctx, p.replay, host.as_deref().unwrap_or(&p.config.issuer), text, target)?)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -166,9 +183,9 @@ impl Caller {
     }
 }
 
-async fn caller<A: Service>(auth: &A, parts: &Parts) -> Caller {
+async fn caller<A: Service>(auth: &A, parts: &Parts, here: Result<&Here, Refused>) -> Caller {
     let p = auth.auth();
-    let tenant = parts.extensions.get::<Tenant>().copied().unwrap_or(Tenant::ROOT);
+    let tenant = here.map_or(Tenant::ROOT, |h| h.tenant);
     let ip = client_ip(parts);
     let ctx = p.ctx(tenant, ip.as_deref());
     let mut found = Caller {
@@ -179,6 +196,15 @@ async fn caller<A: Service>(auth: &A, parts: &Parts) -> Caller {
         audience: Arc::clone(&p.paths.audience),
         proof: None,
     };
+    let here = match here {
+        Ok(here) => here,
+        Err(e) => {
+            found.who = Err(e);
+            return found;
+        }
+    };
+    let session_cookie = cookie_for(p.tenancy, cookie_name(p.secure), here);
+    let page = here.name.as_deref().and_then(|n| tenant_origin(p.tenancy, p.secure, n));
     // An `Authorization` header wins: another site's page can send a cookie, but not this header.
     match single(&parts.headers, "authorization") {
         Err(e) => found.who = Err(e),
@@ -204,9 +230,9 @@ async fn caller<A: Service>(auth: &A, parts: &Parts) -> Caller {
             }
         }
         Ok(None) => {
-            if let Some(value) = cookie(&parts.headers, cookie_name(p.secure)) {
+            if let Some(value) = cookie(&parts.headers, &session_cookie) {
                 found.via = Via::Cookie;
-                found.who = match same_origin(&parts.method, &parts.headers, &p.config.origins) {
+                found.who = match same_origin_or(&parts.method, &parts.headers, &p.config.origins, page.as_deref()) {
                     Err(e) => Err(e),
                     Ok(()) => by_cookie(p.store, &ctx, value).await,
                 };
@@ -270,7 +296,23 @@ pub async fn authenticate<A: Service>(State(auth): State<Arc<A>>, req: Request, 
     let (mut parts, body) = req.into_parts();
     let dpop = parts.headers.contains_key("dpop");
     if parts.extensions.get::<Caller>().is_none() {
-        let found = caller(auth.as_ref(), &parts).await;
+        let p = auth.auth();
+        let here = crate::tenant::resolve(&p, &parts).await;
+        if let Ok(here) = &here {
+            parts.extensions.insert(here.clone());
+        }
+        let found = caller(auth.as_ref(), &parts, here.as_ref().map_err(|e| *e)).await;
+        let who = found.who.as_ref().ok();
+        if let Some(member) = match who {
+            Some(who) => crate::tenant::membership(&p, who).await,
+            None => None,
+        } {
+            parts.extensions.insert(member);
+        }
+        let tenant = here.as_ref().map_or(Tenant::ROOT, |h| h.tenant);
+        if let Some(placed) = crate::place::placed(&p, tenant, who).await {
+            parts.extensions.insert(placed);
+        }
         parts.extensions.insert(found);
     }
     let mut res = next.run(Request::from_parts(parts, body)).await;

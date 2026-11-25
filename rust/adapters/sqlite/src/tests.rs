@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
+use auth_chad_core::row::Field as _;
 use auth_chad_core::rows::{Used, User};
 use auth_chad_core::{Row, UserId};
 use auth_chad_testing::conformance;
@@ -95,4 +96,65 @@ fn the_reference_schema_is_current() {
         std::fs::write(path, &want).unwrap();
     }
     assert_eq!(std::fs::read_to_string(path).unwrap_or_default(), want, "run with AUTH_CHAD_BLESS=1");
+}
+
+#[tokio::test]
+async fn version_4_gets_the_new_tables_and_keeps_its_rows() {
+    let dir = dir("upgrade");
+    let path = dir.join("a.db");
+    let prefix = Prefix::default();
+    SqliteStore::create(&path, &prefix, 1).unwrap().commit(vec![Write::insert(user(1))]).await.unwrap();
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "DROP TABLE auth_tenants; DROP TABLE auth_memberships; DROP TABLE auth_places; UPDATE auth_meta SET version = 4;",
+    )
+    .unwrap();
+    drop(conn);
+    assert!(matches!(SqliteStore::open(&path, &prefix, 1), Err(OpenError::Version(4))), "opening never migrates");
+    let store = SqliteStore::create(&path, &prefix, 1).unwrap();
+    assert!(store.get::<User>(&[UserId([1; 16]).store()]).await.unwrap().is_some());
+    assert!(SqliteStore::open(&path, &prefix, 1).is_ok());
+    let conn = Connection::open(&path).unwrap();
+    conn.execute("UPDATE auth_meta SET version = 3", []).unwrap();
+    drop(conn);
+    assert!(matches!(SqliteStore::create(&path, &prefix, 1), Err(OpenError::Version(3))), "no migration from 3");
+}
+
+auth_chad_core::member_columns! {
+    struct Role { role: String, seat: Option<u32> }
+}
+
+#[tokio::test]
+async fn memberships_have_the_applications_columns() {
+    use auth_chad_core::Tenant;
+    use auth_chad_core::member::{self, Member};
+    use auth_chad_core::rows::{MemberState, Membership};
+    let dir = dir("member");
+    let path = dir.join("a.db");
+    let store = SqliteStore::create(&path, &Prefix::default(), 1).unwrap();
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "ALTER TABLE auth_memberships ADD COLUMN role TEXT NOT NULL DEFAULT 'member';
+         ALTER TABLE auth_memberships ADD COLUMN seat INTEGER;",
+    )
+    .unwrap();
+    drop(conn);
+    let (t, u) = (Tenant([5; 16]), UserId([1; 16]));
+    let row = Membership { tenant: t, user: u, state: MemberState::Active };
+    store
+        .commit_with(vec![Write::insert(user(1)), Write::insert(row)], move |tx| {
+            tx.execute("UPDATE auth_memberships SET seat = 3", []).map(|_| ()).map_err(|_| CommitError::Backend)
+        })
+        .await
+        .unwrap();
+    let got: Option<Member<Role>> = member::read(&store, t, u).await.unwrap();
+    assert_eq!(
+        got.map(|m| (m.state, m.columns)),
+        Some((MemberState::Active, Role { role: "member".into(), seat: Some(3) }))
+    );
+    assert!(member::read::<Role>(&store, Tenant([6; 16]), u).await.unwrap().is_none());
+    let plain = store.get::<Membership>(&[t.store(), u.store()]).await.unwrap().unwrap();
+    store.commit(vec![plain.replace(Membership { state: MemberState::Suspended, ..plain.row.clone() })]).await.unwrap();
+    let got = member::read::<Role>(&store, t, u).await.unwrap().unwrap();
+    assert_eq!((got.state, got.columns.role.as_str()), (MemberState::Suspended, "member"), "library writes keep them");
 }

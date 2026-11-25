@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use auth_chad_api_key::{self as api_key, Created, Request};
-use auth_chad_core::{Code, KeyId, Store, Tenant, UnixTime};
+use auth_chad_core::{Code, KeyId, Store, UnixTime};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get};
@@ -40,7 +40,7 @@ async fn create<A: Service>(
         return Err(Refused(Code::Forbidden));
     }
     let request = Request { name: &b.name, scopes: &scopes, lifetime: b.lifetime };
-    let ctx = p.ctx(Tenant::ROOT, None);
+    let ctx = p.ctx(who.0.tenant(), None);
     let made = api_key::create(&ctx, p.store, &mut p.draws(), keys, fresh.0, request).await?;
     p.store.commit(made.writes).await?;
     Ok((StatusCode::CREATED, Json(made.out)))
@@ -74,7 +74,7 @@ async fn list<A: Service>(who: InPerson, State(auth): St<A>) -> Result<Json<Vec<
 async fn revoke<A: Service>(who: InPerson, State(auth): St<A>, Path(id): Path<String>) -> Result<StatusCode> {
     let p = auth.auth();
     let id = KeyId::parse(&id).ok_or(Code::NotFound)?;
-    let done = api_key::revoke(&p.ctx(Tenant::ROOT, None), p.store, &mut p.draws(), &who.0, id).await?;
+    let done = api_key::revoke(&p.ctx(who.0.tenant(), None), p.store, &mut p.draws(), &who.0, id).await?;
     p.store.commit(done.writes).await?;
     Ok(StatusCode::NO_CONTENT)
 }

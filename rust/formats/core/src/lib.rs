@@ -11,6 +11,11 @@ pub mod crypto;
 pub mod encoding;
 mod error;
 pub mod id;
+#[doc(hidden)]
+pub mod __private {
+    pub use alloc::vec::Vec;
+}
+pub mod member;
 #[cfg(feature = "std")]
 mod memory;
 pub mod policy;

@@ -70,3 +70,50 @@ fn the_reference_schema_is_current() {
     }
     assert_eq!(std::fs::read_to_string(path).unwrap_or_default(), want, "run with AUTH_CHAD_BLESS=1");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn version_4_gets_the_new_tables_and_memberships_keep_the_applications_columns() {
+    use auth_chad_core::member::{self, Member};
+    use auth_chad_core::row::Field as _;
+    use auth_chad_core::rows::{MemberState, Membership, User};
+    use auth_chad_core::{Tenant, UserId};
+    let Some(url) = url() else { return };
+    let schema = format!("u{}_{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+    let mut first = connect(&url).await;
+    first.batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema}")).await.unwrap();
+    let prefix = Prefix::default();
+    let sql = sql(&schema, &prefix).unwrap();
+    migrate(&mut first, &sql).await.unwrap();
+    first
+        .batch_execute(&format!(
+            "DROP TABLE {schema}.auth_tenants; DROP TABLE {schema}.auth_memberships; DROP TABLE {schema}.auth_places;
+             UPDATE {schema}.auth_meta SET version = 4;"
+        ))
+        .await
+        .unwrap();
+    assert!(matches!(
+        PostgresStore::new(vec![connect(&url).await], &schema, &prefix).await,
+        Err(OpenError::Version(4))
+    ));
+    migrate(&mut first, &sql).await.unwrap();
+    first
+        .batch_execute(&format!(
+            "ALTER TABLE {schema}.auth_memberships ADD COLUMN role TEXT NOT NULL DEFAULT 'member';
+             ALTER TABLE {schema}.auth_memberships ADD COLUMN seat BIGINT;"
+        ))
+        .await
+        .unwrap();
+    let store = PostgresStore::new(vec![first], &schema, &prefix).await.unwrap();
+    let (t, u) = (Tenant([5; 16]), UserId([1; 16]));
+    let user =
+        User { id: u, identifier: None, created: UnixTime(1), disabled: false, hold_until: None, recovered_at: None };
+    let row = Membership { tenant: t, user: u, state: MemberState::Active };
+    store.commit(vec![Write::insert(user), Write::insert(row)]).await.unwrap();
+    auth_chad_core::member_columns! {
+        struct Role { role: String, seat: Option<u32> }
+    }
+    let got: Option<Member<Role>> = member::read(&store, t, u).await.unwrap();
+    assert_eq!(got.map(|m| m.columns), Some(Role { role: "member".into(), seat: None }));
+    let plain = store.get::<Membership>(&[t.store(), u.store()]).await.unwrap().unwrap();
+    assert_eq!(plain.row.state, MemberState::Active);
+}

@@ -204,8 +204,10 @@ pub async fn approve<const S: u64>(
     let mut event = ctx.event(draws, Some(user), "device_approve");
     event.target = Some(device.id.to_string());
     let next = DeviceRequest { state: RequestState::Approved, ..r.clone() };
-    let writes = [owner.require(), waiting.stored.replace(next), Write::insert(device.clone()), Write::insert(event)];
-    Ok(Decision { out: device, writes: writes.into() })
+    let mut writes =
+        Vec::from([owner.require(), waiting.stored.replace(next), Write::insert(device.clone()), Write::insert(event)]);
+    writes.extend(auth_chad_core::member::active(ctx, reader, user).await?.map(|m| m.require()));
+    Ok(Decision { out: device, writes })
 }
 
 pub fn deny(ctx: &Ctx<'_>, draws: &mut impl Draws, user: UserId, waiting: &Waiting) -> Decision<()> {

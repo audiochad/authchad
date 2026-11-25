@@ -19,6 +19,8 @@ auth-chad-dpop = { path = "formats/dpop" }
 auth-chad-passkey = { path = "flows/passkey" }
 auth-chad-session = { path = "flows/session" }
 auth-chad-signup = { path = "flows/signup" }
+auth-chad-tenant = { path = "flows/tenant" }
+auth-chad-place = { path = "flows/place" }
 auth-chad-recovery = { path = "flows/recovery" }
 auth-chad-api-key = { path = "flows/api-key" }
 auth-chad-device = { path = "flows/device" }

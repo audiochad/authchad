@@ -194,6 +194,8 @@ async fn from_code(
     let used =
         AuthCode { grant: Some(grant.id), expires: ctx.now.plus(ctx.config.limits.ceremony), ..found.row.clone() };
     let mut all = Vec::from([owner.require(), found.replace(used), Write::insert(grant)]);
+    let member = auth_chad_core::member::active(ctx, reader, user).await.map_err(|_| refused)?;
+    all.extend(member.map(|m| m.require()));
     all.extend(writes);
     Ok(Decision { out: Ok(out), writes: all })
 }

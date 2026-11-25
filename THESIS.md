@@ -17,7 +17,7 @@ A stolen database, log line or token must not let a thief log in as a user.
    migration path.
 5. **Policies only tighten.** Instance, tenant and route policies combine, and the strictest value wins.
 6. **The application owns its data.** Its types, tables, transactions, screens and routes. Auth data lives in the
-   application's database, next to its own.
+   application's database, next to its own, or in a directory database when the data is in many databases.
 7. **Nothing hidden.** The clock, randomness, storage, network and mail are inputs. The library writes no logs. It
    returns audit events, and the application decides what to do with them.
 8. **The specification is the product.** Each behavior is written down and has a trace that every language replays.
@@ -30,8 +30,10 @@ a tenant.
 
 ## One server
 
-The design is for one server process with its database. Replay protection and rate limits are in its memory. An application
-that needs several servers puts a shared limiter in front, and gives its own `Replay`. We do not build that.
+The design is for one server process with its database. Replay protection and rate limits are in its memory. Who and
+where fit on one server for most applications; what can be in many databases ([spec 15](spec/15-places.md)). An
+application that needs several servers puts a shared limiter in front, and gives its own `Replay`. We do not build that
+yet.
 
 ## Two levels of client
 

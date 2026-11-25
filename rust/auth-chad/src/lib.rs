@@ -7,6 +7,8 @@
 //! | `passkey` | Register passkeys, log in, add and remove |
 //! | `session` | Cookie and key-bound sessions, fresh login, signed links |
 //! | `signup` | Open, invite-only and external signup |
+//! | `tenant` | Tenants and memberships |
+//! | `place` | Where the data of each tenant or user is, with a separate directory |
 //! | `recovery` | Email, recovery key, owners |
 //! | `device` | CLIs and machines |
 //! | `api-key` | Secrets for programs that cannot hold a key. Not recommended |
@@ -39,6 +41,8 @@ pub use auth_chad_e2ee as e2ee;
 pub use auth_chad_oidc as oidc;
 #[cfg(feature = "passkey")]
 pub use auth_chad_passkey as passkey;
+#[cfg(feature = "place")]
+pub use auth_chad_place as place;
 #[cfg(feature = "postgres")]
 pub use auth_chad_postgres as postgres;
 #[cfg(feature = "provider")]
@@ -53,3 +57,5 @@ pub use auth_chad_session as session;
 pub use auth_chad_signup as signup;
 #[cfg(feature = "sqlite")]
 pub use auth_chad_sqlite as sqlite;
+#[cfg(feature = "tenant")]
+pub use auth_chad_tenant as tenant;

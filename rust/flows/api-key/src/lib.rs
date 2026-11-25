@@ -130,7 +130,9 @@ pub async fn create<const S: u64>(
     let mut event = ctx.event(draws, Some(user), "api_key_create");
     event.target = Some(row.id.to_string());
     let out = Created { id: row.id, secret, expires: row.expires };
-    Ok(Decision { out, writes: [owner.require(), Write::insert(row), Write::insert(event)].into() })
+    let mut writes = Vec::from([owner.require(), Write::insert(row), Write::insert(event)]);
+    writes.extend(auth_chad_core::member::active(ctx, reader, user).await?.map(|m| m.require()));
+    Ok(Decision { out, writes })
 }
 
 /// `Authorization: Bearer <key>`. The decision can record the use, and an event for a new address.
@@ -148,6 +150,7 @@ pub async fn authenticate(
     let found = reader.get::<ApiKey>(&[token_hash(secret).store()]).await?;
     let found = found.filter(|k| k.row.tenant == ctx.tenant && k.row.expires > ctx.now).ok_or(refused)?;
     let row = &found.row;
+    auth_chad_core::member::active(ctx, reader, row.user).await.map_err(|_| refused)?;
     let out = Authenticated::assert(Claims {
         subject: Subject::User(row.user),
         tenant: row.tenant,

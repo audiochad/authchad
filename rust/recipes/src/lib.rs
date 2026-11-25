@@ -5,6 +5,8 @@ pub mod api_keys {}
 pub mod connected_apps {}
 #[doc = include_str!("../../../docs/recipes/devices.md")]
 pub mod devices {}
+#[doc = include_str!("../../../docs/recipes/directory.md")]
+pub mod directory {}
 #[doc = include_str!("../../../docs/recipes/e2ee.md")]
 pub mod e2ee {}
 #[doc = include_str!("../../../docs/recipes/external-login.md")]

@@ -37,7 +37,7 @@ fn idp() -> SigningKey {
 }
 
 impl Hooks<MemStore> for App {
-    async fn may_invite(&self, who: &Authenticated) -> bool {
+    async fn may_invite(&self, _: &MemStore, who: &Authenticated, _: auth_chad_core::Tenant) -> bool {
         who.is_first_party()
     }
 

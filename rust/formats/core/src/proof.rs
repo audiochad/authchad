@@ -161,13 +161,14 @@ pub struct Proved {
     credential: Vec<u8>,
     at: UnixTime,
     external: Option<String>,
+    joined: Option<Tenant>,
 }
 
 impl Proved {
     /// For passkey code and tests. An application never calls this.
     #[doc(hidden)]
     pub const fn assert(user: UserId, credential: Vec<u8>, at: UnixTime) -> Self {
-        Self { user, credential, at, external: None }
+        Self { user, credential, at, external: None, joined: None }
     }
 
     /// For signup code: the issuer that gave the permission. Its row is in the same commit, so a reader cannot see it.
@@ -176,6 +177,18 @@ impl Proved {
     pub fn with_external(mut self, issuer: &str) -> Self {
         self.external = Some(issuer.into());
         self
+    }
+
+    /// For signup code: the tenant whose membership is in the same commit, so a reader cannot see it.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn with_membership(mut self, tenant: Tenant) -> Self {
+        self.joined = Some(tenant);
+        self
+    }
+
+    pub const fn joined(&self) -> Option<Tenant> {
+        self.joined
     }
 
     pub fn external(&self) -> Option<&str> {

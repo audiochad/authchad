@@ -12,7 +12,8 @@
 | API keys (not recommended) | [api-keys](api-keys.md) |
 | Recovery | [recovery](recovery.md) |
 | Another provider | [external-login](external-login.md) |
-| Tenants | [tenants](tenants.md) |
+| Tenants and members | [tenants](tenants.md) |
+| Data in other databases | [directory](directory.md) |
 | End-to-end encryption | [e2ee](e2ee.md) |
 | Support (view as a user) | [view-as](view-as.md) |
 | Tests | [testing](testing.md) |

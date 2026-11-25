@@ -220,10 +220,10 @@ table! {
     }
 }
 
-text_enum! { CodeKind { Request => "request", Code => "code" } }
+text_enum! { CodeKind { Request => "request", Code => "code", Enter => "enter" } }
 
 table! {
-    /// Pushed authorization requests and authorization codes.
+    /// Pushed authorization requests, authorization codes, and codes that enter a tenant on its own host.
     AuthCode = "codes", unique(), index(user, expires) {
         key { hash: [u8; 32] }
         kind: CodeKind,
@@ -273,6 +273,41 @@ table! {
     }
 }
 
+text_enum! { MemberState { Active => "active", Suspended => "suspended" } }
+
+table! {
+    /// An organization, a team or a customer: a boundary for sessions.
+    TenantRow = "tenants", unique(name), index() {
+        key { id: Tenant }
+        /// The tag in a host name or a path. Unique.
+        name: String,
+        created: UnixTime,
+    }
+}
+
+table! {
+    /// Who may enter a tenant. The application can add its own columns after these, with a default value.
+    Membership = "memberships", unique(), index(user) {
+        key { tenant: Tenant, user: UserId }
+        state: MemberState,
+    }
+}
+
+text_enum! { PlaceState { Creating => "creating", Active => "active", Moving => "moving", Removing => "removing" } }
+
+table! {
+    /// Where the data of a tenant or a user is. The library does not read the content.
+    Place = "places", unique(), index(state) {
+        key { owner: [u8; 16] }
+        /// JSON of the application's type.
+        place: String,
+        state: PlaceState,
+        /// Grows with each new place.
+        generation: u64,
+        created: UnixTime,
+    }
+}
+
 pub const TABLES: &[&Table] = &[
     User::TABLE,
     Passkey::TABLE,
@@ -292,4 +327,7 @@ pub const TABLES: &[&Table] = &[
     Event::TABLE,
     Outbox::TABLE,
     Envelope::TABLE,
+    TenantRow::TABLE,
+    Membership::TABLE,
+    Place::TABLE,
 ];

@@ -19,7 +19,9 @@ auth-chad/
 │   ├── flows/              decisions, no I/O
 │   │   ├── signup          open or invite only, external proof
 │   │   ├── passkey         register, log in, add, remove
-│   │   ├── session         cookie or DPoP, renew, fresh login, logout
+│   │   ├── session         cookie or DPoP, renew, fresh login, logout, entering a tenant
+│   │   ├── tenant          tenants and memberships
+│   │   ├── place           where the data of a tenant or user is (a separate directory)
 │   │   ├── recovery        email, recovery key, tenant owners
 │   │   ├── device          RFC 8628, machine keys
 │   │   ├── api-key         secrets for programs that cannot hold a key (optional)
@@ -46,8 +48,8 @@ A port moves to its own repository only if its package manager needs that.
 ## Dependency rules
 
 1. `formats` depends on `formats` only. `flows` depends on `formats`. `adapters` depend on both.
-2. A flow depends on no other flow, with two exceptions: `signup` and `recovery` use `passkey`, and `recovery` uses
-   `session` to end sessions. Shared types are in `core`.
+2. A flow depends on no other flow, with these exceptions: `signup` and `recovery` use `passkey`, and `recovery` and
+   `tenant` use `session` to end sessions. Shared types are in `core`.
 3. `formats` and `flows` are `no_std` with `alloc`. No async, no clock, no randomness, no environment.
 4. Only adapters name a database, a web framework or an async runtime.
 5. Nothing here knows an application's domain.

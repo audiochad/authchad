@@ -2,7 +2,7 @@
 
 ```rust
 use auth_chad::core::policy::Policy;
-use auth_chad::{Authenticated, Config, Store};
+use auth_chad::{Authenticated, Config, Store, Tenant};
 use auth_chad::axum::Hooks;
 
 fn invite_only(config: Config) -> Config {
@@ -13,13 +13,13 @@ fn invite_only(config: Config) -> Config {
 struct App;
 
 impl<S: Store> Hooks<S> for App {
-    async fn may_invite(&self, who: &Authenticated) -> bool {
-        who.is_first_party()   // replace with: is this user an admin of your application?
+    async fn may_invite(&self, _: &S, who: &Authenticated, tenant: Tenant) -> bool {
+        tenant == Tenant::ROOT && who.is_first_party()   // replace with: is this user an admin?
     }
 }
 ```
 
-`POST /auth/invites` gives a token once. The link is `https://app.example.com/signup?invite=<token>`, for one account and
+`POST /auth/invites` gives a token once. For a tenant: `/auth/tenants/{name}/invites`, and the new user becomes a member. The link is `https://app.example.com/signup?invite=<token>`, for one account and
 7 days. `GET` lists and `DELETE /auth/invites/{id}` cancels.
 
 The first account, from the host: `signup::create_invite(&ctx, &mut draws, None, None, "admin")`, then commit. The last

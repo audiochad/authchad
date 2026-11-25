@@ -109,3 +109,20 @@ async fn the_application_shares_the_transaction() {
 fn other_databases_are_refused() {
     assert!(matches!(sql(DbBackend::MySql, &Prefix::default()), Err(OpenError::Backend)));
 }
+
+#[tokio::test]
+async fn upgrade_adds_the_tables_of_version_5() {
+    let store = sqlite().await.unwrap();
+    let db = store.db();
+    db.execute_unprepared(
+        "DROP TABLE auth_tenants; DROP TABLE auth_memberships; DROP TABLE auth_places; UPDATE auth_meta SET version = 4;",
+    )
+    .await
+    .unwrap();
+    assert!(matches!(store.check().await, Err(OpenError::Version(4))));
+    upgrade(db, &Prefix::default()).await.unwrap();
+    store.check().await.unwrap();
+    upgrade(db, &Prefix::default()).await.unwrap();
+    db.execute_unprepared("UPDATE auth_meta SET version = 3").await.unwrap();
+    assert!(matches!(upgrade(db, &Prefix::default()).await, Err(OpenError::Version(3))));
+}

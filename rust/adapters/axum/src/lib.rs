@@ -12,14 +12,18 @@ mod error;
 mod external;
 mod extract;
 mod oauth;
+mod place;
 mod recover;
 mod routes;
+mod tenant;
 
+use std::marker::PhantomData;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use auth_chad_api_key::ApiKeys;
 use auth_chad_core::Value;
+use auth_chad_core::member::Columns;
 use auth_chad_core::rows::User;
 use auth_chad_core::{
     Authenticated, Clock, CommitError, Config, Ctx, Draws, Error, Keys, Replay, Store, Tenant, UnixTime, UserId, Writes,
@@ -34,6 +38,8 @@ pub use auth_chad_recovery::Mail;
 pub use error::{Refused, RefusedApp, status};
 pub use external::External;
 pub use extract::{ApiKey, Caller, ConnectedApp, FirstParty, FreshLogin, InPerson, authenticate};
+pub use place::{At, NoPlaces, PlaceBy, Placement, run_places};
+pub use tenant::{Here, Member, Tenancy};
 
 /// What the application decides. Every method has a default.
 pub trait Hooks<S: Store>: Send + Sync + 'static {
@@ -47,13 +53,19 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
         store.commit(writes)
     }
 
-    /// May this user enter this tenant? Called at login.
-    fn may_enter(&self, _user: UserId, _tenant: Tenant) -> impl Future<Output = bool> + Send {
-        std::future::ready(true)
+    /// May this user create and cancel invites of this tenant? [`Tenant::ROOT`] is the realm.
+    fn may_invite(&self, _store: &S, _who: &Authenticated, _tenant: Tenant) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
     }
 
-    /// May this user create and cancel invites?
-    fn may_invite(&self, _who: &Authenticated) -> impl Future<Output = bool> + Send {
+    /// May this user create a tenant? The user becomes its first member.
+    fn may_create_tenant(&self, _who: &Authenticated) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
+
+    /// May this user list, add, suspend and remove the members of this tenant? Read your own columns of the
+    /// memberships table to decide, for example a role.
+    fn may_manage(&self, _store: &S, _who: &Authenticated, _tenant: Tenant) -> impl Future<Output = bool> + Send {
         std::future::ready(false)
     }
 
@@ -176,9 +188,11 @@ pub struct Paths {
     pub external: Box<str>,
     /// The audience of bearer tokens that [`ConnectedApp`] accepts.
     pub audience: Arc<str>,
+    /// The login page, for a person who enters a tenant on its own host without a session. It gets `?return=<path>`.
+    pub login: Box<str>,
 }
 
-pub struct Auth<S, H = NoHooks, C = SystemClock, D = OsDraws, R = MemoryReplay> {
+pub struct Auth<S, H = NoHooks, C = SystemClock, D = OsDraws, R = MemoryReplay, M = (), P = NoPlaces> {
     pub(crate) config: Config,
     pub(crate) keys: Keys,
     pub(crate) store: S,
@@ -192,9 +206,12 @@ pub struct Auth<S, H = NoHooks, C = SystemClock, D = OsDraws, R = MemoryReplay> 
     pub(crate) paths: Paths,
     pub(crate) limiter: Option<Limiter>,
     pub(crate) secure: bool,
+    pub(crate) tenancy: Tenancy,
+    pub(crate) placement: P,
+    pub(crate) members: PhantomData<fn() -> M>,
 }
 
-impl<S, H, C, D, R> core::fmt::Debug for Auth<S, H, C, D, R> {
+impl<S, H, C, D, R, M, P> core::fmt::Debug for Auth<S, H, C, D, R, M, P> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "Auth({})", self.config.issuer)
     }
@@ -212,6 +229,7 @@ impl<S: Store> Auth<S> {
             device: "/device".into(),
             external: "/".into(),
             audience: config.issuer.as_ref().into(),
+            login: "/".into(),
         };
         Ok(Self {
             config,
@@ -227,12 +245,15 @@ impl<S: Store> Auth<S> {
             paths,
             limiter: Some(Limiter::new(120)),
             secure,
+            tenancy: Tenancy::None,
+            placement: NoPlaces,
+            members: PhantomData,
         })
     }
 }
 
-impl<S, H, C, D, R> Auth<S, H, C, D, R> {
-    pub fn with_hooks<H2>(self, hooks: H2) -> Auth<S, H2, C, D, R> {
+impl<S, H, C, D, R, M, P> Auth<S, H, C, D, R, M, P> {
+    pub fn with_hooks<H2>(self, hooks: H2) -> Auth<S, H2, C, D, R, M, P> {
         Auth {
             config: self.config,
             keys: self.keys,
@@ -247,11 +268,14 @@ impl<S, H, C, D, R> Auth<S, H, C, D, R> {
             paths: self.paths,
             limiter: self.limiter,
             secure: self.secure,
+            tenancy: self.tenancy,
+            placement: self.placement,
+            members: self.members,
         }
     }
 
     /// For tests: another clock and another random source.
-    pub fn with_sources<C2, D2>(self, clock: C2, draws: D2) -> Auth<S, H, C2, D2, R> {
+    pub fn with_sources<C2, D2>(self, clock: C2, draws: D2) -> Auth<S, H, C2, D2, R, M, P> {
         Auth {
             config: self.config,
             keys: self.keys,
@@ -266,11 +290,14 @@ impl<S, H, C, D, R> Auth<S, H, C, D, R> {
             paths: self.paths,
             limiter: self.limiter,
             secure: self.secure,
+            tenancy: self.tenancy,
+            placement: self.placement,
+            members: self.members,
         }
     }
 
     /// A replay guard that several servers share. The default is in memory, for one server.
-    pub fn with_replay<R2>(self, replay: R2) -> Auth<S, H, C, D, R2> {
+    pub fn with_replay<R2>(self, replay: R2) -> Auth<S, H, C, D, R2, M, P> {
         Auth {
             config: self.config,
             keys: self.keys,
@@ -285,7 +312,69 @@ impl<S, H, C, D, R> Auth<S, H, C, D, R> {
             paths: self.paths,
             limiter: self.limiter,
             secure: self.secure,
+            tenancy: self.tenancy,
+            placement: self.placement,
+            members: self.members,
         }
+    }
+
+    /// Your own columns of the memberships table. [`Member`] gives them to a handler, read with each request.
+    pub fn with_members<M2: Columns + Clone>(self) -> Auth<S, H, C, D, R, M2, P> {
+        Auth {
+            config: self.config,
+            keys: self.keys,
+            store: self.store,
+            hooks: self.hooks,
+            clock: self.clock,
+            draws: self.draws,
+            replay: self.replay,
+            provider: self.provider,
+            external: self.external,
+            api_keys: self.api_keys,
+            paths: self.paths,
+            limiter: self.limiter,
+            secure: self.secure,
+            tenancy: self.tenancy,
+            placement: self.placement,
+            members: PhantomData,
+        }
+    }
+
+    /// A separate directory: the data of each tenant or user is at a place that `placement` chooses. The auth
+    /// database is then the directory database. [`At`] gives the place to a handler.
+    pub fn with_places<P2: Placement>(self, placement: P2) -> Auth<S, H, C, D, R, M, P2> {
+        Auth {
+            config: self.config,
+            keys: self.keys,
+            store: self.store,
+            hooks: self.hooks,
+            clock: self.clock,
+            draws: self.draws,
+            replay: self.replay,
+            provider: self.provider,
+            external: self.external,
+            api_keys: self.api_keys,
+            paths: self.paths,
+            limiter: self.limiter,
+            secure: self.secure,
+            tenancy: self.tenancy,
+            placement,
+            members: self.members,
+        }
+    }
+
+    /// How a request names its tenant. The default is no tenants.
+    #[must_use]
+    pub fn with_tenancy(mut self, tenancy: Tenancy) -> Self {
+        self.tenancy = tenancy;
+        self
+    }
+
+    /// The login page, for a person who enters a tenant on its own host without a session.
+    #[must_use]
+    pub fn with_login_page(mut self, path: &str) -> Self {
+        self.paths.login = path.into();
+        self
     }
 
     /// Turns on connected apps.
@@ -352,6 +441,8 @@ pub trait Service: Send + Sync + 'static {
     type Hooks: Hooks<Self::Store>;
     type Replay: Replay + Send + Sync + 'static;
     type Draws: Draws + Clone + Send + Sync + 'static;
+    type Member: Columns + Clone;
+    type Placement: Placement;
 
     fn auth(&self) -> Parts<'_, Self>;
 }
@@ -369,6 +460,8 @@ pub struct Parts<'a, T: Service + ?Sized> {
     pub paths: &'a Paths,
     pub now: UnixTime,
     pub millis: u16,
+    pub tenancy: &'a Tenancy,
+    pub placement: &'a T::Placement,
     pub(crate) limiter: Option<&'a Limiter>,
     pub(crate) secure: bool,
     draws: &'a T::Draws,
@@ -384,18 +477,22 @@ impl<T: Service + ?Sized> Parts<'_, T> {
     }
 }
 
-impl<S, H, C, D, R> Service for Auth<S, H, C, D, R>
+impl<S, H, C, D, R, M, P> Service for Auth<S, H, C, D, R, M, P>
 where
     S: Store + 'static,
     H: Hooks<S>,
     C: Clock + Send + Sync + 'static,
     D: Draws + Clone + Send + Sync + 'static,
     R: Replay + Send + Sync + 'static,
+    M: Columns + Clone,
+    P: Placement,
 {
     type Store = S;
     type Hooks = H;
     type Replay = R;
     type Draws = D;
+    type Member = M;
+    type Placement = P;
 
     fn auth(&self) -> Parts<'_, Self> {
         let millis = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.subsec_millis());
@@ -411,6 +508,8 @@ where
             paths: &self.paths,
             now: self.clock.now(),
             millis: u16::try_from(millis).unwrap_or(0),
+            tenancy: &self.tenancy,
+            placement: &self.placement,
             limiter: self.limiter.as_ref(),
             secure: self.secure,
             draws: &self.draws,
@@ -442,7 +541,7 @@ pub fn oauth_router<A: Service, T: Clone + Send + Sync + 'static>(auth: Arc<A>) 
     oauth::router(auth)
 }
 
-impl<S, H, C, D, R> Auth<S, H, C, D, R>
+impl<S, H, C, D, R, M, P> Auth<S, H, C, D, R, M, P>
 where
     Self: Service,
 {

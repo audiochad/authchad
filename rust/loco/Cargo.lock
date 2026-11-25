@@ -371,11 +371,13 @@ dependencies = [
  "auth-chad-keys",
  "auth-chad-oidc",
  "auth-chad-passkey",
+ "auth-chad-place",
  "auth-chad-provider",
  "auth-chad-recovery",
  "auth-chad-sea-orm",
  "auth-chad-session",
  "auth-chad-signup",
+ "auth-chad-tenant",
 ]
 
 [[package]]
@@ -397,10 +399,12 @@ dependencies = [
  "auth-chad-jose",
  "auth-chad-oidc",
  "auth-chad-passkey",
+ "auth-chad-place",
  "auth-chad-provider",
  "auth-chad-recovery",
  "auth-chad-session",
  "auth-chad-signup",
+ "auth-chad-tenant",
  "axum",
  "getrandom 0.4.3",
  "serde",
@@ -503,6 +507,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "auth-chad-place"
+version = "0.0.0"
+dependencies = [
+ "auth-chad-core",
+]
+
+[[package]]
 name = "auth-chad-provider"
 version = "0.0.0"
 dependencies = [
@@ -541,6 +552,7 @@ dependencies = [
  "auth-chad-core",
  "auth-chad-dpop",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -550,6 +562,14 @@ dependencies = [
  "auth-chad-core",
  "auth-chad-passkey",
  "serde",
+]
+
+[[package]]
+name = "auth-chad-tenant"
+version = "0.0.0"
+dependencies = [
+ "auth-chad-core",
+ "auth-chad-session",
 ]
 
 [[package]]

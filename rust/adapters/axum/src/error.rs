@@ -44,7 +44,7 @@ pub const fn status(code: Code) -> StatusCode {
         Code::NotFound => StatusCode::NOT_FOUND,
         Code::Conflict | Code::Taken | Code::LastPasskey => StatusCode::CONFLICT,
         Code::RateLimited => StatusCode::TOO_MANY_REQUESTS,
-        Code::Backend => StatusCode::SERVICE_UNAVAILABLE,
+        Code::Backend | Code::NotReady | Code::Moving => StatusCode::SERVICE_UNAVAILABLE,
         _ => StatusCode::BAD_REQUEST,
     }
 }
@@ -62,6 +62,9 @@ impl IntoResponse for Refused {
         };
         if let Some(text) = challenge {
             res.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static(text));
+        }
+        if matches!(self.0, Code::NotReady | Code::Moving) {
+            res.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("2"));
         }
         res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         res

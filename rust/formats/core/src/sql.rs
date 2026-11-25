@@ -150,8 +150,30 @@ impl Sql {
         ]
     }
 
+    /// Ends every session, token, code and API key, for a database that was restored from a copy: the copy has
+    /// sessions that were ended since.
+    pub fn after_restore(&self) -> String {
+        use crate::row::Row as _;
+        use crate::rows::{ApiKey, AuthCode, Session, Token};
+        let tables = [Token::TABLE, Session::TABLE, AuthCode::TABLE, ApiKey::TABLE];
+        joined(tables.iter().map(|t| format!("DELETE FROM {};\n", self.name(t))), "")
+    }
+
+    /// Adds the application's own columns to the memberships table.
+    pub fn add_member_column(&self, column: &str, kind: crate::row::Kind, default: Option<&str>) -> String {
+        let name = self.name(crate::rows::Membership::TABLE);
+        let kind = self.dialect.kind(kind);
+        let tail = default.map_or_else(String::new, |d| format!(" NOT NULL DEFAULT {d}"));
+        format!("ALTER TABLE {name} ADD COLUMN \"{column}\" {kind}{tail};\n")
+    }
+
     pub fn version(&self) -> String {
         format!("SELECT \"version\" FROM {}\"{}\"", self.place, self.prefix.name("meta"))
+    }
+
+    /// The SQL from schema version `from` to the current one, if a migration exists.
+    pub fn upgrade(&self, from: i64) -> Option<String> {
+        crate::schema::upgrade(self.dialect, &self.place, &self.prefix, u32::try_from(from).ok()?)
     }
 
     pub fn create(&self) -> String {

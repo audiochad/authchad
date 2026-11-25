@@ -82,9 +82,17 @@ fn apply(tables: &mut HashMap<&'static str, Rows>, write: Write) -> Result<(), C
     Ok(())
 }
 
+/// Columns that the application added have their default, here `NULL`.
+fn padded(table: &Table, (mut values, version): RawRow) -> RawRow {
+    values.resize(table.columns.len().max(values.len()), Value::Null);
+    values.truncate(table.columns.len());
+    (values, version)
+}
+
 impl Reader for MemStore {
     async fn get_raw(&self, table: &'static Table, key: &[Value]) -> Result<Option<RawRow>, StoreError> {
-        Ok(self.tables.lock().unwrap().get(table.name).and_then(|rows| rows.get(key).cloned()))
+        let found = self.tables.lock().unwrap().get(table.name).and_then(|rows| rows.get(key).cloned());
+        Ok(found.map(|r| padded(table, r)))
     }
 
     async fn find_raw(&self, q: &Query) -> Result<Vec<RawRow>, StoreError> {
@@ -92,8 +100,11 @@ impl Reader for MemStore {
         let Some(rows) = tables.get(q.table.name) else { return Ok(Vec::new()) };
         let at = q.table.position(q.column).ok_or(StoreError)?;
         let after = |k: &[Value]| q.after.as_ref().is_none_or(|a| if q.descending { k[0] < *a } else { k[0] > *a });
-        let mut found: Vec<RawRow> =
-            rows.iter().filter(|(k, (v, _))| v[at] == q.value && after(k)).map(|(_, r)| r.clone()).collect();
+        let mut found: Vec<RawRow> = rows
+            .iter()
+            .filter(|(k, (v, _))| v[at] == q.value && after(k))
+            .map(|(_, r)| padded(q.table, r.clone()))
+            .collect();
         if q.descending {
             found.reverse();
         }

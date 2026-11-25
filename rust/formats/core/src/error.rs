@@ -54,6 +54,10 @@ codes! {
     /// Another provider's answer was refused.
     External => "external_identity_refused",
     RateLimited => "rate_limited",
+    /// The data of this tenant or user is not ready yet. Try again soon.
+    NotReady => "not_ready",
+    /// The data of this tenant or user moves now. Try again soon.
+    Moving => "moving",
     Backend => "unavailable",
 }
 

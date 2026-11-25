@@ -38,7 +38,12 @@ preconditions hold until commit: SQLite with an immediate transaction; PostgreSQ
 ## Migrations
 
 The version number is in `<prefix>meta`. Migrations are append-only and apply in one transaction where the database
-allows it. A server refuses a version that it does not know.
+allows it. A server refuses a version that it does not know. Opening never migrates: the migration step does, from
+version 4 on.
+
+| Version | Adds |
+|---|---|
+| 5 | `tenants`, `memberships`, `places` |
 
 ## Retention
 

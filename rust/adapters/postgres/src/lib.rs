@@ -168,7 +168,7 @@ async fn version(client: &impl GenericClient, sql: &Sql) -> Result<Option<i64>, 
     }
 }
 
-/// Creates the tables, if they do not exist. Several servers can run it at once.
+/// Creates the tables, or adds the tables of newer versions. Several servers can run it at once.
 pub async fn migrate(client: &mut Client, sql: &Sql) -> Result<(), OpenError> {
     client.execute("SELECT pg_advisory_lock($1)", &[&MIGRATION_LOCK]).await?;
     let found = version(client, sql).await;
@@ -179,7 +179,14 @@ pub async fn migrate(client: &mut Client, sql: &Sql) -> Result<(), OpenError> {
             tx.commit().await.map_err(OpenError::from)
         }
         Ok(Some(v)) if v == i64::from(VERSION) => Ok(()),
-        Ok(Some(v)) => Err(OpenError::Version(v)),
+        Ok(Some(v)) => match sql.upgrade(v) {
+            Some(up) => {
+                let tx = client.transaction().await?;
+                tx.batch_execute(&up).await?;
+                tx.commit().await.map_err(OpenError::from)
+            }
+            None => Err(OpenError::Version(v)),
+        },
         Err(e) => Err(e),
     };
     client.execute("SELECT pg_advisory_unlock($1)", &[&MIGRATION_LOCK]).await?;
