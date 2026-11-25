@@ -41,7 +41,7 @@ pre code { background: none; padding: 0; }
 section { padding-top: 56px; scroll-margin-top: 6px; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .head { display: grid; gap: 8px; padding-bottom: 13px; border-bottom: 2px solid var(--ink); }
 .head p { color: var(--quiet); }
-.sheet { background: var(--sheet); border: 2px solid var(--black); box-shadow: 5px 5px 0 var(--black); padding: clamp(16px, 2.6vw, 28px); min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.sheet { background: var(--sheet); border: 2px solid var(--black); box-shadow: 5px 5px 0 var(--black); padding: clamp(16px, 2.6vw, 28px); min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-content: start; }
 .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 18px; }
 .plain { padding-left: 1.3em; display: grid; gap: 8px; }
 .chips { list-style: none; padding: 0; margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; font-size: 12px; line-height: 1.4; }

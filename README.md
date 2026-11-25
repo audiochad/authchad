@@ -21,7 +21,7 @@ in an application.
 | [spec/](spec/README.md) | The normative specification |
 | [docs/recipes/](docs/recipes/README.md) | How to add one thing |
 | [docs/loco.md](docs/loco.md) | With Loco and SeaORM: wiring, examples, gaps |
-| [docs/wiki/](docs/wiki/directory-and-tenants.html) | Pages to open in a browser. Now: the design of tenants and a separate directory (no code yet) |
+| [docs/wiki/](docs/wiki/architectures.html) | Pages to open in a browser. Now: the four architectures and what to use when (1 works, 2 to 4 are a design) |
 | [docs/extraction.md](docs/extraction.md) | How the first consumer moves its code here |
 
 The specification and its test traces are the product. Each language is an implementation of them. Rust is the first.
