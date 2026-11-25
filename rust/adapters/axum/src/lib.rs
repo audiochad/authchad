@@ -7,6 +7,7 @@
 //!
 //! `examples/minimal` is a whole application.
 
+mod api_key;
 mod error;
 mod external;
 mod extract;
@@ -17,6 +18,7 @@ mod routes;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use auth_chad_api_key::ApiKeys;
 use auth_chad_core::Value;
 use auth_chad_core::rows::User;
 use auth_chad_core::{
@@ -31,7 +33,7 @@ pub use auth_chad_core::{Limiter, MemoryReplay};
 pub use auth_chad_recovery::Mail;
 pub use error::{Refused, RefusedApp, status};
 pub use external::External;
-pub use extract::{Caller, ConnectedApp, FirstParty, FreshLogin, InPerson, authenticate};
+pub use extract::{ApiKey, Caller, ConnectedApp, FirstParty, FreshLogin, InPerson, authenticate};
 
 /// What the application decides. Every method has a default.
 pub trait Hooks<S: Store>: Send + Sync + 'static {
@@ -57,6 +59,11 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
 
     /// May this user approve a device with this scope and data?
     fn may_approve(&self, _who: &Authenticated, _scope: &str, _data: &str) -> impl Future<Output = bool> + Send {
+        std::future::ready(true)
+    }
+
+    /// May this user make an API key with these scopes? Called only if [`Auth::with_api_keys`] turned them on.
+    fn may_create_key(&self, _who: &Authenticated, _scopes: &[&str]) -> impl Future<Output = bool> + Send {
         std::future::ready(true)
     }
 
@@ -181,6 +188,7 @@ pub struct Auth<S, H = NoHooks, C = SystemClock, D = OsDraws, R = MemoryReplay> 
     pub(crate) replay: R,
     pub(crate) provider: Provider,
     pub(crate) external: Vec<External>,
+    pub(crate) api_keys: Option<ApiKeys>,
     pub(crate) paths: Paths,
     pub(crate) limiter: Option<Limiter>,
     pub(crate) secure: bool,
@@ -215,6 +223,7 @@ impl<S: Store> Auth<S> {
             replay: MemoryReplay::default(),
             provider: Provider::default(),
             external: Vec::new(),
+            api_keys: None,
             paths,
             limiter: Some(Limiter::new(120)),
             secure,
@@ -234,6 +243,7 @@ impl<S, H, C, D, R> Auth<S, H, C, D, R> {
             replay: self.replay,
             provider: self.provider,
             external: self.external,
+            api_keys: self.api_keys,
             paths: self.paths,
             limiter: self.limiter,
             secure: self.secure,
@@ -252,6 +262,7 @@ impl<S, H, C, D, R> Auth<S, H, C, D, R> {
             replay: self.replay,
             provider: self.provider,
             external: self.external,
+            api_keys: self.api_keys,
             paths: self.paths,
             limiter: self.limiter,
             secure: self.secure,
@@ -270,6 +281,7 @@ impl<S, H, C, D, R> Auth<S, H, C, D, R> {
             replay,
             provider: self.provider,
             external: self.external,
+            api_keys: self.api_keys,
             paths: self.paths,
             limiter: self.limiter,
             secure: self.secure,
@@ -283,6 +295,13 @@ impl<S, H, C, D, R> Auth<S, H, C, D, R> {
             self.paths.audience = first.as_str().into();
         }
         self.provider = provider;
+        self
+    }
+
+    /// Turns on API keys. They are off by default, and not recommended: whoever has one can use it.
+    #[must_use]
+    pub fn with_api_keys(mut self, keys: ApiKeys) -> Self {
+        self.api_keys = Some(keys);
         self
     }
 
@@ -346,6 +365,7 @@ pub struct Parts<'a, T: Service + ?Sized> {
     pub replay: &'a T::Replay,
     pub provider: &'a Provider,
     pub external: &'a [External],
+    pub api_keys: Option<&'a ApiKeys>,
     pub paths: &'a Paths,
     pub now: UnixTime,
     pub millis: u16,
@@ -387,6 +407,7 @@ where
             replay: &self.replay,
             provider: &self.provider,
             external: &self.external,
+            api_keys: self.api_keys.as_ref(),
             paths: &self.paths,
             now: self.clock.now(),
             millis: u16::try_from(millis).unwrap_or(0),

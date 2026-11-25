@@ -22,6 +22,7 @@ auth-chad/
 │   │   ├── session         cookie or DPoP, renew, fresh login, logout
 │   │   ├── recovery        email, recovery key, tenant owners
 │   │   ├── device          RFC 8628, machine keys
+│   │   ├── api-key         secrets for programs that cannot hold a key (optional)
 │   │   ├── oidc            identity proof from another provider
 │   │   ├── provider        first-party and connected apps
 │   │   └── e2ee            identity keys, PRF envelopes (optional)

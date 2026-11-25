@@ -10,7 +10,7 @@ use auth_chad_core::crypto::equal;
 use auth_chad_core::encoding::{b64, unb64_array};
 use auth_chad_core::proof::Claims;
 use auth_chad_core::row::Field;
-use auth_chad_core::rows::{ExternalIdentity, Grant, Session, SessionKind, Token, TokenKind, User};
+use auth_chad_core::rows::{ApiKey, ExternalIdentity, Grant, Session, SessionKind, Token, TokenKind, User};
 use auth_chad_core::{
     Authenticated, Binding, Code, Ctx, Decision, Draws, Error, Fresh, Level, Proved, Reader, SessionId, Stored,
     Subject, UnixTime, UserId, View, Write, token_hash,
@@ -314,16 +314,17 @@ pub async fn logout(
     Ok(Decision { out: (), writes })
 }
 
-/// Ends every session, token and connected-app grant of a user. Device keys stay.
-pub fn end_everything(user: UserId) -> [Write; 3] {
+/// Ends every session, token, connected-app grant and API key of a user. Device keys stay.
+pub fn end_everything(user: UserId) -> [Write; 4] {
     [
         Write::delete_where::<Token>("user", user.store()),
         Write::delete_where::<Session>("user", user.store()),
         Write::delete_where::<Grant>("user", user.store()),
+        Write::delete_where::<ApiKey>("user", user.store()),
     ]
 }
 
-/// Ends every session, token and connected-app grant of the caller.
+/// Ends every session, token, connected-app grant and API key of the caller.
 pub fn logout_everywhere(ctx: &Ctx<'_>, draws: &mut impl Draws, who: &Authenticated) -> Result<Decision<()>, Error> {
     let user = who.in_person()?;
     let mut writes = Vec::from(end_everything(user));

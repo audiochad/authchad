@@ -2,7 +2,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::row::{Row, Table};
-use crate::{DeviceId, GrantId, SessionId, Tenant, UnixTime, UserId, table, text_enum};
+use crate::{DeviceId, GrantId, KeyId, SessionId, Tenant, UnixTime, UserId, table, text_enum};
 
 table! {
     /// Names and profile data belong to the application.
@@ -86,6 +86,23 @@ table! {
         data: String,
         created: UnixTime,
         expires: UnixTime,
+    }
+}
+
+table! {
+    /// A secret that a user made for a program that cannot hold a key. Stored as its hash.
+    ApiKey = "api_keys", unique(id), index(user, expires) {
+        key { hash: [u8; 32] }
+        id: KeyId,
+        tenant: Tenant,
+        user: UserId,
+        name: String,
+        scope: String,
+        created: UnixTime,
+        expires: UnixTime,
+        /// Up to five minutes old.
+        last_used: Option<UnixTime>,
+        last_ip: Option<String>,
     }
 }
 
@@ -262,6 +279,7 @@ pub const TABLES: &[&Table] = &[
     Session::TABLE,
     Token::TABLE,
     Invite::TABLE,
+    ApiKey::TABLE,
     Used::TABLE,
     Device::TABLE,
     DeviceRequest::TABLE,

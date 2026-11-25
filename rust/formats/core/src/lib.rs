@@ -25,7 +25,7 @@ pub mod time;
 pub use config::{Config, Limits, SignupMode};
 pub use crypto::{Keys, token_hash};
 pub use error::{Code, Error};
-pub use id::{DeviceId, GrantId, SessionId, Tenant, UserId};
+pub use id::{DeviceId, GrantId, KeyId, SessionId, Tenant, UserId};
 #[cfg(feature = "std")]
 pub use memory::{Limiter, MemoryReplay};
 pub use proof::{Authenticated, Binding, Fresh, Level, Proved, Subject, View};

@@ -9,6 +9,7 @@
 | Your own tables | [own-tables](own-tables.md) |
 | CLIs and machines | [devices](devices.md) |
 | Apps of others (OAuth, MCP) | [connected-apps](connected-apps.md) |
+| API keys (not recommended) | [api-keys](api-keys.md) |
 | Recovery | [recovery](recovery.md) |
 | Another provider | [external-login](external-login.md) |
 | Tenants | [tenants](tenants.md) |

@@ -1,7 +1,8 @@
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use auth_chad_core::{Authenticated, Code, Ctx, Error, Fresh, Level, Store, Tenant, UnixTime, UserId};
+use auth_chad_api_key::{self as api_key, ApiKeys};
+use auth_chad_core::{Authenticated, Code, Ctx, Draws, Error, Fresh, Level, Store, Subject, Tenant, UnixTime, UserId};
 use auth_chad_dpop::{Proof, Target};
 use auth_chad_session as session;
 use axum::extract::{ConnectInfo, FromRequestParts, OptionalFromRequestParts, Request, State};
@@ -141,6 +142,15 @@ impl Caller {
         }
     }
 
+    /// Whoever has an API key. Not a user in person, and not the application's own program.
+    pub fn api_key(&self) -> Result<&Authenticated, Refused> {
+        if self.via != Via::Bearer {
+            return Err(Refused(Code::Unauthenticated));
+        }
+        let who = self.who()?;
+        if matches!(who.level(), Level::ApiKey(_)) { Ok(who) } else { Err(Refused(Code::Forbidden)) }
+    }
+
     /// The time of the request, for checks of the application.
     pub const fn now(&self) -> UnixTime {
         self.now
@@ -185,8 +195,12 @@ async fn caller<A: Service>(auth: &A, parts: &Parts) -> Caller {
                 }
             } else if let Some(token) = text.strip_prefix("Bearer ") {
                 found.via = Via::Bearer;
-                let who = session::authenticate_bearer(&ctx, p.store, token, &p.paths.audience).await;
-                found.who = who.map_err(Refused::from);
+                found.who = if let Some(keys) = p.api_keys.filter(|keys| keys.is_key(token)) {
+                    by_api_key(p.store, &ctx, &mut p.draws(), keys, token).await
+                } else {
+                    let who = session::authenticate_bearer(&ctx, p.store, token, &p.paths.audience).await;
+                    who.map_err(Refused::from)
+                };
             }
         }
         Ok(None) => {
@@ -223,6 +237,21 @@ async fn by_cookie(store: &impl Store, ctx: &Ctx<'_>, value: &str) -> Result<Aut
         store.commit(decided.writes).await.ok();
     }
     if decided.out.view().is_some() { Err(Refused(Code::Unauthenticated)) } else { Ok(decided.out) }
+}
+
+async fn by_api_key(
+    store: &impl Store,
+    ctx: &Ctx<'_>,
+    draws: &mut impl Draws,
+    keys: &ApiKeys,
+    secret: &str,
+) -> Result<Authenticated, Refused> {
+    let decided = api_key::authenticate(ctx, store, draws, keys, secret).await?;
+    if !decided.writes.is_empty() {
+        // Another request can record the use at the same time.
+        store.commit(decided.writes).await.ok();
+    }
+    Ok(decided.out)
 }
 
 /// A view that ended never becomes the person's own session without a word: the next request could change something.
@@ -336,6 +365,29 @@ impl<S: Sync> FromRequestParts<S> for ConnectedApp {
                 Err(refused) => Err(RefusedApp { refused, audience: Arc::clone(&c.audience) }),
             },
         })
+    }
+}
+
+/// A request with an API key. Check its scopes. It is for whoever has the key, so let it do as little as possible.
+#[derive(Clone, Debug)]
+pub struct ApiKey(pub Authenticated);
+
+impl ApiKey {
+    /// The user that made the key.
+    pub const fn user(&self) -> Result<UserId, Error> {
+        match self.0.subject() {
+            Subject::User(user) => Ok(user),
+            Subject::Machine(_) => Err(Error(Code::Forbidden)),
+        }
+    }
+}
+
+impl<S: Sync> FromRequestParts<S> for ApiKey {
+    type Rejection = RefusedApp;
+
+    fn from_request_parts(parts: &mut Parts, _: &S) -> impl Future<Output = Result<Self, RefusedApp>> + Send {
+        let found = Caller::of(parts).and_then(|c| c.api_key().cloned().map(Self));
+        std::future::ready(found.map_err(|refused| RefusedApp { refused, audience: "".into() }))
     }
 }
 

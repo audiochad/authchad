@@ -1,5 +1,5 @@
 CREATE TABLE "auth_meta" ("version" INTEGER NOT NULL);
-INSERT INTO "auth_meta" VALUES (2);
+INSERT INTO "auth_meta" VALUES (3);
 
 CREATE TABLE "auth_users" (
     "id" BLOB NOT NULL,
@@ -82,6 +82,24 @@ CREATE TABLE "auth_invites" (
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX "auth_invites_tenant" ON "auth_invites" ("tenant");
 CREATE INDEX "auth_invites_expires" ON "auth_invites" ("expires");
+
+CREATE TABLE "auth_api_keys" (
+    "hash" BLOB NOT NULL,
+    "id" BLOB NOT NULL,
+    "tenant" BLOB NOT NULL,
+    "user" BLOB NOT NULL,
+    "name" TEXT NOT NULL,
+    "scope" TEXT NOT NULL,
+    "created" INTEGER NOT NULL,
+    "expires" INTEGER NOT NULL,
+    "last_used" INTEGER,
+    "last_ip" TEXT,
+    "version" INTEGER NOT NULL,
+    PRIMARY KEY ("hash")
+) STRICT, WITHOUT ROWID;
+CREATE UNIQUE INDEX "auth_api_keys_id" ON "auth_api_keys" ("id");
+CREATE INDEX "auth_api_keys_user" ON "auth_api_keys" ("user");
+CREATE INDEX "auth_api_keys_expires" ON "auth_api_keys" ("expires");
 
 CREATE TABLE "auth_used" (
     "hash" BLOB NOT NULL,

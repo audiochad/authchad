@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
+use auth_chad_api_key as api_key;
 use auth_chad_core::row::Row;
 use auth_chad_core::rows::Outbox;
 use auth_chad_core::{Code, Limits, Reader, Value};
@@ -93,11 +94,17 @@ fn the_owner_can_take_the_account_back() {
         let mut draws = w.draws();
         let remove = passkey::remove(&w.ctx(), &w.store, &mut draws, fresh, &p.soft.credential_id).await;
         assert_eq!(code(remove), Some(Code::OnHold));
+        let keys = api_key::ApiKeys::new("test_", &["read"]).unwrap();
+        let wanted = api_key::Request { name: "k", scopes: &["read"], lifetime: 60 };
+        let made = api_key::create(&w.ctx(), &w.store, &mut draws, &keys, fresh, wanted).await;
+        let secret = attempt(&w, made).await.unwrap().secret;
         assert_eq!(code(recovery::undo(&w.ctx(), &w.store, &mut draws, &theirs).await), Some(Code::Forbidden));
         let mine = p.login(&w, &p.soft, bind, 1).await.unwrap().token;
         let mine = session::authenticate_cookie(&w.ctx(), &w.store, &mine).await.unwrap().out;
         attempt(&w, recovery::undo(&w.ctx(), &w.store, &mut draws, &mine).await).await.unwrap();
         assert!(session::authenticate_cookie(&w.ctx(), &w.store, &stolen).await.is_err());
+        let by_key = api_key::authenticate(&w.ctx(), &w.store, &mut draws, &keys, &secret).await;
+        assert_eq!(code(by_key), Some(Code::Unauthenticated));
         assert_eq!(code(p.login(&w, &thief, bind, 2).await), Some(Code::Passkey));
         assert_eq!(code(recovery::undo(&w.ctx(), &w.store, &mut draws, &mine).await), Some(Code::NotFound));
     });

@@ -40,6 +40,7 @@ ids! {
     DeviceId,
     SessionId,
     GrantId,
+    KeyId,
     /// 16 bytes. An application without tenants uses [`Tenant::ROOT`].
     Tenant,
 }

@@ -1,7 +1,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::{Code, DeviceId, Error, GrantId, SessionId, Tenant, UnixTime, UserId};
+use crate::{Code, DeviceId, Error, GrantId, KeyId, SessionId, Tenant, UnixTime, UserId};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Subject {
@@ -20,7 +20,13 @@ pub enum Binding {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Level {
     FirstParty,
-    Connected { grant: GrantId, client: String, audience: String },
+    Connected {
+        grant: GrantId,
+        client: String,
+        audience: String,
+    },
+    /// Whoever has the secret. Never first-party.
+    ApiKey(KeyId),
 }
 
 /// A person who sees the application as another user, for example for support.
@@ -232,6 +238,10 @@ mod tests {
         assert_eq!(who(Level::FirstParty, Some(1001)).fresh::<300>(now), Err(Error(Code::StepUp)));
         assert_eq!(who(Level::FirstParty, None).fresh::<300>(now), Err(Error(Code::StepUp)));
         let app = Level::Connected { grant: GrantId([0; 16]), client: "c".into(), audience: "a".into() };
-        assert_eq!(who(app, Some(1000)).fresh::<300>(now), Err(Error(Code::Forbidden)));
+        for level in [app, Level::ApiKey(KeyId([0; 16]))] {
+            let who = who(level, Some(1000));
+            assert_eq!(who.fresh::<300>(now), Err(Error(Code::Forbidden)));
+            assert_eq!((who.user(), who.is_first_party()), (Err(Error(Code::Forbidden)), false));
+        }
     }
 }

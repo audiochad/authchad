@@ -2,7 +2,8 @@
 
 use std::sync::{Arc, Mutex};
 
-use auth_chad_axum::{Auth, ConnectedApp, External, FirstParty, FreshLogin, Hooks, InPerson, Mail, ViewMode};
+use auth_chad_api_key::ApiKeys;
+use auth_chad_axum::{ApiKey, Auth, ConnectedApp, External, FirstParty, FreshLogin, Hooks, InPerson, Mail, ViewMode};
 use auth_chad_core::encoding::{b64, unb64_array};
 use auth_chad_core::policy::Policy;
 use auth_chad_core::rows::User;
@@ -42,6 +43,10 @@ impl Hooks<MemStore> for App {
 
     async fn may_approve(&self, _: &Authenticated, scope: &str, _: &str) -> bool {
         scope != "forbidden"
+    }
+
+    async fn may_create_key(&self, _: &Authenticated, scopes: &[&str]) -> bool {
+        scopes != ["staff"]
     }
 
     async fn verified_address(&self, store: &MemStore, address: &str) -> Option<UserId> {
@@ -103,6 +108,10 @@ struct Answer {
 }
 
 fn site_with(edit: impl Fn(Config) -> Config, limit: Option<u32>) -> Site {
+    site_of(MemStore::default(), edit, limit, None)
+}
+
+fn site_of(store: MemStore, edit: impl Fn(Config) -> Config, limit: Option<u32>, keys: Option<ApiKeys>) -> Site {
     let config = edit(Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap());
     let (clock, draws) = (FakeClock::default(), SeqDraws::default());
     let scope = |name: &str, write| Scope { name: name.into(), description: name.into(), connected: true, write };
@@ -112,7 +121,7 @@ fn site_with(edit: impl Fn(Config) -> Config, limit: Option<u32>) -> Site {
         id_token_keys: vec![],
         dynamic_registration: true,
     };
-    let auth = Auth::new(config, &[1; 32], MemStore::default()).unwrap();
+    let auth = Auth::new(config, &[1; 32], store).unwrap();
     let hooks = App::default();
     let company = External {
         id: "company".into(),
@@ -129,13 +138,20 @@ fn site_with(edit: impl Fn(Config) -> Config, limit: Option<u32>) -> Site {
         .with_sources(clock.clone(), draws.clone())
         .with_provider(provider)
         .with_limit(limit);
-    let auth = Arc::new(auth);
-    let app = Router::new()
-        .route("/hello", get(|w: FirstParty| async move { w.user().unwrap().to_string() }))
-        .route("/change", post(|_: FirstParty| async { "changed" }))
-        .route("/mine", post(|_: InPerson| async { "mine" }))
-        .route("/delete", post(|f: FreshLogin<60>| async move { f.0.user().to_string() }))
-        .route("/mcp", post(|a: ConnectedApp| async move { if a.0.has_scope("read") { "data" } else { "no" } }));
+    let auth = Arc::new(if let Some(keys) = keys { auth.with_api_keys(keys) } else { auth });
+    let app =
+        Router::new()
+            .route("/hello", get(|w: FirstParty| async move { w.user().unwrap().to_string() }))
+            .route("/change", post(|_: FirstParty| async { "changed" }))
+            .route("/mine", post(|_: InPerson| async { "mine" }))
+            .route("/delete", post(|f: FreshLogin<60>| async move { f.0.user().to_string() }))
+            .route(
+                "/api",
+                post(|k: ApiKey| async move {
+                    if k.0.has_scope("read") { k.user().unwrap().to_string() } else { "no".into() }
+                }),
+            )
+            .route("/mcp", post(|a: ConnectedApp| async move { if a.0.has_scope("read") { "data" } else { "no" } }));
     let router = auth.layer(app).merge(auth.router()).merge(auth.oauth_router());
     Site { router, clock, draws, app: hooks }
 }
@@ -510,6 +526,9 @@ async fn a_connected_app_finds_its_way_from_the_api() {
         Request::post("/mcp").header("authorization", format!("Bearer {token}")).body(Body::empty()).unwrap()
     };
     assert_eq!(s.send(mcp(&token)).await.body, json!("data"));
+    let as_key = s.send(with_key("POST", "/api", &token)).await;
+    assert_eq!(as_key.status, StatusCode::FORBIDDEN, "a connected app is no API key");
+    assert_eq!(as_key.headers["www-authenticate"], r#"Bearer error="insufficient_scope""#);
     let hello = Request::get("/hello").header("authorization", format!("Bearer {token}"));
     assert_eq!(s.send(hello.body(Body::empty()).unwrap()).await.status, 401, "never first-party");
     let cookie_as_app = Request::post("/mcp").header("cookie", &j.cookie).body(Body::empty()).unwrap();
@@ -968,4 +987,110 @@ async fn a_view_with_a_key() {
     assert_eq!(send("GET", "/hello", &token, json!(null)).await.body, done.body["user"], "the own token still works");
     assert_eq!(send("DELETE", "/auth/view", &view, json!(null)).await.status, StatusCode::NO_CONTENT);
     assert_eq!(send("GET", "/hello", &view, json!(null)).await.status, StatusCode::UNAUTHORIZED);
+}
+
+fn site_with_keys(store: &MemStore, scopes: &[&str]) -> Site {
+    site_of(store.clone(), |c| c, None, Some(ApiKeys::new("test_", scopes).unwrap()))
+}
+
+fn with_key(method: &str, path: &str, secret: &str) -> Request<Body> {
+    let req = Request::builder().method(method).uri(path).header("authorization", format!("Bearer {secret}"));
+    req.header("content-type", "application/json").body(Body::from("{}")).unwrap()
+}
+
+#[tokio::test]
+async fn api_keys_reach_only_their_routes() {
+    let s = site_with_keys(&MemStore::default(), &["read", "staff"]);
+    let j = join(&s).await;
+    let body = json!({ "name": "sync", "scopes": ["read"], "lifetime": 3600 });
+    let made = s.call("POST", "/auth/keys", &j.cookie, body.clone()).await;
+    assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
+    assert_eq!(made.headers["cache-control"], "no-store");
+    let secret = made.body["secret"].as_str().unwrap().to_owned();
+    let got = s.send(with_key("POST", "/api", &secret)).await;
+    assert_eq!((got.status, got.body), (StatusCode::OK, json!(j.user)));
+    let listed = s.call("GET", "/auth/keys", &j.cookie, json!(null)).await;
+    assert_eq!(listed.body[0]["id"], made.body["id"]);
+    assert!(listed.body[0]["last_used"].is_u64() && !listed.body.to_string().contains(&secret));
+
+    for (method, path) in [
+        ("GET", "/hello"),
+        ("POST", "/change"),
+        ("POST", "/mine"),
+        ("POST", "/delete"),
+        ("POST", "/mcp"),
+        ("GET", "/auth/session"),
+        ("DELETE", "/auth/session"),
+        ("GET", "/auth/sessions"),
+        ("DELETE", "/auth/sessions"),
+        ("GET", "/auth/passkeys"),
+        ("POST", "/auth/passkeys/start"),
+        ("GET", "/auth/keys"),
+        ("POST", "/auth/keys"),
+        ("GET", "/auth/events"),
+        ("GET", "/auth/devices"),
+        ("GET", "/auth/apps"),
+        ("GET", "/auth/recovery"),
+        ("POST", "/auth/view"),
+        ("POST", "/auth/step-up/start"),
+    ] {
+        let got = s.send(with_key(method, path, &secret)).await;
+        assert!(matches!(got.status.as_u16(), 401 | 403), "{method} {path}: {}", got.status);
+    }
+    let dpop = Request::post("/api").header("authorization", format!("DPoP {secret}")).body(Body::empty()).unwrap();
+    assert_eq!(s.send(dpop).await.status, StatusCode::UNAUTHORIZED);
+    let in_url = Request::post(format!("/api?access_token={secret}")).body(Body::empty()).unwrap();
+    assert_eq!(s.send(in_url).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(s.call("POST", "/api", &j.cookie, json!(null)).await.status, StatusCode::UNAUTHORIZED, "a cookie");
+    let both = Request::post("/api").header("cookie", &j.cookie).header("authorization", "Bearer test_x");
+    assert_eq!(s.send(both.body(Body::empty()).unwrap()).await.status, StatusCode::UNAUTHORIZED);
+
+    let path = format!("/auth/keys/{}", made.body["id"].as_str().unwrap());
+    assert_eq!(s.call("DELETE", &path, &j.cookie, json!(null)).await.status, StatusCode::NO_CONTENT);
+    let gone = s.send(with_key("POST", "/api", &secret)).await;
+    assert_eq!(
+        (gone.status, &gone.headers["www-authenticate"]),
+        (StatusCode::UNAUTHORIZED, &"Bearer".parse().unwrap())
+    );
+    assert_eq!(s.call("DELETE", &path, &j.cookie, json!(null)).await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn making_an_api_key_needs_permission_and_a_recent_passkey() {
+    let body = |scope: &str, lifetime: u64| json!({ "name": "sync", "scopes": [scope], "lifetime": lifetime });
+    let off = site();
+    let j = join(&off).await;
+    assert_eq!(off.call("POST", "/auth/keys", &j.cookie, body("read", 60)).await.status, StatusCode::NOT_FOUND);
+
+    let s = site_with_keys(&MemStore::default(), &["read", "staff"]);
+    let j = join(&s).await;
+    let make = async |scope: &str, lifetime| {
+        let got = s.call("POST", "/auth/keys", &j.cookie, body(scope, lifetime)).await;
+        (got.status.as_u16(), got.body["error"].as_str().unwrap_or_default().to_owned())
+    };
+    assert_eq!(make("staff", 60).await, (403, "forbidden".into()));
+    assert_eq!(make("other", 60).await, (400, "invalid_scope".into()));
+    assert_eq!(make("read", 91 * 24 * 3600).await, (400, "invalid_request".into()));
+    let no_end = s.call("POST", "/auth/keys", &j.cookie, json!({ "name": "sync", "scopes": ["read"] })).await;
+    assert!(no_end.status.is_client_error());
+    s.clock.advance(901);
+    assert_eq!(make("read", 60).await, (401, "step_up_required".into()));
+    assert_eq!(s.call("GET", "/auth/keys", &j.cookie, json!(null)).await.body, json!([]));
+}
+
+#[tokio::test]
+async fn turning_api_keys_off_ends_them() {
+    let store = MemStore::default();
+    let on = site_with_keys(&store, &["read"]);
+    let j = join(&on).await;
+    let body = json!({ "name": "a", "scopes": ["read"], "lifetime": 60 });
+    let made = on.call("POST", "/auth/keys", &j.cookie, body).await;
+    let secret = made.body["secret"].as_str().unwrap();
+    assert_eq!(on.send(with_key("POST", "/api", secret)).await.status, StatusCode::OK);
+    let off = site_of(store.clone(), |c| c, None, None);
+    assert_eq!(off.call("GET", "/hello", &j.cookie, json!(null)).await.status, StatusCode::OK, "the same people");
+    assert_eq!(off.send(with_key("POST", "/api", secret)).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(off.call("GET", "/auth/keys", &j.cookie, json!(null)).await.body[0]["name"], "a", "and can be ended");
+    let other = site_with_keys(&store, &["write"]);
+    assert_eq!(other.send(with_key("POST", "/api", secret)).await.body, json!("no"), "a scope that is gone");
 }

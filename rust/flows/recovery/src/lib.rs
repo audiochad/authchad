@@ -9,7 +9,7 @@ use auth_chad_core::ceremony;
 use auth_chad_core::crypto::hkdf;
 use auth_chad_core::encoding::labelled;
 use auth_chad_core::row::Field;
-use auth_chad_core::rows::{Outbox, Passkey, Recovery, RecoveryKey, RecoveryMethod, Session, Token, User};
+use auth_chad_core::rows::{ApiKey, Outbox, Passkey, Recovery, RecoveryKey, RecoveryMethod, Session, Token, User};
 use auth_chad_core::{
     Authenticated, Code, CommitError, Ctx, Decision, Draws, Error, Fresh, Proved, Reader, Store, Stored, UnixTime,
     UserId, Write, token_hash,
@@ -286,6 +286,7 @@ pub async fn undo(
         writes.push(passkey.delete());
     }
     writes.push(Write::delete_where::<Recovery>("user", user.store()));
+    writes.push(Write::delete_where::<ApiKey>("user", user.store()));
     writes.push(Write::insert(ctx.event(draws, Some(user), "recovery_undo")));
     Ok(Decision { out: (), writes })
 }

@@ -192,3 +192,8 @@ export const viewAs = (user) => call("POST", "view", { user });
 
 // Back to your own session. Also after `view_ended`.
 export const endView = () => call("DELETE", "view");
+
+// API keys, if the application has them. `secret` is in the answer once: show it, and keep it nowhere.
+export const apiKeys = () => call("GET", "keys");
+export const newApiKey = ({ name, scopes, days }) => call("POST", "keys", { name, scopes, lifetime: days * 86400 });
+export const endApiKey = (id) => call("DELETE", `keys/${id}`);

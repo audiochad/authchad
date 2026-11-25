@@ -42,6 +42,7 @@ tenant's policy is stricter. The library stores no roles.
 | Passkey | A person | The person |
 | Device key | A CLI, native app or machine | The device, and the user that approved it |
 | Session key (DPoP) | A browser or app | The session |
+| API key ([13](13-api-keys.md)) | Whoever has it | The scopes that its user gave it |
 | External identity | A person at another provider | A claim, never a login |
 | Recovery method | A person | Permission to create a passkey |
 
@@ -53,7 +54,7 @@ A successful check gives an `Authenticated` value:
 |---|---|
 | `subject` | User or device |
 | `tenant` | Tenant |
-| `level` | `first_party` or `connected(client, scopes)` |
+| `level` | `first_party`, `connected(client, scopes)` or `api_key(id, scopes)` |
 | `methods` | What was proved, for example passkey with user verification |
 | `proved_at` | Time of the last passkey assertion |
 | `binding` | Key thumbprint, or `cookie`, or `bearer` |

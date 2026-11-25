@@ -1,5 +1,5 @@
 CREATE TABLE "public"."auth_meta" ("version" BIGINT NOT NULL);
-INSERT INTO "public"."auth_meta" VALUES (2);
+INSERT INTO "public"."auth_meta" VALUES (3);
 
 CREATE TABLE "public"."auth_users" (
     "id" BYTEA NOT NULL,
@@ -82,6 +82,24 @@ CREATE TABLE "public"."auth_invites" (
 );
 CREATE INDEX "auth_invites_tenant" ON "public"."auth_invites" ("tenant");
 CREATE INDEX "auth_invites_expires" ON "public"."auth_invites" ("expires");
+
+CREATE TABLE "public"."auth_api_keys" (
+    "hash" BYTEA NOT NULL,
+    "id" BYTEA NOT NULL,
+    "tenant" BYTEA NOT NULL,
+    "user" BYTEA NOT NULL,
+    "name" TEXT NOT NULL,
+    "scope" TEXT NOT NULL,
+    "created" BIGINT NOT NULL,
+    "expires" BIGINT NOT NULL,
+    "last_used" BIGINT,
+    "last_ip" TEXT,
+    "version" BIGINT NOT NULL,
+    PRIMARY KEY ("hash")
+);
+CREATE UNIQUE INDEX "auth_api_keys_id" ON "public"."auth_api_keys" ("id");
+CREATE INDEX "auth_api_keys_user" ON "public"."auth_api_keys" ("user");
+CREATE INDEX "auth_api_keys_expires" ON "public"."auth_api_keys" ("expires");
 
 CREATE TABLE "public"."auth_used" (
     "hash" BYTEA NOT NULL,

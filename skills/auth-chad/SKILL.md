@@ -21,6 +21,7 @@ description: Add authentication to a Rust application with the auth-chad library
 | Your own tables in the same transaction | `own-tables.md` | `sqlite`, `postgres` |
 | A CLI, device or machine | `devices.md` | `axum` |
 | Claude, ChatGPT or other apps as clients (MCP) | `connected-apps.md` | `axum` |
+| An API key for a program that can send only a header (not recommended; offer a device first) | `api-keys.md` | `axum` |
 | A way back into an account | `recovery.md` | `axum` |
 | "Sign in with…", company login | `external-login.md` | `axum` |
 | Several tenants | `tenants.md` | `session` |
@@ -34,7 +35,7 @@ description: Add authentication to a Rust application with the auth-chad library
 - A **flow** (`signup::finish`, `passkey::login_finish`, …) returns a `Decision { out, writes }`. Nothing happened yet.
 - **Commit** the writes, then use `out`. Join decisions with `.and(writes)`.
 - `Authenticated` proves a request; `Fresh<SECS>` proves a passkey use a moment ago. Only the library makes them.
-- Two levels: **first-party** (your app) and **connected** (others' apps). Connected apps never change an account.
+- Two levels: **first-party** (your app) and **connected** (others' apps). Connected apps and API keys never change an account.
 - Policies and limits only get stricter. There is no switch that weakens a check.
 
 ## Choices that are fixed forever

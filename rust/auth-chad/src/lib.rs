@@ -9,6 +9,7 @@
 //! | `signup` | Open, invite-only and external signup |
 //! | `recovery` | Email, recovery key, owners |
 //! | `device` | CLIs and machines |
+//! | `api-key` | Secrets for programs that cannot hold a key. Not recommended |
 //! | `provider` | `OAuth` for first-party and connected apps |
 //! | `rs256-sign` | RS256 ID tokens |
 //! | `oidc` | Identity proof from another provider |
@@ -24,6 +25,8 @@ pub use auth_chad_core::{
 };
 pub use auth_chad_keys as keys;
 
+#[cfg(feature = "api-key")]
+pub use auth_chad_api_key as api_key;
 #[cfg(feature = "axum")]
 pub use auth_chad_axum as axum;
 #[cfg(feature = "device")]

@@ -41,7 +41,11 @@ that needs several servers puts a shared limiter in front, and gives its own `Re
 | Token | Bound to a key (DPoP), or a `__Host-` cookie on page loads | Bearer, short, one audience, scoped; key-bound if the client supports it |
 | Can change credentials, sessions or recovery | Yes, after a fresh login | Never |
 
-There is no third level and no compatibility mode.
+There is no compatibility mode.
+
+An application can turn on **API keys** for programs that can only send a fixed header. They are off by default, and we do
+not recommend them: whoever has the secret can use it. So they are no login. A key has an end (at most 90 days), its own
+scopes and its own extractor, is stored as a hash, and reaches no first-party route and no account.
 
 ## What we refuse
 
@@ -53,7 +57,7 @@ There is no third level and no compatibility mode.
 | OAuth implicit and password grants, PKCE `plain` | Replaced by RFC 9700 |
 | SAML | XML signatures are a large attack surface |
 | Algorithm negotiation, `alg: none` | Downgrade attacks |
-| Long-lived API keys in plain form | A device key does the same without a copyable secret |
+| API keys without an end, or that act as the user | A device key does the same without a copyable secret |
 
 An application with old passwords checks one itself, then uses the result as permission to create a passkey.
 

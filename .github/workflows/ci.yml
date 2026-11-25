@@ -54,12 +54,12 @@ jobs:
       - run: cargo test --doc --workspace
       - name: the pure crates build without std
         run: |
-          for c in core keys webauthn jose dpop passkey session signup recovery device provider oidc e2ee; do
+          for c in core keys webauthn jose dpop passkey session signup recovery device api-key provider oidc e2ee; do
             cargo check --quiet -p auth-chad-$c --target wasm32-unknown-unknown
           done
       - name: each feature builds alone
         run: |
-          for f in passkey session signup recovery device provider rs256-sign oidc e2ee sqlite postgres sea-orm axum; do
+          for f in passkey session signup recovery device api-key provider rs256-sign oidc e2ee sqlite postgres sea-orm axum; do
             cargo check --quiet -p auth-chad --no-default-features --features $f
           done
 

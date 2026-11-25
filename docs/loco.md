@@ -89,7 +89,7 @@ Exclude the tables from `cargo loco db entities`: add them to `ignore-tables` in
 | A read of the database for each request with a credential | Slower than a JWT; a logout works at once | Accepted |
 | `cargo loco routes` does not list `/auth` and `/oauth` | Only the list | Loco lists its own routes only |
 | Each command, also `db migrate`, needs the master key | CI needs a value | Accepted: a missing key must not be found later |
-| No bearer API keys | Machines use a device with its own key, and need DPoP | Deliberate |
+| API keys are off | Machines use a device with its own key, and need DPoP | [api-keys](recipes/api-keys.md), if a program can send only a header |
 | No typed audit details | The example records method, path, status and user | Needs a decision |
 | `rusqlite` (`auth-chad-sqlite`) and SQLx share one `libsqlite3-sys` | SQLx needs a version below 0.41 and `rusqlite` 0.43 has 0.40, so both build together today. A newer `rusqlite` can break that | Use one of them in an application |
 | The SeaORM adapter has more dependencies than the others | 183 crates with both drivers, and 84 for `auth-chad-postgres` | An application with SeaORM has them already |
@@ -110,4 +110,4 @@ Worth a decision:
 
 - **Audit details from the handler.** A handle in the request that a handler fills, and the middleware stores.
 
-Not taken: stateless JWT sessions, bearer tokens for first-party apps, and API keys that work for whoever has them.
+Not taken: stateless JWT sessions, bearer tokens for first-party apps, and API keys that act as the user.

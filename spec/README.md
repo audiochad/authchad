@@ -17,5 +17,6 @@ Draft 0, profile `AC1`. The key words MUST, MUST NOT, SHOULD and MAY are used as
 | [10-storage](10-storage.md) | Schema, table prefix, transactions |
 | [11-traces](11-traces.md) | Trace format |
 | [12-e2ee](12-e2ee.md) | Identity keys for end-to-end encryption |
+| [13-api-keys](13-api-keys.md) | Secrets for programs that cannot hold a key |
 
 Values marked † are proposals that need a review before the profile is final.

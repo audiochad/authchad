@@ -14,6 +14,7 @@ passkey = ["dep:auth-chad-passkey"]
 session = ["dep:auth-chad-session", "dep:auth-chad-dpop"]
 signup = ["passkey", "dep:auth-chad-signup"]
 recovery = ["passkey", "session", "dep:auth-chad-recovery"]
+api-key = ["session", "dep:auth-chad-api-key"]
 device = ["session", "dep:auth-chad-device"]
 provider = ["session", "dep:auth-chad-provider"]
 rs256-sign = ["provider", "auth-chad-keys/rs256-sign"]
@@ -22,9 +23,10 @@ e2ee = ["passkey", "dep:auth-chad-e2ee"]
 sqlite = ["dep:auth-chad-sqlite"]
 postgres = ["dep:auth-chad-postgres"]
 sea-orm = ["dep:auth-chad-sea-orm"]
-axum = ["signup", "session", "device", "provider", "recovery", "oidc", "dep:auth-chad-axum"]
+axum = ["signup", "session", "device", "provider", "recovery", "oidc", "api-key", "dep:auth-chad-axum"]
 
 [dependencies]
+auth-chad-api-key = { workspace = true, optional = true }
 auth-chad-axum = { workspace = true, optional = true }
 auth-chad-core.workspace = true
 auth-chad-device = { workspace = true, optional = true }

@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{DeviceId, GrantId, SessionId, StoreError, Tenant, UnixTime, UserId};
+use crate::{DeviceId, GrantId, KeyId, SessionId, StoreError, Tenant, UnixTime, UserId};
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -185,7 +185,7 @@ macro_rules! id_fields {
     )*};
 }
 
-id_fields!(UserId, DeviceId, SessionId, GrantId, Tenant);
+id_fields!(UserId, DeviceId, SessionId, GrantId, KeyId, Tenant);
 
 /// A fixed set of texts.
 #[macro_export]

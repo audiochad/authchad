@@ -68,7 +68,8 @@ impl IntoResponse for Refused {
     }
 }
 
-/// A refusal of a connected app. It says where the app can ask for access (RFC 9728), as MCP clients need.
+/// A refusal of a bearer token. For a connected app, it says where the app can ask for access (RFC 9728), as MCP clients
+/// need.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct RefusedApp {
     pub refused: Refused,
@@ -86,11 +87,12 @@ impl IntoResponse for RefusedApp {
     fn into_response(self) -> Response {
         let mut res = self.refused.into_response();
         let code = self.refused.0;
-        if matches!(code, Code::Unauthenticated | Code::Forbidden)
-            && let Some(url) = metadata(&self.audience)
-        {
-            let error = if code == Code::Forbidden { r#"error="insufficient_scope", "# } else { "" };
-            if let Ok(value) = HeaderValue::from_str(&format!(r#"Bearer {error}resource_metadata="{url}""#)) {
+        if matches!(code, Code::Unauthenticated | Code::Forbidden) {
+            let error = if code == Code::Forbidden { r#"error="insufficient_scope""# } else { "" };
+            let place = metadata(&self.audience).map_or_default(|url| format!(r#"resource_metadata="{url}""#));
+            let comma = if error.is_empty() || place.is_empty() { "" } else { ", " };
+            let text = format!("Bearer {error}{comma}{place}");
+            if let Ok(value) = HeaderValue::from_str(text.trim_end()) {
                 res.headers_mut().insert(header::WWW_AUTHENTICATE, value);
             }
         }

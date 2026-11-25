@@ -46,10 +46,15 @@ pub(crate) fn router<A: Service, T>(auth: Arc<A>) -> Router<T> {
         .route("/events", get(events::<A>));
     let mount = auth.auth().paths.mount.clone();
     Router::new()
-        .nest(&mount, crate::external::routes(crate::recover::routes(crate::oauth::account_routes(routes))))
+        .nest(&mount, account_routes(routes))
         .layer(axum::middleware::from_fn_with_state(Arc::clone(&auth), authenticate::<A>))
         .layer(axum::middleware::from_fn_with_state(Arc::clone(&auth), nonce::<A>))
         .with_state(auth)
+}
+
+fn account_routes<A: Service>(router: Router<Arc<A>>) -> Router<Arc<A>> {
+    let router = crate::recover::routes(crate::oauth::account_routes(router));
+    crate::external::routes(crate::api_key::routes(router))
 }
 
 pub(crate) async fn nonce<A: Service>(
