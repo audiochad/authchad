@@ -308,10 +308,10 @@ struct Place { server: String, database: String }   // or a region, or a plan</c
 <tr><td>Place</td><td>By tenant or by user. An application chooses one</td></tr>
 <tr><td>Memberships</td><td>With the users, in every architecture. Scaffolded, with your own columns</td></tr>
 <tr><td>Proxy</td><td>We give the signed pass and a small example, no proxy</td></tr>
-<tr><td>Directory database</td><td>SQLite (recommended and documented) and PostgreSQL</td></tr></tbody></table></div></div><h3>Open</h3><div class="sheet"><div class="scroll"><table class="stack"><thead><tr><th>Question</th><th>Recommended</th></tr></thead><tbody>
-<tr><td>May a server of 4 cache an answer?</td><td>No. A cache of 30 seconds saves calls, but a logout then takes 30 seconds</td></tr>
-<tr><td>How long may a WebSocket stay open without a new check?</td><td>5 minutes†, in all four</td></tr>
-<tr><td>May one application use 3 and 4 together?</td><td>No, until an application needs it</td></tr>
+<tr><td>Directory database</td><td>SQLite (recommended and documented) and PostgreSQL</td></tr>
+<tr><td>Cache of answers</td><td>None, also in 4. A logout works from the next request</td></tr>
+<tr><td>WebSocket and event stream</td><td>A new check after 5 minutes† at the latest, in all four</td></tr>
+<tr><td>3 and 4 in one application</td><td>No. We look at it again when an application needs it</td></tr></tbody></table></div></div><h3>Open</h3><div class="sheet"><div class="scroll"><table class="stack"><thead><tr><th>Question</th><th>Recommended</th></tr></thead><tbody>
 <tr><td>What do we build, and when?</td><td>In this order, each one when an application needs it: tenants and memberships in 1, then 2, then the check and the pass with 3, then 4</td></tr></tbody></table></div></div><p class="notice">When 2 is built, two parts of the thesis change: rule 6 (“auth data lives in the application’s database”) and “One server”.</p>
 </section>
 <section id="work">
