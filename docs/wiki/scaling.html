@@ -103,9 +103,9 @@ struct Place { server: String, database: String }   // &quot;db2&quot;, &quot;cu
 <section id="decisions-abc">
   <div class="head"><h2>The three decisions</h2></div>
 <div class="sheet"><div class="scroll"><table class="stack"><thead><tr><th>Decision</th><th>Choices</th><th>What it changes for auth</th></tr></thead><tbody>
-<tr><td><strong>A. Data</strong></td><td>A1: one database. A2: users’ database and application databases</td><td>A2 adds the places table and the outbox. Sessions and memberships stay with the users in both</td></tr>
+<tr><td><strong>A. Data</strong></td><td>A1: one database. A2: users’ database and application databases</td><td>A2 adds the feature <code>places</code>. Sessions and memberships stay with the users in both</td></tr>
 <tr><td><strong>B. Processes</strong></td><td>B1: one. B2: many identical, behind a load balancer</td><td>B2 needs PostgreSQL, <code>with_proxies</code> and a worker. The shared state is already in the database</td></tr>
-<tr><td><strong>C. Tenant address</strong></td><td>None, a path (<code>/t/acme/</code>), or a host (<code>acme.example.com</code>)</td><td>Cookies, and your DNS and certificates. Not scaling: every step works with every choice</td></tr></tbody></table></div></div><div class="cols"><div class="sheet"><h3>C: a path for each tenant</h3>
+<tr><td><strong>C. Tenant address</strong></td><td>None, a path (<code>/t/acme/</code>), or a host (<code>acme.example.com</code>)</td><td>The feature <code>tenants</code>, cookies, and your DNS and certificates. Not scaling: every step works with every choice</td></tr></tbody></table></div></div><div class="cols"><div class="sheet"><h3>C: a path for each tenant</h3>
 <ul class="plain">
 <li>One host name and one certificate.</li>
 <li>One cookie for each tenant: <code>__Host-session-acme</code>, at most 20† at once.</li>
@@ -170,7 +170,7 @@ struct Place { server: String, database: String }   // &quot;db2&quot;, &quot;cu
 <div class="cols"><div class="sheet"><h3>With the users</h3>
 <ul class="plain">
 <li>Users, passkeys, sessions, tokens, devices, invites, events.</li>
-<li>Tenants, <strong>memberships with your columns</strong>, places, outbox.</li>
+<li>Tenants and <strong>memberships with your columns</strong>, places: only with their feature. The outbox.</li>
 <li>Rate limits, single-use marks, leases.</li>
 <li>Your own tables about people: name, picture, role names.</li></ul></div><div class="sheet"><h3>Application data</h3>
 <ul class="plain">
@@ -221,7 +221,8 @@ struct Place { server: String, database: String }   // &quot;db2&quot;, &quot;cu
 <tr><td>Database credentials</td><td>In the configuration of the process, never in the places table</td></tr>
 <tr><td>Cache of answers</td><td>None. A logout works from the next request</td></tr>
 <tr><td>WebSocket and event stream</td><td>A new check after 5 minutes† at the latest</td></tr>
-<tr><td>Tenant address</td><td>Path and host both supported, with recipes</td></tr></tbody></table></div></div>
+<tr><td>Tenant address</td><td>Path and host both supported, with recipes</td></tr>
+<tr><td>Optional tables</td><td>Tenants and places are features: their tables exist only when the application migrates with them. A server that uses one refuses to start without its tables</td></tr></tbody></table></div></div>
 </section>
 <section id="roadmap">
   <div class="head"><h2>Roadmap</h2><p>Not built, and not designed in detail.</p></div>

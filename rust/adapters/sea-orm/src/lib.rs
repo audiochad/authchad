@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use auth_chad_core::row::{Kind, Table};
 use auth_chad_core::rows::TABLES;
-use auth_chad_core::schema::{Dialect, VERSION};
+use auth_chad_core::schema::{Dialect, Feature, VERSION};
 use auth_chad_core::sql::{Sql, parameters};
 use auth_chad_core::store::{Query, RawRow};
 use auth_chad_core::{CommitError, Prefix, Reader, Store, StoreError, UnixTime, Value, Write, Writes};
@@ -169,23 +169,30 @@ async fn version(conn: &impl ConnectionTrait, sql: &Sql) -> Result<Option<i64>, 
     row.map(|r| r.try_get_by_index(0)).transpose()
 }
 
-/// Creates the tables, for a migration of the application.
-pub async fn create(conn: &impl ConnectionTrait, prefix: &Prefix) -> Result<(), DbErr> {
+/// Creates the tables with the tables of `features`, for a migration of the application.
+pub async fn create(conn: &impl ConnectionTrait, prefix: &Prefix, features: &[Feature]) -> Result<(), DbErr> {
     let sql = sql(conn.get_database_backend(), prefix).map_err(|e| DbErr::Custom(e.to_string()))?;
-    conn.execute_unprepared(&sql.create()).await.map(|_| ())
+    conn.execute_unprepared(&sql.create(features)).await.map(|_| ())
 }
 
-/// Adds the tables of newer versions, for a migration of the application.
-pub async fn upgrade(conn: &impl ConnectionTrait, prefix: &Prefix) -> Result<(), OpenError> {
+/// Adds the tables of newer versions, and the tables of `features` that are missing, for a migration of the
+/// application. Never removes a feature.
+pub async fn upgrade(conn: &impl ConnectionTrait, prefix: &Prefix, features: &[Feature]) -> Result<(), OpenError> {
     let sql = sql(conn.get_database_backend(), prefix)?;
     match version(conn, &sql).await? {
-        None => Err(OpenError::SchemaMissing(prefix.as_str().into())),
-        Some(v) if v == i64::from(VERSION) => Ok(()),
+        None => return Err(OpenError::SchemaMissing(prefix.as_str().into())),
+        Some(v) if v == i64::from(VERSION) => {}
         Some(v) => {
             let up = sql.upgrade(v).ok_or(OpenError::Version(v))?;
-            conn.execute_unprepared(&up).await.map(|_| ()).map_err(OpenError::from)
+            conn.execute_unprepared(&up).await?;
         }
     }
+    let rows = conn.query_all_raw(statement(conn, &sql.features(), vec![], core::iter::empty())).await?;
+    let have: Vec<String> = rows.iter().map(|r| r.try_get_by_index(0)).collect::<Result<_, _>>()?;
+    for feature in features.iter().filter(|f| !have.iter().any(|h| h == f.name())) {
+        conn.execute_unprepared(&sql.add_feature(*feature)).await?;
+    }
+    Ok(())
 }
 
 /// Are the tables there, and does this program know them?

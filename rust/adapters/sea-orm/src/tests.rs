@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use super::*;
 use auth_chad_core::Row as _;
 use auth_chad_core::rows::Used;
+use auth_chad_core::schema::Feature;
 use auth_chad_testing::conformance;
 use sea_orm::{ConnectOptions, Database};
 
@@ -14,7 +15,7 @@ async fn migrated(db: DatabaseConnection) -> SeaOrmStore {
     let prefix = Prefix::default();
     let store = SeaOrmStore::new(db, &prefix).unwrap();
     assert!(matches!(store.check().await, Err(OpenError::SchemaMissing(_))));
-    create(store.db(), &prefix).await.unwrap();
+    create(store.db(), &prefix, &Feature::ALL).await.unwrap();
     store.check().await.unwrap();
     store
 }
@@ -111,18 +112,22 @@ fn other_databases_are_refused() {
 }
 
 #[tokio::test]
-async fn upgrade_adds_the_tables_since_version_4() {
+async fn upgrade_adds_the_core_tables_since_version_4_and_features_on_demand() {
     let store = sqlite().await.unwrap();
     let db = store.db();
     db.execute_unprepared(
-        "DROP TABLE auth_tenants; DROP TABLE auth_memberships; DROP TABLE auth_places; DROP TABLE auth_limits; DROP TABLE auth_leases; UPDATE auth_meta SET version = 4;",
+        "DROP TABLE auth_tenants; DROP TABLE auth_memberships; DROP TABLE auth_places; DROP TABLE auth_limits; DROP TABLE auth_leases; DROP TABLE auth_features; UPDATE auth_meta SET version = 4;",
     )
     .await
     .unwrap();
     assert!(matches!(store.check().await, Err(OpenError::Version(4))));
-    upgrade(db, &Prefix::default()).await.unwrap();
+    upgrade(db, &Prefix::default(), &[]).await.unwrap();
     store.check().await.unwrap();
-    upgrade(db, &Prefix::default()).await.unwrap();
+    assert_eq!(auth_chad_core::store::missing(&store, &[Feature::Tenants]).await, Ok(Some(Feature::Tenants)));
+    upgrade(db, &Prefix::default(), &[Feature::Tenants]).await.unwrap();
+    upgrade(db, &Prefix::default(), &[Feature::Tenants]).await.unwrap();
+    assert_eq!(auth_chad_core::store::missing(&store, &[Feature::Tenants]).await, Ok(None));
+    assert_eq!(auth_chad_core::store::missing(&store, &[Feature::Places]).await, Ok(Some(Feature::Places)));
     db.execute_unprepared("UPDATE auth_meta SET version = 3").await.unwrap();
-    assert!(matches!(upgrade(db, &Prefix::default()).await, Err(OpenError::Version(3))));
+    assert!(matches!(upgrade(db, &Prefix::default(), &[]).await, Err(OpenError::Version(3))));
 }

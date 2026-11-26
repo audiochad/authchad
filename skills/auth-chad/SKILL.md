@@ -59,5 +59,6 @@ end-to-end keys. Ask the person before you choose them for production.
 | `ceremony_invalid` | Older than 5 minutes, used, or a restart with a new master key | Start again |
 | `passkey_refused` | Deliberately not precise | Check `rp_id` and `origins` |
 | `SchemaMissing` at start | Tables are not there, or the prefix is wrong | Run the migration; never `create` at start in production |
+| `TablesMissing("tenants")` at start | The configuration uses a feature that the database does not have | Migrate with that feature |
 
 `auth-chad doctor https://app.example.com --json` checks a deployment and says what to fix.

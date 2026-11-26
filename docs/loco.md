@@ -7,7 +7,7 @@ It works with Loco 1.1 to 1.3 and SeaORM 2, on SQLite and PostgreSQL. A whole ap
 |---|---|
 | The wiring | [`src/app.rs`](../rust/loco/example/src/app.rs) |
 | Users rows in the signup transaction | [`src/accounts.rs`](../rust/loco/example/src/accounts.rs) |
-| The migration | [`src/migration.rs`](../rust/loco/example/src/migration.rs) |
+| The migration | [`src/migration.rs`](../rust/loco/example/src/migration.rs): `auth_chad::sea_orm::create(conn, &prefix, &[])`, with features such as `Feature::Tenants` if you use them; a later migration adds one with `upgrade` |
 | Extractors for the user's row and the organization | [`src/extractors/mod.rs`](../rust/loco/example/src/extractors/mod.rs) |
 | Middleware that knows the caller, and who views (audit) | [`src/middleware/mod.rs`](../rust/loco/example/src/middleware/mod.rs) |
 | Routes with a user, a visitor, a recent passkey | [`src/controllers/home.rs`](../rust/loco/example/src/controllers/home.rs) |

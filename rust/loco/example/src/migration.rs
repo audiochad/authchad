@@ -23,7 +23,7 @@ impl MigrationName for Auth {
 impl MigrationTrait for Auth {
     async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
         let prefix = Prefix::new("auth_").map_err(|e| DbErr::Custom(e.to_string()))?;
-        auth_chad::sea_orm::create(m.get_connection(), &prefix).await
+        auth_chad::sea_orm::create(m.get_connection(), &prefix, &[]).await
     }
 }
 

@@ -75,6 +75,8 @@ async fn notes(who: FirstParty, at: At<Place>) -> String {
 }
 ```
 
+- **Tables:** places are an optional feature (`Feature::Places`, and `Feature::Tenants` to place by tenant). Migrate
+  with them and call `auth.check_tables()` at start.
 - **By tenant or by user:** `BY` decides. Never both.
 - **One database for many tenants:** give them the same `database`, and give your tables a tenant column.
 - **A new tenant or user** gets its place in the same commit, in the state `creating`. Until `provision` answers `true`,

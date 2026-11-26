@@ -1,7 +1,10 @@
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::future::Future;
 
-use crate::row::{Row, Table, Value};
+use crate::row::{Field as _, Row, Table, Value};
+use crate::rows::FeatureRow;
+use crate::schema::Feature;
 use crate::{Error, UnixTime};
 
 /// The database failed, or a stored row does not have the expected shape.
@@ -163,6 +166,17 @@ pub trait Store: Reader {
 
     /// Removes expired rows, a batch at a time. Returns how many.
     fn prune(&self, now: UnixTime) -> impl Future<Output = Result<u64, StoreError>> + Send;
+}
+
+/// The first of `needed` whose tables the database does not have.
+pub async fn missing(reader: &impl Reader, needed: &[Feature]) -> Result<Option<Feature>, StoreError> {
+    for feature in needed {
+        let name = String::from(feature.name()).store();
+        if reader.get::<FeatureRow>(&[name]).await?.is_none() {
+            return Ok(Some(*feature));
+        }
+    }
+    Ok(None)
 }
 
 /// Commits a decision and returns its result.

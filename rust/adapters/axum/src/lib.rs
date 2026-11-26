@@ -25,6 +25,7 @@ use auth_chad_api_key::ApiKeys;
 use auth_chad_core::Value;
 use auth_chad_core::member::Columns;
 use auth_chad_core::rows::User;
+use auth_chad_core::schema::Feature;
 use auth_chad_core::{
     Authenticated, Clock, CommitError, Config, Ctx, Draws, Error, Keys, Store, Tenant, UnixTime, UserId, Writes,
 };
@@ -423,6 +424,34 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
     }
 }
 
+/// The database does not have the tables of this feature. Migrate with it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct TablesMissing(pub &'static str);
+
+impl core::fmt::Display for TablesMissing {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "the tables of {} are missing: migrate with this feature", self.0)
+    }
+}
+
+impl std::error::Error for TablesMissing {}
+
+/// The features whose tables a configuration needs.
+pub fn features<A: Service>(auth: &A) -> Vec<Feature> {
+    let tenants = (*auth.auth().tenancy != Tenancy::None).then_some(Feature::Tenants);
+    let places = A::Placement::BY.map(|_| Feature::Places);
+    tenants.into_iter().chain(places).collect()
+}
+
+/// Fails when the database does not have the tables of a feature that the configuration uses. Call it at start.
+pub async fn check_tables<A: Service>(auth: &A) -> Result<(), TablesMissing> {
+    match auth_chad_core::store::missing(auth.auth().store, &features(auth)).await {
+        Ok(None) => Ok(()),
+        Ok(Some(feature)) => Err(TablesMissing(feature.name())),
+        Err(_) => Err(TablesMissing("core")),
+    }
+}
+
 /// The bounds of a running [`Auth`].
 pub trait Service: Send + Sync + 'static {
     type Store: Store + 'static;
@@ -558,6 +587,16 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P>
 where
     Self: Service,
 {
+    /// The features whose tables this configuration needs.
+    pub fn features(&self) -> Vec<Feature> {
+        features(self)
+    }
+
+    /// See [`check_tables`].
+    pub async fn check_tables(&self) -> Result<(), TablesMissing> {
+        check_tables(self).await
+    }
+
     /// The API below [`Paths::mount`], for a single tenant.
     pub fn router<T: Clone + Send + Sync + 'static>(self: &Arc<Self>) -> axum::Router<T> {
         routes::router(Arc::clone(self))

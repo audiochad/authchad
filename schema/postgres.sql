@@ -262,35 +262,6 @@ CREATE TABLE "public"."auth_envelopes" (
 );
 CREATE INDEX "auth_envelopes_user" ON "public"."auth_envelopes" ("user");
 
-CREATE TABLE "public"."auth_tenants" (
-    "id" BYTEA NOT NULL,
-    "name" TEXT NOT NULL,
-    "created" BIGINT NOT NULL,
-    "version" BIGINT NOT NULL,
-    PRIMARY KEY ("id")
-);
-CREATE UNIQUE INDEX "auth_tenants_name" ON "public"."auth_tenants" ("name");
-
-CREATE TABLE "public"."auth_memberships" (
-    "tenant" BYTEA NOT NULL,
-    "user" BYTEA NOT NULL,
-    "state" TEXT NOT NULL,
-    "version" BIGINT NOT NULL,
-    PRIMARY KEY ("tenant", "user")
-);
-CREATE INDEX "auth_memberships_user" ON "public"."auth_memberships" ("user");
-
-CREATE TABLE "public"."auth_places" (
-    "owner" BYTEA NOT NULL,
-    "place" TEXT NOT NULL,
-    "state" TEXT NOT NULL,
-    "generation" BIGINT NOT NULL,
-    "created" BIGINT NOT NULL,
-    "version" BIGINT NOT NULL,
-    PRIMARY KEY ("owner")
-);
-CREATE INDEX "auth_places_state" ON "public"."auth_places" ("state");
-
 CREATE TABLE "public"."auth_limits" (
     "hash" BYTEA NOT NULL,
     "id" BYTEA NOT NULL,
@@ -308,3 +279,10 @@ CREATE TABLE "public"."auth_leases" (
     PRIMARY KEY ("name")
 );
 CREATE INDEX "auth_leases_expires" ON "public"."auth_leases" ("expires");
+
+CREATE TABLE "public"."auth_features" (
+    "name" TEXT NOT NULL,
+    "level" BIGINT NOT NULL,
+    "version" BIGINT NOT NULL,
+    PRIMARY KEY ("name")
+);

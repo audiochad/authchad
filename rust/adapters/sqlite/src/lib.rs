@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use auth_chad_core::row::{Kind, Table};
 use auth_chad_core::rows::TABLES;
-use auth_chad_core::schema::{Dialect, VERSION};
+use auth_chad_core::schema::{Dialect, Feature, VERSION};
 use auth_chad_core::sql::{Sql, parameters};
 use auth_chad_core::store::{Query, RawRow};
 use auth_chad_core::{CommitError, Prefix, Reader, Store, StoreError, UnixTime, Value, Write, Writes};
@@ -103,13 +103,19 @@ pub fn apply(tx: &Transaction<'_>, sql: &Sql, writes: Writes) -> Result<(), Comm
     Ok(())
 }
 
-/// Creates the tables, or adds the tables of newer versions.
-pub fn migrate(tx: &Transaction<'_>, sql: &Sql) -> Result<(), OpenError> {
+/// Creates the tables, or adds the tables of newer versions, and adds the tables of `features` that are missing. Never
+/// removes a feature.
+pub fn migrate(tx: &Transaction<'_>, sql: &Sql, features: &[Feature]) -> Result<(), OpenError> {
     match version(tx, sql)? {
-        None => Ok(tx.execute_batch(&sql.create())?),
-        Some(v) if v == i64::from(VERSION) => Ok(()),
-        Some(v) => Ok(tx.execute_batch(&sql.upgrade(v).ok_or(OpenError::Version(v))?)?),
+        None => return Ok(tx.execute_batch(&sql.create(features))?),
+        Some(v) if v == i64::from(VERSION) => {}
+        Some(v) => tx.execute_batch(&sql.upgrade(v).ok_or(OpenError::Version(v))?)?,
     }
+    let have: Vec<String> = tx.prepare(&sql.features())?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    for feature in features.iter().filter(|f| !have.iter().any(|h| h == f.name())) {
+        tx.execute_batch(&sql.add_feature(*feature))?;
+    }
+    Ok(())
 }
 
 fn version(conn: &Connection, sql: &Sql) -> Result<Option<i64>, OpenError> {
@@ -169,16 +175,17 @@ impl SqliteStore {
     /// Opens a database that has the tables.
     pub fn open(path: &Path, prefix: &Prefix, readers: usize) -> Result<Self, OpenError> {
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        Self::build(|| Connection::open_with_flags(path, flags), prefix, readers, true, false)
+        Self::build(|| Connection::open_with_flags(path, flags), prefix, readers, true, None)
     }
 
-    /// Creates the file and the tables, if they do not exist. A deployment runs it as an explicit step.
-    pub fn create(path: &Path, prefix: &Prefix, readers: usize) -> Result<Self, OpenError> {
+    /// Creates the file and the tables, if they do not exist, with the tables of `features`. A deployment runs it as an
+    /// explicit step.
+    pub fn create(path: &Path, prefix: &Prefix, readers: usize, features: &[Feature]) -> Result<Self, OpenError> {
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        Self::build(|| Connection::open_with_flags(path, flags), prefix, readers, true, true)
+        Self::build(|| Connection::open_with_flags(path, flags), prefix, readers, true, Some(features))
     }
 
-    /// For tests.
+    /// For tests, with every feature.
     pub fn in_memory(prefix: &Prefix) -> Result<Self, OpenError> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let uri = format!("file:auth-chad-{}?mode=memory&cache=shared", NEXT.fetch_add(1, Ordering::Relaxed));
@@ -186,7 +193,7 @@ impl SqliteStore {
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_URI
             | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        Self::build(|| Connection::open_with_flags(&uri, flags), prefix, 1, false, true)
+        Self::build(|| Connection::open_with_flags(&uri, flags), prefix, 1, false, Some(&Feature::ALL))
     }
 
     fn build(
@@ -194,14 +201,14 @@ impl SqliteStore {
         prefix: &Prefix,
         readers: usize,
         wal: bool,
-        create: bool,
+        create: Option<&[Feature]>,
     ) -> Result<Self, OpenError> {
         let sql = sql(prefix);
         let mut writer = open()?;
         configure(&writer, wal)?;
-        if create {
+        if let Some(features) = create {
             let tx = writer.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            migrate(&tx, &sql)?;
+            migrate(&tx, &sql, features)?;
             tx.commit()?;
         }
         match version(&writer, &sql)? {

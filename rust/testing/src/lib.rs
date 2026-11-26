@@ -23,12 +23,31 @@ pub const RP_ID: &str = "login.example.com";
 
 type Rows = BTreeMap<Vec<Value>, RawRow>;
 
-#[derive(Clone, Default, Debug)]
+/// Every table, with every feature.
+#[derive(Clone, Debug)]
 pub struct MemStore {
     tables: Arc<Mutex<HashMap<&'static str, Rows>>>,
 }
 
+impl Default for MemStore {
+    fn default() -> Self {
+        let store = Self::without_features();
+        let mut tables = store.tables.lock().unwrap();
+        for f in auth_chad_core::schema::Feature::ALL {
+            let row = auth_chad_core::rows::FeatureRow { name: f.name().into(), level: f.level() };
+            apply(&mut tables, Write::insert(row)).unwrap();
+        }
+        drop(tables);
+        store
+    }
+}
+
 impl MemStore {
+    /// A database that has no optional feature.
+    pub fn without_features() -> Self {
+        Self { tables: Arc::default() }
+    }
+
     pub fn count(&self, table: &str) -> usize {
         self.tables.lock().unwrap().get(table).map_or(0, BTreeMap::len)
     }

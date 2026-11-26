@@ -1,6 +1,7 @@
 # 14 Tenants and memberships
 
-A tenant is a boundary for sessions, for example an organization or a customer. It is not a role system.
+A tenant is a boundary for sessions, for example an organization or a customer. It is not a role system. Its tables
+are the feature `tenants` ([10](10-storage.md#features)).
 
 ## Tenant
 

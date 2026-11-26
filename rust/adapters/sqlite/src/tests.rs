@@ -3,6 +3,7 @@
 use super::*;
 use auth_chad_core::row::Field as _;
 use auth_chad_core::rows::{Used, User};
+use auth_chad_core::schema::Feature;
 use auth_chad_core::{Row, UserId};
 use auth_chad_testing::conformance;
 
@@ -36,12 +37,12 @@ async fn a_wrong_prefix_does_not_open() {
     let path = dir.join("a.db");
     let a = Prefix::default();
     assert!(SqliteStore::open(&path, &a, 1).is_err(), "no file");
-    SqliteStore::create(&path, &a, 1).unwrap().commit(vec![Write::insert(user(1))]).await.unwrap();
+    SqliteStore::create(&path, &a, 1, &[]).unwrap().commit(vec![Write::insert(user(1))]).await.unwrap();
     let b = Prefix::new("auht_").unwrap();
     assert!(matches!(SqliteStore::open(&path, &b, 1), Err(OpenError::SchemaMissing(p)) if p == "auht_"));
     let again = SqliteStore::open(&path, &a, 1).unwrap();
     assert!(again.get::<User>(&user(1).key()).await.unwrap().is_some());
-    SqliteStore::create(&path, &b, 1).unwrap();
+    SqliteStore::create(&path, &b, 1, &[]).unwrap();
     let other = SqliteStore::open(&path, &b, 1).unwrap();
     assert!(other.get::<User>(&user(1).key()).await.unwrap().is_none(), "two installations share nothing");
     std::fs::remove_dir_all(dir).unwrap();
@@ -90,34 +91,65 @@ async fn concurrent_commits_use_a_row_once() {
 
 #[test]
 fn the_reference_schema_is_current() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../schema/sqlite.sql");
-    let want = sql(&Prefix::default()).create();
-    if std::env::var_os("AUTH_CHAD_BLESS").is_some() {
-        std::fs::write(path, &want).unwrap();
+    let sql = sql(&Prefix::default());
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../schema/");
+    let files = [
+        ("sqlite.sql", sql.create(&[])),
+        ("sqlite.tenants.sql", sql.add_feature(Feature::Tenants)),
+        ("sqlite.places.sql", sql.add_feature(Feature::Places)),
+    ];
+    for (name, want) in files {
+        let path = format!("{dir}{name}");
+        if std::env::var_os("AUTH_CHAD_BLESS").is_some() {
+            std::fs::write(&path, &want).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), want, "{name}: run with AUTH_CHAD_BLESS=1");
     }
-    assert_eq!(std::fs::read_to_string(path).unwrap_or_default(), want, "run with AUTH_CHAD_BLESS=1");
 }
 
 #[tokio::test]
-async fn version_4_gets_the_new_tables_and_keeps_its_rows() {
+async fn version_4_gets_the_core_tables_then_features_and_keeps_its_rows() {
     let dir = dir("upgrade");
     let path = dir.join("a.db");
     let prefix = Prefix::default();
-    SqliteStore::create(&path, &prefix, 1).unwrap().commit(vec![Write::insert(user(1))]).await.unwrap();
+    SqliteStore::create(&path, &prefix, 1, &[]).unwrap().commit(vec![Write::insert(user(1))]).await.unwrap();
     let conn = Connection::open(&path).unwrap();
     conn.execute_batch(
-        "DROP TABLE auth_tenants; DROP TABLE auth_memberships; DROP TABLE auth_places; DROP TABLE auth_limits; DROP TABLE auth_leases; UPDATE auth_meta SET version = 4;",
+        "DROP TABLE auth_limits; DROP TABLE auth_leases; DROP TABLE auth_features; UPDATE auth_meta SET version = 4;",
     )
     .unwrap();
     drop(conn);
     assert!(matches!(SqliteStore::open(&path, &prefix, 1), Err(OpenError::Version(4))), "opening never migrates");
-    let store = SqliteStore::create(&path, &prefix, 1).unwrap();
+    let store = SqliteStore::create(&path, &prefix, 1, &[]).unwrap();
     assert!(store.get::<User>(&[UserId([1; 16]).store()]).await.unwrap().is_some());
+    let tables = |path: &std::path::Path| {
+        let conn = Connection::open(path).unwrap();
+        let mut q = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").unwrap();
+        q.query_map([], |r| r.get::<_, String>(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap()
+    };
+    let have = tables(&path);
+    assert!(have.contains(&"auth_leases".to_owned()) && !have.contains(&"auth_tenants".to_owned()));
+    assert_eq!(auth_chad_core::store::missing(&store, &Feature::ALL).await, Ok(Some(Feature::Tenants)));
+    SqliteStore::create(&path, &prefix, 1, &[Feature::Places]).unwrap();
+    SqliteStore::create(&path, &prefix, 1, &[Feature::Places]).unwrap();
+    let have = tables(&path);
+    assert!(have.contains(&"auth_places".to_owned()) && !have.contains(&"auth_memberships".to_owned()));
+    assert_eq!(auth_chad_core::store::missing(&store, &[Feature::Places]).await, Ok(None));
     assert!(SqliteStore::open(&path, &prefix, 1).is_ok());
     let conn = Connection::open(&path).unwrap();
     conn.execute("UPDATE auth_meta SET version = 3", []).unwrap();
     drop(conn);
-    assert!(matches!(SqliteStore::create(&path, &prefix, 1), Err(OpenError::Version(3))), "no migration from 3");
+    assert!(matches!(SqliteStore::create(&path, &prefix, 1, &[]), Err(OpenError::Version(3))), "no migration from 3");
+}
+
+#[tokio::test]
+async fn expired_rows_with_a_key_of_two_columns_are_pruned() {
+    use auth_chad_core::rows::Limit;
+    let store = SqliteStore::in_memory(&Prefix::default()).unwrap();
+    let row = |id: u8, expires: u64| Write::insert(Limit { hash: [1; 32], id: [id; 16], expires: UnixTime(expires) });
+    store.commit(vec![row(1, 60), row(2, 60), row(3, 120)]).await.unwrap();
+    assert_eq!(store.prune(UnixTime(60)).await.unwrap(), 2);
+    assert_eq!(store.prune(UnixTime(120)).await.unwrap(), 1);
 }
 
 auth_chad_core::member_columns! {
@@ -131,7 +163,7 @@ async fn memberships_have_the_applications_columns() {
     use auth_chad_core::rows::{MemberState, Membership};
     let dir = dir("member");
     let path = dir.join("a.db");
-    let store = SqliteStore::create(&path, &Prefix::default(), 1).unwrap();
+    let store = SqliteStore::create(&path, &Prefix::default(), 1, &[Feature::Tenants]).unwrap();
     let conn = Connection::open(&path).unwrap();
     conn.execute_batch(
         "ALTER TABLE auth_memberships ADD COLUMN role TEXT NOT NULL DEFAULT 'member';

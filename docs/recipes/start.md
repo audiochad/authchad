@@ -24,11 +24,11 @@ fn auth(master: &[u8; 32]) -> Result<Arc<Auth<SqliteStore>>, Box<dyn std::error:
 
 - **Master key:** 32 random bytes from a secret store. Never in the repository.
 - **Tables:** run the migration as a deploy step, not at start. `auth-chad schema sqlite` prints the SQL, and
-  `SqliteStore::create` runs it. `open` never creates tables.
+  `SqliteStore::create(path, prefix, readers, &[])` runs it. `open` never creates tables. Tenants and places are
+  optional features: add them with `&[Feature::Tenants]` when you use them, and call `auth.check_tables()` at start.
 - **Routes:** `Router::new()….with_state(auth.clone()).merge(auth.router())`. The API is below `/auth`.
 - **Page:** `import { signup, login, logout, session, stepUp } from "/auth/auth-chad.js"`. Call them from a click.
-- **Behind a proxy:** put the client's address into the request extensions as `std::net::IpAddr`, only from a proxy that
-  you trust.
-- **Housekeeping:** call `store.prune(now)` every few minutes.
+- **Behind a proxy:** `with_proxies(n)` ([load-balancer](load-balancer.md)).
+- **Housekeeping:** call `auth_chad::axum::work(&auth)` every few seconds: it prunes, sends mails and runs places.
 
 A whole application: `rust/examples/minimal`.

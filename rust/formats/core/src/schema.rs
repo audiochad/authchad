@@ -4,14 +4,50 @@ use core::fmt::Write as _;
 
 use crate::row::Row as _;
 use crate::row::{Kind, Table};
-use crate::rows::{Lease, Limit, Membership, Place, TABLES, TenantRow};
+use crate::rows::{CORE, FeatureRow, Lease, Limit, Membership, Place, TenantRow};
 
-/// Version of the reference schema.
+/// Version of the core schema.
 pub const VERSION: u32 = 6;
 
-/// The tables that each version added. Migrations only add.
-const ADDED: &[(u32, &[&Table])] =
-    &[(5, &[TenantRow::TABLE, Membership::TABLE, Place::TABLE]), (6, &[Limit::TABLE, Lease::TABLE])];
+/// Migrations of the core: from a version to [`VERSION`], the tables that it adds. Migrations only add. Version 5 existed only before a
+/// release, and has no migration.
+const MIGRATIONS: &[(u32, &[&Table])] = &[(4, &[Limit::TABLE, Lease::TABLE, FeatureRow::TABLE])];
+
+/// An optional group of tables. An application adds it when it uses it, and never removes it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Feature {
+    /// `tenants` and `memberships`.
+    Tenants,
+    /// `places`, for a separate directory.
+    Places,
+}
+
+impl Feature {
+    pub const ALL: [Self; 2] = [Self::Tenants, Self::Places];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Tenants => "tenants",
+            Self::Places => "places",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|f| f.name() == name)
+    }
+
+    /// The level of its tables. Grows with a migration of the feature.
+    pub const fn level(self) -> u32 {
+        1
+    }
+
+    pub const fn tables(self) -> &'static [&'static Table] {
+        match self {
+            Self::Tenants => &[TenantRow::TABLE, Membership::TABLE],
+            Self::Places => &[Place::TABLE],
+        }
+    }
+}
 
 /// Start of every table and index name.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -106,40 +142,57 @@ pub fn create_table(dialect: Dialect, place: &str, prefix: &Prefix, table: &Tabl
     out
 }
 
-/// The whole schema. `place` is empty, or a quoted PostgreSQL schema with a dot.
-pub fn create(dialect: Dialect, place: &str, prefix: &Prefix) -> String {
+/// The core schema and the tables of `features`. `place` is empty, or a quoted PostgreSQL schema with a dot.
+pub fn create(dialect: Dialect, place: &str, prefix: &Prefix, features: &[Feature]) -> String {
     let mut out = format!(
         "CREATE TABLE {place}\"{}\" (\"version\" {} NOT NULL);\nINSERT INTO {place}\"{}\" VALUES ({VERSION});\n",
         prefix.name("meta"),
         dialect.kind(Kind::Int),
         prefix.name("meta")
     );
-    for table in TABLES {
+    for table in CORE {
         out.push('\n');
         out += &create_table(dialect, place, prefix, table);
+    }
+    for feature in features {
+        out.push('\n');
+        out += &add_feature(dialect, place, prefix, *feature);
     }
     out
 }
 
-/// The SQL that brings a database from version `from` to [`VERSION`]. `None` if no migration exists from there.
+/// The SQL that brings the core from version `from` to [`VERSION`]. `None` if no migration exists from there.
 pub fn upgrade(dialect: Dialect, place: &str, prefix: &Prefix, from: u32) -> Option<String> {
-    let first = ADDED.first().map_or(VERSION, |(v, _)| *v);
-    if from >= VERSION || from + 1 < first {
-        return None;
-    }
+    let (_, tables) = MIGRATIONS.iter().find(|(v, _)| *v == from)?;
     let mut out = String::new();
-    for (_, tables) in ADDED.iter().filter(|(v, _)| *v > from) {
-        for table in *tables {
-            out += &create_table(dialect, place, prefix, table);
-        }
+    for table in *tables {
+        out += &create_table(dialect, place, prefix, table);
     }
     writeln!(out, "UPDATE {place}\"{}\" SET \"version\" = {VERSION};", prefix.name("meta")).ok();
     Some(out)
 }
 
+/// The SQL that adds the tables of a feature to a database of the current core version.
+pub fn add_feature(dialect: Dialect, place: &str, prefix: &Prefix, feature: Feature) -> String {
+    let mut out = String::new();
+    for table in feature.tables() {
+        out += &create_table(dialect, place, prefix, table);
+    }
+    writeln!(
+        out,
+        "INSERT INTO {place}\"{}\" (\"name\", \"level\", \"version\") VALUES ('{}', {}, 1);",
+        prefix.name(FeatureRow::TABLE.name),
+        feature.name(),
+        feature.level()
+    )
+    .ok();
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rows::TABLES;
 
     #[test]
     fn prefixes() {
@@ -153,17 +206,34 @@ mod tests {
     }
 
     #[test]
-    fn upgrades_add_the_new_tables_only() {
+    fn upgrades_add_the_new_core_tables_only() {
         let up = upgrade(Dialect::Sqlite, "", &Prefix::default(), 4).unwrap_or_default();
-        assert!(up.contains("CREATE TABLE \"auth_tenants\"") && up.contains("\"auth_memberships\""));
-        assert!(up.contains("\"auth_places\"") && up.contains("\"auth_leases\"") && !up.contains("\"auth_users\""));
-        assert!(up.ends_with("= 6;\n"));
-        let up = upgrade(Dialect::Sqlite, "", &Prefix::default(), 5).unwrap_or_default();
-        assert!(up.contains("CREATE TABLE \"auth_limits\"") && up.contains("\"auth_leases\""));
-        assert!(!up.contains("\"auth_places\"") && up.ends_with("= 6;\n"));
-        for none in [0, 3, 6, 7] {
+        assert!(
+            up.contains("CREATE TABLE \"auth_limits\"")
+                && up.contains("\"auth_leases\"")
+                && up.contains("\"auth_features\"")
+        );
+        assert!(!up.contains("\"auth_tenants\"") && !up.contains("\"auth_users\"") && up.ends_with("= 6;\n"));
+        for none in [0, 3, 5, 6, 7] {
             assert_eq!(upgrade(Dialect::Postgres, "", &Prefix::default(), none), None, "{none}");
         }
+    }
+
+    #[test]
+    fn features_are_optional() {
+        let bare = create(Dialect::Sqlite, "", &Prefix::default(), &[]);
+        assert!(
+            bare.contains("\"auth_features\"")
+                && !bare.contains("\"auth_tenants\"")
+                && !bare.contains("\"auth_places\"")
+        );
+        let all = create(Dialect::Sqlite, "", &Prefix::default(), &Feature::ALL);
+        assert!(all.contains("CREATE TABLE \"auth_memberships\"") && all.contains("CREATE TABLE \"auth_places\""));
+        assert!(all.contains("VALUES ('tenants', 1, 1);") && all.contains("VALUES ('places', 1, 1);"));
+        let tenants = add_feature(Dialect::Postgres, "\"s\".", &Prefix::default(), Feature::Tenants);
+        assert!(tenants.contains("\"s\".\"auth_tenants\"") && !tenants.contains("auth_places"));
+        assert_eq!(Feature::parse("places"), Some(Feature::Places));
+        assert_eq!(Feature::parse("roles"), None);
     }
 
     #[test]

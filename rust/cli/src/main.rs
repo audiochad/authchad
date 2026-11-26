@@ -5,10 +5,12 @@ use std::io::Write as _;
 use std::process::ExitCode;
 
 use auth_chad_core::Prefix;
+use auth_chad_core::schema::Feature;
 
 const USAGE: &str = "usage:
-  auth-chad schema sqlite [--prefix auth_]
-  auth-chad schema postgres [--prefix auth_] [--schema public]
+  auth-chad schema sqlite [--prefix auth_] [--with tenants,places]
+  auth-chad schema postgres [--prefix auth_] [--schema public] [--with tenants,places]
+  auth-chad feature sqlite|postgres tenants|places [--prefix auth_] [--schema public]
   auth-chad memberships sqlite|postgres [--prefix auth_] [--schema public] role:text=member seat:int? …
   auth-chad after-restore sqlite|postgres [--prefix auth_] [--schema public]
   auth-chad doctor https://app.example.com [--api https://api.example.com] [--json]";
@@ -30,6 +32,13 @@ fn sql(dialect: &str, rest: &[String]) -> Result<auth_chad_core::sql::Sql, Strin
     }
 }
 
+fn features(list: &str) -> Result<Vec<Feature>, String> {
+    list.split(',')
+        .filter(|n| !n.is_empty())
+        .map(|n| Feature::parse(n).ok_or_else(|| format!("no feature {n}")))
+        .collect()
+}
+
 /// The words after the command that are not options.
 fn plain(args: &[String]) -> Vec<&str> {
     let mut out = Vec::new();
@@ -49,7 +58,13 @@ fn plain(args: &[String]) -> Vec<&str> {
 fn run(args: &[String]) -> Result<(String, bool), String> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
-        ["schema", dialect, ..] => Ok((sql(dialect, args)?.create(), true)),
+        ["schema", dialect, ..] => {
+            Ok((sql(dialect, args)?.create(&features(option(args, "--with").unwrap_or(""))?), true))
+        }
+        ["feature", dialect, name, ..] => {
+            let feature = Feature::parse(name).ok_or_else(|| format!("no feature {name}"))?;
+            Ok((sql(dialect, args)?.add_feature(feature), true))
+        }
         ["memberships", dialect, ..] => Ok((members::scaffold(&sql(dialect, args)?, &plain(args))?, true)),
         ["after-restore", dialect, ..] => Ok((sql(dialect, args)?.after_restore(), true)),
         ["doctor", site, ..] => {
@@ -91,7 +106,12 @@ mod tests {
         let sqlite = run(&args("schema sqlite --prefix my_")).unwrap().0;
         assert!(sqlite.contains("CREATE TABLE \"my_users\"") && sqlite.contains("STRICT"));
         let pg = run(&args("schema postgres --schema app")).unwrap().0;
-        assert!(pg.contains("CREATE TABLE \"app\".\"auth_users\""));
+        assert!(pg.contains("CREATE TABLE \"app\".\"auth_users\"") && !pg.contains("auth_tenants"));
+        let all = run(&args("schema sqlite --with tenants,places")).unwrap().0;
+        assert!(all.contains("CREATE TABLE \"auth_memberships\"") && all.contains("CREATE TABLE \"auth_places\""));
+        let one = run(&args("feature postgres places --schema app")).unwrap().0;
+        assert!(one.contains("\"app\".\"auth_places\"") && !one.contains("auth_users"));
+        assert!(run(&args("schema sqlite --with roles")).is_err() && run(&args("feature sqlite roles")).is_err());
         for bad in ["", "schema", "schema mysql", "schema sqlite --prefix X", "schema postgres --schema A"] {
             assert!(run(&args(bad)).is_err(), "{bad}");
         }

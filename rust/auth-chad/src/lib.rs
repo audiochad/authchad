@@ -21,6 +21,7 @@
 #![no_std]
 
 pub use auth_chad_core as core;
+pub use auth_chad_core::schema::Feature;
 pub use auth_chad_core::{
     Authenticated, Code, Config, Ctx, Decision, Error, Fresh, Keys, Limits, Prefix, Reader, Store, Tenant, UnixTime,
     UserId, Write,

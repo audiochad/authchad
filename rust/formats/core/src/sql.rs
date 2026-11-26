@@ -135,9 +135,9 @@ impl Sql {
         let mark = self.mark();
         let name = self.name(table);
         table.position("expires")?;
-        let key = table.columns.first().filter(|_| table.key == 1)?.name;
+        let key = joined(table.columns.iter().take(table.key).map(|c| format!("\"{}\"", c.name)), ", ");
         Some(format!(
-            "DELETE FROM {name} WHERE \"{key}\" IN (SELECT \"{key}\" FROM {name} WHERE \"expires\" <= {mark}1 LIMIT 500)"
+            "DELETE FROM {name} WHERE ({key}) IN (SELECT {key} FROM {name} WHERE \"expires\" <= {mark}1 LIMIT 500)"
         ))
     }
 
@@ -176,8 +176,18 @@ impl Sql {
         crate::schema::upgrade(self.dialect, &self.place, &self.prefix, u32::try_from(from).ok()?)
     }
 
-    pub fn create(&self) -> String {
-        crate::schema::create(self.dialect, &self.place, &self.prefix)
+    pub fn create(&self, features: &[crate::schema::Feature]) -> String {
+        crate::schema::create(self.dialect, &self.place, &self.prefix, features)
+    }
+
+    /// The SQL that adds the tables of a feature.
+    pub fn add_feature(&self, feature: crate::schema::Feature) -> String {
+        crate::schema::add_feature(self.dialect, &self.place, &self.prefix, feature)
+    }
+
+    /// The names of the features that the database has.
+    pub fn features(&self) -> String {
+        format!("SELECT \"name\" FROM {}", self.name(crate::rows::FeatureRow::TABLE))
     }
 
     pub const fn prefix(&self) -> &Prefix {

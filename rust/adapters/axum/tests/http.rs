@@ -1159,3 +1159,16 @@ async fn the_client_address_comes_from_the_outer_proxy() {
     assert!(start("[2001:db8::1]:443").await.is_success());
     assert_eq!(start("2001:db8::1").await, StatusCode::TOO_MANY_REQUESTS);
 }
+
+#[tokio::test]
+async fn the_tables_of_a_used_feature_must_be_there() {
+    let config = || Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap();
+    let plain = Auth::new(config(), &[1; 32], MemStore::without_features()).unwrap();
+    assert_eq!(plain.features(), Vec::new());
+    assert_eq!(plain.check_tables().await, Ok(()));
+    let host = || auth_chad_axum::Tenancy::Host { parent: "example.com".into() };
+    let tenants = Auth::new(config(), &[1; 32], MemStore::without_features()).unwrap().with_tenancy(host());
+    assert_eq!(tenants.check_tables().await, Err(auth_chad_axum::TablesMissing("tenants")));
+    let ready = Auth::new(config(), &[1; 32], MemStore::default()).unwrap().with_tenancy(host());
+    assert_eq!(ready.check_tables().await, Ok(()));
+}

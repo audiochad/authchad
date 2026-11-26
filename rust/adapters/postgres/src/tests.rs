@@ -3,6 +3,7 @@
 use super::*;
 use auth_chad_core::Row as _;
 use auth_chad_core::rows::Used;
+use auth_chad_core::schema::Feature;
 use auth_chad_testing::conformance;
 
 /// A disposable database, or nothing: the tests then pass without a check.
@@ -28,8 +29,8 @@ async fn store() -> Option<PostgresStore> {
         PostgresStore::new(vec![connect(&url).await], &schema, &prefix).await,
         Err(OpenError::SchemaMissing(_))
     ));
-    migrate(&mut first, &sql(&schema, &prefix).unwrap()).await.unwrap();
-    migrate(&mut first, &sql(&schema, &prefix).unwrap()).await.unwrap();
+    migrate(&mut first, &sql(&schema, &prefix).unwrap(), &Feature::ALL).await.unwrap();
+    migrate(&mut first, &sql(&schema, &prefix).unwrap(), &Feature::ALL).await.unwrap();
     Some(PostgresStore::new(vec![first, connect(&url).await, connect(&url).await], &schema, &prefix).await.unwrap())
 }
 
@@ -63,16 +64,24 @@ fn schema_names() {
 
 #[test]
 fn the_reference_schema_is_current() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../schema/postgres.sql");
-    let want = sql("public", &Prefix::default()).unwrap().create();
-    if std::env::var_os("AUTH_CHAD_BLESS").is_some() {
-        std::fs::write(path, &want).unwrap();
+    let sql = sql("public", &Prefix::default()).unwrap();
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../schema/");
+    let files = [
+        ("postgres.sql".to_owned(), sql.create(&[])),
+        ("postgres.tenants.sql".to_owned(), sql.add_feature(Feature::Tenants)),
+        ("postgres.places.sql".to_owned(), sql.add_feature(Feature::Places)),
+    ];
+    for (name, want) in files {
+        let path = format!("{dir}{name}");
+        if std::env::var_os("AUTH_CHAD_BLESS").is_some() {
+            std::fs::write(&path, &want).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), want, "{name}: run with AUTH_CHAD_BLESS=1");
     }
-    assert_eq!(std::fs::read_to_string(path).unwrap_or_default(), want, "run with AUTH_CHAD_BLESS=1");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn version_4_gets_the_new_tables_and_memberships_keep_the_applications_columns() {
+async fn version_4_gets_the_core_tables_then_a_feature_and_memberships_keep_the_applications_columns() {
     use auth_chad_core::member::{self, Member};
     use auth_chad_core::row::Field as _;
     use auth_chad_core::rows::{MemberState, Membership, User};
@@ -83,10 +92,10 @@ async fn version_4_gets_the_new_tables_and_memberships_keep_the_applications_col
     first.batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema}")).await.unwrap();
     let prefix = Prefix::default();
     let sql = sql(&schema, &prefix).unwrap();
-    migrate(&mut first, &sql).await.unwrap();
+    migrate(&mut first, &sql, &[]).await.unwrap();
     first
         .batch_execute(&format!(
-            "DROP TABLE {schema}.auth_tenants; DROP TABLE {schema}.auth_memberships; DROP TABLE {schema}.auth_places; DROP TABLE {schema}.auth_limits; DROP TABLE {schema}.auth_leases;
+            "DROP TABLE {schema}.auth_limits; DROP TABLE {schema}.auth_leases; DROP TABLE {schema}.auth_features;
              UPDATE {schema}.auth_meta SET version = 4;"
         ))
         .await
@@ -95,7 +104,16 @@ async fn version_4_gets_the_new_tables_and_memberships_keep_the_applications_col
         PostgresStore::new(vec![connect(&url).await], &schema, &prefix).await,
         Err(OpenError::Version(4))
     ));
-    migrate(&mut first, &sql).await.unwrap();
+    migrate(&mut first, &sql, &[]).await.unwrap();
+    let exists = |table: &str| format!("SELECT to_regclass('{schema}.{table}') IS NOT NULL");
+    let has = |row: tokio_postgres::Row| row.get::<_, bool>(0);
+    assert!(has(first.query_one(&exists("auth_leases"), &[]).await.unwrap()));
+    assert!(!has(first.query_one(&exists("auth_memberships"), &[]).await.unwrap()), "no feature, no tables");
+    let store = PostgresStore::new(vec![connect(&url).await], &schema, &prefix).await.unwrap();
+    assert_eq!(auth_chad_core::store::missing(&store, &[Feature::Tenants]).await, Ok(Some(Feature::Tenants)));
+    migrate(&mut first, &sql, &[Feature::Tenants]).await.unwrap();
+    migrate(&mut first, &sql, &[Feature::Tenants]).await.unwrap();
+    assert!(!has(first.query_one(&exists("auth_places"), &[]).await.unwrap()));
     first
         .batch_execute(&format!(
             "ALTER TABLE {schema}.auth_memberships ADD COLUMN role TEXT NOT NULL DEFAULT 'member';
@@ -116,4 +134,5 @@ async fn version_4_gets_the_new_tables_and_memberships_keep_the_applications_col
     assert_eq!(got.map(|m| m.columns), Some(Role { role: "member".into(), seat: None }));
     let plain = store.get::<Membership>(&[t.store(), u.store()]).await.unwrap().unwrap();
     assert_eq!(plain.row.state, MemberState::Active);
+    assert_eq!(auth_chad_core::store::missing(&store, &[Feature::Tenants]).await, Ok(None));
 }

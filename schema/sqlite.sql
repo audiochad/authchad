@@ -262,35 +262,6 @@ CREATE TABLE "auth_envelopes" (
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX "auth_envelopes_user" ON "auth_envelopes" ("user");
 
-CREATE TABLE "auth_tenants" (
-    "id" BLOB NOT NULL,
-    "name" TEXT NOT NULL,
-    "created" INTEGER NOT NULL,
-    "version" INTEGER NOT NULL,
-    PRIMARY KEY ("id")
-) STRICT, WITHOUT ROWID;
-CREATE UNIQUE INDEX "auth_tenants_name" ON "auth_tenants" ("name");
-
-CREATE TABLE "auth_memberships" (
-    "tenant" BLOB NOT NULL,
-    "user" BLOB NOT NULL,
-    "state" TEXT NOT NULL,
-    "version" INTEGER NOT NULL,
-    PRIMARY KEY ("tenant", "user")
-) STRICT, WITHOUT ROWID;
-CREATE INDEX "auth_memberships_user" ON "auth_memberships" ("user");
-
-CREATE TABLE "auth_places" (
-    "owner" BLOB NOT NULL,
-    "place" TEXT NOT NULL,
-    "state" TEXT NOT NULL,
-    "generation" INTEGER NOT NULL,
-    "created" INTEGER NOT NULL,
-    "version" INTEGER NOT NULL,
-    PRIMARY KEY ("owner")
-) STRICT, WITHOUT ROWID;
-CREATE INDEX "auth_places_state" ON "auth_places" ("state");
-
 CREATE TABLE "auth_limits" (
     "hash" BLOB NOT NULL,
     "id" BLOB NOT NULL,
@@ -308,3 +279,10 @@ CREATE TABLE "auth_leases" (
     PRIMARY KEY ("name")
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX "auth_leases_expires" ON "auth_leases" ("expires");
+
+CREATE TABLE "auth_features" (
+    "name" TEXT NOT NULL,
+    "level" INTEGER NOT NULL,
+    "version" INTEGER NOT NULL,
+    PRIMARY KEY ("name")
+) STRICT, WITHOUT ROWID;

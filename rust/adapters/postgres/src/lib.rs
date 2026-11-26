@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use auth_chad_core::row::{Kind, Table};
 use auth_chad_core::rows::TABLES;
-use auth_chad_core::schema::{Dialect, VERSION};
+use auth_chad_core::schema::{Dialect, Feature, VERSION};
 use auth_chad_core::sql::{Sql, parameters};
 use auth_chad_core::store::{Query, RawRow};
 use auth_chad_core::{CommitError, Prefix, Reader, Store, StoreError, UnixTime, Value, Write, Writes};
@@ -168,29 +168,31 @@ async fn version(client: &impl GenericClient, sql: &Sql) -> Result<Option<i64>, 
     }
 }
 
-/// Creates the tables, or adds the tables of newer versions. Several servers can run it at once.
-pub async fn migrate(client: &mut Client, sql: &Sql) -> Result<(), OpenError> {
+/// Creates the tables, or adds the tables of newer versions, and adds the tables of `features` that are missing. Never
+/// removes a feature. Several servers can run it at once.
+pub async fn migrate(client: &mut Client, sql: &Sql, features: &[Feature]) -> Result<(), OpenError> {
     client.execute("SELECT pg_advisory_lock($1)", &[&MIGRATION_LOCK]).await?;
-    let found = version(client, sql).await;
-    let result = match found {
-        Ok(None) => {
-            let tx = client.transaction().await?;
-            tx.batch_execute(&sql.create()).await?;
-            tx.commit().await.map_err(OpenError::from)
-        }
-        Ok(Some(v)) if v == i64::from(VERSION) => Ok(()),
-        Ok(Some(v)) => match sql.upgrade(v) {
-            Some(up) => {
-                let tx = client.transaction().await?;
-                tx.batch_execute(&up).await?;
-                tx.commit().await.map_err(OpenError::from)
-            }
-            None => Err(OpenError::Version(v)),
-        },
-        Err(e) => Err(e),
-    };
+    let result = migrate_locked(client, sql, features).await;
     client.execute("SELECT pg_advisory_unlock($1)", &[&MIGRATION_LOCK]).await?;
     result
+}
+
+async fn migrate_locked(client: &mut Client, sql: &Sql, features: &[Feature]) -> Result<(), OpenError> {
+    let mut text = match version(client, sql).await? {
+        None => sql.create(features),
+        Some(v) if v == i64::from(VERSION) => String::new(),
+        Some(v) => sql.upgrade(v).ok_or(OpenError::Version(v))?,
+    };
+    let tx = client.transaction().await?;
+    if !text.is_empty() {
+        tx.batch_execute(&text).await?;
+    }
+    let have: Vec<String> = tx.query(sql.features().as_str(), &[]).await?.iter().map(|r| r.get(0)).collect();
+    text = features.iter().filter(|f| !have.iter().any(|h| h == f.name())).map(|f| sql.add_feature(*f)).collect();
+    if !text.is_empty() {
+        tx.batch_execute(&text).await?;
+    }
+    tx.commit().await.map_err(OpenError::from)
 }
 
 pub async fn prune(client: &impl GenericClient, sql: &Sql, now: UnixTime) -> Result<u64, StoreError> {

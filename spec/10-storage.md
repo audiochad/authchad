@@ -2,7 +2,8 @@
 
 ## Schema
 
-`schema/` has the reference schema for SQLite and PostgreSQL. An implementation in any language that uses these tables
+`schema/` has the reference schema for SQLite and PostgreSQL: the core (`sqlite.sql`, `postgres.sql`) and each feature
+(`sqlite.tenants.sql`, …). An implementation in any language that uses these tables
 can run on the same data. Column meanings are part of this specification. Indexes are not.
 
 Secrets in rows are hashes, public keys, verifiers or ciphertexts. No row alone lets its reader act as a user, except an
@@ -37,14 +38,28 @@ preconditions hold until commit: SQLite with an immediate transaction; PostgreSQ
 
 ## Migrations
 
-The version number is in `<prefix>meta`. Migrations are append-only and apply in one transaction where the database
-allows it. A server refuses a version that it does not know. Opening never migrates: the migration step does, from
-version 4 on.
+The version number of the core is in `<prefix>meta`. Migrations are append-only and apply in one transaction where the
+database allows it. A server refuses a version that it does not know. Opening never migrates: the migration step does,
+from version 4 on.
 
 | Version | Adds |
 |---|---|
-| 5 | `tenants`, `memberships`, `places` |
-| 6 | `limits`, `leases` |
+| 6 | `limits`, `leases`, `features` |
+
+Version 5 existed only before a release, and has no migration.
+
+## Features
+
+Some tables exist only when the application uses them. The migration step adds the tables of the features that it is
+given, and records each in `<prefix>features` with its level. It never removes a feature.
+
+| Feature | Tables | Needed for |
+|---|---|---|
+| `tenants` | `tenants`, `memberships` | Tenants ([14](14-tenants.md)) |
+| `places` | `places` | A separate directory ([15](15-places.md)) |
+
+A server that is configured for a feature MUST refuse to start when the database does not have its tables. Columns
+named `tenant` in core tables exist in every database: without tenants they hold the root tenant.
 
 ## Shared state
 

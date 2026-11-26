@@ -45,6 +45,8 @@ async fn report(who: FirstParty, here: Here, member: Member<Membership>) -> Stri
 - **Where the tenant is in a request:** `Tenancy::Host` (`acme.example.com`: each tenant has its own web origin; needs a
   wildcard DNS record and certificate) or `Tenancy::Path` (`/t/acme/`: one host and certificate, one cookie for each
   tenant). The hosts of your configured origins are the root.
+- **Tables:** tenants are an optional feature. Migrate with it (`SqliteStore::create(…, &[auth_chad::Feature::Tenants])`, or
+  `auth-chad feature sqlite tenants`), and call `auth.check_tables()` at start: it fails if they are missing.
 - **Members:** the table is in the database of the users. Your columns need a default:
   `auth-chad memberships sqlite role:text=member` prints the migration and the declaration. `Member<Membership>` reads
   them with each request in a tenant.

@@ -324,6 +324,40 @@ table! {
     }
 }
 
+table! {
+    /// An optional group of tables that the database has, and its level.
+    FeatureRow = "features", unique(), index() {
+        key { name: String }
+        level: u32,
+    }
+}
+
+/// The tables that every database has.
+pub const CORE: &[&Table] = &[
+    User::TABLE,
+    Passkey::TABLE,
+    Session::TABLE,
+    Token::TABLE,
+    Invite::TABLE,
+    ApiKey::TABLE,
+    Used::TABLE,
+    Device::TABLE,
+    DeviceRequest::TABLE,
+    ExternalIdentity::TABLE,
+    RecoveryKey::TABLE,
+    Recovery::TABLE,
+    Client::TABLE,
+    Grant::TABLE,
+    AuthCode::TABLE,
+    Event::TABLE,
+    Outbox::TABLE,
+    Envelope::TABLE,
+    Limit::TABLE,
+    Lease::TABLE,
+    FeatureRow::TABLE,
+];
+
+/// Every table: the core and the tables of each feature.
 pub const TABLES: &[&Table] = &[
     User::TABLE,
     Passkey::TABLE,
@@ -343,9 +377,10 @@ pub const TABLES: &[&Table] = &[
     Event::TABLE,
     Outbox::TABLE,
     Envelope::TABLE,
+    Limit::TABLE,
+    Lease::TABLE,
+    FeatureRow::TABLE,
     TenantRow::TABLE,
     Membership::TABLE,
     Place::TABLE,
-    Limit::TABLE,
-    Lease::TABLE,
 ];

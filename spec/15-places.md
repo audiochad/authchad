@@ -2,7 +2,7 @@
 
 An application can keep its data apart from the auth tables: the auth database is then the **directory database**. It
 has the users, the sessions, the tenants, the memberships, and for each tenant or user its **place**. The data is in
-one or many other databases.
+one or many other databases. The table is the feature `places` ([10](10-storage.md#features)).
 
 ## Choice
 

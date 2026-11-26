@@ -6,7 +6,7 @@ One repository for all languages: a rule, its traces and its code change togethe
 auth-chad/
 ├── spec/                   normative text
 ├── traces/                 JSON traces that every language replays (later)
-├── schema/                 reference database schema (SQLite, PostgreSQL)
+├── schema/                 reference database schema (SQLite, PostgreSQL): core, and each optional feature
 ├── conformance/            black-box runner against a live server (later)
 ├── skills/                 for coding agents
 ├── rust/

@@ -134,7 +134,9 @@ pub fn get<A: Service>(ctx: &AppContext) -> Result<Arc<A>> {
 }
 
 async fn check<A: Service<Store = SeaOrmStore>>(ctx: &AppContext) -> Result<()> {
-    get::<A>(ctx)?.auth().store.check().await.map_err(message)
+    let auth = get::<A>(ctx)?;
+    auth.auth().store.check().await.map_err(message)?;
+    auth_chad_axum::check_tables(auth.as_ref()).await.map_err(message)
 }
 
 /// Refuses to start without the master key and the tables, and tells `cargo loco doctor`. For `Hooks::initializers`.
