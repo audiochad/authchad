@@ -81,6 +81,7 @@ version = "0.0.0"
 dependencies = [
  "auth-chad-api-key",
  "auth-chad-axum",
+ "auth-chad-client",
  "auth-chad-core",
  "auth-chad-device",
  "auth-chad-dpop",
@@ -145,6 +146,34 @@ dependencies = [
  "auth-chad-sqlite",
  "serde_json",
  "ureq",
+]
+
+[[package]]
+name = "auth-chad-client"
+version = "0.0.0"
+dependencies = [
+ "auth-chad-axum",
+ "auth-chad-core",
+ "auth-chad-dpop",
+ "auth-chad-e2ee",
+ "auth-chad-keys",
+ "auth-chad-passkey",
+ "auth-chad-recovery",
+ "auth-chad-testing",
+ "auth-chad-webauthn",
+ "axum",
+ "getrandom 0.4.3",
+ "http-body-util",
+ "js-sys",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tower",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "zeroize",
 ]
 
 [[package]]
@@ -1102,9 +1131,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "r-efi",
  "rand_core",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -2854,6 +2885,17 @@ dependencies = [
  "rustversion",
  "wasm-bindgen-macro",
  "wasm-bindgen-shared",
+]
+
+[[package]]
+name = "wasm-bindgen-futures"
+version = "0.4.80"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5e14e0327cb5368ad60ccb22d04a9827a693c95a926d8d125e9fa39e0baec501"
+dependencies = [
+ "js-sys",
+ "tokio",
+ "wasm-bindgen",
 ]
 
 [[package]]

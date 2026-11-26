@@ -29,8 +29,9 @@ fn auth(master: &[u8; 32]) -> Result<Arc<Auth<SqliteStore>>, Box<dyn std::error:
 - **Routes:** `Router::new()….with_state(auth.clone()).merge(auth.router())`. The API is below `/auth`.
 - **Page:** `import { signup, login, logout, session, stepUp } from "/auth/auth-chad.js"`. Call them from a click.
 - **Behind a proxy:** `with_proxies(n)` ([load-balancer](load-balancer.md)).
-- **A web app on another host** (for example `app.example.com` calling `api.example.com`): `with_web_origins(&[...])`.
-  Its pages get CORS headers and must use key-bound tokens; cookies stay with your own origins.
+- **A web app on another host** (for example `app.example.com` calling `api.example.com`): list its origin in
+  `Config` origins (for passkeys) and in `with_web_origins` (for CORS). Its calls carry no cookies, so it logs in with
+  a key-bound token, for example with the [Rust client](client.md). A key-bound policy refuses cookies everywhere.
 - **No client addresses in audit events:** `without_addresses()`. Rate limits still use them.
 - **Housekeeping:** call `auth_chad::axum::work(&auth)` every few seconds: it prunes, sends mails and runs places.
 

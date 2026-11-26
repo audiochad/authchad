@@ -486,15 +486,17 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
         self
     }
 
-    /// Keeps client addresses out of audit events. Rate limits still count by address.
+    /// Keeps client addresses out of every stored row: audit events, device requests and the last address of an API
+    /// key. Rate limits still count by address.
     #[must_use]
     pub const fn without_addresses(mut self) -> Self {
         self.addresses = false;
         self
     }
 
-    /// Pages on these other origins may call the account API with a key-bound token, for example a web app on its own
-    /// host. They get CORS headers and never use cookies.
+    /// Pages on these other origins may call the account API, for example a web app on its own host. They get CORS
+    /// headers without credentials, so a browser sends no cookie with them. List each origin in `Config` origins too:
+    /// passkeys work only there. Pages there then log in with a key-bound token.
     #[must_use]
     pub fn with_web_origins(mut self, origins: &[&str]) -> Self {
         self.web_origins = origins.iter().map(|o| (*o).into()).collect();

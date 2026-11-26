@@ -1469,3 +1469,22 @@ async fn a_key_bound_realm_asks_for_the_proof_at_login() {
     let done = s.call("POST", "/auth/signup/finish", "", created(&soft, &options.body)).await;
     assert_eq!(done.body["error"], "invalid_dpop_proof");
 }
+
+#[tokio::test]
+async fn review_fixes_names_kinds_and_passkeys_from_before_the_mode() {
+    let s = site();
+    let j = named(&s, 1, "jane").await;
+    let bad =
+        s.call("POST", "/auth/recovery/key/start", "", json!({ "identifier": "jane", "display_name": "x!" })).await;
+    assert_eq!(bad.body["error"], "invalid_request", "names are checked on every way to a new passkey");
+    let typo = s.call("GET", "/auth/devices?kind=machines", &j.cookie, json!(null)).await;
+    assert_eq!(typo.status, StatusCode::BAD_REQUEST);
+
+    let store = MemStore::default();
+    let before = site_of(store.clone(), |c| c, None, None);
+    let kim = named(&before, 2, "kim").await;
+    let after = site_full(store, |c| c, None, None, true);
+    let back = login(&after, &kim, 1).await;
+    assert_eq!(back.status, StatusCode::OK, "{}", back.body);
+    assert!(back.body.get("envelope").is_none(), "a passkey from before the mode logs in without an envelope");
+}

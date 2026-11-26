@@ -30,6 +30,7 @@ uses or removes its passkey:
 | `POST /auth/recovery/key/finish` | `"envelope"` for the new passkey | |
 
 - A call without its envelope, or with one when the mode is off, gets `400 invalid_request`.
+- A passkey from before the mode logs in without an envelope. Give it one by adding a new passkey with the secret.
 - `recovery_verifier` is the public key of `recovery::recovery_signer(namespace, key)`: the recovery key both opens its
   envelope and proves the recovery.
 - Recovery by email, by a link or by an owner gets `403`: it cannot restore the key.

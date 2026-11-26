@@ -32,6 +32,8 @@ pub use auth_chad_keys as keys;
 pub use auth_chad_api_key as api_key;
 #[cfg(feature = "axum")]
 pub use auth_chad_axum as axum;
+#[cfg(feature = "client")]
+pub use auth_chad_client as client;
 #[cfg(feature = "device")]
 pub use auth_chad_device as device;
 #[cfg(feature = "session")]

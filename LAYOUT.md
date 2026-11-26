@@ -35,6 +35,7 @@ auth-chad/
 │   │   └── axum            HTTP API, extractors, browser code
 │   ├── auth-chad           re-exports by feature
 │   ├── cli                 schema and doctor
+│   ├── client              the account API from a CLI or from wasm in a browser (feature `browser`)
 │   ├── testing             soft authenticator, memory store, storage tests
 │   ├── flow-tests          every flow together
 │   ├── examples

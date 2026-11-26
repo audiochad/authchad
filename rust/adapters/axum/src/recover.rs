@@ -110,6 +110,9 @@ async fn link_start<A: Service>(
 ) -> Result<Json<CreationOptions>> {
     let p = auth.auth();
     without_e2ee(&p)?;
+    if !p.hooks.valid_names(Some(&b.user_name), &b.display_name) {
+        return Err(Refused(Code::InvalidRequest));
+    }
     let names = Names { user_name: &b.user_name, display_name: &b.display_name };
     let ctx = p.ctx(Tenant::ROOT, ip.as_deref());
     Ok(Json(recovery::link_start(&ctx, p.store, &mut p.draws(), &b.token, names).await?))
@@ -180,12 +183,14 @@ async fn key_start<A: Service>(
     Json(b): Json<KeyStart>,
 ) -> Result<Json<KeyOptions>> {
     let p = auth.auth();
+    if !p.hooks.valid_names(Some(&b.identifier), &b.display_name) {
+        return Err(Refused(Code::InvalidRequest));
+    }
     let user = p.hooks.find_account(p.store, &b.identifier).await;
     let names = Names { user_name: &b.identifier, display_name: &b.display_name };
     let ctx = p.ctx(Tenant::ROOT, ip.as_deref());
     let options = recovery::key_start(&ctx, p.store, &mut p.draws(), user, names).await?;
-    let envelope =
-        if p.e2ee { Some(e2ee::recovery_or_decoy(p.store, p.keys, user, &b.identifier).await?) } else { None };
+    let envelope = if p.e2ee { Some(e2ee::recovery_or_decoy(p.store, p.keys, options.user_id).await?) } else { None };
     Ok(Json(KeyOptions { options, namespace: p.config.namespace.clone(), envelope }))
 }
 

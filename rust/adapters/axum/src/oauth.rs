@@ -567,13 +567,8 @@ async fn waiting<A: Service>(
     State(auth): St<A>,
     Path(code): Path<String>,
 ) -> Result<Json<WaitingBody>> {
-    who.user()?;
     let p = auth.auth();
-    if let Some(n) = p.limit
-        && !shared::allow(p.store, &mut p.draws(), &format!("user.{}", who.user()?), p.now, n).await?
-    {
-        return Err(Refused(Code::RateLimited));
-    }
+    per_user(&p, &who).await?;
     let w = device::find(&seen.ctx(&p, Tenant::ROOT), p.store, &code).await?;
     let r = w.request();
     if !p.hooks.may_approve(&who.0, &r.scope, &r.data).await {
@@ -588,6 +583,15 @@ async fn waiting<A: Service>(
         ip: r.ip.clone(),
         created: r.created,
     }))
+}
+
+/// Looking up user codes is limited for each user, so that nobody can try many.
+async fn per_user<A: Service>(p: &crate::Parts<'_, A>, who: &InPerson) -> Result<()> {
+    let key = format!("user.{}", who.user()?);
+    match p.limit {
+        Some(n) if !shared::allow(p.store, &mut p.draws(), &key, p.now, n).await? => Err(Refused(Code::RateLimited)),
+        _ => Ok(()),
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -609,6 +613,7 @@ async fn approve<A: Service>(
     Json(b): Json<ApproveBody>,
 ) -> Result<StatusCode> {
     let p = auth.auth();
+    per_user(&p, &who).await?;
     let ctx = seen.ctx(&p, Tenant::ROOT);
     let w = device::find(&ctx, p.store, &code).await?;
     if !p.hooks.may_approve(&who.0, &w.request().scope, &w.request().data).await {
@@ -629,6 +634,7 @@ async fn deny<A: Service>(
     Path(code): Path<String>,
 ) -> Result<StatusCode> {
     let p = auth.auth();
+    per_user(&p, &who).await?;
     let ctx = seen.ctx(&p, Tenant::ROOT);
     let w = device::find(&ctx, p.store, &code).await?;
     if !p.hooks.may_approve(&who.0, &w.request().scope, &w.request().data).await {
@@ -663,6 +669,9 @@ async fn devices<A: Service>(
 ) -> Result<Json<Vec<DeviceRow>>> {
     let mut rows = device::list(auth.auth().store, who.user()?).await?;
     if let Some(kind) = q.kind.as_deref() {
+        if !matches!(kind, "user" | "machine") {
+            return Err(Refused(Code::InvalidRequest));
+        }
         rows.retain(|d| d.kind.as_str() == kind);
     }
     let row = |d: auth_chad_core::rows::Device| DeviceRow {

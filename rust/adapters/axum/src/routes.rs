@@ -280,7 +280,7 @@ async fn login_finish<A: Service>(
     let proved = passkey::login_finish(&ctx, p.store, &mut draws, &body.ceremony, &body.credential).await?;
     let session = session::open(&ctx, p.store, &mut draws, &proved.out, bind).await?.and(proved.writes);
     let user = proved.out.user();
-    let envelope = if p.e2ee { Some(e2ee::of_passkey(p.store, user, &body.credential.id).await?) } else { None };
+    let envelope = if p.e2ee { e2ee::of_passkey(p.store, user, &body.credential.id).await? } else { None };
     p.store.commit(session.writes).await?;
     Ok(opened(&p, user, session.out, bind, envelope))
 }
@@ -393,7 +393,7 @@ async fn end_view<A: Service>(State(auth): St<A>, req: axum::extract::Request) -
     let p = auth.auth();
     let caller = Caller::of(&parts)?;
     if let Some(who) = caller.view() {
-        let ctx = p.ctx(who.tenant(), caller.ip());
+        let ctx = auth_chad_core::Ctx { device: who.device(), ..p.ctx(who.tenant(), caller.ip()) };
         let done = session::end_view(&ctx, p.store, &mut p.draws(), who).await?;
         p.store.commit(done.writes).await?;
     } else {

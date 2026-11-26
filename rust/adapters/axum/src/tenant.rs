@@ -212,7 +212,7 @@ async fn enter<A: Service>(
         }
         None => return Err(Refused(Code::InvalidRequest)),
     };
-    let ctx = p.ctx(t.id, ip.as_deref());
+    let ctx = auth_chad_core::Ctx { device: who.0.device(), ..p.ctx(t.id, ip.as_deref()) };
     let made = session::enter(&ctx, p.store, &mut p.draws(), &who.0, bind).await?;
     p.store.commit(made.writes).await?;
     let opened = made.out;

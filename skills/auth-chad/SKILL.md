@@ -27,6 +27,7 @@ description: Add authentication to a Rust application with the auth-chad library
 | Organizations or customers with members (tenants) | `tenants.md` | `axum` |
 | Data of each tenant or user in its own database (a separate directory) | `directory.md` | `axum`, `postgres` |
 | Many processes, a load balancer, the worker | `load-balancer.md` | `axum` |
+| A CLI or a Rust/wasm web app as a client | `client.md` | `client` (and `browser` in its crate for wasm) |
 | End-to-end encryption | `e2ee.md` | `e2ee` |
 | Support staff that see the application as a user | `view-as.md` | `axum` |
 | Tests | `testing.md` | dev-dependency `auth-chad-testing` |

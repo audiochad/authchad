@@ -34,9 +34,16 @@ pub(crate) fn signup(ctx: &Ctx<'_>, user: UserId, credential: &[u8], keys: &Sign
     ])
 }
 
-/// The envelope of the passkey that was used.
-pub(crate) async fn of_passkey(reader: &impl Reader, user: UserId, credential: &[u8]) -> Result<Envelope, Error> {
-    e2ee::envelope(reader, user, &e2ee::passkey_kid(credential)).await
+/// The envelope of the passkey that was used. A passkey from before the mode has none.
+pub(crate) async fn of_passkey(
+    reader: &impl Reader,
+    user: UserId,
+    credential: &[u8],
+) -> Result<Option<Envelope>, Error> {
+    match e2ee::envelope(reader, user, &e2ee::passkey_kid(credential)).await {
+        Err(Error(Code::NotFound)) => Ok(None),
+        found => found.map(Some),
+    }
 }
 
 /// The write that removes a passkey's envelope, if it has one.
@@ -58,20 +65,15 @@ pub(crate) async fn recovery(
     }
 }
 
-/// The recovery envelope of a user, or for an unknown name one that looks the same and is the same each time.
-pub(crate) async fn recovery_or_decoy(
-    reader: &impl Reader,
-    keys: &Keys,
-    user: Option<UserId>,
-    name: &str,
-) -> Result<Envelope, Error> {
-    if let Some(user) = user {
-        match e2ee::envelope(reader, user, e2ee::RECOVERY_KID).await {
-            Err(Error(Code::NotFound)) => {}
-            found => return found,
-        }
+/// The recovery envelope of the user in a recovery's options. For an unknown name those options name a stand-in user,
+/// which has no envelope: the answer is then a decoy that looks the same and is the same each time. Both cases read
+/// the store once, so the time does not show which names exist.
+pub(crate) async fn recovery_or_decoy(reader: &impl Reader, keys: &Keys, user: UserId) -> Result<Envelope, Error> {
+    match e2ee::envelope(reader, user, e2ee::RECOVERY_KID).await {
+        Err(Error(Code::NotFound)) => {}
+        found => return found,
     }
-    let part = |n: u8| keys.link_mac(&[b"decoy-envelope", &[n], name.as_bytes()]);
+    let part = |n: u8| keys.link_mac(&[b"decoy-envelope", &[n], &user.0]);
     let (a, b, c) = (part(0)?, part(1)?, part(2)?);
     let mut ciphertext = [0; SECRET_LEN];
     ciphertext[..32].copy_from_slice(&b);
