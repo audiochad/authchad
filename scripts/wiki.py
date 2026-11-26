@@ -6,6 +6,7 @@
 """
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -26,6 +27,10 @@ MERMAID_CLI = "@mermaid-js/mermaid-cli@12.2.0"
 STAGED = ["docs", "spec", "THREATS.md"]
 TITLE = "auth-chad"
 
+THEME = "docs/wiki/theme"
+DESIGNCHAD = ROOT.parent / "designchad"
+VENDORED = ["tokens.css", "assets/geist-pixel.woff2", "assets/geist-mono.woff2", "assets/font-license.txt"]
+
 BOOK = f"""[book]
 title = "{TITLE}"
 language = "en"
@@ -33,8 +38,9 @@ src = "."
 
 [output.html]
 default-theme = "light"
-preferred-dark-theme = "navy"
-additional-css = ["extra.css"]
+preferred-dark-theme = "coal"
+additional-css = ["{THEME}/tokens.css", "{THEME}/wiki.css"]
+additional-js = ["{THEME}/theme.js"]
 no-section-label = true
 
 [output.html.playground]
@@ -44,9 +50,13 @@ runnable = false
 enable = true
 """
 
-CSS = """img.picture { display: block; max-width: 100%; margin: 1em auto; background: #fff; padding: 12px; border-radius: 8px; }
-blockquote { font-size: 0.95em; }
-"""
+INKS = {"cream": "#F6EFD9", "acid": "#D6F440", "black": "#1A1917"}
+PAPER = {
+    "light": {"sheet": "#FBF5E6", "canvas": "#ECE7D8", "ink": "#1A1917", "quiet": "#5A594E"},
+    "dark": {"sheet": "#2A2D29", "canvas": "#1D201F", "ink": "#ECEBD9", "quiet": "#B6B8A9"},
+}
+SHAPES = ".node rect, .node polygon, .node path, .node circle, rect.actor, .note, .labelBox, .er.entityBox, .er.attributeBoxOdd, .er.attributeBoxEven"
+
 
 LINK = re.compile(r"\]\(([^)#\s]+)(#[^)\s]*)?\)")
 FENCE = re.compile(r"^```mermaid\n(.*?)^```\n", re.S | re.M)
@@ -64,34 +74,63 @@ def browser():
     sys.exit("pictures need Chromium: set CHROMIUM")
 
 
-def render(source, chrome):
-    digest = hashlib.sha256(source.encode()).hexdigest()[:16]
+def mermaid_config(mode):
+    p = PAPER[mode]
+    ink, black, cream, acid = p["ink"], INKS["black"], INKS["cream"], INKS["acid"]
+    variables = {
+        "fontFamily": "Geist Mono, monospace", "fontSize": "15px", "background": p["sheet"],
+        "primaryColor": cream, "primaryTextColor": black, "primaryBorderColor": black, "lineColor": ink,
+        "mainBkg": cream, "nodeBorder": black, "nodeTextColor": black,
+        "secondaryColor": acid, "tertiaryColor": p["canvas"], "textColor": ink, "titleColor": ink,
+        "clusterBkg": p["canvas"], "clusterBorder": ink, "edgeLabelBackground": p["sheet"],
+        "actorBkg": cream, "actorBorder": black, "actorTextColor": black, "actorLineColor": p["quiet"],
+        "signalColor": ink, "signalTextColor": ink, "labelBoxBkgColor": acid, "labelBoxBorderColor": black,
+        "labelTextColor": black, "loopTextColor": ink, "noteBkgColor": acid, "noteTextColor": black,
+        "noteBorderColor": black, "sequenceNumberColor": black,
+        "attributeBackgroundColorOdd": p["sheet"], "attributeBackgroundColorEven": p["canvas"],
+    }
+    css = (f"{SHAPES} {{ stroke-width: 2px !important; }} "
+           f".node rect, .node path, rect.actor, .note, .er.entityBox {{ filter: drop-shadow(3px 3px 0 {black}); }} "
+           f".cluster rect {{ stroke-width: 2px !important; stroke-dasharray: 0; }}")
+    return {"theme": "base", "themeVariables": variables, "themeCSS": css, "htmlLabels": False,
+            "flowchart": {"curve": "linear", "htmlLabels": False}}
+
+
+def render(source, chrome, mode):
+    digest = hashlib.sha256((mode + source).encode()).hexdigest()[:16]
     out = PICTURES / f"{digest}.svg"
     if not out.exists():
         PICTURES.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory() as tmp:
-            src, cfg = Path(tmp, "in.mmd"), Path(tmp, "puppeteer.json")
+            src, cfg, conf = Path(tmp, "in.mmd"), Path(tmp, "puppeteer.json"), Path(tmp, "mermaid.json")
             src.write_text(source)
-            cfg.write_text(f'{{"executablePath": "{chrome}"}}')
-            env = dict(os.environ, PUPPETEER_SKIP_DOWNLOAD="1")
-            cmd = ["npx", "-y", MERMAID_CLI, "-q", "-i", str(src), "-o", str(out), "-b", "transparent", "-t", "neutral",
-                   "-p", str(cfg)]
+            cfg.write_text(json.dumps({"executablePath": chrome}))
+            conf.write_text(json.dumps(mermaid_config(mode)))
+            fonts = Path(tmp, "fonts.conf")
+            fonts.write_text(f'<?xml version="1.0"?><fontconfig><include ignore_missing="yes">/etc/fonts/fonts.conf</include>'
+                             f'<dir>{ROOT / THEME / "assets"}</dir><cachedir>{tmp}</cachedir></fontconfig>')
+            env = dict(os.environ, PUPPETEER_SKIP_DOWNLOAD="1", FONTCONFIG_FILE=str(fonts))
+            cmd = ["npx", "-y", MERMAID_CLI, "-q", "-i", str(src), "-o", str(out), "-b", "transparent",
+                   "-c", str(conf), "-p", str(cfg), "-I", f"m{digest}"]
             done = subprocess.run(cmd, env=env, capture_output=True, text=True)
             if done.returncode != 0:
                 sys.exit(f"mermaid failed for:\n{source}\n{done.stderr[-2000:]}")
-    return digest
+    svg = out.read_text()
+    svg = svg[svg.index("<svg"):]
+    return digest, " ".join(line.strip() for line in svg.splitlines() if line.strip())
 
 
 def stage_page(path, rendered, pages, chrome):
     rel = path.relative_to(STAGE)
-    up = "../" * (len(rel.parts) - 1)
     text = path.read_text()
 
     def picture(m):
-        digest = render(m.group(1), chrome)
-        shutil.copy(PICTURES / f"{digest}.svg", STAGE / "pictures" / f"{digest}.svg")
-        rendered.add(digest)
-        return (f'<img class="picture" src="{up}pictures/{digest}.svg" alt="diagram">\n\n'
+        parts = []
+        for mode in PAPER:
+            digest, svg = render(m.group(1), chrome, mode)
+            rendered.add(digest)
+            parts.append(f'<div class="picture picture-{mode}" role="img" aria-label="diagram">{svg}</div>')
+        return ("\n".join(parts) + "\n\n"
                 f"<details><summary>The picture as text</summary>\n\n```text\n{m.group(1)}```\n\n</details>\n")
 
     def link(m):
@@ -117,8 +156,6 @@ def build(open_it):
         (shutil.copytree if src.is_dir() else shutil.copy)(src, STAGE / name)
     shutil.copy(WIKI / "SUMMARY.md", STAGE / "SUMMARY.md")
     (STAGE / "book.toml").write_text(BOOK)
-    (STAGE / "extra.css").write_text(CSS)
-    (STAGE / "pictures").mkdir()
     pages, rendered, chrome = summary_pages(), set(), None
     for path in sorted(STAGE.rglob("*.md")):
         if path.name != "SUMMARY.md":
@@ -130,6 +167,13 @@ def build(open_it):
     print(f"{SITE / 'index.html'} ({len(rendered)} pictures)")
     if open_it:
         webbrowser.open((SITE / "index.html").as_uri())
+
+
+def design_drift():
+    if not DESIGNCHAD.is_dir():
+        return []
+    return [f"{THEME}/{name}: differs from ../designchad/{name}: copy it again" for name in VENDORED
+            if (DESIGNCHAD / name).read_bytes() != (ROOT / THEME / name).read_bytes()]
 
 
 def crates():
@@ -149,7 +193,7 @@ def traits():
 
 
 def check():
-    errors = []
+    errors = design_drift()
     read = lambda name: (WIKI / name).read_text()
     for crate in crates():
         if f"`{crate}`" not in read("map.md"):

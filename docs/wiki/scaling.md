@@ -11,15 +11,18 @@ database** before your code runs, so no process has to trust another. You grow i
 your setup, not your code. Most applications never leave step 1.
 
 ```mermaid
-flowchart LR
+flowchart TB
     subgraph s1 [Step 1]
+        direction LR
         A1[One process] --> D1[(One database)]
     end
     subgraph s2 [Step 2]
+        direction LR
         L2[Load balancer] --> A2[Process 1] & B2[Process N]
         A2 & B2 --> D2[(PostgreSQL)]
     end
     subgraph s3 [Step 3]
+        direction LR
         L3[Load balancer] --> A3[Process 1] & B3[Process N]
         A3 & B3 --> U3[(Users' database:<br/>who and where)]
         A3 & B3 --> X3[(Data server 1)] & Y3[(Data server 2)]
