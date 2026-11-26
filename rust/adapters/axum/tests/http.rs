@@ -112,6 +112,16 @@ fn site_with(edit: impl Fn(Config) -> Config, limit: Option<u32>) -> Site {
 }
 
 fn site_of(store: MemStore, edit: impl Fn(Config) -> Config, limit: Option<u32>, keys: Option<ApiKeys>) -> Site {
+    site_full(store, edit, limit, keys, false)
+}
+
+fn site_full(
+    store: MemStore,
+    edit: impl Fn(Config) -> Config,
+    limit: Option<u32>,
+    keys: Option<ApiKeys>,
+    e2ee: bool,
+) -> Site {
     let config = edit(Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap());
     let (clock, draws) = (FakeClock::default(), SeqDraws::default());
     let scope = |name: &str, write| Scope { name: name.into(), description: name.into(), connected: true, write };
@@ -138,6 +148,7 @@ fn site_of(store: MemStore, edit: impl Fn(Config) -> Config, limit: Option<u32>,
         .with_sources(clock.clone(), draws.clone())
         .with_provider(provider)
         .with_limit(limit);
+    let auth = if e2ee { auth.with_e2ee() } else { auth };
     let auth = Arc::new(if let Some(keys) = keys { auth.with_api_keys(keys) } else { auth });
     let app =
         Router::new()
@@ -1171,4 +1182,85 @@ async fn the_tables_of_a_used_feature_must_be_there() {
     assert_eq!(tenants.check_tables().await, Err(auth_chad_axum::TablesMissing("tenants")));
     let ready = Auth::new(config(), &[1; 32], MemStore::default()).unwrap().with_tenancy(host());
     assert_eq!(ready.check_tables().await, Ok(()));
+}
+
+fn sealed(unlock: u8, kid: &str, method: auth_chad_e2ee::Method) -> Value {
+    let context = auth_chad_e2ee::Context { namespace: "test/v1", user: "u", kid, method };
+    let envelope = auth_chad_e2ee::seal(&mut SeqDraws::default(), &[unlock; 32], context, &[9; 64]).unwrap();
+    serde_json::to_value(envelope).unwrap()
+}
+
+#[tokio::test]
+async fn end_to_end_encryption_keeps_the_envelopes_with_the_passkeys() {
+    use auth_chad_e2ee::Method::{Prf, Recovery};
+    let s = site_full(MemStore::default(), Config::with_email_recovery, None, None, true);
+    let soft = World::passkey(1);
+    let start = json!({ "display_name": "jane", "identifier": "jane" });
+    let options = s.call("POST", "/auth/signup/start", "", start.clone()).await;
+    let plain = s.call("POST", "/auth/signup/finish", "", created(&soft, &options.body)).await;
+    assert_eq!(plain.body["error"], "invalid_request", "the envelopes are required");
+    let key = auth_chad_recovery::recovery_signer("test/v1", &[5; 32]).unwrap();
+    let verifier = serde_json::to_value(key.public().jwk()).unwrap()["x"].clone();
+    let first = sealed(1, "a", Prf);
+    let recovery = sealed(2, "recovery", Recovery);
+    let options = s.call("POST", "/auth/signup/start", "", start).await;
+    let mut body = created(&soft, &options.body);
+    body["e2ee"] = json!({ "envelope": first, "recovery_envelope": recovery, "recovery_verifier": verifier });
+    let done = s.call("POST", "/auth/signup/finish", "", body).await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+    let j = Jane { soft, user: done.body["user"].as_str().unwrap().to_owned(), cookie: cookie(&done) };
+    let back = login(&s, &j, 1).await;
+    assert_eq!(back.body["envelope"], first, "login gives the envelope of the passkey");
+
+    let second = World::passkey(2);
+    let names = json!({ "user_name": "jane", "display_name": "Jane" });
+    let options = s.call("POST", "/auth/passkeys/start", &j.cookie, names.clone()).await;
+    let bare = s.call("POST", "/auth/passkeys", &j.cookie, created(&second, &options.body)).await;
+    assert_eq!(bare.body["error"], "invalid_request");
+    let options = s.call("POST", "/auth/passkeys/start", &j.cookie, names).await;
+    let mut body = created(&second, &options.body);
+    body["envelope"] = sealed(3, "b", Prf);
+    assert_eq!(s.call("POST", "/auth/passkeys", &j.cookie, body).await.status, StatusCode::CREATED);
+    let path = format!("/auth/passkeys/{}", b64(&second.credential_id));
+    assert_eq!(s.call("DELETE", &path, &j.cookie, json!(null)).await.status, StatusCode::NO_CONTENT);
+
+    let ask = async |name: &str| {
+        s.call("POST", "/auth/recovery/key/start", "", json!({ "identifier": name, "display_name": "J" })).await.body
+    };
+    assert_eq!(ask("jane").await["envelope"], recovery);
+    let (nobody, again) = (ask("nobody").await, ask("nobody").await);
+    assert_eq!(nobody["envelope"], again["envelope"], "the same decoy each time");
+    assert_ne!(nobody["envelope"], recovery);
+    assert_eq!(nobody["envelope"].as_object().unwrap().len(), 4);
+
+    let options = ask("jane").await;
+    let challenge = unb64_array::<32>(options["challenge"].as_str().unwrap()).unwrap();
+    let message = auth_chad_recovery::recovery_message("test/v1", &challenge, UserId::parse(&j.user).unwrap());
+    let third = World::passkey(4);
+    let mut body = created(&third, &options);
+    body["signature"] = json!(b64(&key.sign(&message)));
+    body["envelope"] = sealed(4, "c", Prf);
+    let recovered = s.call("POST", "/auth/recovery/key/finish", "", body).await;
+    assert_eq!(recovered.status, StatusCode::OK, "{}", recovered.body);
+
+    let refused = s.call("POST", "/auth/recovery/email", "", json!({ "address": "jane@example.com" })).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "email recovery cannot restore the key");
+    let link = json!({ "token": "x", "user_name": "j", "display_name": "J" });
+    assert_eq!(s.call("POST", "/auth/recovery/link/start", "", link).await.status, StatusCode::FORBIDDEN);
+    let fresh = cookie(&recovered);
+    let set = s.call("PUT", "/auth/recovery/key", &fresh, json!({ "verifier": verifier })).await;
+    assert_ne!(set.status, StatusCode::NO_CONTENT, "a new recovery key needs its envelope");
+}
+
+#[tokio::test]
+async fn without_end_to_end_encryption_envelopes_are_refused() {
+    let s = site();
+    let soft = World::passkey(1);
+    let options = s.call("POST", "/auth/signup/start", "", json!({ "display_name": "jane" })).await;
+    let mut body = created(&soft, &options.body);
+    let envelope = sealed(1, "a", auth_chad_e2ee::Method::Prf);
+    let verifier = b64(&[1; 32]);
+    body["e2ee"] = json!({ "envelope": envelope, "recovery_envelope": envelope, "recovery_verifier": verifier });
+    let done = s.call("POST", "/auth/signup/finish", "", body).await;
+    assert_eq!((done.status, &done.body["error"]), (StatusCode::BAD_REQUEST, &json!("invalid_request")));
 }

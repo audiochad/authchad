@@ -12,6 +12,7 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
+use crate::e2ee::{self, SignupKeys};
 use crate::extract::{
     Caller, FirstParty, FreshLogin, InPerson, MaybeProof, Public, add_nonce, authenticate, cookie_name, same_origin,
     view_cookie_name,
@@ -19,6 +20,7 @@ use crate::extract::{
 use crate::place::{PlaceBy, new_place};
 use crate::tenant::{Here, cookie_for, signup_tenant};
 use crate::{Hooks, Parts, Refused, Service, ViewMode};
+use auth_chad_e2ee::Envelope;
 
 type St<A> = State<Arc<A>>;
 type Result<T> = core::result::Result<T, Refused>;
@@ -90,6 +92,9 @@ pub(crate) struct SessionBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) access_token: Option<String>,
     pub(crate) expires_in: u64,
+    /// With end-to-end encryption: the identity key, sealed for the passkey that was used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) envelope: Option<Envelope>,
 }
 
 fn set_cookie(secure: bool, value: &str, max_age: u64) -> Option<HeaderValue> {
@@ -108,7 +113,13 @@ pub(crate) fn named_cookie(
     HeaderValue::from_str(&text).ok()
 }
 
-pub(crate) fn opened<A: Service>(p: &Parts<'_, A>, user: UserId, opened: Opened, bind: Bind) -> Response {
+pub(crate) fn opened<A: Service>(
+    p: &Parts<'_, A>,
+    user: UserId,
+    opened: Opened,
+    bind: Bind,
+    envelope: Option<Envelope>,
+) -> Response {
     let cookie = match bind {
         Bind::Cookie => set_cookie(p.secure, &opened.token, opened.expires_in),
         Bind::Key { .. } => None,
@@ -118,6 +129,7 @@ pub(crate) fn opened<A: Service>(p: &Parts<'_, A>, user: UserId, opened: Opened,
         session: opened.session,
         access_token: cookie.is_none().then_some(opened.token),
         expires_in: opened.expires_in,
+        envelope,
     };
     let mut res = Json(body).into_response();
     if let Some(value) = cookie {
@@ -179,6 +191,9 @@ struct SignupFinish {
     credential: NewCredential,
     #[serde(default)]
     tenant: Option<String>,
+    /// With end-to-end encryption.
+    #[serde(default)]
+    e2ee: Option<SignupKeys>,
 }
 
 async fn signup_finish<A: Service>(
@@ -189,6 +204,7 @@ async fn signup_finish<A: Service>(
     Json(body): Json<SignupFinish>,
 ) -> Result<Response> {
     let p = auth.auth();
+    e2ee::expect(p.e2ee, body.e2ee.as_ref())?;
     let bind = page(&p, &headers, &proof)?;
     let tenant = signup_tenant(&p, body.tenant.as_deref()).await?;
     let ctx = p.ctx(tenant, ip.as_deref());
@@ -199,8 +215,11 @@ async fn signup_finish<A: Service>(
     let mut writes = made.writes;
     writes.extend(session.writes);
     writes.extend(new_place(&p, &root, PlaceBy::User, made.out.user.id.0).await?);
+    if let Some(keys) = &body.e2ee {
+        writes.extend(e2ee::signup(&root, made.out.user.id, &body.credential.id, keys)?);
+    }
     p.hooks.commit_signup(p.store, &made.out, writes).await?;
-    Ok(opened(&p, made.out.user.id, session.out, bind))
+    Ok(opened(&p, made.out.user.id, session.out, bind, None))
 }
 
 async fn login_start<A: Service>(State(auth): St<A>, Public(ip): Public) -> Result<Json<RequestOptions>> {
@@ -221,8 +240,10 @@ async fn login_finish<A: Service>(
     let mut draws = p.draws();
     let proved = passkey::login_finish(&ctx, p.store, &mut draws, &body.ceremony, &body.credential).await?;
     let session = session::open(&ctx, p.store, &mut draws, &proved.out, bind).await?.and(proved.writes);
+    let user = proved.out.user();
+    let envelope = if p.e2ee { Some(e2ee::of_passkey(p.store, user, &body.credential.id).await?) } else { None };
     p.store.commit(session.writes).await?;
-    Ok(opened(&p, proved.out.user(), session.out, bind))
+    Ok(opened(&p, user, session.out, bind, envelope))
 }
 
 #[derive(Serialize)]
@@ -270,6 +291,7 @@ async fn renew<A: Service>(State(auth): St<A>, req: axum::extract::Request) -> R
         session: opened.session,
         access_token: Some(opened.token),
         expires_in: opened.expires_in,
+        envelope: None,
     }))
 }
 
@@ -316,6 +338,7 @@ async fn view<A: Service>(
         session: done.out.session,
         access_token: cookie.is_none().then_some(done.out.token),
         expires_in: done.out.expires_in,
+        envelope: None,
     };
     let mut res = Json(body).into_response();
     if let Some(value) = cookie {
@@ -473,14 +496,28 @@ async fn add_start<A: Service>(
     Ok(Json(passkey::add_start(&p.ctx(Tenant::ROOT, None), p.store, &mut p.draws(), fresh.0, names).await?))
 }
 
+#[derive(Deserialize)]
+struct AddFinish {
+    ceremony: String,
+    credential: NewCredential,
+    /// With end-to-end encryption: the identity key, sealed for the new passkey.
+    #[serde(default)]
+    envelope: Option<Envelope>,
+}
+
 async fn add_finish<A: Service>(
     fresh: FreshLogin<SENSITIVE>,
     State(auth): St<A>,
-    Json(b): Json<Finish<NewCredential>>,
+    Json(b): Json<AddFinish>,
 ) -> Result<axum::http::StatusCode> {
     let p = auth.auth();
+    e2ee::expect(p.e2ee, b.envelope.as_ref())?;
     let ctx = p.ctx(Tenant::ROOT, None);
-    let done = passkey::add_finish(&ctx, p.store, &mut p.draws(), fresh.0, &b.ceremony, &b.credential).await?;
+    let user = fresh.0.user();
+    let mut done = passkey::add_finish(&ctx, p.store, &mut p.draws(), fresh.0, &b.ceremony, &b.credential).await?;
+    if let Some(envelope) = &b.envelope {
+        done.writes.push(auth_chad_e2ee::attach_passkey(&ctx, user, &b.credential.id, envelope));
+    }
     p.store.commit(done.writes).await?;
     Ok(axum::http::StatusCode::CREATED)
 }
@@ -492,7 +529,9 @@ async fn remove<A: Service>(
 ) -> Result<axum::http::StatusCode> {
     let p = auth.auth();
     let id = unb64(&id).map_err(|_| Code::NotFound)?;
-    let done = passkey::remove(&p.ctx(Tenant::ROOT, None), p.store, &mut p.draws(), fresh.0, &id).await?;
+    let user = fresh.0.user();
+    let mut done = passkey::remove(&p.ctx(Tenant::ROOT, None), p.store, &mut p.draws(), fresh.0, &id).await?;
+    done.writes.extend(e2ee::detach(p.store, user, &id).await?);
     p.store.commit(done.writes).await?;
     Ok(axum::http::StatusCode::NO_CONTENT)
 }

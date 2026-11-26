@@ -11,8 +11,8 @@ use auth_chad_core::crypto::hkdf;
 use auth_chad_core::encoding::{b64, labelled};
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::{
-    ApiKey, AuthCode, Device, ExternalIdentity, Grant, Outbox, Passkey, Recovery, RecoveryKey, RecoveryMethod, Session,
-    Token, User,
+    ApiKey, AuthCode, Device, Envelope, ExternalIdentity, Grant, Outbox, Passkey, Recovery, RecoveryKey,
+    RecoveryMethod, Session, Token, User,
 };
 use auth_chad_core::{
     Authenticated, Code, CommitError, Ctx, Decision, Draws, Error, Fresh, Proved, Reader, Store, Stored, UnixTime,
@@ -271,7 +271,8 @@ pub async fn complete(
 }
 
 /// Undoes a recovery, with a passkey that is older than it. Everything that was added since then goes: passkeys and their
-/// sessions, devices, connected apps, API keys, external identities and a recovery key.
+/// sessions, devices, connected apps, API keys, external identities, a recovery key and the envelopes of the identity
+/// key that were sealed since.
 pub async fn undo(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
@@ -313,6 +314,8 @@ pub async fn undo(
     writes.extend(identities.iter().filter(|i| i.row.linked >= at).map(Stored::delete));
     let key = reader.get::<RecoveryKey>(&[user.store()]).await?;
     writes.extend(key.filter(|k| k.row.created >= at).map(|k| k.delete()));
+    let envelopes = reader.find_by::<Envelope>("user", user.store()).await?;
+    writes.extend(envelopes.iter().filter(|e| e.row.created >= at).map(Stored::delete));
     writes.push(Write::delete_where::<Grant>("user", user.store()));
     writes.push(Write::delete_where::<AuthCode>("user", user.store()));
     writes.push(Write::delete_where::<Recovery>("user", user.store()));

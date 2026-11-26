@@ -12,12 +12,19 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
+use crate::e2ee;
 use crate::extract::{FreshLogin, InPerson, MaybeProof, Public};
 use crate::routes::{Finish, SENSITIVE, opened, page};
 use crate::{Hooks, Parts, Refused, Service, deliver};
+use auth_chad_e2ee::Envelope;
 
 type St<A> = State<Arc<A>>;
 type Result<T> = core::result::Result<T, Refused>;
+
+/// Recovery by email, link or owner gives a passkey without the identity key, so end-to-end encryption refuses it.
+fn without_e2ee<A: Service>(p: &Parts<'_, A>) -> Result<()> {
+    if p.e2ee { Err(Refused(Code::Forbidden)) } else { Ok(()) }
+}
 
 pub(crate) fn routes<A: Service>(router: Router<Arc<A>>) -> Router<Arc<A>> {
     router
@@ -65,7 +72,7 @@ async fn start_email<A: Service>(auth: &A, ip: Option<&str>, address: &str) -> R
 /// Answers before the work, so that neither the answer nor its time shows if there is an account.
 async fn email<A: Service>(State(auth): St<A>, Public(ip): Public, Json(b): Json<Address>) -> Result<StatusCode> {
     let p = auth.auth();
-    if !p.config.email_recovery {
+    if !p.config.email_recovery || p.e2ee {
         return Err(Refused(Code::Forbidden));
     }
     let worker = Arc::clone(&auth);
@@ -86,7 +93,7 @@ async fn finish<A: Service>(
     let mut writes = done.writes;
     writes.extend(next.writes);
     p.hooks.commit_recovery(p.store, user, writes).await?;
-    Ok(opened(p, user, next.out, bind))
+    Ok(opened(p, user, next.out, bind, None))
 }
 
 #[derive(Deserialize)]
@@ -102,6 +109,7 @@ async fn link_start<A: Service>(
     Json(b): Json<LinkStart>,
 ) -> Result<Json<CreationOptions>> {
     let p = auth.auth();
+    without_e2ee(&p)?;
     let names = Names { user_name: &b.user_name, display_name: &b.display_name };
     let ctx = p.ctx(Tenant::ROOT, ip.as_deref());
     Ok(Json(recovery::link_start(&ctx, p.store, &mut p.draws(), &b.token, names).await?))
@@ -115,6 +123,7 @@ async fn link_finish<A: Service>(
     Json(b): Json<Finish<NewCredential>>,
 ) -> Result<Response> {
     let p = auth.auth();
+    without_e2ee(&p)?;
     let bind = page(&p, &headers, &proof)?;
     let ctx = p.ctx(Tenant::ROOT, ip.as_deref());
     let done = recovery::link_finish(&ctx, p.store, &mut p.draws(), &b.ceremony, &b.credential).await?;
@@ -124,6 +133,9 @@ async fn link_finish<A: Service>(
 #[derive(Deserialize)]
 struct Verifier {
     verifier: String,
+    /// With end-to-end encryption: the identity key, sealed with the new recovery key.
+    #[serde(default)]
+    envelope: Option<Envelope>,
 }
 
 async fn set_key<A: Service>(
@@ -132,9 +144,14 @@ async fn set_key<A: Service>(
     Json(b): Json<Verifier>,
 ) -> Result<StatusCode> {
     let p = auth.auth();
+    e2ee::expect(p.e2ee, b.envelope.as_ref())?;
     let verifier = unb64_array(&b.verifier).map_err(|_| Code::InvalidRequest)?;
     let ctx = p.ctx(Tenant::ROOT, None);
-    let done = recovery::set_key(&ctx, p.store, &mut p.draws(), fresh.0, verifier).await?;
+    let user = fresh.0.user();
+    let mut done = recovery::set_key(&ctx, p.store, &mut p.draws(), fresh.0, verifier).await?;
+    if let Some(envelope) = &b.envelope {
+        done.writes.push(e2ee::recovery(&ctx, p.store, user, envelope).await?);
+    }
     p.store.commit(done.writes).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -150,6 +167,10 @@ struct KeyOptions {
     #[serde(flatten)]
     options: CreationOptions,
     namespace: Box<str>,
+    /// With end-to-end encryption: the identity key, sealed with the recovery key. For an unknown name, one that looks
+    /// the same.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    envelope: Option<Envelope>,
 }
 
 async fn key_start<A: Service>(
@@ -162,7 +183,9 @@ async fn key_start<A: Service>(
     let names = Names { user_name: &b.identifier, display_name: &b.display_name };
     let ctx = p.ctx(Tenant::ROOT, ip.as_deref());
     let options = recovery::key_start(&ctx, p.store, &mut p.draws(), user, names).await?;
-    Ok(Json(KeyOptions { options, namespace: p.config.namespace.clone() }))
+    let envelope =
+        if p.e2ee { Some(e2ee::recovery_or_decoy(p.store, p.keys, user, &b.identifier).await?) } else { None };
+    Ok(Json(KeyOptions { options, namespace: p.config.namespace.clone(), envelope }))
 }
 
 #[derive(Deserialize)]
@@ -171,6 +194,9 @@ struct KeyFinish {
     credential: NewCredential,
     #[serde(with = "serde_b64")]
     signature: Vec<u8>,
+    /// With end-to-end encryption: the identity key, sealed for the new passkey.
+    #[serde(default)]
+    envelope: Option<Envelope>,
 }
 
 async fn key_finish<A: Service>(
@@ -181,9 +207,14 @@ async fn key_finish<A: Service>(
     Json(b): Json<KeyFinish>,
 ) -> Result<Response> {
     let p = auth.auth();
+    e2ee::expect(p.e2ee, b.envelope.as_ref())?;
     let bind = page(&p, &headers, &proof)?;
     let ctx = p.ctx(Tenant::ROOT, ip.as_deref());
-    let done = recovery::key_finish(&ctx, p.store, &mut p.draws(), &b.ceremony, &b.signature, &b.credential).await?;
+    let mut done =
+        recovery::key_finish(&ctx, p.store, &mut p.draws(), &b.ceremony, &b.signature, &b.credential).await?;
+    if let Some(envelope) = &b.envelope {
+        done.writes.push(auth_chad_e2ee::attach_passkey(&ctx, done.out.user(), &b.credential.id, envelope));
+    }
     finish(&p, ip.as_deref(), bind, done).await
 }
 
@@ -204,6 +235,7 @@ async fn owner<A: Service>(
     Json(b): Json<Whose>,
 ) -> Result<Json<Token>> {
     let p = auth.auth();
+    without_e2ee(&p)?;
     if !p.hooks.may_recover(&who.0, b.user).await {
         return Err(Refused(Code::Forbidden));
     }

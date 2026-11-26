@@ -115,6 +115,7 @@ dependencies = [
  "auth-chad-core",
  "auth-chad-device",
  "auth-chad-dpop",
+ "auth-chad-e2ee",
  "auth-chad-jose",
  "auth-chad-keys",
  "auth-chad-oidc",

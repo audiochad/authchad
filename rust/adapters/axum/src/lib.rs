@@ -8,6 +8,7 @@
 //! `examples/minimal` is a whole application.
 
 mod api_key;
+mod e2ee;
 mod error;
 mod external;
 mod extract;
@@ -206,6 +207,7 @@ pub struct Auth<S, H = NoHooks, C = SystemClock, D = OsDraws, M = (), P = NoPlac
     pub(crate) paths: Paths,
     pub(crate) limit: Option<u32>,
     pub(crate) proxies: u8,
+    pub(crate) e2ee: bool,
     pub(crate) secure: bool,
     pub(crate) tenancy: Tenancy,
     pub(crate) placement: P,
@@ -245,6 +247,7 @@ impl<S: Store> Auth<S> {
             paths,
             limit: Some(120),
             proxies: 0,
+            e2ee: false,
             secure,
             tenancy: Tenancy::None,
             placement: NoPlaces,
@@ -268,6 +271,7 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             paths: self.paths,
             limit: self.limit,
             proxies: self.proxies,
+            e2ee: self.e2ee,
             secure: self.secure,
             tenancy: self.tenancy,
             placement: self.placement,
@@ -290,6 +294,7 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             paths: self.paths,
             limit: self.limit,
             proxies: self.proxies,
+            e2ee: self.e2ee,
             secure: self.secure,
             tenancy: self.tenancy,
             placement: self.placement,
@@ -312,6 +317,7 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             paths: self.paths,
             limit: self.limit,
             proxies: self.proxies,
+            e2ee: self.e2ee,
             secure: self.secure,
             tenancy: self.tenancy,
             placement: self.placement,
@@ -335,6 +341,7 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             paths: self.paths,
             limit: self.limit,
             proxies: self.proxies,
+            e2ee: self.e2ee,
             secure: self.secure,
             tenancy: self.tenancy,
             placement,
@@ -399,6 +406,14 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
     #[must_use]
     pub fn with_limit(mut self, per_minute: Option<u32>) -> Self {
         self.limit = per_minute;
+        self
+    }
+
+    /// End-to-end encryption: signup, passkeys and the recovery key carry the envelopes of the identity key, and
+    /// recovery by email or by owners is refused, because it cannot restore the key. See spec 12.
+    #[must_use]
+    pub const fn with_e2ee(mut self) -> Self {
+        self.e2ee = true;
         self
     }
 
@@ -479,6 +494,7 @@ pub struct Parts<'a, T: Service + ?Sized> {
     pub placement: &'a T::Placement,
     pub(crate) limit: Option<u32>,
     pub(crate) proxies: u8,
+    pub(crate) e2ee: bool,
     pub(crate) secure: bool,
     draws: &'a T::Draws,
 }
@@ -525,6 +541,7 @@ where
             placement: &self.placement,
             limit: self.limit,
             proxies: self.proxies,
+            e2ee: self.e2ee,
             secure: self.secure,
             draws: &self.draws,
         }

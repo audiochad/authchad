@@ -3,7 +3,7 @@
 use auth_chad_api_key as api_key;
 use auth_chad_core::row::Field;
 use auth_chad_core::row::Row;
-use auth_chad_core::rows::{DeviceKind, ExternalIdentity, Outbox, Recovery, RecoveryKey};
+use auth_chad_core::rows::{DeviceKind, Envelope, ExternalIdentity, Outbox, Recovery, RecoveryKey};
 use auth_chad_core::{Authenticated, Code, Fresh, Limits, Reader, Store, UnixTime, Value, Write};
 use auth_chad_device as device;
 use auth_chad_flow_tests::*;
@@ -144,6 +144,11 @@ async fn uses(w: &World, key: &SigningKey, token: &str) -> bool {
     session::authenticate_key(&w.ctx(), &w.store, token, &proof(w, key, Some(token))).await.is_ok()
 }
 
+async fn sealed(w: &World, p: &Person, kid: &str) {
+    let row = Envelope { user: p.id, kid: kid.into(), method: "prf".into(), envelope: vec![1], created: w.ctx().now };
+    w.store.commit([Write::insert(row)].into()).await.unwrap();
+}
+
 async fn link(w: &World, p: &Person, subject: &str) {
     let row = ExternalIdentity {
         issuer: "https://idp.example.com".into(),
@@ -183,6 +188,7 @@ fn undo_leaves_the_thief_nothing_and_the_owner_everything() {
             let revoked = device::revoke(&w.ctx(), &w.store, &mut w.draws(), p.id, gone.device).await;
             attempt(&w, revoked).await.unwrap();
             link(&w, &p, "jane").await;
+            sealed(&w, &p, "mine").await;
             if own_key {
                 set_key(&w, fresh, 5).await.unwrap();
             }
@@ -196,6 +202,7 @@ fn undo_leaves_the_thief_nothing_and_the_owner_everything() {
             let as_user = add_device(&w, &user, fresh, DeviceKind::User).await;
             let as_machine = add_device(&w, &machine, fresh, DeviceKind::Machine).await;
             link(&w, &p, "thief").await;
+            sealed(&w, &p, "theirs").await;
             assert_eq!(code(set_key(&w, fresh, 6).await), own_key.then_some(Code::OnHold));
             assert!(uses(&w, &user, &as_user.access_token).await && uses(&w, &machine, &as_machine.access_token).await);
             let me = cookie_login(&w, &p, &p.soft, 1).await;
@@ -210,6 +217,9 @@ fn undo_leaves_the_thief_nothing_and_the_owner_everything() {
             let linked = w.store.find_by::<ExternalIdentity>("user", p.id.store()).await.unwrap();
             let linked: Vec<_> = linked.iter().map(|i| i.row.subject.as_str()).collect();
             assert_eq!(linked, ["jane"]);
+            let kept = w.store.find_by::<Envelope>("user", p.id.store()).await.unwrap();
+            let kept: Vec<_> = kept.iter().map(|e| e.row.kid.as_str()).collect();
+            assert_eq!(kept, ["mine"], "envelopes sealed since the recovery go");
             assert_eq!((key_made(&w, &p).await, first.is_some()), (first, own_key));
             let all = actions(&w.store, p.id).await;
             assert_eq!(all.iter().filter(|a| *a == "device_revoke").count(), 3, "two here, one before");
