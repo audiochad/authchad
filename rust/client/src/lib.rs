@@ -122,13 +122,28 @@ pub struct Keys {
 }
 
 /// What a signup asks for.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Signup<'a> {
     pub invite: Option<&'a str>,
     pub identifier: Option<&'a str>,
     pub display_name: &'a str,
     /// The application's own data, for its signup hook.
     pub app: Value,
+    /// With end-to-end encryption: the identity secret to seal. `None` makes a new one. An application that puts
+    /// something that comes from the secret into `app`, for example public keys, makes it first.
+    pub secret: Option<&'a Secret>,
+}
+
+impl core::fmt::Debug for Signup<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Signup")
+            .field("invite", &self.invite.map(|_| "…"))
+            .field("identifier", &self.identifier)
+            .field("display_name", &self.display_name)
+            .field("app", &self.app)
+            .field("secret", &self.secret.map(|_| "…"))
+            .finish()
+    }
 }
 
 /// A device that waits for a person to approve it.
@@ -291,7 +306,7 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         method: &'static str,
         path: &str,
         token: Option<&str>,
-        body: Body,
+        body: &Body<'_>,
     ) -> Result<Response, Error> {
         let mut last = None;
         for _ in 0..2 {
@@ -303,10 +318,14 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
             if let Some(t) = token {
                 headers.push(("authorization", format!("DPoP {t}")));
             }
-            let (kind, bytes) = match &body {
+            let (kind, bytes) = match body {
                 Body::None => (None, Vec::new()),
                 Body::Json(v) => (Some("application/json"), serde_json::to_vec(v).map_err(|_| Error::Malformed)?),
                 Body::Form(f) => (Some("application/x-www-form-urlencoded"), f.clone()),
+                Body::Raw { headers: extra, json } => {
+                    headers.extend(extra.iter().cloned());
+                    (json.map(|_| "application/json"), json.map_or_default(<[u8]>::to_vec))
+                }
             };
             if let Some(kind) = kind {
                 headers.push(("content-type", kind.into()));
@@ -326,8 +345,13 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
     }
 
     /// A call without a login.
-    async fn public<T: DeserializeOwned>(&mut self, method: &'static str, path: &str, body: Body) -> Result<T, Error> {
-        let res = self.attempt(method, path, None, body).await?;
+    async fn public<T: DeserializeOwned>(
+        &mut self,
+        method: &'static str,
+        path: &str,
+        body: Body<'_>,
+    ) -> Result<T, Error> {
+        let res = self.attempt(method, path, None, &body).await?;
         if res.status < 300 { parse(&res) } else { Err(refused(&res)) }
     }
 
@@ -345,7 +369,7 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         }
         let token = self.token.as_ref().map(|t| t.value.clone()).ok_or(Error::LoggedOut)?;
         let path = self.account("/session");
-        let res = self.attempt("POST", &path, Some(&token), Body::None).await?;
+        let res = self.attempt("POST", &path, Some(&token), &Body::None).await?;
         match res.status {
             200 => {
                 let s: Session = parse(&res)?;
@@ -371,16 +395,28 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
     /// A call with the login. It renews the token when needed, and gives [`Error::StepUp`] when the passkey must be
     /// used again.
     pub async fn call(&mut self, method: &'static str, path: &str, body: Option<&Value>) -> Result<Response, Error> {
-        let body = || body.map_or(Body::None, |v| Body::Json(v.clone()));
+        let json = body.map(serde_json::to_vec).transpose().map_err(|_| Error::Malformed)?;
+        self.call_with(method, path, &[], json.as_deref()).await
+    }
+
+    /// [`Client::call`] with more headers, for example `If-Match`, and a body that is already JSON.
+    pub async fn call_with(
+        &mut self,
+        method: &'static str,
+        path: &str,
+        headers: &[(&'static str, String)],
+        json: Option<&[u8]>,
+    ) -> Result<Response, Error> {
+        let body = Body::Raw { headers, json };
         let token = self.current().await?;
-        let mut res = self.attempt(method, path, Some(&token), body()).await?;
+        let mut res = self.attempt(method, path, Some(&token), &body).await?;
         if res.status == 401 && code(&res) == "step_up_required" {
             return Err(Error::StepUp);
         }
         if res.status == 401 {
             self.renew().await?;
             let token = self.current().await?;
-            res = self.attempt(method, path, Some(&token), body()).await?;
+            res = self.attempt(method, path, Some(&token), &body).await?;
         }
         if res.status < 300 { Ok(res) } else { Err(refused(&res)) }
     }
@@ -430,7 +466,7 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         if e2ee {
             let prf = self.prf_of(passkeys, &made.credential.id, made.prf).await?;
             let mut draws = self.draws.clone();
-            let secret = Zeroizing::new(draws.bytes::<SECRET_LEN>("identity"));
+            let secret = ask.secret.map_or_else(|| Zeroizing::new(draws.bytes::<SECRET_LEN>("identity")), Clone::clone);
             let recovery = RecoveryKey::generate(&mut draws);
             let user = (self.label)(options.user_id);
             let kid = e2ee::passkey_kid(&made.credential.id);
@@ -595,7 +631,7 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
     /// Asks once whether the person approved. Wait `interval` seconds between calls.
     pub async fn poll(&mut self, waiting: &DeviceCode) -> Result<Poll, Error> {
         let body = Body::Form(form(&[("grant_type", DEVICE_CODE), ("device_code", &waiting.device_code)]));
-        let res = self.attempt("POST", "/oauth/token", None, body).await?;
+        let res = self.attempt("POST", "/oauth/token", None, &body).await?;
         if res.status == 200 {
             let got: TokenAnswer = parse(&res)?;
             self.set_device(waiting.device_id);
@@ -623,8 +659,9 @@ fn put(body: &mut Value, key: &str, value: Value) {
     }
 }
 
-enum Body {
+enum Body<'a> {
     None,
     Json(Value),
     Form(Vec<u8>),
+    Raw { headers: &'a [(&'static str, String)], json: Option<&'a [u8]> },
 }

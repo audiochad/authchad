@@ -50,6 +50,10 @@ let back = client.login(&Passkey, true).await?;   // back.secret: the identity s
 - **End-to-end encryption:** `signup(.., true)` makes the identity secret and a recovery key. `login`, `recover`,
   `add_passkey(.., Some(&secret))` and `new_recovery_key` keep the envelopes. A passkey that gives no PRF output at
   creation is asked once more.
+- **Your own routes:** `call` sends a request with the login to any path; `call_with` adds headers, for example
+  `If-Match`, and takes a body that is already JSON.
+- **Data from the secret in the signup:** make the secret first and pass it in `Signup::secret`, for example to send
+  public keys that come from it in `app`.
 - **Errors:** `Error::StepUp` means: call `step_up` and try again. `Error::Refused` carries the server's code.
 - **The text of a user in envelopes** is the user ID. An application with envelopes from before can set its own with
   `with_label`.

@@ -517,6 +517,7 @@ async fn devices() {
     assert_eq!(poll().await.body["error"], "slow_down");
     let page = s.call("GET", &format!("/auth/device/{code}"), &j.cookie, json!(null)).await;
     assert_eq!((&page.body["name"], page.body["fingerprint"].as_str().unwrap().len()), (&json!("laptop"), 24));
+    assert_eq!(page.body["public_key"], auth_chad_keys::canonical(&key.public()), "for a fingerprint of its own");
     let approve = format!("/auth/device/{code}/approve");
     s.clock.advance(901);
     assert_eq!(s.call("POST", &approve, &j.cookie, json!({})).await.status, StatusCode::UNAUTHORIZED, "not fresh");
@@ -565,6 +566,8 @@ async fn devices() {
     assert_eq!(s.send(req.body(Body::empty()).unwrap()).await.status, StatusCode::OK);
     let rows = s.call("GET", "/auth/devices?kind=user", &fresh, json!(null)).await;
     assert_eq!(rows.body.as_array().unwrap().len(), 1);
+    assert_eq!(rows.body[0]["public_key"], auth_chad_keys::canonical(&key.public()));
+    assert_eq!(rows.body[0]["data"], "");
     let id = rows.body[0]["id"].as_str().unwrap().to_owned();
     assert_eq!(s.call("DELETE", &format!("/auth/devices/{id}"), &fresh, json!(null)).await.status, 204);
     let proof = s.proof(&key, "GET", "/hello", Some(&token)).await;

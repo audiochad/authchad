@@ -555,6 +555,8 @@ struct WaitingBody {
     name: String,
     /// The person compares this with the device.
     fingerprint: String,
+    /// The device's key, as a canonical JWK, for an application that shows a fingerprint of its own.
+    public_key: String,
     scope: String,
     data: String,
     ip: Option<String>,
@@ -578,6 +580,7 @@ async fn waiting<A: Service>(
         device: r.device,
         name: r.name.clone(),
         fingerprint: w.fingerprint(),
+        public_key: r.public_key.clone(),
         scope: r.scope.clone(),
         data: r.data.clone(),
         ip: r.ip.clone(),
@@ -651,6 +654,10 @@ struct DeviceRow {
     name: String,
     kind: &'static str,
     scope: String,
+    /// The device's key, as a canonical JWK.
+    public_key: String,
+    /// The application's own data, from the request.
+    data: String,
     created: UnixTime,
     revoked: bool,
 }
@@ -679,6 +686,8 @@ async fn devices<A: Service>(
         name: d.name,
         kind: d.kind.as_str(),
         scope: d.scope,
+        public_key: d.public_key,
+        data: d.data,
         created: d.created,
         revoked: d.revoked,
     };

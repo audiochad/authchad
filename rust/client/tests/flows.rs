@@ -154,6 +154,26 @@ async fn an_encrypted_account_signs_up_logs_in_adds_a_passkey_recovers_and_appro
 }
 
 #[tokio::test]
+async fn a_signup_seals_the_secret_it_is_given_and_a_call_sends_more_headers() {
+    let (store, clock) = (MemStore::default(), FakeClock::default());
+    let router = server(&store, &clock);
+    let keys = Soft::default();
+    let mine: auth_chad_client::Secret = Zeroizing::new([9; 64]);
+    let mut kim = client(&router, &clock, 1);
+    let ask = Signup { display_name: "Kim", secret: Some(&mine), ..Signup::default() };
+    assert!(!format!("{ask:?}").contains("9, 9"), "no secret in Debug");
+    let (_, made) = kim.signup(&keys, ask, true).await.unwrap();
+    assert_eq!(*made.unwrap().secret, [9; 64]);
+    let back = client(&router, &clock, 2).login(&keys, true).await.unwrap();
+    assert_eq!(*back.secret.unwrap(), [9; 64], "the server keeps the envelope of that secret");
+    let headers = [("if-match", "\"x\"".to_owned())];
+    let res = kim.call_with("GET", "/auth/sessions", &headers, None).await.unwrap();
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&res.body).unwrap().as_array().unwrap().len(), 2);
+    let started = kim.call_with("POST", "/auth/step-up/start", &headers, Some(br#"{"action":"x"}"#)).await.unwrap();
+    assert!(serde_json::from_slice::<RequestOptions>(&started.body).is_ok(), "the JSON body arrived");
+}
+
+#[tokio::test]
 async fn the_client_follows_the_mount_path() {
     let (store, clock) = (MemStore::default(), FakeClock::default());
     let config = Config::new(NAMESPACE, ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap();

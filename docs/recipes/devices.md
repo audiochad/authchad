@@ -39,5 +39,7 @@ impl<S: Store> Hooks<S> for App {
 - `commit_approve` gets the approval's own `"app"` field and the writes: add your rows, for example a key sealed to the
   device, in the same commit. `commit_revoke` does the same for a revocation, and can refuse it.
 - `GET /auth/devices?kind=user` lists only one kind.
+- The request page and the list have the device's `public_key` (a canonical JWK), and the list has your `data`: an
+  application can show a fingerprint of its own.
 
 A user device acts as the user. A machine acts as itself (`Subject::Machine`). Neither is ever fresh.
