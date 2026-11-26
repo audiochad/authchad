@@ -9,7 +9,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
-use crate::extract::{FreshLogin, InPerson, Public, cookie, same_origin};
+use crate::extract::{FreshLogin, InPerson, Public, Seen, cookie, same_origin};
 use crate::routes::SENSITIVE;
 use crate::{Hooks, Parts, Refused, Service};
 
@@ -187,10 +187,15 @@ async fn callback<A: Service>(
     Ok((StatusCode::SEE_OTHER, [(header::LOCATION, to), (header::SET_COOKIE, cookie)]).into_response())
 }
 
-async fn link<A: Service>(fresh: FreshLogin<SENSITIVE>, State(auth): St<A>, headers: HeaderMap) -> Result<Response> {
+async fn link<A: Service>(
+    seen: Seen,
+    fresh: FreshLogin<SENSITIVE>,
+    State(auth): St<A>,
+    headers: HeaderMap,
+) -> Result<Response> {
     let p = auth.auth();
     let (who, mut writes) = checked(&p, &headers, Purpose::Link.as_str())?;
-    let done = oidc::link(&p.ctx(Tenant::ROOT, None), p.store, &mut p.draws(), fresh.0, &who).await?;
+    let done = oidc::link(&seen.ctx(&p, Tenant::ROOT), p.store, &mut p.draws(), fresh.0, &who).await?;
     writes.extend(done.writes);
     p.store.commit(writes).await?;
     Ok((StatusCode::NO_CONTENT, [(header::SET_COOKIE, set_cookie(&p, "", 0)?)]).into_response())
@@ -225,12 +230,13 @@ struct Unlink {
 }
 
 async fn unlink<A: Service>(
+    seen: Seen,
     fresh: FreshLogin<SENSITIVE>,
     State(auth): St<A>,
     Json(b): Json<Unlink>,
 ) -> Result<StatusCode> {
     let p = auth.auth();
-    let ctx = p.ctx(Tenant::ROOT, None);
+    let ctx = seen.ctx(&p, Tenant::ROOT);
     let done = oidc::unlink(&ctx, p.store, &mut p.draws(), fresh.0, &b.issuer, &b.subject).await?;
     p.store.commit(done.writes).await?;
     Ok(StatusCode::NO_CONTENT)

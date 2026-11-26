@@ -16,7 +16,7 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::extract::{FreshLogin, InPerson, MaybeProof, Public};
+use crate::extract::{FreshLogin, InPerson, MaybeProof, Public, Seen};
 use crate::{Hooks, Refused, Service};
 
 type St<A> = State<Arc<A>>;
@@ -474,9 +474,14 @@ struct ScopeBody {
     write: bool,
 }
 
-async fn consent<A: Service>(_who: InPerson, State(auth): St<A>, Path(id): Path<String>) -> Result<Json<ConsentBody>> {
+async fn consent<A: Service>(
+    seen: Seen,
+    _who: InPerson,
+    State(auth): St<A>,
+    Path(id): Path<String>,
+) -> Result<Json<ConsentBody>> {
     let p = auth.auth();
-    let c = provider::consent(&p.ctx(Tenant::ROOT, None), p.store, p.provider, &id).await?;
+    let c = provider::consent(&seen.ctx(&p, Tenant::ROOT), p.store, p.provider, &id).await?;
     let scope = |s: provider::Scope| ScopeBody { name: s.name, description: s.description, write: s.write };
     Ok(Json(ConsentBody {
         client_name: c.client.name,
@@ -495,6 +500,7 @@ struct DecideBody {
 }
 
 async fn decide<A: Service>(
+    seen: Seen,
     who: InPerson,
     State(auth): St<A>,
     Path(id): Path<String>,
@@ -502,7 +508,7 @@ async fn decide<A: Service>(
 ) -> Result<Json<Value>> {
     let p = auth.auth();
     let choice = if b.allow { Choice::Allow } else { Choice::Deny };
-    let ctx = p.ctx(Tenant::ROOT, None);
+    let ctx = seen.ctx(&p, Tenant::ROOT);
     let d = provider::decide(&ctx, p.store, &mut p.draws(), p.provider, &who.0, &id, choice).await?;
     p.store.commit(d.writes).await?;
     Ok(Json(json!({ "redirect": d.out })))
@@ -529,10 +535,15 @@ async fn apps<A: Service>(who: InPerson, State(auth): St<A>) -> Result<Json<Vec<
     Ok(Json(rows.into_iter().map(row).collect()))
 }
 
-async fn end_app<A: Service>(who: InPerson, State(auth): St<A>, Path(id): Path<String>) -> Result<StatusCode> {
+async fn end_app<A: Service>(
+    seen: Seen,
+    who: InPerson,
+    State(auth): St<A>,
+    Path(id): Path<String>,
+) -> Result<StatusCode> {
     let p = auth.auth();
     let id = GrantId::parse(&id).ok_or(Code::NotFound)?;
-    let ctx = p.ctx(Tenant::ROOT, None);
+    let ctx = seen.ctx(&p, Tenant::ROOT);
     let d = provider::revoke_grant(&ctx, p.store, &mut p.draws(), who.user()?, id).await?;
     p.store.commit(d.writes).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -550,7 +561,12 @@ struct WaitingBody {
     created: UnixTime,
 }
 
-async fn waiting<A: Service>(who: InPerson, State(auth): St<A>, Path(code): Path<String>) -> Result<Json<WaitingBody>> {
+async fn waiting<A: Service>(
+    seen: Seen,
+    who: InPerson,
+    State(auth): St<A>,
+    Path(code): Path<String>,
+) -> Result<Json<WaitingBody>> {
     who.user()?;
     let p = auth.auth();
     if let Some(n) = p.limit
@@ -558,7 +574,7 @@ async fn waiting<A: Service>(who: InPerson, State(auth): St<A>, Path(code): Path
     {
         return Err(Refused(Code::RateLimited));
     }
-    let w = device::find(&p.ctx(Tenant::ROOT, None), p.store, &code).await?;
+    let w = device::find(&seen.ctx(&p, Tenant::ROOT), p.store, &code).await?;
     let r = w.request();
     if !p.hooks.may_approve(&who.0, &r.scope, &r.data).await {
         return Err(Refused(Code::Forbidden));
@@ -585,6 +601,7 @@ struct ApproveBody {
 }
 
 async fn approve<A: Service>(
+    seen: Seen,
     who: InPerson,
     fresh: FreshLogin<900>,
     State(auth): St<A>,
@@ -592,7 +609,7 @@ async fn approve<A: Service>(
     Json(b): Json<ApproveBody>,
 ) -> Result<StatusCode> {
     let p = auth.auth();
-    let ctx = p.ctx(Tenant::ROOT, None);
+    let ctx = seen.ctx(&p, Tenant::ROOT);
     let w = device::find(&ctx, p.store, &code).await?;
     if !p.hooks.may_approve(&who.0, &w.request().scope, &w.request().data).await {
         return Err(Refused(Code::Forbidden));
@@ -605,9 +622,14 @@ async fn approve<A: Service>(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn deny<A: Service>(who: InPerson, State(auth): St<A>, Path(code): Path<String>) -> Result<StatusCode> {
+async fn deny<A: Service>(
+    seen: Seen,
+    who: InPerson,
+    State(auth): St<A>,
+    Path(code): Path<String>,
+) -> Result<StatusCode> {
     let p = auth.auth();
-    let ctx = p.ctx(Tenant::ROOT, None);
+    let ctx = seen.ctx(&p, Tenant::ROOT);
     let w = device::find(&ctx, p.store, &code).await?;
     if !p.hooks.may_approve(&who.0, &w.request().scope, &w.request().data).await {
         return Err(Refused(Code::Forbidden));
@@ -654,12 +676,17 @@ async fn devices<A: Service>(
     Ok(Json(rows.into_iter().map(row).collect()))
 }
 
-async fn revoke_device<A: Service>(who: InPerson, State(auth): St<A>, Path(id): Path<String>) -> Result<StatusCode> {
+async fn revoke_device<A: Service>(
+    seen: Seen,
+    who: InPerson,
+    State(auth): St<A>,
+    Path(id): Path<String>,
+) -> Result<StatusCode> {
     let user = who.user()?;
     let p = auth.auth();
     let id = DeviceId::parse(&id).ok_or(Code::NotFound)?;
     let found = device::list(p.store, user).await?.into_iter().find(|d| d.id == id).ok_or(Code::NotFound)?;
-    let d = device::revoke(&p.ctx(Tenant::ROOT, None), p.store, &mut p.draws(), user, id).await?;
+    let d = device::revoke(&seen.ctx(&p, Tenant::ROOT), p.store, &mut p.draws(), user, id).await?;
     p.hooks.commit_revoke(p.store, &who.0, &found, d.writes).await?;
     Ok(StatusCode::NO_CONTENT)
 }

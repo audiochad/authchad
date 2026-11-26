@@ -265,6 +265,8 @@ pub struct Auth<S, H = NoHooks, C = SystemClock, D = OsDraws, M = (), P = NoPlac
     pub(crate) limit: Option<u32>,
     pub(crate) proxies: u8,
     pub(crate) e2ee: bool,
+    pub(crate) addresses: bool,
+    pub(crate) web_origins: Vec<Box<str>>,
     pub(crate) secure: bool,
     pub(crate) tenancy: Tenancy,
     pub(crate) placement: P,
@@ -305,6 +307,8 @@ impl<S: Store> Auth<S> {
             limit: Some(120),
             proxies: 0,
             e2ee: false,
+            addresses: true,
+            web_origins: Vec::new(),
             secure,
             tenancy: Tenancy::None,
             placement: NoPlaces,
@@ -329,6 +333,8 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             limit: self.limit,
             proxies: self.proxies,
             e2ee: self.e2ee,
+            addresses: self.addresses,
+            web_origins: self.web_origins,
             secure: self.secure,
             tenancy: self.tenancy,
             placement: self.placement,
@@ -352,6 +358,8 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             limit: self.limit,
             proxies: self.proxies,
             e2ee: self.e2ee,
+            addresses: self.addresses,
+            web_origins: self.web_origins,
             secure: self.secure,
             tenancy: self.tenancy,
             placement: self.placement,
@@ -375,6 +383,8 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             limit: self.limit,
             proxies: self.proxies,
             e2ee: self.e2ee,
+            addresses: self.addresses,
+            web_origins: self.web_origins,
             secure: self.secure,
             tenancy: self.tenancy,
             placement: self.placement,
@@ -399,6 +409,8 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             limit: self.limit,
             proxies: self.proxies,
             e2ee: self.e2ee,
+            addresses: self.addresses,
+            web_origins: self.web_origins,
             secure: self.secure,
             tenancy: self.tenancy,
             placement,
@@ -471,6 +483,21 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
     #[must_use]
     pub const fn with_e2ee(mut self) -> Self {
         self.e2ee = true;
+        self
+    }
+
+    /// Keeps client addresses out of audit events. Rate limits still count by address.
+    #[must_use]
+    pub const fn without_addresses(mut self) -> Self {
+        self.addresses = false;
+        self
+    }
+
+    /// Pages on these other origins may call the account API with a key-bound token, for example a web app on its own
+    /// host. They get CORS headers and never use cookies.
+    #[must_use]
+    pub fn with_web_origins(mut self, origins: &[&str]) -> Self {
+        self.web_origins = origins.iter().map(|o| (*o).into()).collect();
         self
     }
 
@@ -552,12 +579,15 @@ pub struct Parts<'a, T: Service + ?Sized> {
     pub(crate) limit: Option<u32>,
     pub(crate) proxies: u8,
     pub(crate) e2ee: bool,
+    pub(crate) addresses: bool,
+    pub(crate) web_origins: &'a [Box<str>],
     pub(crate) secure: bool,
     draws: &'a T::Draws,
 }
 
 impl<T: Service + ?Sized> Parts<'_, T> {
     pub fn ctx<'a>(&'a self, tenant: Tenant, ip: Option<&'a str>) -> Ctx<'a> {
+        let ip = ip.filter(|_| self.addresses);
         Ctx { now: self.now, millis: self.millis, tenant, config: self.config, keys: self.keys, ip, device: None }
     }
 
@@ -599,6 +629,8 @@ where
             limit: self.limit,
             proxies: self.proxies,
             e2ee: self.e2ee,
+            addresses: self.addresses,
+            web_origins: &self.web_origins,
             secure: self.secure,
             draws: &self.draws,
         }

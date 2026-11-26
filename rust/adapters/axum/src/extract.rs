@@ -146,6 +146,7 @@ pub struct Caller {
     now: UnixTime,
     audience: Arc<str>,
     proof: Option<Proof>,
+    ip: Option<String>,
 }
 
 impl Caller {
@@ -211,6 +212,10 @@ impl Caller {
         self.proof.as_ref()
     }
 
+    pub(crate) fn ip(&self) -> Option<&str> {
+        self.ip.as_deref()
+    }
+
     /// Without the middleware there is no caller. That is a mistake of the application, and nobody enters.
     pub fn of(parts: &Parts) -> Result<&Self, Refused> {
         parts.extensions.get::<Self>().ok_or(Refused(Code::Backend))
@@ -229,6 +234,7 @@ async fn caller<A: Service>(auth: &A, parts: &Parts, here: Result<&Here, Refused
         now: p.now,
         audience: Arc::clone(&p.paths.audience),
         proof: None,
+        ip: ip.clone(),
     };
     let here = match here {
         Ok(here) => here,
@@ -490,6 +496,29 @@ impl<A: Service> FromRequestParts<Arc<A>> for Public {
             };
             if allowed { Ok(Self(ip)) } else { Err(Refused(Code::RateLimited)) }
         }
+    }
+}
+
+/// Where a request with a login comes from: its address and its device, for the events it causes.
+pub(crate) struct Seen {
+    ip: Option<String>,
+    device: Option<auth_chad_core::DeviceId>,
+}
+
+impl Seen {
+    pub(crate) fn ctx<'a, A: Service + ?Sized>(&'a self, p: &'a crate::Parts<'_, A>, tenant: Tenant) -> Ctx<'a> {
+        Ctx { device: self.device, ..p.ctx(tenant, self.ip.as_deref()) }
+    }
+}
+
+impl<S: Sync> FromRequestParts<S> for Seen {
+    type Rejection = Refused;
+
+    fn from_request_parts(parts: &mut Parts, _: &S) -> impl Future<Output = Result<Self, Refused>> + Send {
+        std::future::ready(
+            Caller::of(parts)
+                .map(|c| Self { ip: c.ip.clone(), device: c.who.as_ref().ok().and_then(Authenticated::device) }),
+        )
     }
 }
 

@@ -8,7 +8,7 @@ use axum::routing::{delete, get};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
-use crate::extract::{FreshLogin, InPerson};
+use crate::extract::{FreshLogin, InPerson, Seen};
 use crate::routes::SENSITIVE;
 use crate::{Hooks, Refused, Service};
 
@@ -28,6 +28,7 @@ struct Body {
 }
 
 async fn create<A: Service>(
+    seen: Seen,
     who: InPerson,
     fresh: FreshLogin<SENSITIVE>,
     State(auth): St<A>,
@@ -40,7 +41,7 @@ async fn create<A: Service>(
         return Err(Refused(Code::Forbidden));
     }
     let request = Request { name: &b.name, scopes: &scopes, lifetime: b.lifetime };
-    let ctx = p.ctx(who.0.tenant(), None);
+    let ctx = seen.ctx(&p, who.0.tenant());
     let made = api_key::create(&ctx, p.store, &mut p.draws(), keys, fresh.0, request).await?;
     p.store.commit(made.writes).await?;
     Ok((StatusCode::CREATED, Json(made.out)))
@@ -71,10 +72,15 @@ async fn list<A: Service>(who: InPerson, State(auth): St<A>) -> Result<Json<Vec<
     Ok(Json(rows.into_iter().map(row).collect()))
 }
 
-async fn revoke<A: Service>(who: InPerson, State(auth): St<A>, Path(id): Path<String>) -> Result<StatusCode> {
+async fn revoke<A: Service>(
+    seen: Seen,
+    who: InPerson,
+    State(auth): St<A>,
+    Path(id): Path<String>,
+) -> Result<StatusCode> {
     let p = auth.auth();
     let id = KeyId::parse(&id).ok_or(Code::NotFound)?;
-    let done = api_key::revoke(&p.ctx(who.0.tenant(), None), p.store, &mut p.draws(), &who.0, id).await?;
+    let done = api_key::revoke(&seen.ctx(&p, who.0.tenant()), p.store, &mut p.draws(), &who.0, id).await?;
     p.store.commit(done.writes).await?;
     Ok(StatusCode::NO_CONTENT)
 }

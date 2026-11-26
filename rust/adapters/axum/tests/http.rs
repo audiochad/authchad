@@ -1379,3 +1379,93 @@ async fn the_application_checks_names_invites_and_its_own_signup_data() {
     body["app"] = json!({ "block": false });
     assert_eq!(s.call("POST", "/auth/signup/finish", "", body).await.status, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn events_of_logged_in_calls_have_the_address() {
+    let s = site();
+    let j = join(&s).await;
+    let mut req = Request::delete("/auth/session")
+        .header("origin", ORIGIN)
+        .header("sec-fetch-site", "same-origin")
+        .header("cookie", j.cookie.clone())
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(std::net::IpAddr::from([192, 0, 2, 7]));
+    assert_eq!(s.send(req).await.status, StatusCode::NO_CONTENT);
+    let back = cookie(&login(&s, &j, 1).await);
+    let events = s.call("GET", "/auth/events", &back, json!(null)).await;
+    let logout = events.body.as_array().unwrap().iter().find(|e| e["action"] == "logout").unwrap().clone();
+    assert_eq!(logout["ip"], "192.0.2.7");
+    assert!(logout.as_object().unwrap().contains_key("device"));
+}
+
+#[tokio::test]
+async fn pages_on_listed_origins_get_cors_and_others_do_not() {
+    let config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap();
+    let auth = Arc::new(
+        Auth::new(config, &[1; 32], MemStore::default()).unwrap().with_web_origins(&["https://web.example.com"]),
+    );
+    let router: Router = auth.router();
+    let ask = |origin: &'static str| {
+        let req = Request::builder()
+            .method("OPTIONS")
+            .uri("/auth/session")
+            .header("origin", origin)
+            .header("access-control-request-method", "POST")
+            .body(Body::empty())
+            .unwrap();
+        let router = router.clone();
+        async move { router.oneshot(req).await.unwrap() }
+    };
+    let ok = ask("https://web.example.com").await;
+    assert_eq!(ok.status(), StatusCode::NO_CONTENT);
+    assert_eq!(ok.headers()["access-control-allow-origin"], "https://web.example.com");
+    assert!(ok.headers()["access-control-allow-headers"].to_str().unwrap().contains("dpop"));
+    assert!(ok.headers().get("access-control-allow-credentials").is_none(), "never cookies");
+    let other = ask("https://evil.example.net").await;
+    assert!(other.headers().get("access-control-allow-origin").is_none());
+}
+
+#[tokio::test]
+async fn without_addresses_events_have_none() {
+    let config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap();
+    let store = MemStore::default();
+    let auth = Arc::new(Auth::new(config, &[1; 32], store.clone()).unwrap().without_addresses());
+    let router: Router = auth.router();
+    let soft = World::passkey(1);
+    let call = |path: &'static str, body: Value| {
+        let mut req = Request::post(path)
+            .header("origin", ORIGIN)
+            .header("sec-fetch-site", "same-origin")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        req.extensions_mut().insert(std::net::IpAddr::from([192, 0, 2, 8]));
+        let router = router.clone();
+        async move {
+            let res = router.oneshot(req).await.unwrap();
+            serde_json::from_slice::<Value>(&res.into_body().collect().await.unwrap().to_bytes()).unwrap()
+        }
+    };
+    let options = call("/auth/signup/start", json!({ "display_name": "jane" })).await;
+    call("/auth/signup/finish", created(&soft, &options)).await;
+    let events = store.find::<auth_chad_core::rows::Event>(auth_chad_core::store::Query {
+        table: <auth_chad_core::rows::Event as auth_chad_core::Row>::TABLE,
+        column: "tenant",
+        value: auth_chad_core::row::Field::store(auth_chad_core::Tenant::ROOT),
+        descending: false,
+        after: None,
+        limit: 10,
+    });
+    let events = events.await.unwrap();
+    assert!(!events.is_empty() && events.iter().all(|e| e.row.ip.is_none()));
+}
+
+#[tokio::test]
+async fn a_key_bound_realm_asks_for_the_proof_at_login() {
+    let s = site_with(|c| c.with_policy(Policy { key_bound: true, ..Policy::default() }), None);
+    let soft = World::passkey(1);
+    let options = s.call("POST", "/auth/signup/start", "", json!({ "display_name": "jane" })).await;
+    let done = s.call("POST", "/auth/signup/finish", "", created(&soft, &options.body)).await;
+    assert_eq!(done.body["error"], "invalid_dpop_proof");
+}

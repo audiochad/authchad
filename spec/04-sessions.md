@@ -5,6 +5,7 @@
 For JavaScript clients, native apps and CLIs. The client makes a key pair for the session and proves it with DPoP
 (RFC 9449).
 
+- When the policy requires key-bound sessions, a login without a proof is refused with `invalid_dpop_proof`.
 - The server requires a nonce in each proof, and accepts each `jti` once in the proof's window, in all its processes
   ([10](10-storage.md#shared-state)).
 - `htm`, `htu`, `iat`, `nonce` and, with a token, `ath` are checked. The key's thumbprint (RFC 7638) is in the token

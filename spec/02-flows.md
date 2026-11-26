@@ -54,8 +54,8 @@ a mail is in the outbox only until it is sent.
 
 ## Audit
 
-Every decision that changes an account gives an event: time, tenant, subject, action, target, client address
-if given, and method. Events have no secrets, no names and no free text from a client. They are writes, so a change
+Every decision that changes an account gives an event: time, tenant, subject, action, target, the client address
+and the device of the caller if known, and method. An application can keep addresses out of events. Events have no secrets, no names and no free text from a client. They are writes, so a change
 without its event cannot exist.
 
 ## Ceremonies

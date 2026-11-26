@@ -21,7 +21,7 @@ use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
-use crate::extract::{InPerson, Public, cookie, same_origin};
+use crate::extract::{InPerson, Public, Seen, cookie, same_origin};
 use crate::place::{PlaceBy, new_place};
 use crate::routes::{SessionBody, named_cookie};
 use crate::{Hooks, Parts, Refused, Service};
@@ -165,7 +165,12 @@ struct NameBody {
     name: String,
 }
 
-async fn create<A: Service>(who: InPerson, State(auth): St<A>, Json(b): Json<NameBody>) -> Result<Json<TenantBody>> {
+async fn create<A: Service>(
+    seen: Seen,
+    who: InPerson,
+    State(auth): St<A>,
+    Json(b): Json<NameBody>,
+) -> Result<Json<TenantBody>> {
     let user = root(&who)?;
     let p = auth.auth();
     if !p.hooks.may_create_tenant(&who.0).await {
@@ -176,7 +181,7 @@ async fn create<A: Service>(who: InPerson, State(auth): St<A>, Json(b): Json<Nam
     if taken_host {
         return Err(Refused(Code::Taken));
     }
-    let ctx = p.ctx(Tenant::ROOT, None);
+    let ctx = seen.ctx(&p, Tenant::ROOT);
     let made = tenant::create(&ctx, p.store, &mut p.draws(), &b.name, Some(user)).await?;
     let places = new_place(&p, &ctx, PlaceBy::Tenant, made.out.id.0).await?;
     let row = made.out.clone();
@@ -412,6 +417,7 @@ struct UserBody {
 }
 
 async fn add<A: Service>(
+    seen: Seen,
     who: InPerson,
     State(auth): St<A>,
     Path(name): Path<String>,
@@ -419,7 +425,7 @@ async fn add<A: Service>(
 ) -> Result<StatusCode> {
     let p = auth.auth();
     let (by, t, guard) = manager(&p, &who, &name).await?;
-    let done = tenant::join(&p.ctx(t.id, None), p.store, &mut p.draws(), Some(by), b.user).await?;
+    let done = tenant::join(&seen.ctx(&p, t.id), p.store, &mut p.draws(), Some(by), b.user).await?;
     p.store.commit(done.and(guard).writes).await?;
     Ok(StatusCode::CREATED)
 }
@@ -437,6 +443,7 @@ struct SetState {
 }
 
 async fn set_state<A: Service>(
+    seen: Seen,
     who: InPerson,
     State(auth): St<A>,
     Path((name, user)): Path<(String, String)>,
@@ -449,12 +456,13 @@ async fn set_state<A: Service>(
         StateBody::Active => MemberState::Active,
         StateBody::Suspended => MemberState::Suspended,
     };
-    let done = tenant::set_state(&p.ctx(t.id, None), p.store, &mut p.draws(), Some(by), user, state).await?;
+    let done = tenant::set_state(&seen.ctx(&p, t.id), p.store, &mut p.draws(), Some(by), user, state).await?;
     p.store.commit(done.and(guard.filter(|_| user != by)).writes).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn end<A: Service>(
+    seen: Seen,
     who: InPerson,
     State(auth): St<A>,
     Path((name, user)): Path<(String, String)>,
@@ -462,7 +470,7 @@ async fn end<A: Service>(
     let p = auth.auth();
     let (by, t, guard) = manager(&p, &who, &name).await?;
     let user = UserId::parse(&user).ok_or(Code::NotFound)?;
-    let done = tenant::end(&p.ctx(t.id, None), p.store, &mut p.draws(), Some(by), user).await?;
+    let done = tenant::end(&seen.ctx(&p, t.id), p.store, &mut p.draws(), Some(by), user).await?;
     p.store.commit(done.and(guard.filter(|_| user != by)).writes).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -490,6 +498,7 @@ struct InviteBody {
 }
 
 async fn invite<A: Service>(
+    seen: Seen,
     who: InPerson,
     State(auth): St<A>,
     Path(name): Path<String>,
@@ -498,7 +507,7 @@ async fn invite<A: Service>(
     let p = auth.auth();
     let (user, t, guard) = inviter(&p, &who, &name).await?;
     let data = p.hooks.invite_data(p.store, &who.0, t.id, &b.data).await.ok_or(Code::Forbidden)?;
-    let ctx = p.ctx(t.id, None);
+    let ctx = seen.ctx(&p, t.id);
     let made = signup::create_invite(&ctx, &mut p.draws(), Some(user), b.identifier.as_deref(), &data);
     let made = made.and(guard);
     p.store.commit(made.writes).await?;
@@ -514,13 +523,14 @@ struct InviteRow {
 }
 
 async fn invites<A: Service>(
+    seen: Seen,
     who: InPerson,
     State(auth): St<A>,
     Path(name): Path<String>,
 ) -> Result<Json<Vec<InviteRow>>> {
     let p = auth.auth();
     let (_, t, _) = inviter(&p, &who, &name).await?;
-    let rows = signup::invites(&p.ctx(t.id, None), p.store).await?;
+    let rows = signup::invites(&seen.ctx(&p, t.id), p.store).await?;
     Ok(Json(
         rows.into_iter()
             .map(|i| InviteRow { id: b64(&i.hash), identifier: i.identifier, data: i.data, expires: i.expires })
@@ -529,6 +539,7 @@ async fn invites<A: Service>(
 }
 
 async fn cancel_invite<A: Service>(
+    seen: Seen,
     who: InPerson,
     State(auth): St<A>,
     Path((name, id)): Path<(String, String)>,
@@ -536,7 +547,7 @@ async fn cancel_invite<A: Service>(
     let p = auth.auth();
     let (user, t, _) = inviter(&p, &who, &name).await?;
     let hash = unb64_array(&id).map_err(|_| Code::NotFound)?;
-    let done = signup::cancel_invite(&p.ctx(t.id, None), p.store, &mut p.draws(), user, hash).await?;
+    let done = signup::cancel_invite(&seen.ctx(&p, t.id), p.store, &mut p.draws(), user, hash).await?;
     p.store.commit(done.writes).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -547,6 +558,7 @@ struct AcceptBody {
 }
 
 async fn accept<A: Service>(
+    seen: Seen,
     who: InPerson,
     State(auth): St<A>,
     Path(name): Path<String>,
@@ -555,7 +567,7 @@ async fn accept<A: Service>(
     root(&who)?;
     let p = auth.auth();
     let t = named(&p, &name).await?;
-    let done = tenant::accept(&p.ctx(t.id, None), p.store, &mut p.draws(), &who.0, &b.invite).await?;
+    let done = tenant::accept(&seen.ctx(&p, t.id), p.store, &mut p.draws(), &who.0, &b.invite).await?;
     p.store.commit(done.writes).await?;
     Ok(StatusCode::NO_CONTENT)
 }

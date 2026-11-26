@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::e2ee::{self, SignupKeys};
 use crate::extract::{
-    Caller, FirstParty, FreshLogin, InPerson, MaybeProof, Public, add_nonce, authenticate, cookie_name, same_origin,
-    view_cookie_name,
+    Caller, FirstParty, FreshLogin, InPerson, MaybeProof, Public, Seen, add_nonce, authenticate, cookie_name,
+    same_origin, view_cookie_name,
 };
 use crate::place::{PlaceBy, new_place};
 use crate::tenant::{Here, cookie_for, signup_tenant};
@@ -53,7 +53,39 @@ pub(crate) fn router<A: Service, T>(auth: Arc<A>) -> Router<T> {
         .nest(&mount, account_routes(routes))
         .layer(axum::middleware::from_fn_with_state(Arc::clone(&auth), authenticate::<A>))
         .layer(axum::middleware::from_fn_with_state(Arc::clone(&auth), nonce::<A>))
+        .layer(axum::middleware::from_fn_with_state(Arc::clone(&auth), web_cors::<A>))
         .with_state(auth)
+}
+
+/// CORS for the pages of [`Auth::with_web_origins`](crate::Auth::with_web_origins). Other origins get no CORS headers.
+async fn web_cors<A: Service>(
+    State(auth): St<A>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let p = auth.auth();
+    let origin = req.headers().get(header::ORIGIN).cloned();
+    let allowed = origin.filter(|o| p.web_origins.iter().any(|w| o.as_bytes() == w.as_bytes()));
+    let Some(origin) = allowed else { return next.run(req).await };
+    let mut res = if req.method() == axum::http::Method::OPTIONS {
+        axum::http::StatusCode::NO_CONTENT.into_response()
+    } else {
+        next.run(req).await
+    };
+    let headers = res.headers_mut();
+    headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+    headers.append(header::VARY, HeaderValue::from_static("origin"));
+    headers.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE"));
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_HEADERS,
+        HeaderValue::from_static("authorization, content-type, dpop, if-match"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_EXPOSE_HEADERS,
+        HeaderValue::from_static("dpop-nonce, www-authenticate, retry-after"),
+    );
+    headers.insert(header::ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("600"));
+    res
 }
 
 fn account_routes<A: Service>(router: Router<Arc<A>>) -> Router<Arc<A>> {
@@ -81,6 +113,7 @@ async fn script() -> impl IntoResponse {
 pub(crate) fn page<A: Service>(p: &Parts<'_, A>, headers: &HeaderMap, proof: &MaybeProof) -> Result<Bind> {
     match &proof.0 {
         Some(proof) => Ok(Bind::Key { jkt: proof.jkt, native: !headers.contains_key(header::ORIGIN) }),
+        None if p.config.policy.key_bound => Err(Refused(Code::DpopProof)),
         None => same_origin(&Method::POST, headers, &p.config.origins).map(|()| Bind::Cookie),
     }
 }
@@ -324,6 +357,7 @@ struct ViewStart {
 }
 
 async fn view<A: Service>(
+    seen: Seen,
     who: InPerson,
     fresh: FreshLogin<SENSITIVE>,
     State(auth): St<A>,
@@ -331,7 +365,7 @@ async fn view<A: Service>(
 ) -> Result<Response> {
     let p = auth.auth();
     let mode = p.hooks.may_view(&who.0, b.user).await.ok_or(Code::Forbidden)?;
-    let ctx = p.ctx(who.0.tenant(), None);
+    let ctx = seen.ctx(&p, who.0.tenant());
     let read_only = mode == ViewMode::ReadOnly;
     let done = session::view_as(&ctx, p.store, &mut p.draws(), fresh.0, b.user, read_only).await?;
     p.store.commit(done.writes).await?;
@@ -359,7 +393,8 @@ async fn end_view<A: Service>(State(auth): St<A>, req: axum::extract::Request) -
     let p = auth.auth();
     let caller = Caller::of(&parts)?;
     if let Some(who) = caller.view() {
-        let done = session::end_view(&p.ctx(who.tenant(), None), p.store, &mut p.draws(), who).await?;
+        let ctx = p.ctx(who.tenant(), caller.ip());
+        let done = session::end_view(&ctx, p.store, &mut p.draws(), who).await?;
         p.store.commit(done.writes).await?;
     } else {
         same_origin(&Method::DELETE, &parts.headers, &p.config.origins)?;
@@ -367,30 +402,31 @@ async fn end_view<A: Service>(State(auth): St<A>, req: axum::extract::Request) -
     Ok(forget_view(&p))
 }
 
-async fn end<A: Service>(auth: &A, who: &Authenticated, id: SessionId) -> Result<()> {
+async fn end<A: Service>(auth: &A, seen: &Seen, who: &Authenticated, id: SessionId) -> Result<()> {
     let p = auth.auth();
-    let done = session::logout(&p.ctx(Tenant::ROOT, None), p.store, &mut p.draws(), who, id).await?;
+    let done = session::logout(&seen.ctx(&p, Tenant::ROOT), p.store, &mut p.draws(), who, id).await?;
     Ok(p.store.commit(done.writes).await?)
 }
 
-async fn logout<A: Service>(who: InPerson, here: Here, State(auth): St<A>) -> Result<Response> {
+async fn logout<A: Service>(seen: Seen, who: InPerson, here: Here, State(auth): St<A>) -> Result<Response> {
     let id = who.0.session().ok_or(Code::Forbidden)?;
-    end(auth.as_ref(), &who.0, id).await?;
+    end(auth.as_ref(), &seen, &who.0, id).await?;
     Ok(forget(&auth.auth(), &here))
 }
 
 async fn end_session<A: Service>(
+    seen: Seen,
     who: InPerson,
     State(auth): St<A>,
     Path(id): Path<String>,
 ) -> Result<axum::http::StatusCode> {
-    end(auth.as_ref(), &who.0, SessionId::parse(&id).ok_or(Code::NotFound)?).await?;
+    end(auth.as_ref(), &seen, &who.0, SessionId::parse(&id).ok_or(Code::NotFound)?).await?;
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
-async fn logout_everywhere<A: Service>(who: InPerson, here: Here, State(auth): St<A>) -> Result<Response> {
+async fn logout_everywhere<A: Service>(seen: Seen, who: InPerson, here: Here, State(auth): St<A>) -> Result<Response> {
     let p = auth.auth();
-    let done = session::logout_everywhere(&p.ctx(Tenant::ROOT, None), &mut p.draws(), &who.0)?;
+    let done = session::logout_everywhere(&seen.ctx(&p, Tenant::ROOT), &mut p.draws(), &who.0)?;
     p.store.commit(done.writes).await?;
     Ok(forget(&p, &here))
 }
@@ -428,12 +464,13 @@ struct Action {
 }
 
 async fn step_up_start<A: Service>(
+    seen: Seen,
     who: InPerson,
     State(auth): St<A>,
     Json(body): Json<Action>,
 ) -> Result<Json<RequestOptions>> {
     let p = auth.auth();
-    Ok(Json(passkey::step_up_start(&p.ctx(Tenant::ROOT, None), &mut p.draws(), &who.0, &body.action)?))
+    Ok(Json(passkey::step_up_start(&seen.ctx(&p, Tenant::ROOT), &mut p.draws(), &who.0, &body.action)?))
 }
 
 #[derive(Deserialize)]
@@ -444,13 +481,14 @@ struct StepUpFinish {
 }
 
 async fn step_up_finish<A: Service>(
+    seen: Seen,
     who: InPerson,
     here: Here,
     State(auth): St<A>,
     Json(b): Json<StepUpFinish>,
 ) -> Result<Response> {
     let p = auth.auth();
-    let ctx = p.ctx(Tenant::ROOT, None);
+    let ctx = seen.ctx(&p, Tenant::ROOT);
     let mut draws = p.draws();
     let proved =
         passkey::step_up_finish(&ctx, p.store, &mut draws, &who.0, &b.action, &b.ceremony, &b.credential).await?;
@@ -493,6 +531,7 @@ struct NamesBody {
 }
 
 async fn add_start<A: Service>(
+    seen: Seen,
     fresh: FreshLogin<SENSITIVE>,
     State(auth): St<A>,
     Json(b): Json<NamesBody>,
@@ -502,7 +541,7 @@ async fn add_start<A: Service>(
         return Err(Refused(Code::InvalidRequest));
     }
     let names = Names { user_name: &b.user_name, display_name: &b.display_name };
-    Ok(Json(passkey::add_start(&p.ctx(Tenant::ROOT, None), p.store, &mut p.draws(), fresh.0, names).await?))
+    Ok(Json(passkey::add_start(&seen.ctx(&p, Tenant::ROOT), p.store, &mut p.draws(), fresh.0, names).await?))
 }
 
 #[derive(Deserialize)]
@@ -515,13 +554,14 @@ struct AddFinish {
 }
 
 async fn add_finish<A: Service>(
+    seen: Seen,
     fresh: FreshLogin<SENSITIVE>,
     State(auth): St<A>,
     Json(b): Json<AddFinish>,
 ) -> Result<axum::http::StatusCode> {
     let p = auth.auth();
     e2ee::expect(p.e2ee, b.envelope.as_ref())?;
-    let ctx = p.ctx(Tenant::ROOT, None);
+    let ctx = seen.ctx(&p, Tenant::ROOT);
     let user = fresh.0.user();
     let mut done = passkey::add_finish(&ctx, p.store, &mut p.draws(), fresh.0, &b.ceremony, &b.credential).await?;
     if let Some(envelope) = &b.envelope {
@@ -532,6 +572,7 @@ async fn add_finish<A: Service>(
 }
 
 async fn remove<A: Service>(
+    seen: Seen,
     fresh: FreshLogin<SENSITIVE>,
     State(auth): St<A>,
     Path(id): Path<String>,
@@ -539,7 +580,7 @@ async fn remove<A: Service>(
     let p = auth.auth();
     let id = unb64(&id).map_err(|_| Code::NotFound)?;
     let user = fresh.0.user();
-    let mut done = passkey::remove(&p.ctx(Tenant::ROOT, None), p.store, &mut p.draws(), fresh.0, &id).await?;
+    let mut done = passkey::remove(&seen.ctx(&p, Tenant::ROOT), p.store, &mut p.draws(), fresh.0, &id).await?;
     done.writes.extend(e2ee::detach(p.store, user, &id).await?);
     p.store.commit(done.writes).await?;
     Ok(axum::http::StatusCode::NO_CONTENT)
@@ -558,11 +599,16 @@ struct InviteBody {
     data: String,
 }
 
-async fn invite<A: Service>(who: InPerson, State(auth): St<A>, Json(b): Json<InviteBody>) -> Result<Json<NewInvite>> {
+async fn invite<A: Service>(
+    seen: Seen,
+    who: InPerson,
+    State(auth): St<A>,
+    Json(b): Json<InviteBody>,
+) -> Result<Json<NewInvite>> {
     let user = inviter(auth.as_ref(), &who.0).await?;
     let p = auth.auth();
     let data = p.hooks.invite_data(p.store, &who.0, Tenant::ROOT, &b.data).await.ok_or(Code::Forbidden)?;
-    let ctx = p.ctx(Tenant::ROOT, None);
+    let ctx = seen.ctx(&p, Tenant::ROOT);
     let made = signup::create_invite(&ctx, &mut p.draws(), Some(user), b.identifier.as_deref(), &data);
     p.store.commit(made.writes).await?;
     Ok(Json(made.out))
@@ -576,10 +622,10 @@ struct InviteRow {
     expires: UnixTime,
 }
 
-async fn invites<A: Service>(who: InPerson, State(auth): St<A>) -> Result<Json<Vec<InviteRow>>> {
+async fn invites<A: Service>(seen: Seen, who: InPerson, State(auth): St<A>) -> Result<Json<Vec<InviteRow>>> {
     inviter(auth.as_ref(), &who.0).await?;
     let p = auth.auth();
-    let rows = signup::invites(&p.ctx(Tenant::ROOT, None), p.store).await?;
+    let rows = signup::invites(&seen.ctx(&p, Tenant::ROOT), p.store).await?;
     let row = |i: auth_chad_core::rows::Invite| InviteRow {
         id: b64(&i.hash),
         identifier: i.identifier,
@@ -600,6 +646,7 @@ async fn check_invite<A: Service>(
 }
 
 async fn cancel_invite<A: Service>(
+    seen: Seen,
     who: InPerson,
     State(auth): St<A>,
     Path(id): Path<String>,
@@ -607,7 +654,7 @@ async fn cancel_invite<A: Service>(
     let user = inviter(auth.as_ref(), &who.0).await?;
     let p = auth.auth();
     let hash = unb64_array(&id).map_err(|_| Code::NotFound)?;
-    let ctx = p.ctx(Tenant::ROOT, None);
+    let ctx = seen.ctx(&p, Tenant::ROOT);
     let done = signup::cancel_invite(&ctx, p.store, &mut p.draws(), user, hash).await?;
     p.store.commit(done.writes).await?;
     Ok(axum::http::StatusCode::NO_CONTENT)
@@ -626,6 +673,7 @@ struct EventRow {
     action: String,
     target: Option<String>,
     ip: Option<String>,
+    device: Option<auth_chad_core::DeviceId>,
 }
 
 async fn events<A: Service>(who: InPerson, State(auth): St<A>, Query(q): Query<Cursor>) -> Result<Json<Vec<EventRow>>> {
@@ -642,6 +690,13 @@ async fn events<A: Service>(who: InPerson, State(auth): St<A>, Query(q): Query<C
         limit: 100,
     };
     let rows = auth.auth().store.find::<Event>(query).await?;
-    let row = |e: Event| EventRow { id: b64(&e.id), time: e.time, action: e.action, target: e.target, ip: e.ip };
+    let row = |e: Event| EventRow {
+        id: b64(&e.id),
+        time: e.time,
+        action: e.action,
+        target: e.target,
+        ip: e.ip,
+        device: e.device,
+    };
     Ok(Json(rows.into_iter().map(|e| row(e.row)).collect()))
 }
