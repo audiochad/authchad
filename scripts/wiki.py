@@ -211,9 +211,9 @@ def check():
         rel = f"docs/wiki/{page.name}"
         if not text.split("\n", 3)[2].startswith("> **Summary:**"):
             errors.append(f"{rel}: the header must start with '> **Summary:**' on line 3")
-        for part in ("## In plain words", "## For developers"):
-            if part not in text:
-                errors.append(f"{rel}: '{part}' is missing")
+        lead = text.split("\n## ", 1)[0].split("\n\n", 2)
+        if len(lead) < 3 or not lead[2].strip() or lead[2].lstrip().startswith(("#", ">", "|", "```")):
+            errors.append(f"{rel}: a lead paragraph must follow the header")
         if f"({page.name})" not in index:
             errors.append(f"INDEX.md: {page.name} is missing")
         if rel not in pages:

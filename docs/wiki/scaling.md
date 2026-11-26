@@ -4,11 +4,10 @@
 > **Key terms:** step, users' database, directory, place, load balancer, with_proxies, worker, lease, shared state.\
 > **Related:** [Flows](flows.md) · [load-balancer recipe](../recipes/load-balancer.md) · [directory recipe](../recipes/directory.md) · [spec 15](../../spec/15-places.md)
 
-## In plain words
-
-The same program runs everywhere; only its settings change. Every request checks its session in the **users'
-database** before your code runs, so no process has to trust another. You grow in three steps, and each step changes
-your setup, not your code. Most applications never leave step 1.
+An application with auth-chad scales in three steps: one process with one database, many processes with one
+database, and many processes with data spread over several database servers. Every request checks its session in the
+**users' database** before your code runs, so processes share no state and need no trust between them. Moving to the
+next step changes configuration and hosting; handlers stay the same. Most applications stay at step 1.
 
 ```mermaid
 flowchart TB
@@ -32,7 +31,7 @@ flowchart TB
 
 ## Which step
 
-Answer in this order, and stop at the first answer that fits.
+Answer these questions in order and stop at the first that fits.
 
 | Question | Step |
 |---|---|
@@ -40,7 +39,7 @@ Answer in this order, and stop at the first answer that fits.
 | Do you need more processes, or a second machine for failover? | **Step 2.** Move to PostgreSQL, put a load balancer in front |
 | Is the data too large for one database, or do you want a database for each customer? | **Step 3.** The users' database also says where each tenant's or user's data is |
 
-Regions, and servers that cannot reach the users' database, are out of scope.
+Multiple regions, and servers that cannot reach the users' database, are out of scope.
 
 | | Data | Processes | Database |
 |---|---|---|---|
@@ -51,19 +50,19 @@ Regions, and servers that cannot reach the users' database, are out of scope.
 ### Step 1: one process, one database
 
 - Signup and your first rows in one transaction. Foreign keys and joins to users. One backup.
-- Limits: one machine (with SQLite, several processes on that machine can share the file, for example during a deploy);
-  all data fits in one database.
+- Limits: one machine (with SQLite, several processes on that machine can share the file, for example during a deploy),
+  and all data must fit in one database.
 
 ### Step 2: many processes, one database
 
 - More capacity; deploys and failures without downtime. Any process serves any request.
 - Needs: PostgreSQL (SQLite is not synced between machines), the real client address with `with_proxies(n)`, and the
-  worker. Rate limits, single-use marks and leases are already in the database, so every process sees them.
+  worker. Rate limits, single-use marks and leases are stored in the database, so every process sees them.
 
 ### Step 3: your data on database servers
 
 - Any number of PostgreSQL servers, each with one shared database or one database for each customer. A tenant can be
-  moved, restored or deleted alone. The place comes with the session: no extra call.
+  moved, restored or deleted alone. The session carries the place, so no extra lookup is needed.
 - Costs: no shared transaction and no foreign keys between users and your data (an outbox joins signup and your data);
   every process must reach the users' database and every data server.
 
@@ -84,11 +83,11 @@ Requests get `503 not_ready` until `provision` answers `true`, and `503 moving` 
 | Decision | Choices | What it changes for auth |
 |---|---|---|
 | A. Data | One database, or users' database plus data databases | The second adds the `places` feature |
-| B. Processes | One, or many identical behind a load balancer | Many need PostgreSQL, `with_proxies` and a worker |
+| B. Processes | One, or many identical processes behind a load balancer | Many processes need PostgreSQL, `with_proxies` and a worker |
 | C. Tenant address | None, a path (`/t/acme/`), or a host (`acme.example.com`) | The `tenants` feature, cookies, your DNS. Every step works with every choice |
 
 - **A path for each tenant:** one host name and one certificate; one cookie per tenant (`__Host-session-acme`, at most
-  20† at once). All tenants share one web origin, so a script flaw in one tenant's pages reaches all.
+  20† at once). All tenants share one web origin, so a script flaw in one tenant's pages affects all of them.
 - **A host for each tenant:** a wildcard DNS record and certificate. Each tenant has its own origin and cookie. A
   browser enters with a one-use code of 60 seconds. One passkey for the parent domain works on all hosts.
 
@@ -120,7 +119,7 @@ TLS can end at the load balancer or at the process. Sticky sessions are not need
 | Sessions, tokens, devices, API keys, memberships | Only in the users' database |
 | The check | Once for each request, before your code. Never cached |
 | Logout, removal, disabled user | Works from the next request, in every process |
-| Check not possible | `503`. Never "let in" |
+| Check not possible | `503` |
 | WebSocket, event stream | Checked when it opens; your server closes it after 5 minutes† at the latest |
 | Signed link (media, download) | Works until its own end, at most 10 minutes†, also after a logout |
 | What a person may do | Your code, with your data |
@@ -130,17 +129,15 @@ TLS can end at the load balancer or at the process. Sticky sessions are not need
 
 | Pattern | What goes wrong |
 |---|---|
-| Sessions in application databases | Each logout must reach each database |
-| A JWT that processes check without the database | Logout and removal work only when it ends |
+| Sessions in application databases | Each logout must reach every database |
+| A JWT that processes check without the database | Logout and removal take effect only when the token expires |
 | Cached answers of the check | The same, for the time of the cache |
 | A header like `X-User` from a proxy | Whoever reaches the process can write it |
 | A proxy that checks sessions for the processes | A second way in, with its own rules |
 | SQLite on several machines | Syncing a database is a problem of its own |
 | Routing tenants to machines at the load balancer | Not needed: any process serves any tenant |
 
-## For developers
-
-### What lives where
+## What lives where
 
 - **With the users:** users, passkeys, sessions, tokens, devices, invites, events, the outbox, rate limits,
   single-use marks, leases; tenants, memberships (with your columns) and places with their features; your own tables
@@ -149,7 +146,7 @@ TLS can end at the load balancer or at the process. Sticky sessions are not need
 - `auth-chad memberships postgres role:text=member seat:int?` prints the migration for your membership columns and the
   Rust declaration.
 
-### Moving between steps
+## Moving between steps
 
 | Step | What you do |
 |---|---|
@@ -157,7 +154,7 @@ TLS can end at the load balancer or at the process. Sticky sessions are not need
 | 2 → 3 | Move your tables to data servers. Remove foreign keys to users. Implement `Placement` |
 | Back | The same steps in the other order |
 
-### Costs of step 3
+## Costs of step 3
 
 | You lose | What the library gives |
 |---|---|
@@ -167,9 +164,9 @@ TLS can end at the load balancer or at the process. Sticky sessions are not need
 | Few connections | Nothing: keep pools small, or share a database between customers |
 | Valid sessions after restoring an old users' database | `auth-chad after-restore` prints SQL that ends all sessions, tokens, codes and API keys |
 
-### Size of one process
+## Capacity of one process
 
-A ballpark from published SQLite measurements, not from auth-chad. On a 5-dollar machine, one published test reached
+This estimate uses published SQLite measurements; auth-chad has no benchmark of its own yet. On a 5-dollar machine, one published test reached
 about 300,000 reads and 28,000 write transactions a second. One million people a day, with 100 requests each, is about
 23,000 reads and 6,100 writes a second at peak: well inside one process.
 

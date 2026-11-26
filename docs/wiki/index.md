@@ -4,15 +4,13 @@
 > **Key terms:** passkey, device key, first-party, connected app, authentication, authorization.\
 > **Related:** [Concepts](concepts.md) · [Map](map.md) · [Recipes](recipes.md)
 
-## In plain words
+auth-chad is a Rust authentication library that runs inside your application and stores its data in your database.
+People sign in with **passkeys**, which are bound to the site and resist phishing. Programs such as CLIs, servers and
+build jobs sign in with **device keys** that a person approves once. Other companies' apps get short, scoped tokens
+through OAuth after the user consents.
 
-auth-chad is a set of parts that lets an application log people in **without passwords** and **without a login
-company in the middle**. People log in with a **passkey**: a key that lives in their phone or laptop and that a thief
-cannot type into a fake page. Programs (a CLI, a server, a build job) log in with a **device key**. The application
-keeps all of it in **its own database**, next to its own data.
-
-auth-chad answers one question: **who is this, and how sure are we?** The application answers the next question:
-**may they do this?**
+auth-chad establishes who made a request and how recently they proved it. Your application decides what that person
+may do.
 
 ```mermaid
 flowchart LR
@@ -26,39 +24,39 @@ flowchart LR
 
 | You want | auth-chad gives |
 |---|---|
-| Accounts with passkeys | Signup, login, more passkeys, logout, "use your passkey again" before a risky action |
+| Accounts with passkeys | Signup, login, more passkeys, logout, and a fresh passkey check before a risky action |
 | Only invited people | Invite-only signup, with your own data on the invite |
-| A CLI or a server that acts for a person, or as itself | Device login (you approve it in the browser) and machine keys |
+| A CLI or a server that acts for a person, or as itself | Device login (approved in the browser) and machine keys |
 | Other apps (for example an AI assistant) that read data for a user | OAuth with consent, short tokens, limited scopes |
-| A way back after a lost phone | A recovery key, recovery by tenant owners, or email (not with end-to-end encryption) |
-| Organizations with members | Tenants and memberships; you add your own columns, such as a role |
-| Data that the server must not read | End-to-end encryption keys that open only with a passkey or the recovery key |
+| A way back after a lost phone | A recovery key, recovery by tenant owners, or email (unavailable with end-to-end encryption) |
+| Organizations with members | Tenants and memberships, with your own columns such as a role |
+| Data that the server must not read | End-to-end encryption keys that only a passkey or the recovery key can open |
 | Growth from one machine to many | The same program on one process or many; see [Scaling](scaling.md) |
 
 ## What it is not for
 
-| Not for | Why, and what to do instead |
+| Not for | Reason and alternative |
 |---|---|
-| Password logins, SMS codes, authenticator-app codes | They can be phished or copied. A password can be checked once, only to move an old account to a passkey |
-| "Log in with a link in your email" | The mailbox becomes the key to the account |
-| "Log in with another company" as the only proof | That company becomes the key to the account. auth-chad uses it as extra proof, never as the login |
-| Roles, permissions, sharing rules | That is authorization. Your application decides it with its own data |
+| Password logins, SMS codes, authenticator-app codes | They can be phished or copied. A password can be checked once, to move an old account to a passkey |
+| Login links sent by email | Whoever controls the mailbox controls the account |
+| "Log in with another company" as the only proof | That company would control the account. auth-chad accepts it as extra proof of identity only |
+| Roles, permissions, sharing rules | These are authorization. Your application decides them with its own data |
 | A hosted login service | auth-chad runs inside your program, on your database |
-| SAML, old OAuth grants, a choice of algorithms | Large attack surface, or downgrade attacks. There is one strict profile |
-| Servers in many regions that cannot reach the users' database | Not supported now; see [Scaling](scaling.md) |
+| SAML, old OAuth grants, a choice of algorithms | Each adds attack surface or allows downgrade attacks. There is one strict profile |
+| Servers in many regions that cannot reach the users' database | Unsupported; see [Scaling](scaling.md) |
 
 ## Where to start
 
 | You are | Read |
 |---|---|
-| Anyone | [Concepts](concepts.md): the ideas and the words, in ten minutes |
-| A developer who adds auth-chad to an application | [Recipes](recipes.md), starting with `start` |
-| A developer who changes auth-chad | [Map](map.md), [Data](data.md), [Flows](flows.md), [Interfaces](interfaces.md), then the [spec](../../spec/README.md) |
+| New to the project | [Concepts](concepts.md): the model and the vocabulary |
+| Adding auth-chad to an application | [Recipes](recipes.md), starting with `start` |
+| Changing auth-chad | [Map](map.md), [Data](data.md), [Flows](flows.md), [Interfaces](interfaces.md), then the [spec](../../spec/README.md) |
 | A coding agent | [INDEX.md](INDEX.md), then one recipe or page |
-| Someone who must judge the security | [Threats](../../THREATS.md) and the [spec](../../spec/README.md) |
-| Someone who plans hosting | [Scaling](scaling.md) |
+| Reviewing the security | [Threats](../../THREATS.md) and the [spec](../../spec/README.md) |
+| Planning hosting | [Scaling](scaling.md) |
 
-## For developers
+## Getting started
 
 ```sh
 cd rust && cargo run -p example-minimal   # a whole application with passkeys, on http://localhost:3000
@@ -69,10 +67,10 @@ cd rust && cargo run -p example-minimal   # a whole application with passkeys, o
 auth-chad = { git = "https://github.com/audiochad/auth-chad", rev = "<commit>", features = ["axum", "sqlite"] }
 ```
 
-- **Status:** before a first release. The Rust crates work and are tested. There was no external security review yet.
-  Values marked † in the spec need that review.
-- **The rules in one sentence:** login is proof of a key; anything that can be copied must be short-lived, single-use
-  or limited.
-- **Exact rules:** the [spec](../../spec/README.md) is the contract. This wiki explains; the spec decides.
+- **Status:** before a first release. The Rust crates work and are tested. No external security review has happened
+  yet; values marked † in the spec need that review.
+- **The core rule:** login is proof of a key. Anything that can be copied must be short-lived, single-use or limited.
+- **Exact rules:** the [spec](../../spec/README.md) is the contract. Where this wiki and the spec differ, the spec
+  is correct.
 - **Decisions and their reasons:** [decisions](../decisions/README.md).
 - MIT license.

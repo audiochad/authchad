@@ -4,10 +4,8 @@
 > **Key terms:** recipe, feature, start, route, device, tenant, recovery, client, e2ee.\
 > **Related:** [Interfaces](interfaces.md) · [Concepts](concepts.md) · [skill for agents](../../skills/auth-chad/SKILL.md)
 
-## In plain words
-
-A recipe answers "how do I add this one thing?". Read the one you need, copy its code, and change the names. Each
-recipe says which feature of the `auth-chad` crate it needs.
+Each recipe shows how to add one capability to an application, with code that compiles. Find the task in the table,
+copy the code, and adapt the names. The table lists the `auth-chad` crate feature that each recipe needs.
 
 ## The recipes
 
@@ -32,8 +30,8 @@ recipe says which feature of the `auth-chad` crate it needs.
 | Tests | [testing](../recipes/testing.md) | dev-dependency `auth-chad-testing` |
 | A Loco or SeaORM application | [loco](../loco.md) | `auth-chad-loco`, or `sea-orm` |
 
-## For developers
+## How recipes stay correct
 
 - The Rust code on the recipe pages and on the wiki pages compiles: `rust/recipes` includes each page as a
   documentation test. A new page goes into `rust/recipes/src/lib.rs`.
-- A recipe shows one task. The why is on the wiki pages, the exact rules in the [spec](../../spec/README.md).
+- A recipe shows one task. The wiki pages explain the reasons, and the [spec](../../spec/README.md) has the exact rules.

@@ -60,7 +60,7 @@ mod tests {
             assert!(text.contains(name), "{name}");
             assert!(!page(name).unwrap().is_empty(), "{name}");
         }
-        assert!(text.contains("the mental model"), "summaries come from the header");
+        assert!(text.contains("the model behind auth-chad"), "summaries come from the header");
         assert!(page("nothing").is_err());
     }
 }

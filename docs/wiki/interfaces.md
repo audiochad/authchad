@@ -4,12 +4,10 @@
 > **Key terms:** trait, generic, Store, Reader, Clock, Draws, Hooks, Refusal, By, extractor, Placement, Mailer, Http, Passkeys.\
 > **Related:** [Map](map.md) · [Data](data.md) · [Recipes](recipes.md)
 
-## In plain words
-
-auth-chad never reaches out on its own. Everything it needs from the world comes in through a small number of
-**interfaces** (Rust traits): a place to store rows, a clock, a source of random bytes, and your application's
-decisions. Most applications implement only one of them, **`Hooks`**, and only the parts they need: every method has a
-safe default. Handlers ask for proof by naming an **extractor** in their signature.
+auth-chad performs no I/O of its own. It receives storage, time, random bytes and your application's rules through a
+few Rust traits, passed as generic parameters. Most applications implement one trait, **`Hooks`**, and override only
+the methods they need, since every method has a safe default. Handlers state the proof they require by naming an
+**extractor** in their signature.
 
 ```mermaid
 flowchart LR
@@ -43,11 +41,11 @@ flowchart LR
 | `Columns` | Declare with `member_columns!` for your membership columns | `()` |
 | `Http`, `Passkeys` | Implement them only in a client on a new platform | `browser::Fetch`, `browser::Passkey` |
 | `Service` | Nothing: `Auth` implements it | — |
-| `Row`, `Field`, `Worker` | Nothing: internal plumbing | — |
+| `Row`, `Field`, `Worker` | Nothing: used inside the library | — |
 
 ## Hooks
 
-Your rules, in one type. Every method is optional.
+`Hooks` holds your application's rules in one type. Every method is optional.
 
 ```rust
 use auth_chad::axum::{Hooks, Refusal};
@@ -86,11 +84,11 @@ impl Hooks<SqliteStore> for Rules {
 | Tenants | `may_create_tenant`, `may_manage` | Who runs a tenant |
 | Others | `may_view`, `may_create_key`, `send`, `exchange`, `provider_keys` | Support access, API keys, mail, external login |
 
-- A commit hook gets the writes of the decision. It must commit them, with your own writes if you have some.
+- A commit hook receives the writes of the decision and must commit them, together with any writes of your own.
 - A commit hook refuses with a `Refusal`: a library code (`Code::Forbidden.into()`) or your own status and code
   (`Refusal::App(StatusCode::CONFLICT, "name_taken")`).
-- `commit_approve`, `commit_revoke` and `commit_undo` get `By { who, ip }`: who acts, and from which address (none with
-  `without_addresses`).
+- `commit_approve`, `commit_revoke` and `commit_undo` receive `By { who, ip }`: the caller and their address (`None`
+  with `without_addresses`).
 
 ## Extractors: proof in a handler's signature
 
@@ -104,7 +102,7 @@ impl Hooks<SqliteStore> for Rules {
 | `Here` | The tenant of the request (the root tenant outside one) | — |
 | `Member<C>` | A membership in the request's tenant, with your columns | `not_found` |
 | `At<P>` | The place of the request's tenant or user | `503` `not_ready` or `moving` |
-| `Caller` | Whatever the layer found: for your own extractors and middleware | — |
+| `Caller` | The result of the layer's check, for your own extractors and middleware | — |
 
 ```rust
 use auth_chad::axum::{Caller, Refused};
@@ -125,7 +123,7 @@ impl<S: Sync> FromRequestParts<S> for Admin {
 
 ## Store and Reader
 
-A store reads rows and commits writes, all or nothing. Use it through generics, never `dyn`.
+A store reads rows and commits writes, all or nothing. Use it through generics instead of `dyn`.
 
 ```rust
 use auth_chad::core::rows::Passkey;
@@ -147,7 +145,7 @@ async fn has_two_passkeys<R: Reader>(db: &R, user: UserId) -> bool {
 
 ## Clock and Draws
 
-Time and random bytes come in from outside, so tests are exact. You never need them in production code.
+Time and random bytes are injected, so tests are deterministic. Production code uses the defaults.
 
 ```rust
 use auth_chad::UnixTime;
@@ -192,9 +190,9 @@ impl Draws for Counting {
 
 See the [client recipe](../recipes/client.md).
 
-## For developers
+## Type parameters
 
-- Generic bounds, not `dyn`: `Auth<S, H, C, D, M, P>` carries the store, hooks, clock, draws, membership columns and
+- `Auth<S, H, C, D, M, P>` carries the store, hooks, clock, draws, membership columns and
   placement as type parameters. `Service` names those types for handlers.
 - `Row` and `Field` map a struct to a table and a Rust value to a database value. The `table!` macro writes them.
 - `Worker` is the flow-level form of `Placement`, for code without the axum adapter.

@@ -4,15 +4,12 @@
 > **Key terms:** request check, decide, commit, ceremony, DPoP, fresh login, device code, envelope, hold, outbox, worker.\
 > **Related:** [Data](data.md) · [Concepts](concepts.md) · [spec 02](../../spec/02-flows.md)
 
-## In plain words
+Every request passes the same check. The auth-chad layer reads the cookie or the signed token, looks up the session in
+the database, and either creates an `Authenticated` value or rejects the request; then your handler runs. A request
+that changes an account calls a **flow**, which decides the change. The change and its audit event are stored in one
+transaction. Work that must follow the change, such as a mail, waits in the **outbox** until the **worker** runs it.
 
-Every request goes through the same gate. The gate reads the cookie or the signed token, looks up the session in the
-database, and either makes a proof (`Authenticated`) or says no. Then your handler runs. When a request changes an
-account (signup, login, a new device), a **flow** decides what should change, and the change is stored in one
-transaction, together with an audit event. Work that must happen after the change, such as a mail, waits in an
-**outbox** until the **worker** sends it.
-
-## The gate on every request
+## The check on every request
 
 ```mermaid
 sequenceDiagram
@@ -24,15 +21,15 @@ sequenceDiagram
     L->>DB: read the session or token, mark the proof as used
     alt valid
         L->>H: Authenticated (who, tenant, level, key, last passkey use)
-        H-->>C: your answer
-    else not valid
+        H-->>C: your response
+    else invalid
         L-->>C: 401 or 403 with {"error": code}
     end
 ```
 
-- The check runs for each request. Its answer is never cached, so a logout works from the next request, in every
-  process.
-- If the database cannot answer, the answer is `503`. Never "let in".
+- The check runs on every request, and its result is never cached. A logout takes effect on the next request, in
+  every process.
+- If the database cannot answer, the request fails with `503`.
 
 ## Decide, then commit
 
@@ -42,11 +39,11 @@ flowchart LR
     F --> D["Decision<br/>out + writes"]
     D --> A["+ your writes<br/>(hooks)"]
     A --> T[["One transaction<br/>all or nothing"]]
-    T -->|ok| O[Use out: answer the client]
+    T -->|ok| O[Use out: respond to the client]
     T -->|a condition failed| X[conflict: nothing changed]
 ```
 
-A login in code: a passkey flow proves the person, a session flow opens a session, and one commit stores both.
+A login in code: the passkey flow proves the person, the session flow opens a session, and one commit stores both.
 
 ```rust
 use auth_chad::core::Draws;
@@ -70,8 +67,7 @@ async fn log_in<S: Store>(
 }
 ```
 
-The `axum` adapter does this for you in its routes. You only write a flow call yourself when you build your own
-routes.
+The `axum` adapter's routes do this for you. Call flows directly only when you build your own routes.
 
 ## Signup
 
@@ -82,22 +78,22 @@ sequenceDiagram
     participant DB as Database
     B->>S: signup/start (invite, names)
     S-->>B: challenge, in a sealed ceremony token
-    Note over B: the person makes a passkey
+    Note over B: the person creates a passkey
     B->>S: signup/finish (ceremony, new passkey, key proof)
     S->>S: check the passkey and the invite
     S->>DB: one commit: user, passkey, session, invite used, event, your rows (commit_signup)
     S-->>B: session
 ```
 
-- A ceremony is two requests. Its state travels in a sealed token, and the challenge is marked as used at the end,
-  so it works once.
-- Your `commit_signup` hook adds your own rows (a profile, a first project) to the same commit, or refuses.
+- A ceremony takes two requests. Its state travels in a sealed token, and the challenge is marked as used at the end,
+  so each ceremony works once.
+- Your `commit_signup` hook adds your own rows (a profile, a first project) to the same commit, or refuses the signup.
 
 ## Login and fresh login
 
-1. `login/start` gives a challenge. The person uses a passkey.
-2. `login/finish` checks it and opens a session, bound to the client's key (DPoP) or, for page loads, a cookie.
-3. A risky action needs a **fresh login**: the passkey was used in the last few minutes. Otherwise the answer is
+1. `login/start` returns a challenge, and the person uses a passkey.
+2. `login/finish` verifies it and opens a session, bound to the client's key (DPoP) or, for page loads, to a cookie.
+3. A risky action requires a **fresh login**: a passkey use within the last few minutes. Without one, the response is
    `step_up_required`, and the client asks for the passkey again (`step-up`).
 
 ## Device login (CLI, app, machine)
@@ -120,37 +116,37 @@ sequenceDiagram
 ```
 
 - A **user device** acts as the person. A **machine** acts as itself, with its own scopes.
-- The device never holds a copyable secret: every token request is signed with its own key.
+- The device holds no copyable secret: it signs every token request with its own key.
 
 ## Recovery
 
-| Method | Who proves it | With end-to-end encryption |
+| Method | Proof | Works with end-to-end encryption |
 |---|---|---|
-| Recovery key | The person, with a key they kept | Yes: the key also opens its envelope |
+| Recovery key | The person presents a key they stored | Yes: the key also opens its envelope |
 | Tenant owners | Owners approve | No |
-| Email | A mail link, after a wait | No |
+| Email | A mailed link, after a waiting period | No |
 
-After a recovery, the account is on **hold**: old passkeys cannot be removed for a while, so a real owner can
-**undo** a recovery that a thief started. Undo removes what was added since: passkeys, sessions, devices,
-connected-app grants and API keys.
+After a recovery, the account is on **hold**: old passkeys cannot be removed for a while. During the hold, the real
+owner can **undo** a recovery that a thief started. Undo removes everything added since the recovery: passkeys,
+sessions, devices, connected-app grants and API keys.
 
 ## Connected apps (OAuth, MCP)
 
 1. The app sends the person to the login origin with a pushed authorization request.
-2. The person logs in and gives consent to named scopes. This makes a **grant**.
-3. The app gets short tokens for one audience. It can never change passkeys, sessions or recovery.
+2. The person logs in and consents to named scopes, which creates a **grant**.
+3. The app receives short-lived tokens for one audience. These tokens cannot change passkeys, sessions or recovery.
 
 ## After the commit: outbox and worker
 
-`work(&auth)` runs every few seconds, in the web process or in a separate worker process:
+`work(&auth)` runs every few seconds, in the web process or in a separate worker process. It:
 
 - removes expired rows (limits, single-use marks, sessions, codes);
-- sends mails from the outbox, again after a failure;
-- runs the work of places (`provision`, `remove`).
+- sends mail from the outbox and retries failures;
+- runs place work (`provision`, `remove`).
 
-Each piece of work holds a **lease** in the database, so two processes do not do it at the same time.
+Each piece of work holds a **lease** in the database, so two processes never run it at the same time.
 
-## For developers
+## Where the details are
 
 - The exact contract of a flow (no clock, no randomness, protected reads): [spec 02](../../spec/02-flows.md).
 - Every route and its codes: [spec 04](../../spec/04-sessions.md), [05](../../spec/05-signup.md),

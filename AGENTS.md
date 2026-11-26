@@ -7,9 +7,10 @@ spec is the contract: change it in the same commit as the behavior.
 
 - A change to a concept, a table, a flow, an interface (trait, hook, extractor) or a crate updates the wiki page in
   the same pull request: `concepts`, `data`, `flows`, `interfaces` or `map`.
-- Pages start with a header (summary, key terms, related), then "In plain words" (at most 5 short sentences and a
-  picture), then "For developers". Simple words, short sentences, one term for one meaning; new terms go in the
-  glossary in `concepts.md`.
+- Pages start with a header (summary, key terms, related), then a lead paragraph of at most five sentences that states
+  what the page covers, then a picture where one helps. Sections have descriptive headings.
+- Write plain technical English: short, direct sentences, precise terms, one term for one meaning. Avoid analogies,
+  filler and contrast formulas ("not A but B", "A, not B"). New terms go in the glossary in `concepts.md`.
 - Rust code on wiki and recipe pages compiles (`rust/recipes`). Pictures are Mermaid blocks.
 - The site follows the design rules of `audiochad/designchad` (`DESIGN.md`): `docs/wiki/theme/tokens.css` and the fonts
   are copies (see `theme/SOURCE.txt`). Change designchad, then copy again; `wiki.css` maps the tokens onto mdBook.
