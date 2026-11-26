@@ -441,6 +441,9 @@ struct SessionRow {
     current: bool,
     /// Someone else views as this user.
     view: bool,
+    /// The passkey that opened it, as in the list of passkeys.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    passkey: Option<String>,
 }
 
 async fn sessions<A: Service>(who: InPerson, State(auth): St<A>) -> Result<Json<Vec<SessionRow>>> {
@@ -454,6 +457,7 @@ async fn sessions<A: Service>(who: InPerson, State(auth): St<A>) -> Result<Json<
         renewed: s.renewed,
         current: Some(s.id) == who.0.session(),
         view: s.actor.is_some(),
+        passkey: (!s.credential.is_empty()).then(|| b64(&s.credential)),
     };
     Ok(Json(rows.into_iter().map(|s| row(s.row)).collect()))
 }

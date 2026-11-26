@@ -468,6 +468,7 @@ async fn passkeys_sessions_and_events() {
     let other = login(&s, &j, 1).await;
     let rows = s.call("GET", "/auth/sessions", &j.cookie, json!(null)).await;
     assert_eq!(rows.body.as_array().unwrap().iter().filter(|r| r["current"] == true).count(), 1);
+    assert!(rows.body.as_array().unwrap().iter().all(|r| r["passkey"] == b64(&j.soft.credential_id)), "which one");
     let id = other.body["session"].as_str().unwrap();
     assert_eq!(s.call("DELETE", &format!("/auth/sessions/{id}"), &j.cookie, json!(null)).await.status, 204);
     assert_eq!(s.call("GET", "/hello", &cookie(&other), json!(null)).await.status, StatusCode::UNAUTHORIZED);
