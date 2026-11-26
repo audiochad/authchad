@@ -48,7 +48,8 @@ succeeds.
 ## Effects
 
 An effect is work outside the database: send mail, call back a client. Effects are stored in an outbox in the same
-commit, and run at least once after it. An effect has an ID, so that a receiver can ignore a repeat. The secret part of
+commit, and run at least once after it. An effect has an ID, so that a receiver can ignore a repeat. Each effect has a
+lease ([10](10-storage.md#shared-state)), so that two processes do not run it at the same time. The secret part of
 a mail is in the outbox only until it is sent.
 
 ## Audit

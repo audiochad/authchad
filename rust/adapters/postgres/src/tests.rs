@@ -86,7 +86,7 @@ async fn version_4_gets_the_new_tables_and_memberships_keep_the_applications_col
     migrate(&mut first, &sql).await.unwrap();
     first
         .batch_execute(&format!(
-            "DROP TABLE {schema}.auth_tenants; DROP TABLE {schema}.auth_memberships; DROP TABLE {schema}.auth_places;
+            "DROP TABLE {schema}.auth_tenants; DROP TABLE {schema}.auth_memberships; DROP TABLE {schema}.auth_places; DROP TABLE {schema}.auth_limits; DROP TABLE {schema}.auth_leases;
              UPDATE {schema}.auth_meta SET version = 4;"
         ))
         .await

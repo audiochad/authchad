@@ -2,12 +2,13 @@
 
 extern crate alloc;
 
+use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use auth_chad_core::ceremony;
 use auth_chad_core::crypto::hkdf;
-use auth_chad_core::encoding::labelled;
+use auth_chad_core::encoding::{b64, labelled};
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::{
     ApiKey, AuthCode, Device, ExternalIdentity, Grant, Outbox, Passkey, Recovery, RecoveryKey, RecoveryMethod, Session,
@@ -15,7 +16,7 @@ use auth_chad_core::rows::{
 };
 use auth_chad_core::{
     Authenticated, Code, CommitError, Ctx, Decision, Draws, Error, Fresh, Proved, Reader, Store, Stored, UnixTime,
-    UserId, Write, token_hash,
+    UserId, Write, shared, token_hash,
 };
 use auth_chad_keys::{PublicKey, SigningKey};
 use auth_chad_passkey::{CreationOptions, Names, NewCredential, check_new, creation_options};
@@ -42,6 +43,8 @@ fn mail(ctx: &Ctx<'_>, draws: &mut impl Draws, kind: &str, to: &str, data: Strin
     })
 }
 
+/// How long a sender holds an entry, and how long a failed entry waits.
+const MAIL_LEASE_SECS: u64 = 60;
 const MAX_ATTEMPTS: u32 = 5;
 
 /// A message that the application sends. It chooses the words.
@@ -66,23 +69,29 @@ fn read(row: &Outbox) -> Option<Mail<'_>> {
     }
 }
 
-/// Sends what is in the outbox. An entry that fails is sent again at the next call, five times at most, and then removed:
-/// it can have a secret. Two calls at once do not send an entry twice.
-pub async fn deliver<S: Store>(store: &S, mailer: &impl Mailer) -> Result<u32, Error> {
+/// Sends what is in the outbox. An entry that fails is sent again after a minute, five times at most, and then removed:
+/// it can have a secret. Any number of senders can run at once: each entry has a lease of a minute. A send that takes
+/// longer can happen twice.
+pub async fn deliver<S: Store>(store: &S, mailer: &impl Mailer, now: UnixTime) -> Result<u32, Error> {
     let mut sent = 0;
     for attempts in (0..MAX_ATTEMPTS).rev() {
         for entry in store.find_by::<Outbox>("attempts", attempts.store()).await? {
             let Some(mail) = read(&entry.row) else { continue };
+            let name = format!("outbox.{}", b64(&entry.row.id));
+            let Some(lease) = shared::lease(store, &name, now, now.plus(MAIL_LEASE_SECS)).await? else { continue };
             let claimed = Outbox { attempts: attempts + 1, ..entry.row.clone() };
-            match store.commit([entry.replace(claimed.clone())].into()).await {
+            match store.commit([lease, entry.replace(claimed.clone())].into()).await {
                 Ok(()) => {}
-                Err(CommitError::Stale(_)) => continue,
+                Err(CommitError::Stale(_) | CommitError::Duplicate(_)) => continue,
                 Err(e) => return Err(e.into()),
             }
             let done = mailer.send(mail).await;
             if done || attempts + 1 == MAX_ATTEMPTS {
                 let last = Stored { row: claimed, version: entry.version + 1 };
-                store.commit([last.delete()].into()).await?;
+                match store.commit([last.delete(), shared::release(&name)].into()).await {
+                    Ok(()) | Err(CommitError::Stale(_)) => {}
+                    Err(e) => return Err(e.into()),
+                }
             }
             sent += u32::from(done);
         }

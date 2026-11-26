@@ -308,6 +308,22 @@ table! {
     }
 }
 
+table! {
+    /// One row for each counted call. `hash` is of the key and the minute.
+    Limit = "limits", unique(), index(hash, expires) {
+        key { hash: [u8; 32], id: [u8; 16] }
+        expires: UnixTime,
+    }
+}
+
+table! {
+    /// One holder at a time does a piece of work, until the lease expires.
+    Lease = "leases", unique(), index(expires) {
+        key { name: String }
+        expires: UnixTime,
+    }
+}
+
 pub const TABLES: &[&Table] = &[
     User::TABLE,
     Passkey::TABLE,
@@ -330,4 +346,6 @@ pub const TABLES: &[&Table] = &[
     TenantRow::TABLE,
     Membership::TABLE,
     Place::TABLE,
+    Limit::TABLE,
+    Lease::TABLE,
 ];

@@ -10,7 +10,7 @@ use alloc::string::String;
 
 use auth_chad_core::crypto::sha256;
 use auth_chad_core::encoding::b64;
-use auth_chad_core::{Code, Ctx, Draws, Error, Keys, Replay, UnixTime};
+use auth_chad_core::{Code, Ctx, Draws, Error, Keys, Once, UnixTime};
 use auth_chad_jose::{Audience, Header, Unverified, check_time, sign};
 use auth_chad_keys::{PublicKey, SigningKey};
 use serde::{Deserialize, Serialize};
@@ -101,19 +101,13 @@ fn checked(ctx: &Ctx<'_>, base: &str, proof: &str, target: Target<'_>) -> Result
     Ok((Proof { jkt: key.thumbprint(), key }, claims))
 }
 
-/// Checks a proof: signature, target, time, token, server nonce, first use.
-pub fn verify(ctx: &Ctx<'_>, replay: &impl Replay, proof: &str, target: Target<'_>) -> Result<Proof, Error> {
-    verify_at(ctx, replay, &ctx.config.issuer, proof, target)
+/// Checks a proof: signature, target, time, token, server nonce. The caller records its first use.
+pub fn verify(ctx: &Ctx<'_>, proof: &str, target: Target<'_>) -> Result<Once<Proof>, Error> {
+    verify_at(ctx, &ctx.config.issuer, proof, target)
 }
 
 /// [`verify`] for a request to another origin of the same server, for example a tenant's own host.
-pub fn verify_at(
-    ctx: &Ctx<'_>,
-    replay: &impl Replay,
-    origin: &str,
-    proof: &str,
-    target: Target<'_>,
-) -> Result<Proof, Error> {
+pub fn verify_at(ctx: &Ctx<'_>, origin: &str, proof: &str, target: Target<'_>) -> Result<Once<Proof>, Error> {
     let (proof, claims) = checked(ctx, origin, proof, target)?;
     let window = ctx.now.0 / NONCE_WINDOW_SECS;
     let current = nonce_at(ctx.keys, window)?;
@@ -121,12 +115,8 @@ pub fn verify_at(
     if given != current && given != nonce_at(ctx.keys, window.saturating_sub(1))? {
         return Err(Code::DpopNonce.into());
     }
-    let id = format!("{}.{}", b64(&proof.jkt), claims.jti);
-    if replay.first_use(&id, ctx.now, ctx.now.plus(2 * NONCE_WINDOW_SECS)) {
-        Ok(proof)
-    } else {
-        Err(Code::DpopProof.into())
-    }
+    let id = format!("dpop.{}.{}", b64(&proof.jkt), claims.jti);
+    Ok(Once::new(proof, &id, ctx.now.plus(2 * NONCE_WINDOW_SECS), Code::DpopProof))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -165,14 +155,14 @@ pub fn assertion_subject(text: &str) -> Result<String, Error> {
     Ok(claims.iss)
 }
 
+/// Checks an assertion. The caller records its first use.
 pub fn verify_assertion(
     ctx: &Ctx<'_>,
-    replay: &impl Replay,
     text: &str,
     key: &PublicKey,
     subject: &str,
     audience: &str,
-) -> Result<(), Error> {
+) -> Result<Once<()>, Error> {
     let refused = Error(Code::InvalidGrant);
     let jws = Unverified::parse(text).map_err(|_| refused)?;
     let typed = jws.header().typ.as_deref().is_none_or(|t| t == "JWT");
@@ -182,9 +172,11 @@ pub fn verify_assertion(
     let whom = claims.aud.is_single() && claims.aud.contains(audience);
     let id_ok = !claims.jti.is_empty() && claims.jti.len() <= MAX_JTI;
     check_time(ctx.now, claims.iat, claims.exp, ASSERTION_MAX_SECS).map_err(|_| refused)?;
-    let id = format!("a.{subject}.{}", claims.jti);
-    let ok = typed && plain && who && whom && id_ok && replay.first_use(&id, ctx.now, UnixTime(claims.exp));
-    if ok { Ok(()) } else { Err(refused) }
+    if !(typed && plain && who && whom && id_ok) {
+        return Err(refused);
+    }
+    let id = format!("assertion.{subject}.{}", claims.jti);
+    Ok(Once::new((), &id, UnixTime(claims.exp), Code::InvalidGrant))
 }
 
 #[cfg(test)]

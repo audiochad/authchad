@@ -2,7 +2,9 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use auth_chad_api_key::{self as api_key, ApiKeys};
-use auth_chad_core::{Authenticated, Code, Ctx, Draws, Error, Fresh, Level, Store, Subject, Tenant, UnixTime, UserId};
+use auth_chad_core::{
+    Authenticated, Code, Ctx, Draws, Error, Fresh, Level, Once, Store, Subject, Tenant, UnixTime, UserId, shared,
+};
 use auth_chad_dpop::{Proof, Target};
 use auth_chad_session as session;
 use axum::extract::{ConnectInfo, FromRequestParts, OptionalFromRequestParts, Request, State};
@@ -52,9 +54,40 @@ pub(crate) fn single<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'
     }
 }
 
-pub(crate) fn client_ip(parts: &Parts) -> Option<String> {
-    let known = parts.extensions.get::<IpAddr>().copied();
-    known.or_else(|| parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip())).map(|ip| ip.to_string())
+/// The client address: from the application, from `X-Forwarded-For` behind `proxies` proxies, or of the connection.
+pub(crate) fn client_ip(parts: &Parts, proxies: u8) -> Option<String> {
+    let socket = || parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip());
+    let found = match (parts.extensions.get::<IpAddr>(), forwarded(&parts.headers, proxies)) {
+        (Some(known), _) => Some(*known),
+        (None, Forwarded::Entry(entry)) => entry,
+        (None, Forwarded::Absent) => socket(),
+    };
+    found.map(|ip| ip.to_string())
+}
+
+enum Forwarded {
+    /// No entry of the outer proxy, for example a direct connection.
+    Absent,
+    /// An entry that is no address gives no address, never the proxy's.
+    Entry(Option<IpAddr>),
+}
+
+/// The entry that the outer proxy added: each proxy adds one entry at the end.
+fn forwarded(headers: &HeaderMap, proxies: u8) -> Forwarded {
+    let entries: Vec<&str> = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(str::trim)
+        .collect();
+    let at = entries.len().checked_sub(usize::from(proxies)).filter(|_| proxies > 0);
+    match at.and_then(|at| entries.get(at)) {
+        None => Forwarded::Absent,
+        Some(entry) => {
+            Forwarded::Entry(entry.parse().ok().or_else(|| entry.parse::<SocketAddr>().ok().map(|a| a.ip())))
+        }
+    }
 }
 
 /// A request that changes something and has only a cookie must come from an allowed page.
@@ -79,8 +112,9 @@ fn same_origin_or(
     if site_ok && origin_ok { Ok(()) } else { Err(Refused(Code::Forbidden)) }
 }
 
-/// The `DPoP` proof of a request, checked. On a tenant's own host, the proof names that host.
-pub(crate) fn proof<A: Service>(auth: &A, parts: &Parts, token: Option<&str>) -> Result<Proof, Refused> {
+/// The `DPoP` proof of a request, checked. On a tenant's own host, the proof names that host. The caller records its
+/// first use.
+pub(crate) fn proof<A: Service>(auth: &A, parts: &Parts, token: Option<&str>) -> Result<Once<Proof>, Refused> {
     let p = auth.auth();
     let text = single(&parts.headers, "dpop")?.ok_or(Code::DpopProof)?;
     let path = parts.extensions.get::<axum::extract::OriginalUri>().map_or(parts.uri.path(), |u| u.0.path());
@@ -91,7 +125,7 @@ pub(crate) fn proof<A: Service>(auth: &A, parts: &Parts, token: Option<&str>) ->
         .and_then(|h| h.name.as_deref())
         .and_then(|n| tenant_origin(p.tenancy, p.secure, n));
     let ctx = p.ctx(Tenant::ROOT, None);
-    Ok(auth_chad_dpop::verify_at(&ctx, p.replay, host.as_deref().unwrap_or(&p.config.issuer), text, target)?)
+    Ok(auth_chad_dpop::verify_at(&ctx, host.as_deref().unwrap_or(&p.config.issuer), text, target)?)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -186,7 +220,7 @@ impl Caller {
 async fn caller<A: Service>(auth: &A, parts: &Parts, here: Result<&Here, Refused>) -> Caller {
     let p = auth.auth();
     let tenant = here.map_or(Tenant::ROOT, |h| h.tenant);
-    let ip = client_ip(parts);
+    let ip = client_ip(parts, p.proxies);
     let ctx = p.ctx(tenant, ip.as_deref());
     let mut found = Caller {
         who: Err(Refused(Code::Unauthenticated)),
@@ -213,11 +247,14 @@ async fn caller<A: Service>(auth: &A, parts: &Parts, here: Result<&Here, Refused
                 found.via = Via::Key;
                 match proof(auth, parts, Some(token)) {
                     Err(e) => found.who = Err(e),
-                    Ok(proof) => {
-                        let who = session::authenticate_key(&ctx, p.store, token, &proof).await;
-                        found.who = who.map_err(Refused::from);
-                        found.proof = Some(proof);
-                    }
+                    Ok(once) => match once.first_use(p.store).await {
+                        Err(e) => found.who = Err(e.into()),
+                        Ok(proof) => {
+                            let who = session::authenticate_key(&ctx, p.store, token, &proof).await;
+                            found.who = who.map_err(Refused::from);
+                            found.proof = Some(proof);
+                        }
+                    },
                 }
             } else if let Some(token) = text.strip_prefix("Bearer ") {
                 found.via = Via::Bearer;
@@ -440,10 +477,19 @@ impl<A: Service> FromRequestParts<Arc<A>> for Public {
     type Rejection = Refused;
 
     fn from_request_parts(parts: &mut Parts, state: &Arc<A>) -> impl Future<Output = Result<Self, Refused>> + Send {
-        let p = state.auth();
-        let ip = client_ip(parts);
-        let allowed = p.limiter.is_none_or(|l| l.allow(ip.as_deref().unwrap_or("-"), p.now));
-        std::future::ready(if allowed { Ok(Self(ip)) } else { Err(Refused(Code::RateLimited)) })
+        let ip = client_ip(parts, state.auth().proxies);
+        let auth = Arc::clone(state);
+        async move {
+            let p = auth.auth();
+            let allowed = match p.limit {
+                None => true,
+                Some(n) => {
+                    let key = format!("ip.{}", ip.as_deref().unwrap_or("-"));
+                    shared::allow(p.store, &mut p.draws(), &key, p.now, n).await?
+                }
+            };
+            if allowed { Ok(Self(ip)) } else { Err(Refused(Code::RateLimited)) }
+        }
     }
 }
 
@@ -454,10 +500,17 @@ impl<A: Service> FromRequestParts<Arc<A>> for MaybeProof {
     type Rejection = Refused;
 
     fn from_request_parts(parts: &mut Parts, state: &Arc<A>) -> impl Future<Output = Result<Self, Refused>> + Send {
-        std::future::ready(match single(&parts.headers, "dpop") {
-            Ok(None) => Ok(Self(None)),
-            Ok(Some(_)) => proof(state.as_ref(), parts, None).map(|p| Self(Some(p))),
+        let checked = match single(&parts.headers, "dpop") {
+            Ok(None) => Ok(None),
+            Ok(Some(_)) => proof(state.as_ref(), parts, None).map(Some),
             Err(e) => Err(e),
-        })
+        };
+        let auth = Arc::clone(state);
+        async move {
+            match checked? {
+                None => Ok(Self(None)),
+                Some(once) => Ok(Self(Some(once.first_use(auth.auth().store).await?))),
+            }
+        }
     }
 }

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use auth_chad_core::rows::DeviceKind;
-use auth_chad_core::{Code, DeviceId, GrantId, Store, Tenant, UnixTime, Write};
+use auth_chad_core::{Code, DeviceId, GrantId, Store, Tenant, UnixTime, Write, shared};
 use auth_chad_device::{self as device, Poll};
 use auth_chad_jose::KeySet;
 use auth_chad_provider::{
@@ -252,7 +252,7 @@ async fn par<A: Service>(
     ensure_client(auth.as_ref(), &f.client.client_id).await?;
     let c = provider::client(&ctx, p.store, &f.client.client_id).await?.row;
     let urls = [p.config.issuer.as_ref(), &format!("{}/token", base(auth.as_ref()))];
-    provider::check_client(&ctx, p.replay, &c, f.client.client_assertion.as_deref(), &urls)?;
+    provider::check_client(&ctx, p.store, &c, f.client.client_assertion.as_deref(), &urls).await?;
     let r = f.parameters;
     let parameters = Parameters {
         response_type: r.response_type,
@@ -342,7 +342,7 @@ async fn token<A: Service>(
             let proof = proof.ok_or(Code::DpopProof)?;
             let text = need(&f.assertion)?;
             let url = format!("{}/token", base(auth.as_ref()));
-            let d = device::assertion_grant(&ctx, p.store, &mut draws, p.replay, &text, &proof, &url).await?;
+            let d = device::assertion_grant(&ctx, p.store, &mut draws, &text, &proof, &url).await?;
             p.store.commit(d.writes).await?;
             Ok(device_token(&d.out))
         }
@@ -361,7 +361,7 @@ async fn token<A: Service>(
             let assertion = f.client_assertion.as_deref();
             let client = ClientAuth { client_id: &client_id, assertion, token_endpoint: &url };
             let call = Exchange { auth: client, request, proof: proof.as_ref() };
-            let d = provider::exchange(&ctx, p.store, &mut draws, p.replay, p.provider, call).await?;
+            let d = provider::exchange(&ctx, p.store, &mut draws, p.provider, call).await?;
             p.store.commit(d.writes).await?;
             Ok(Json(d.out?).into_response())
         }
@@ -386,7 +386,7 @@ async fn revoke<A: Service>(
     ensure_client(auth.as_ref(), &f.client.client_id).await?;
     let c = provider::client(&ctx, p.store, &f.client.client_id).await?.row;
     let urls = [p.config.issuer.as_ref(), &format!("{}/token", base(auth.as_ref()))];
-    provider::check_client(&ctx, p.replay, &c, f.client.client_assertion.as_deref(), &urls)?;
+    provider::check_client(&ctx, p.store, &c, f.client.client_assertion.as_deref(), &urls).await?;
     let d = provider::revoke(&ctx, p.store, &c.id, &f.token).await?;
     p.store.commit(d.writes).await?;
     Ok(StatusCode::OK)
@@ -550,7 +550,9 @@ struct WaitingBody {
 async fn waiting<A: Service>(who: InPerson, State(auth): St<A>, Path(code): Path<String>) -> Result<Json<WaitingBody>> {
     who.user()?;
     let p = auth.auth();
-    if p.limiter.is_some_and(|l| !l.allow(&who.user().map_or_else(|_| String::new(), |u| u.to_string()), p.now)) {
+    if let Some(n) = p.limit
+        && !shared::allow(p.store, &mut p.draws(), &format!("user.{}", who.user()?), p.now, n).await?
+    {
         return Err(Refused(Code::RateLimited));
     }
     let w = device::find(&p.ctx(Tenant::ROOT, None), p.store, &code).await?;

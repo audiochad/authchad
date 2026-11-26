@@ -37,7 +37,9 @@ A new place and its work are in the commit that creates the tenant or the user. 
 commit too. The work is in the outbox ([02](02-flows.md)) and runs at least once after the commit.
 
 - Each call has an ID. A call can come again with the same ID, so the application's work MUST be safe to repeat.
-- Work that fails stays, and runs again at the next run. One runner runs at a time.
+- Each piece of work has a lease of 300 seconds†. Any number of runners can run at once, and one piece runs in one
+  place at a time. Work that takes longer than its lease can run twice. Work that fails stays, and runs again when its
+  lease ends.
 - Work to provision a place that no longer waits for it, for example after a removal, is dropped.
 - After a move, the data at the old place is the application's to delete.
 - The application lists places that wait too long by their state.

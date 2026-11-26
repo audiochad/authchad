@@ -4,6 +4,7 @@
 
 extern crate alloc;
 
+use alloc::format;
 use alloc::string::ToString;
 use alloc::vec::Vec;
 use core::future::Future;
@@ -11,12 +12,16 @@ use core::future::Future;
 use auth_chad_core::encoding::{b64, unb64_array};
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::{Outbox, Place, PlaceState};
-use auth_chad_core::{Code, CommitError, Ctx, Decision, Draws, Error, Reader, Store, Stored, Write, id};
+use auth_chad_core::{
+    Code, CommitError, Ctx, Decision, Draws, Error, Reader, Store, Stored, UnixTime, Write, id, shared,
+};
 
 /// The largest place, as JSON.
 pub const MAX_PLACE: usize = 4096;
 const PROVISION: &str = "provision";
 const REMOVE: &str = "remove";
+/// How long a runner holds a piece of work, and how long failed work waits.
+const LEASE_SECS: u64 = 300;
 
 /// The 16 bytes of a tenant or a user. An application chooses one of the two when it is set up.
 pub type Owner = [u8; 16];
@@ -151,9 +156,11 @@ pub struct Done {
     pub failed: u32,
 }
 
-/// Runs the work that waits. Call it after a signup or a new tenant, and every few seconds, from one runner at a time.
-/// Work to provision a place that no longer waits for it is dropped.
-pub async fn run<S: Store>(store: &S, worker: &impl Worker) -> Result<Done, Error> {
+/// Runs the work that waits. Call it after a signup or a new tenant, and every few seconds. Any number of runners can
+/// run at once: each piece of work has a lease of 5 minutes, and work that failed waits until it expires. Work that takes
+/// longer can run twice at the same time. Work to provision a
+/// place that no longer waits for it is dropped.
+pub async fn run<S: Store>(store: &S, worker: &impl Worker, now: UnixTime) -> Result<Done, Error> {
     let mut done = Done::default();
     for kind in [PROVISION, REMOVE] {
         for entry in store.find_by::<Outbox>("kind", kind.to_string().store()).await? {
@@ -166,10 +173,12 @@ pub async fn run<S: Store>(store: &S, worker: &impl Worker) -> Result<Done, Erro
                     Err(e) => return Err(e.into()),
                 }
             }
+            let name = format!("outbox.{}", b64(&entry.row.id));
+            let Some(lease) = shared::lease(store, &name, now, now.plus(LEASE_SECS)).await? else { continue };
             let claimed = Outbox { attempts: entry.row.attempts.saturating_add(1), ..entry.row.clone() };
-            match store.commit([entry.replace(claimed.clone())].into()).await {
+            match store.commit([lease, entry.replace(claimed.clone())].into()).await {
                 Ok(()) => {}
-                Err(CommitError::Stale(_)) => continue,
+                Err(CommitError::Stale(_) | CommitError::Duplicate(_)) => continue,
                 Err(e) => return Err(e.into()),
             }
             let claimed = Stored { row: claimed, version: entry.version + 1 };
@@ -182,7 +191,7 @@ pub async fn run<S: Store>(store: &S, worker: &impl Worker) -> Result<Done, Erro
                 done.failed += 1;
                 continue;
             }
-            let mut writes = Vec::from([claimed.delete()]);
+            let mut writes = Vec::from([claimed.delete(), shared::release(&name)]);
             match (kind == PROVISION, store.get::<Place>(&[owner.store()]).await?) {
                 (true, Some(p)) if p.row.state == PlaceState::Creating => {
                     writes.push(p.replace(Place { state: PlaceState::Active, ..p.row.clone() }));

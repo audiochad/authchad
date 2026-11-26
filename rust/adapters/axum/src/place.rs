@@ -133,9 +133,8 @@ impl<P: Placement> Worker for Typed<'_, P> {
     }
 }
 
-/// Runs the work of new and removed places. Call it after a signup or a new tenant, and every few seconds: work that
-/// failed runs again.
+/// Runs the work of new and removed places. Call it after a signup or a new tenant. [`work`](crate::work) calls it too.
 pub async fn run_places<A: Service>(auth: &A) -> Result<Done, Error> {
     let p = auth.auth();
-    place::run(p.store, &Typed(p.placement)).await
+    place::run(p.store, &Typed(p.placement), p.now).await
 }

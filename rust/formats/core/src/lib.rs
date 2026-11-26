@@ -16,13 +16,12 @@ pub mod __private {
     pub use alloc::vec::Vec;
 }
 pub mod member;
-#[cfg(feature = "std")]
-mod memory;
 pub mod policy;
 pub mod proof;
 pub mod row;
 pub mod rows;
 pub mod schema;
+pub mod shared;
 pub mod sql;
 pub mod store;
 pub mod time;
@@ -31,11 +30,10 @@ pub use config::{Config, Limits, SignupMode};
 pub use crypto::{Keys, token_hash};
 pub use error::{Code, Error};
 pub use id::{DeviceId, GrantId, KeyId, SessionId, Tenant, UserId};
-#[cfg(feature = "std")]
-pub use memory::{Limiter, MemoryReplay};
 pub use proof::{Authenticated, Binding, Fresh, Level, Proved, Subject, View};
 pub use row::{Row, Value};
 pub use schema::Prefix;
+pub use shared::Once;
 pub use store::{CommitError, Decision, Reader, Store, StoreError, Stored, Write, Writes};
 pub use time::UnixTime;
 
@@ -73,10 +71,6 @@ impl<D: Draws + ?Sized> Draws for &mut D {
     fn fill(&mut self, name: &'static str, out: &mut [u8]) {
         (**self).fill(name, out);
     }
-}
-
-pub trait Replay {
-    fn first_use(&self, id: &str, now: UnixTime, until: UnixTime) -> bool;
 }
 
 #[derive(Clone, Copy, Debug)]

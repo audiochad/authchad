@@ -178,6 +178,7 @@ dependencies = [
  "auth-chad-core",
  "auth-chad-jose",
  "auth-chad-keys",
+ "auth-chad-testing",
  "proptest",
  "serde",
  "serde_json",
@@ -304,6 +305,7 @@ dependencies = [
  "auth-chad-testing",
  "axum",
  "serde",
+ "tokio",
 ]
 
 [[package]]

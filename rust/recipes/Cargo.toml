@@ -12,6 +12,7 @@ publish.workspace = true
 auth-chad = { workspace = true, features = ["axum", "recovery", "oidc", "e2ee", "sqlite", "postgres"] }
 auth-chad-testing.workspace = true
 axum.workspace = true
+tokio = { workspace = true, features = ["rt", "time"] }
 
 serde = { workspace = true, features = ["std"] }
 

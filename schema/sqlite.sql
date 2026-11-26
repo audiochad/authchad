@@ -1,5 +1,5 @@
 CREATE TABLE "auth_meta" ("version" INTEGER NOT NULL);
-INSERT INTO "auth_meta" VALUES (5);
+INSERT INTO "auth_meta" VALUES (6);
 
 CREATE TABLE "auth_users" (
     "id" BLOB NOT NULL,
@@ -290,3 +290,21 @@ CREATE TABLE "auth_places" (
     PRIMARY KEY ("owner")
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX "auth_places_state" ON "auth_places" ("state");
+
+CREATE TABLE "auth_limits" (
+    "hash" BLOB NOT NULL,
+    "id" BLOB NOT NULL,
+    "expires" INTEGER NOT NULL,
+    "version" INTEGER NOT NULL,
+    PRIMARY KEY ("hash", "id")
+) STRICT, WITHOUT ROWID;
+CREATE INDEX "auth_limits_hash" ON "auth_limits" ("hash");
+CREATE INDEX "auth_limits_expires" ON "auth_limits" ("expires");
+
+CREATE TABLE "auth_leases" (
+    "name" TEXT NOT NULL,
+    "expires" INTEGER NOT NULL,
+    "version" INTEGER NOT NULL,
+    PRIMARY KEY ("name")
+) STRICT, WITHOUT ROWID;
+CREATE INDEX "auth_leases_expires" ON "auth_leases" ("expires");

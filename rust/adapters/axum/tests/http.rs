@@ -7,7 +7,7 @@ use auth_chad_axum::{ApiKey, Auth, ConnectedApp, External, FirstParty, FreshLogi
 use auth_chad_core::encoding::{b64, unb64_array};
 use auth_chad_core::policy::Policy;
 use auth_chad_core::rows::User;
-use auth_chad_core::{Authenticated, Clock as _, Config, Reader as _, SignupMode, UserId};
+use auth_chad_core::{Authenticated, Clock as _, Config, Draws as _, Reader as _, SignupMode, UserId};
 use auth_chad_dpop::{Target, prove};
 use auth_chad_jose::{Header, KeySet, sign};
 use auth_chad_keys::SigningKey;
@@ -1093,4 +1093,69 @@ async fn turning_api_keys_off_ends_them() {
     assert_eq!(off.call("GET", "/auth/keys", &j.cookie, json!(null)).await.body[0]["name"], "a", "and can be ended");
     let other = site_with_keys(&store, &["write"]);
     assert_eq!(other.send(with_key("POST", "/api", secret)).await.body, json!("no"), "a scope that is gone");
+}
+
+#[tokio::test]
+async fn two_servers_share_limits_proof_marks_and_work() {
+    let store = MemStore::default();
+    let (a, b) = (site_of(store.clone(), |c| c, Some(3), None), site_of(store.clone(), |c| c, Some(3), None));
+    for _ in 0..1000 {
+        b.draws.clone().bytes::<1>("another random source");
+    }
+    for n in 0..6 {
+        let server = if n % 2 == 0 { &a } else { &b };
+        let got = server.call("POST", "/auth/login/start", "", json!({})).await;
+        assert_eq!(got.status.is_success(), n < 3, "one limit for both servers: {n}");
+    }
+    a.clock.advance(60);
+    b.clock.advance(60);
+    let key = SigningKey::ed25519(&[5; 32]);
+    let text = a.proof(&key, "POST", "/oauth/token", None).await;
+    let fields = "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code&device_code=x";
+    let send = |site: &Site| {
+        let req = Request::post("/oauth/token")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("dpop", text.clone())
+            .body(Body::from(fields))
+            .unwrap();
+        let router = site.router.clone();
+        async move { router.oneshot(req).await.unwrap().into_body().collect().await.unwrap().to_bytes() }
+    };
+    let first: Value = serde_json::from_slice(&send(&a).await).unwrap();
+    assert_ne!(first["error"], "invalid_dpop_proof", "{first}");
+    let again: Value = serde_json::from_slice(&send(&b).await).unwrap();
+    assert_eq!(again["error"], "invalid_dpop_proof", "the other server knows the proof");
+    assert!(store.count("limits") > 0 && store.count("used") > 0);
+    a.clock.advance(3600);
+    let auth = Auth::new(Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap(), &[1; 32], store.clone())
+        .unwrap()
+        .with_sources(a.clock.clone(), SeqDraws::default());
+    let worked = auth_chad_axum::work(&auth).await.unwrap();
+    assert!(worked.pruned > 0);
+    assert_eq!((store.count("limits"), store.count("used")), (0, 0), "the worker cleans up");
+}
+
+#[tokio::test]
+async fn the_client_address_comes_from_the_outer_proxy() {
+    let config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap();
+    let auth = Arc::new(Auth::new(config, &[1; 32], MemStore::default()).unwrap().with_limit(Some(1)).with_proxies(1));
+    let router: Router = auth.router();
+    let start = |forwarded: &str| {
+        let req = Request::post("/auth/login/start")
+            .header("origin", ORIGIN)
+            .header("sec-fetch-site", "same-origin")
+            .header("content-type", "application/json")
+            .header("x-forwarded-for", forwarded)
+            .body(Body::from("{}"))
+            .unwrap();
+        let router = router.clone();
+        async move { router.oneshot(req).await.unwrap().status() }
+    };
+    assert!(start("192.0.2.1").await.is_success());
+    assert_eq!(start("192.0.2.1").await, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(start("198.51.100.9, 192.0.2.1").await, StatusCode::TOO_MANY_REQUESTS, "a client cannot add entries");
+    assert!(start("192.0.2.2").await.is_success(), "another client");
+    assert_eq!(start("192.0.2.2:4711").await, StatusCode::TOO_MANY_REQUESTS, "a port is not another client");
+    assert!(start("[2001:db8::1]:443").await.is_success());
+    assert_eq!(start("2001:db8::1").await, StatusCode::TOO_MANY_REQUESTS);
 }

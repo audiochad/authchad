@@ -11,7 +11,7 @@ use auth_chad_core::crypto::sha256;
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::{Device, DeviceKind, DeviceRequest, RequestState, Token, TokenKind, User};
 use auth_chad_core::{
-    Code, Ctx, Decision, DeviceId, Draws, Error, Fresh, Reader, Replay, Stored, UserId, Write, token_hash,
+    Code, Ctx, Decision, DeviceId, Draws, Error, Fresh, Reader, Store, Stored, UserId, Write, token_hash,
 };
 use auth_chad_dpop::{Proof, assertion_subject, verify_assertion};
 use auth_chad_keys::{PublicKey, canonical, from_canonical};
@@ -286,11 +286,11 @@ pub async fn poll(
 }
 
 /// RFC 7523: a device gets a token with its key.
+/// Records the assertion as used.
 pub async fn assertion_grant(
     ctx: &Ctx<'_>,
-    reader: &impl Reader,
+    store: &impl Store,
     draws: &mut impl Draws,
-    replay: &impl Replay,
     assertion: &str,
     proof: &Proof,
     token_endpoint: &str,
@@ -298,12 +298,12 @@ pub async fn assertion_grant(
     let refused = Error(Code::InvalidGrant);
     let subject = assertion_subject(assertion)?;
     let id = DeviceId::parse(&subject).ok_or(refused)?;
-    let device = usable(ctx, reader, id).await?;
+    let device = usable(ctx, store, id).await?;
     let key = parse_key(&device.row.public_key)?;
     if proof.jkt != device.row.jkt {
         return Err(Code::DpopProof.into());
     }
-    verify_assertion(ctx, replay, assertion, &key, &subject, token_endpoint)?;
+    verify_assertion(ctx, assertion, &key, &subject, token_endpoint)?.first_use(store).await?;
     Ok(issue(ctx, draws, &device))
 }
 

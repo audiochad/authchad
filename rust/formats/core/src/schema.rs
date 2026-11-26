@@ -4,13 +4,14 @@ use core::fmt::Write as _;
 
 use crate::row::Row as _;
 use crate::row::{Kind, Table};
-use crate::rows::{Membership, Place, TABLES, TenantRow};
+use crate::rows::{Lease, Limit, Membership, Place, TABLES, TenantRow};
 
 /// Version of the reference schema.
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 
 /// The tables that each version added. Migrations only add.
-const ADDED: &[(u32, &[&Table])] = &[(5, &[TenantRow::TABLE, Membership::TABLE, Place::TABLE])];
+const ADDED: &[(u32, &[&Table])] =
+    &[(5, &[TenantRow::TABLE, Membership::TABLE, Place::TABLE]), (6, &[Limit::TABLE, Lease::TABLE])];
 
 /// Start of every table and index name.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -155,8 +156,12 @@ mod tests {
     fn upgrades_add_the_new_tables_only() {
         let up = upgrade(Dialect::Sqlite, "", &Prefix::default(), 4).unwrap_or_default();
         assert!(up.contains("CREATE TABLE \"auth_tenants\"") && up.contains("\"auth_memberships\""));
-        assert!(up.contains("\"auth_places\"") && !up.contains("\"auth_users\"") && up.ends_with("= 5;\n"));
-        for none in [0, 3, 5, 6] {
+        assert!(up.contains("\"auth_places\"") && up.contains("\"auth_leases\"") && !up.contains("\"auth_users\""));
+        assert!(up.ends_with("= 6;\n"));
+        let up = upgrade(Dialect::Sqlite, "", &Prefix::default(), 5).unwrap_or_default();
+        assert!(up.contains("CREATE TABLE \"auth_limits\"") && up.contains("\"auth_leases\""));
+        assert!(!up.contains("\"auth_places\"") && up.ends_with("= 6;\n"));
+        for none in [0, 3, 6, 7] {
             assert_eq!(upgrade(Dialect::Postgres, "", &Prefix::default(), none), None, "{none}");
         }
     }

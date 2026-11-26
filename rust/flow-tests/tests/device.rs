@@ -71,8 +71,7 @@ fn assertions_renew_and_revocation_ends() {
         attempt(&w, yes).await.unwrap();
         let grant = async |text: &str, with: &SigningKey| {
             let proof = proof(&w, with, None);
-            let got =
-                device::assertion_grant(&w.ctx(), &w.store, &mut w.draws(), &w.replay, text, &proof, TOKEN_URL).await;
+            let got = device::assertion_grant(&w.ctx(), &w.store, &mut w.draws(), text, &proof, TOKEN_URL).await;
             attempt(&w, got).await
         };
         let sub = r.device.to_string();
@@ -140,8 +139,7 @@ fn a_disabled_user_ends_user_devices() {
         let text =
             auth_chad_dpop::assertion(&key, w.ctx().now, &mut w.draws(), &r.device.to_string(), TOKEN_URL).unwrap();
         let checked = proof(&w, &key, None);
-        let got =
-            device::assertion_grant(&w.ctx(), &w.store, &mut w.draws(), &w.replay, &text, &checked, TOKEN_URL).await;
+        let got = device::assertion_grant(&w.ctx(), &w.store, &mut w.draws(), &text, &checked, TOKEN_URL).await;
         assert_eq!(code(got), Some(Code::InvalidGrant));
     });
 }

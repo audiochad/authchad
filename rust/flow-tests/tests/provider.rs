@@ -103,7 +103,7 @@ impl Set {
         let w = &self.w;
         let call = Exchange { auth, request, proof };
         let (ctx, mut draws) = (w.ctx(), w.draws());
-        let d = provider::exchange(&ctx, &w.store, &mut draws, &w.replay, &self.offers, call).await;
+        let d = provider::exchange(&ctx, &w.store, &mut draws, &self.offers, call).await;
         match attempt(w, d).await {
             Ok(r) => r,
             Err(e) => Err(e.code()),

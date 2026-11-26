@@ -275,7 +275,7 @@ fn only_the_server_and_the_tasks_need_the_master_key() {
         assert!(App::before_routes(&bare).await.is_err());
         let mut tasks = loco_rs::task::Tasks::default();
         App::register_tasks(&mut tasks);
-        assert!(tasks.run(&bare, "auth_prune", &loco_rs::task::Vars::default()).await.is_err());
+        assert!(tasks.run(&bare, "auth_work", &loco_rs::task::Vars::default()).await.is_err());
         let one = auth_chad_loco::get::<example_loco::accounts::AppAuth>(&ctx).unwrap();
         let two = auth_chad_loco::get::<example_loco::accounts::AppAuth>(&ctx).unwrap();
         assert!(std::sync::Arc::ptr_eq(&one, &two), "made once: it has the replay guard");
@@ -287,7 +287,7 @@ fn the_prune_task_runs() {
     with_app(|_, ctx| async move {
         let mut tasks = loco_rs::task::Tasks::default();
         <App as loco_rs::app::Hooks>::register_tasks(&mut tasks);
-        tasks.run(&ctx, "auth_prune", &loco_rs::task::Vars::default()).await.unwrap();
+        tasks.run(&ctx, "auth_work", &loco_rs::task::Vars::default()).await.unwrap();
     });
 }
 
@@ -313,7 +313,7 @@ fn recovery_mails_go_through_locos_mailer() {
         assert_eq!(deliveries().count, 2, "a link and a notice");
         let mut tasks = loco_rs::task::Tasks::default();
         <App as loco_rs::app::Hooks>::register_tasks(&mut tasks);
-        tasks.run(&ctx, "auth_mail", &loco_rs::task::Vars::default()).await.unwrap();
+        tasks.run(&ctx, "auth_work", &loco_rs::task::Vars::default()).await.unwrap();
         assert_eq!(deliveries().count, 2, "nothing waits");
     });
 }

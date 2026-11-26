@@ -11,8 +11,7 @@ use auth_chad_core::row::Table;
 use auth_chad_core::rows::TABLES;
 use auth_chad_core::store::{Query, RawRow};
 use auth_chad_core::{
-    Clock, CommitError, Config, Ctx, Draws, Keys, Reader, Replay, Store, StoreError, Tenant, UnixTime, Value, Write,
-    Writes,
+    Clock, CommitError, Config, Ctx, Draws, Keys, Reader, Store, StoreError, Tenant, UnixTime, Value, Write, Writes,
 };
 
 pub use auth_chad_webauthn::testing::SoftAuthenticator;
@@ -172,27 +171,12 @@ impl Draws for SeqDraws {
     }
 }
 
-#[derive(Default, Debug)]
-pub struct MemReplay(Mutex<HashMap<String, UnixTime>>);
-
-impl Replay for MemReplay {
-    fn first_use(&self, id: &str, now: UnixTime, until: UnixTime) -> bool {
-        let mut seen = self.0.lock().unwrap();
-        let fresh = seen.get(id).is_none_or(|u| *u <= now);
-        if fresh {
-            seen.insert(id.into(), until);
-        }
-        fresh
-    }
-}
-
 /// One realm in memory.
 #[derive(Debug)]
 pub struct World {
     pub store: MemStore,
     pub clock: FakeClock,
     pub draws: SeqDraws,
-    pub replay: MemReplay,
     ticks: AtomicU64,
     pub config: Config,
     pub keys: Keys,
@@ -204,7 +188,6 @@ impl Default for World {
             store: MemStore::default(),
             clock: FakeClock::default(),
             draws: SeqDraws::default(),
-            replay: MemReplay::default(),
             ticks: AtomicU64::new(0),
             config: Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap(),
             keys: Keys::new(&[7; 32], "test/v1").unwrap(),

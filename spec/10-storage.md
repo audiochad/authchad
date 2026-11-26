@@ -44,8 +44,28 @@ version 4 on.
 | Version | Adds |
 |---|---|
 | 5 | `tenants`, `memberships`, `places` |
+| 6 | `limits`, `leases` |
+
+## Shared state
+
+Any number of server processes can use one store. State that a check needs is in the store, never in the memory of one
+process:
+
+- **Single-use marks** (`used`): the hash of each `DPoP` proof's key and `jti`, and of each client or device assertion's
+  subject and `jti`, until the proof or assertion expires. A second use is refused. A ceremony's challenge is a mark too.
+- **Call limits** (`limits`): one row for each counted call, under the hash of its key (a client address, or a user)
+  and the minute. A refused call writes nothing, so a key has at most its limit of rows. Calls at the same moment can
+  pass the limit by their number. The key is hashed, so the table holds no address.
+- **Leases** (`leases`): a piece of background work runs in one process at a time. A lease has an end, so a process that
+  stops does not hold it for ever. Work that takes longer than its lease can run twice.
+
+The client address that limits count is the address of the connection. Behind `n` proxies it is the `n`-th entry from the
+end of `X-Forwarded-For`, without a port: each proxy adds one, so a client cannot choose it. An entry that is not an
+address gives no address. The server must be reachable only through
+these proxies.
 
 ## Retention
 
-Expired tokens, challenges and invites are removed in small batches. Audit events and client addresses have separate
+Expired rows (tokens, challenges, invites, single-use marks, limits and leases) are removed in small batches, by
+background work that runs every few seconds. Audit events and client addresses have separate
 retention times that the application sets.

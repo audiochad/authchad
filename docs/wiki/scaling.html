@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>auth-chad Scaling</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="page.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top"><svg viewBox="0 0 25 26" fill="currentColor" aria-hidden="true"><path d="M0 9h4v9H0zM7 3h4v21H7zM14 0h4v26h-4zM21 7h4v12h-4z"/></svg><span>auth-chad<i>.</i></span></header>
+  <div class="jacket">
+    <h1>One program, three steps</h1>
+    <p class="lede">The same binary everywhere. Each request is checked in the users’ database. You grow by changing configuration, not handlers.</p>
+  </div>
+  <nav class="index" aria-label="Contents">
+    <a href="#choose">What to use when</a>
+    <a href="#step1">Step 1</a>
+    <a href="#step2">Step 2</a>
+    <a href="#step3">Step 3</a>
+    <a href="#decisions-abc">A, B, C</a>
+    <a href="#network">Network</a>
+    <a href="#worker">Worker</a>
+    <a href="#rules">Rules</a>
+    <a href="#refused">Not supported</a>
+    <a href="#tables">What lives where</a>
+    <a href="#costs">Costs</a>
+    <a href="#change">Next step</a>
+    <a href="#size">Size</a>
+    <a href="#decisions">Decisions</a>
+    <a href="#roadmap">Roadmap</a>
+    <a href="#work">Tests</a>
+  </nav>
+  <main>
+<section id="summary">
+  <div class="head"><h2>Summary</h2></div>
+<div class="sheet"><ul class="plain">
+<li><strong>One program.</strong> The same binary runs everywhere. Only its configuration changes: environment variables, and the choice of web, worker or both.</li>
+<li><strong>One check.</strong> Each request checks its session in the users’ database before your code runs. No process trusts another process’s word about a session, so there is nothing to bypass.</li>
+<li><strong>Three decisions.</strong> A: where the data is. B: how many processes run. C: how a request names its tenant. They are independent.</li>
+<li><strong>One path.</strong> Grow one step at a time. Each step changes configuration and your deployment, not your handlers.</li>
+<li><strong>Status.</strong> All three steps work today, for SQLite and PostgreSQL, with tenants, memberships and places.</li></ul></div><div class="sheet"><div class="scroll"><table class="stack"><thead><tr><th></th><th>Data (A)</th><th>Processes (B)</th><th>Database</th></tr></thead><tbody>
+<tr><td><a href="#step1"><strong>Step 1</strong></a></td><td>One database</td><td>One</td><td>SQLite (recommended) or PostgreSQL</td></tr>
+<tr><td><a href="#step2"><strong>Step 2</strong></a></td><td>One database</td><td>Many identical, behind a load balancer</td><td>PostgreSQL</td></tr>
+<tr><td><a href="#step3"><strong>Step 3</strong></a></td><td>Users’ database, and application data on one or many database servers</td><td>Many identical, behind a load balancer</td><td>PostgreSQL</td></tr></tbody></table></div></div>
+</section>
+<section id="choose">
+  <div class="head"><h2>What to use when</h2><p>Answer in this order and stop at the first answer that fits.</p></div>
+<div class="sheet"><ol class="steps">
+    <li><div class="who">One process carries the load?</div><div class="what"><p>Use <strong>step 1</strong>. This is most applications. Tenants do not change the answer. See <a href="#size">Size</a>.</p></div></li>
+    <li><div class="who">More processes, or a second machine for failover?</div><div class="what"><p>Use <strong>step 2</strong>. Move to PostgreSQL. Put a load balancer in front.</p></div></li>
+    <li><div class="who">Data too large for one database, or a database for each customer?</div><div class="what"><p>Use <strong>step 3</strong>. The users’ database becomes the directory: it also says where the data of each tenant or user is.</p></div></li>
+  </ol></div><p class="notice">Regions, and servers that cannot reach the users’ database, are out of scope. See <a href="#roadmap">Roadmap</a>.</p>
+</section>
+<section id="step1">
+  <div class="head"><h2>Step 1: one process, one database</h2><p><span class="tag warn">Works today</span></p></div>
+<figure class="sheet"><svg viewBox="0 0 760 110" role="img" aria-label="Step 1: one process with one database" font-size="13" fill="var(--ink)"><defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--ink)"/></marker></defs><rect x="10" y="20" width="170" height="70" fill="var(--cream)" stroke="var(--black)" stroke-width="2"/><g text-anchor="middle" fill="var(--black)"><text x="95.0" y="60" font-weight="650">Client</text></g><path d="M182 55H268" fill="none" stroke="var(--ink)" stroke-width="2" marker-end="url(#arrow)"/><rect x="270" y="20" width="220" height="70" fill="var(--coral)" stroke="var(--black)" stroke-width="2"/><g text-anchor="middle" fill="var(--black)"><text x="380.0" y="51" font-weight="650">App</text><text x="380.0" y="69" font-size="12">one process</text></g><path d="M492 55H558" fill="none" stroke="var(--ink)" stroke-width="2" marker-end="url(#arrow)"/><rect x="560" y="20" width="190" height="70" fill="var(--primary)" stroke="var(--black)" stroke-width="2"/><g text-anchor="middle" fill="var(--cream)"><text x="655.0" y="51" font-weight="650">One database</text><text x="655.0" y="69" font-size="12">users and app data</text></g></svg></figure><div class="cols"><div class="sheet"><h3>You get</h3>
+<ul class="plain">
+<li>Signup and your first rows in one transaction.</li>
+<li>Foreign keys and joins to users.</li>
+<li>One backup. No network between program and data with SQLite.</li></ul></div><div class="sheet"><h3>Limits</h3>
+<ul class="plain">
+<li>One machine. With SQLite, several processes on that machine can share the file, for example during a deploy.</li>
+<li>All data fits in one database.</li></ul></div></div>
+</section>
+<section id="step2">
+  <div class="head"><h2>Step 2: many processes, one database</h2><p><span class="tag warn">Works today</span></p></div>
+<figure class="sheet"><svg viewBox="0 0 760 230" role="img" aria-label="Step 2: a load balancer and identical processes with one PostgreSQL database" font-size="13" fill="var(--ink)"><rect x="10" y="80" width="130" height="70" fill="var(--cream)" stroke="var(--black)" stroke-width="2"/><g text-anchor="middle" fill="var(--black)"><text x="75.0" y="120" font-weight="650">Client</text></g><path d="M142 115H178" fill="none" stroke="var(--ink)" stroke-width="2" marker-end="url(#arrow)"/><rect x="180" y="80" width="140" height="70" fill="var(--acid)" stroke="var(--black)" stroke-width="2"/><g text-anchor="middle" fill="var(--black)"><text x="250.0" y="111" font-weight="650">Load balancer</text><text x="250.0" y="129" font-size="12">any process</text></g><path d="M322 115H345V42H368" fill="none" stroke="var(--ink)" stroke-width="2" marker-end="url(#arrow)"/><path d="M322 115H368" fill="none" stroke="var(--ink)" stroke-width="2" marker-end="url(#arrow)"/><path d="M345 115V188H368" fill="none" stroke="var(--ink)" stroke-width="2" marker-end="url(#arrow)"/><rect x="370" y="12" width="160" height="60" fill="var(--coral)" stroke="var(--black)" stroke-width="2"/><g text-anchor="middle" fill="var(--black)"><text x="450.0" y="38" font-weight="650">App</text><text x="450.0" y="56" font-size="12">process 1</text></g><rect x="370" y="86" width="160" height="58" fill="var(--coral)" stroke="var(--black)" stroke-width="2"/><g text-anchor="middle" fill="var(--black)"><text x="450.0" y="111" font-weight="650">App</text><text x="450.0" y="129" font-size="12">process 2</text></g><rect x="370" y="159" width="160" height="60" fill="var(--coral)" stroke="var(--black)" stroke-width="2"/><g text-anchor="middle" fill="var(--black)"><text x="450.0" y="185" font-weight="650">App</text><text x="450.0" y="203" font-size="12">process N</text></g><path d="M532 42H555V105H578" fill="none" stroke="var(--ink)" stroke-width="2" marker-end="url(#arrow)"/><path d="M532 115H578" fill="none" stroke="var(--ink)" stroke-width="2" marker-end="url(#arrow)"/><path d="M532 188H555V125H578" fill="none" stroke="var(--ink)" stroke-width="2" marker-end="url(#arrow)"/><rect x="580" y="80" width="170" height="70" fill="var(--primary)" stroke="var(--black)" stroke-width="2"/><g text-anchor="middle" fill="var(--cream)"><text x="665.0" y="111" font-weight="650">PostgreSQL</text><text x="665.0" y="129" font-size="12">users and app data</text></g></svg></figure><div class="cols"><div class="sheet"><h3>You get</h3>
+<ul class="plain">
+<li>More capacity, and deploys and failures without downtime.</li>
+<li>Any process serves any request: the load balancer needs no rules for tenants.</li>
+<li>The same code as step 1.</li></ul></div><div class="sheet"><h3>What auth needs</h3>
+<ul class="plain">
+<li>PostgreSQL. We do not sync SQLite between machines.</li>
+<li>Rate limits, single-use marks of key proofs, and job leases are in the database, so every process sees them. Nothing to configure.</li>
+<li>The real client address: <code>with_proxies(n)</code>. See <a href="#network">Network</a>.</li>
+<li>A worker. See <a href="#worker">Worker</a>.</li></ul></div></div>
+</section>
+<section id="step3">
+  <div class="head"><h2>Step 3: application data on database servers</h2><p><span class="tag warn">Works today</span></p></div>
+<figure class="sheet"><svg viewBox="0 0 760 275" role="img" aria-label="Step 3: identical processes with a users&#x27; database and several application database servers" font-size="13" fill="var(--ink)"><rect x="10" y="110" width="130" height="70" fill="var(--cream)" stroke="var(--black)" stroke-width="2"/><g text-anchor="middle" fill="var(--black)"><text x="75.0" y="150" font-weight="650">Client</text></g><path d="M142 145H178" fill="none" stroke="var(--ink)" stroke-width="2" marker-end="url(#arrow)"/><rect x="180" y="110" width="140" height="70" fill="var(--acid)" stroke="var(--black)" stroke-width="2"/><g text-anchor="middle" fill="var(--black)"><text x="250.0" y="141" font-weight="650">Load balancer</text><text x="250.0" y="159" font-size="12">any process</text></g><path d="M322 145H345V82H368" fill="none" stroke="var(--ink)" stroke-width="2" marker-end="url(#arrow)"/><path d="M322 145H345V208H368" fill="none" stroke="var(--ink)" stroke-width="2" marker-end="url(#arrow)"/><rect x="370" y="52" width="160" height="60" fill="var(--coral)" stroke="var(--black)" stroke-width="2"/><g text-anchor="middle" fill="var(--black)"><text x="450.0" y="78" font-weight="650">App</text><text x="450.0" y="96" font-size="12">process 1</text></g><rect x="370" y="178" width="160" height="60" fill="var(--coral)" stroke="var(--black)" stroke-width="2"/><g text-anchor="middle" fill="var(--black)"><text x="450.0" y="204" font-weight="650">App</text><text x="450.0" y="222" font-size="12">process N</text></g><path d="M532 82H555M532 208H555M555 34V233" fill="none" stroke="var(--ink)" stroke-width="2"/><path d="M555 34H578" fill="none" stroke="var(--ink)" stroke-width="2" marker-end="url(#arrow)"/><path d="M555 128H578" fill="none" stroke="var(--ink)" stroke-width="2" marker-end="url(#arrow)"/><path d="M555 233H578" fill="none" stroke="var(--ink)" stroke-width="2" marker-end="url(#arrow)"/><rect x="580" y="8" width="170" height="52" fill="var(--primary)" stroke="var(--black)" stroke-width="2"/><g text-anchor="middle" fill="var(--cream)"><text x="665.0" y="30" font-weight="650">Users&#x27; database</text><text x="665.0" y="48" font-size="12">who and where</text></g><rect x="580" y="100" width="170" height="56" fill="var(--cream)" stroke="var(--black)" stroke-width="2"/><g text-anchor="middle" fill="var(--black)"><text x="665.0" y="124" font-weight="650">DB server 1</text><text x="665.0" y="142" font-size="12">customers 1–5</text></g><rect x="580" y="205" width="170" height="56" fill="var(--cream)" stroke="var(--black)" stroke-width="2"/><g text-anchor="middle" fill="var(--black)"><text x="665.0" y="229" font-weight="650">DB server 2</text><text x="665.0" y="247" font-size="12">customers 6–10</text></g></svg></figure><div class="cols"><div class="sheet"><h3>You get</h3>
+<ul class="plain">
+<li>Any number of PostgreSQL servers, each with one shared database or a database for each customer.</li>
+<li>A tenant can be moved, restored or deleted alone.</li>
+<li>The place comes with the session: the same query, no extra call.</li></ul></div><div class="sheet"><h3>Limits</h3>
+<ul class="plain">
+<li>No shared transaction and no foreign keys between users and your data.</li>
+<li>An outbox joins signup and your data. See <a href="#costs">Costs</a>.</li>
+<li>Every process must reach the users’ database and every database server.</li></ul></div></div><div class="sheet"><ol class="steps">
+    <li><div class="who">Client → Load balancer → any process</div><div class="what"><p>Sends the request with a cookie, or a token and its key proof.</p></div></li>
+    <li><div class="who">Process</div><div class="what"><p>Reads session, membership and place from the users’ database.</p></div></li>
+    <li><div class="who">Process</div><div class="what"><p>Finds the server and database that the place names, with the credentials from its own configuration, and runs the handler.</p></div></li>
+  </ol></div><div class="sheet"><h3>The place</h3>
+<pre><code>#[derive(Serialize, Deserialize)]
+struct Place { server: String, database: String }   // &quot;db2&quot;, &quot;customer_7&quot;: no password</code></pre>
+<ul class="plain">
+<li>Your code chooses it for each new tenant or user: <code>Placement::choose</code>.</li>
+<li>The process maps <code>server</code> to a connection string from an environment variable. Passwords stay out of the database and its backups.</li>
+<li>A database shared by many customers: the same <code>database</code> for all of them, and your tables have a tenant column.</li>
+<li>Requests get <code>503 not_ready</code> until <code>provision</code> answers <code>true</code>, and <code>503 moving</code> during a move.</li></ul></div>
+</section>
+<section id="decisions-abc">
+  <div class="head"><h2>The three decisions</h2></div>
+<div class="sheet"><div class="scroll"><table class="stack"><thead><tr><th>Decision</th><th>Choices</th><th>What it changes for auth</th></tr></thead><tbody>
+<tr><td><strong>A. Data</strong></td><td>A1: one database. A2: users’ database and application databases</td><td>A2 adds the places table and the outbox. Sessions and memberships stay with the users in both</td></tr>
+<tr><td><strong>B. Processes</strong></td><td>B1: one. B2: many identical, behind a load balancer</td><td>B2 needs PostgreSQL, <code>with_proxies</code> and a worker. The shared state is already in the database</td></tr>
+<tr><td><strong>C. Tenant address</strong></td><td>None, a path (<code>/t/acme/</code>), or a host (<code>acme.example.com</code>)</td><td>Cookies, and your DNS and certificates. Not scaling: every step works with every choice</td></tr></tbody></table></div></div><div class="cols"><div class="sheet"><h3>C: a path for each tenant</h3>
+<ul class="plain">
+<li>One host name and one certificate.</li>
+<li>One cookie for each tenant: <code>__Host-session-acme</code>, at most 20† at once.</li>
+<li>A script flaw in one tenant’s pages reaches all tenants, because all share one web origin.</li></ul></div><div class="sheet"><h3>C: a host for each tenant</h3>
+<ul class="plain">
+<li>A wildcard DNS record and a wildcard certificate (a DNS challenge).</li>
+<li>Each tenant has its own web origin and its own <code>__Host-session</code> cookie.</li>
+<li>A browser enters with a one-use code of 60 seconds, because cookies cannot cross hosts. One passkey for the parent domain works on all hosts.</li></ul></div></div><p class="notice">Recipes for both, with load balancer settings: <code>docs/recipes/tenants.md</code> and <code>docs/recipes/load-balancer.md</code>.</p>
+</section>
+<section id="network">
+  <div class="head"><h2>Network: what we assume</h2><p>Only these four. Anything else about your network is your choice.</p></div>
+<div class="sheet"><div class="scroll"><table class="stack"><thead><tr><th>Assumption</th><th>Why</th></tr></thead><tbody>
+<tr><td>Every process reaches the users’ database, and in step 3 every database server</td><td>Each request is checked there, and the data is there</td></tr>
+<tr><td>The load balancer passes the <code>Host</code> header</td><td>A tenant on its own host is found by it, and its key proofs name that host</td></tr>
+<tr><td>The load balancer adds the client address to <code>X-Forwarded-For</code>, and the program knows how many proxies are in front: <code>with_proxies(n)</code></td><td>Rate limits count each client. The program takes the entry that the outer proxy added, so a client cannot write its own</td></tr>
+<tr><td>The processes are reachable only through the load balancer</td><td>Otherwise a client can write <code>X-Forwarded-For</code> itself</td></tr></tbody></table></div></div><p class="notice">TLS ends at the load balancer or at the process: both work. Sticky sessions are not needed.</p>
+</section>
+<section id="worker">
+  <div class="head"><h2>Worker</h2><p>Background work of auth, in one function: <code>work(&amp;auth)</code>.</p></div>
+<div class="sheet"><div class="scroll"><table class="stack"><thead><tr><th>Work</th><th>Why</th></tr></thead><tbody>
+<tr><td>Remove expired rows</td><td>Rate limit rows live one minute, single-use marks ten. A refused call writes nothing. Sessions, codes and ceremonies end too. Without it, the database grows</td></tr>
+<tr><td>Send mails that wait</td><td>Recovery mails that failed, again after a minute, five times at most</td></tr>
+<tr><td>Run the work of places</td><td><code>provision</code> and <code>remove</code>, which you write. Work that failed runs again when its lease ends</td></tr></tbody></table></div></div><div class="cols"><div class="sheet"><h3>Axum, or your own server</h3>
+<ul class="plain">
+<li>Call <code>work</code> every few seconds in a loop.</li>
+<li>In the web process: start the loop as a task. Good for step 1.</li>
+<li>In a worker process: the same binary with <code>ROLE=worker</code>, for example. Good for steps 2 and 3.</li>
+<li>Call <code>run_places</code> after a signup or a new tenant, so that the place is ready sooner.</li></ul></div><div class="sheet"><h3>Loco</h3>
+<ul class="plain">
+<li>Register the task <code>auth::Work</code>. Its name is <code>auth_work</code>.</li>
+<li>Run it from Loco’s scheduler, for example every 10 seconds: <code>cron: &quot;*/10 * * * * *&quot;</code>.</li>
+<li>Start the scheduler where you want the work: <code>cargo loco start --scheduler</code>, or a separate worker process.</li></ul></div></div><p class="notice">Any number of processes can run <code>work</code> at once. Each piece of work has a lease in the database (a mail one minute, a place 5 minutes), so it runs in one place at a time. Work that takes longer than its lease, or a crash, can run it twice, so <code>provision</code> and <code>remove</code> must be safe to repeat.</p>
+</section>
+<section id="rules">
+  <div class="head"><h2>Rules in every step</h2><p>If a page says something else, this list is right.</p></div>
+<div class="sheet"><div class="scroll"><table class="stack"><thead><tr><th>Subject</th><th>Rule</th></tr></thead><tbody>
+<tr><td>Sessions, tokens, devices, API keys</td><td>Only in the users’ database</td></tr>
+<tr><td>Memberships</td><td>Only in the users’ database, so that removing a person ends their access in one commit</td></tr>
+<tr><td>Check</td><td>Once for each request, before your code. The answer is never cached</td></tr>
+<tr><td>Logout, removal, disabled user</td><td>Works for the next request, in every process. No process must be told</td></tr>
+<tr><td>Rate limits, single-use marks, leases</td><td>In the users’ database, shared by all processes, pruned by the worker</td></tr>
+<tr><td>Who can create <code>Authenticated</code></td><td>Only the library, from a check. A handler that needs it says so in its type</td></tr>
+<tr><td>Check not possible</td><td><code>503</code>. Never “let in”</td></tr>
+<tr><td>WebSocket, event stream</td><td>Checked when it opens. Your server closes it after 5 minutes† at the latest, and the client opens a new one</td></tr>
+<tr><td>Signed link (media, download)</td><td>Works until its own end, at most 10 minutes†, also after a logout</td></tr>
+<tr><td>What a person may do</td><td>Your code, with your data. Not the library</td></tr>
+<tr><td>Place</td><td>By tenant or by user. An application chooses one when it is set up, and never has both</td></tr></tbody></table></div></div>
+</section>
+<section id="refused">
+  <div class="head"><h2>Patterns we do not support</h2><p>Each one lets access outlive a logout, or needs coordination between servers.</p></div>
+<div class="sheet"><div class="scroll"><table class="stack"><thead><tr><th>Pattern</th><th>What goes wrong</th></tr></thead><tbody>
+<tr><td>Sessions in application databases</td><td>Each logout must reach each database. One lost message is a session that lives on</td></tr>
+<tr><td>A signed token (JWT) that processes check without the database</td><td>Logout and removal work only when it ends</td></tr>
+<tr><td>Cached answers of the check</td><td>The same, for the time of the cache</td></tr>
+<tr><td>A header like <code>X-User</code> from a proxy</td><td>Whoever reaches the process can write it</td></tr>
+<tr><td>A proxy that checks sessions for the processes</td><td>A second way in, with its own rules. The process checks, always</td></tr>
+<tr><td>SQLite on several machines</td><td>Syncing a database is a problem of its own. Use PostgreSQL</td></tr>
+<tr><td>Routing tenants to machines at the load balancer</td><td>Not needed: any process serves any tenant in step 3</td></tr></tbody></table></div></div>
+</section>
+<section id="tables">
+  <div class="head"><h2>What lives where</h2><p>In steps 1 and 2 all of it is in one database. In step 3 the left column is the users’ database.</p></div>
+<div class="cols"><div class="sheet"><h3>With the users</h3>
+<ul class="plain">
+<li>Users, passkeys, sessions, tokens, devices, invites, events.</li>
+<li>Tenants, <strong>memberships with your columns</strong>, places, outbox.</li>
+<li>Rate limits, single-use marks, leases.</li>
+<li>Your own tables about people: name, picture, role names.</li></ul></div><div class="sheet"><h3>Application data</h3>
+<ul class="plain">
+<li>All else, with the user ID and tenant ID as plain values.</li>
+<li>Rights on single things: who may edit this document.</li>
+<li>Copies of names only where you need them for a list or a search.</li></ul></div></div><h3>Memberships</h3><div class="sheet"><ul class="plain">
+<li><code>auth-chad memberships postgres role:text=member seat:int?</code> prints the migration for your columns and the Rust declaration. Each column needs a default, because the library inserts only its own.</li>
+<li>Four columns are the library’s: <code>tenant</code>, <code>user</code>, <code>state</code>, <code>version</code>. All others are yours.</li>
+<li>The library reads your columns with each request in a tenant and gives them to your handler. It does not use them.</li>
+<li>Ending a membership also ends sessions, tokens, devices, grants and API keys of that person in that tenant, in the same commit.</li></ul></div>
+</section>
+<section id="costs">
+  <div class="head"><h2>Costs of step 3</h2></div>
+<div class="sheet"><div class="scroll"><table class="stack"><thead><tr><th>You lose or must do</th><th>Why</th><th>What the library gives</th></tr></thead><tbody>
+<tr><td>One transaction for auth and application data</td><td>Two databases cannot commit together</td><td>Outbox: <code>provision</code> after signup, perhaps more than once. Requests get <code>503 not_ready</code> until it is done</td></tr>
+<tr><td>Foreign keys and joins to users</td><td>Another database</td><td>Only the user ID</td></tr>
+<tr><td>A consistent backup</td><td>Copied at different times</td><td><code>place::in_states</code> lists places that wait for their data</td></tr>
+<tr><td>Connections</td><td>A PostgreSQL connection is for one database. A database for each customer means a pool for each active one</td><td>Nothing: keep pools small, or share a database between customers</td></tr>
+<tr><td>Old sessions after a restore of the users’ database</td><td>A restored copy has sessions that were ended since</td><td><code>auth-chad after-restore</code> prints the SQL that ends all sessions, tokens, codes and API keys</td></tr></tbody></table></div></div>
+</section>
+<section id="change">
+  <div class="head"><h2>From one step to the next</h2><p>Handlers, users and passkeys stay the same, because <code>Authenticated</code> and the login origin stay the same.</p></div>
+<div class="sheet"><div class="scroll"><table class="stack"><thead><tr><th>Step</th><th>What you do</th></tr></thead><tbody>
+<tr><td>1 → 2</td><td>Move to PostgreSQL. Put a load balancer in front and set <code>with_proxies</code>. Run the worker. Start more processes</td></tr>
+<tr><td>2 → 3</td><td>Move your tables to database servers. Remove foreign keys to users. Write <code>Placement</code>: <code>choose</code>, <code>provision</code>, <code>remove</code></td></tr>
+<tr><td>Back</td><td>The same steps in the other order</td></tr></tbody></table></div></div>
+</section>
+<section id="size">
+  <div class="head"><h2>Size of one process</h2><p>A ballpark from published measurements. Nothing of this is measured with auth-chad.</p></div>
+<div class="sheet"><div class="scroll"><table class=""><thead><tr><th>Published measurement</th><th>Reads/s</th><th>Write transactions/s</th><th>Conditions</th></tr></thead><tbody>
+<tr><td><a href="https://blog.wesleyac.com/posts/consider-sqlite">Aptekar-Cassels, 2021</a>, 5-dollar machine</td><td>299,401</td><td>28,395</td><td>512-byte values, WAL, <code>synchronous=normal</code></td></tr>
+<tr><td><a href="https://andersmurphy.com/2025/12/02/100000-tps-over-a-billion-rows-the-unreasonable-effectiveness-of-sqlite.html">Murphy, 2025</a>, M1 Pro laptop, a billion rows</td><td>not given</td><td>20,654</td><td>Two updates each, <code>synchronous=FULL</code>, not batched</td></tr></tbody></table></div></div><h3>One million people a day</h3><div class="sheet"><div class="scroll"><table class=""><thead><tr><th></th><th>Average</th><th>Peak</th><th>Share of the 5-dollar machine</th></tr></thead><tbody>
+<tr><td>Requests/s</td><td>1,160</td><td>5,800</td><td></td></tr>
+<tr><td>Reads/s</td><td>4,600</td><td>23,000</td><td>8%</td></tr>
+<tr><td>Write transactions/s</td><td>1,220</td><td>6,100</td><td>21%</td></tr></tbody></table></div></div><div class="sheet"><p>Assumptions: 100 requests, one login and four renewals for each person, four reads for each request, a peak of five times the average. The write numbers assume that every request has a key proof and writes its single-use mark. Requests with a cookie write nothing. <a href="https://www.sqlite.org/whentouse.html">sqlite.org</a> is more careful.</p></div>
+</section>
+<section id="decisions">
+  <div class="head"><h2>Decisions</h2></div>
+<div class="sheet"><div class="scroll"><table class="stack"><thead><tr><th>Decided</th><th>Result</th></tr></thead><tbody>
+<tr><td>Frame</td><td>A scaling path with three independent decisions. The old four architectures are gone</td></tr>
+<tr><td>Program</td><td>One binary everywhere. Configuration chooses web, worker or both</td></tr>
+<tr><td>Place</td><td>By tenant or by user. An application chooses one</td></tr>
+<tr><td>Memberships</td><td>With the users, in every step. Scaffolded, with your own columns</td></tr>
+<tr><td>Step 3</td><td>PostgreSQL only. Any number of database servers, each with one database or one for each customer</td></tr>
+<tr><td>SQLite</td><td>Recommended for step 1. Not on several machines</td></tr>
+<tr><td>Shared state</td><td>Rate limits, single-use marks and leases in the database, pruned by the worker</td></tr>
+<tr><td>Proxies and passes</td><td>None. Any load balancer in front of identical processes</td></tr>
+<tr><td>Database credentials</td><td>In the configuration of the process, never in the places table</td></tr>
+<tr><td>Cache of answers</td><td>None. A logout works from the next request</td></tr>
+<tr><td>WebSocket and event stream</td><td>A new check after 5 minutes† at the latest</td></tr>
+<tr><td>Tenant address</td><td>Path and host both supported, with recipes</td></tr></tbody></table></div></div>
+</section>
+<section id="roadmap">
+  <div class="head"><h2>Roadmap</h2><p>Not built, and not designed in detail.</p></div>
+<div class="sheet"><div class="scroll"><table class="stack"><thead><tr><th>Item</th><th>Note</th></tr></thead><tbody>
+<tr><td>Regions</td><td>Processes far from the users’ database. Signed passes are one possible answer: a short pass instead of a read. They cost a delay before a logout works</td></tr>
+<tr><td>Rules for each tenant</td><td>Entering a tenant uses the instance’s rules today</td></tr>
+<tr><td>Tests against a model, crash tests</td><td>For memberships, signup, moves and deletes</td></tr></tbody></table></div></div>
+</section>
+<section id="work">
+  <div class="head"><h2>Tests</h2></div>
+<div class="sheet"><div class="scroll"><table class="stack"><thead><tr><th>Rule</th><th>Test</th><th>Status</th></tr></thead><tbody>
+<tr><td>A session of one tenant opens nothing in another</td><td>Tokens, cookies, API keys and codes of one tenant in another and at the root; host and path tenants over HTTP</td><td><span class="tag warn">Works today</span></td></tr>
+<tr><td>Ending a membership ends access at once</td><td>End, suspend and removal of a tenant; a row left behind; an entry decided before the end</td><td><span class="tag warn">Works today</span></td></tr>
+<tr><td>A place is used only when its data is there</td><td>Each state; work that fails and runs again after its lease; the same ID twice</td><td><span class="tag warn">Works today</span></td></tr>
+<tr><td>Two processes share limits and single-use marks</td><td>Two servers on one store: one limit for both; a key proof used at one is refused at the other; the worker removes the rows</td><td><span class="tag warn">Works today</span></td></tr>
+<tr><td>A client cannot choose its address</td><td>Entries that a client adds to <code>X-Forwarded-For</code> are ignored</td><td><span class="tag warn">Works today</span></td></tr>
+<tr><td>Migration from versions 4 and 5</td><td>SQLite, PostgreSQL and SeaORM, with the rows kept</td><td><span class="tag warn">Works today</span></td></tr>
+<tr><td>Ending a membership, against a model</td><td>Random operations against a model</td><td><span class="tag ">Later</span></td></tr>
+<tr><td>A crash at any step of signup, move or delete is correct</td><td>Crash after each commit and each call</td><td><span class="tag ">Later</span></td></tr></tbody></table></div></div>
+</section>
+  </main>
+  <footer class="foot">† is a proposed value. The rules of today are in <a href="../../spec/README.md">spec</a> and <a href="../../THESIS.md">THESIS.md</a>.</footer>
+</div>
+</body>
+</html>

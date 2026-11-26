@@ -25,7 +25,8 @@ description: Add authentication to a Rust application with the auth-chad library
 | A way back into an account | `recovery.md` | `axum` |
 | "Sign in with…", company login | `external-login.md` | `axum` |
 | Organizations or customers with members (tenants) | `tenants.md` | `axum` |
-| Data of each tenant or user in its own database (a separate directory) | `directory.md` | `axum` |
+| Data of each tenant or user in its own database (a separate directory) | `directory.md` | `axum`, `postgres` |
+| Many processes, a load balancer, the worker | `load-balancer.md` | `axum` |
 | End-to-end encryption | `e2ee.md` | `e2ee` |
 | Support staff that see the application as a user | `view-as.md` | `axum` |
 | Tests | `testing.md` | dev-dependency `auth-chad-testing` |
@@ -53,6 +54,8 @@ end-to-end keys. Ask the person before you choose them for production.
 | `forbidden` on a POST with a cookie | `Origin` is not in `Config.origins` | Add the exact origin |
 | `not_while_viewing`, `view_ended` | Someone views as the user | Call `endView()`, see `view-as.md` |
 | `conflict` | Someone changed the same thing | Run the flow again |
+| `rate_limited` for everybody behind a load balancer | All clients count as the load balancer | Set `with_proxies(n)` |
+| The database grows | The worker does not run | Call `work(&auth)` every few seconds |
 | `ceremony_invalid` | Older than 5 minutes, used, or a restart with a new master key | Start again |
 | `passkey_refused` | Deliberately not precise | Check `rp_id` and `origins` |
 | `SchemaMissing` at start | Tables are not there, or the prefix is wrong | Run the migration; never `create` at start in production |

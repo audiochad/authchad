@@ -11,11 +11,11 @@ auth-chad/
 ├── skills/                 for coding agents
 ├── rust/
 │   ├── formats/            pure parsing and checking
-│   │   ├── core            types, rows, schema, policies, proof types
+│   │   ├── core            types, rows, schema, policies, proof types, shared state (marks, limits, leases)
 │   │   ├── keys            ES256, Ed25519, RS256, JWK
 │   │   ├── webauthn        registration and assertion checks
 │   │   ├── jose            JWS, JWK, JWT (strict subset)
-│   │   └── dpop            proofs, nonces, replay rules
+│   │   └── dpop            proofs, nonces; the caller records first use
 │   ├── flows/              decisions, no I/O
 │   │   ├── signup          open or invite only, external proof
 │   │   ├── passkey         register, log in, add, remove

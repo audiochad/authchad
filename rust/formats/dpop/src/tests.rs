@@ -2,9 +2,8 @@
 
 use super::*;
 use auth_chad_core::{Config, Tenant};
-use core::cell::RefCell;
+use auth_chad_testing::{MemStore, block_on};
 use serde_json::{Value, json};
-use std::collections::HashMap;
 use std::string::ToString;
 use std::vec::Vec;
 
@@ -22,31 +21,17 @@ impl Draws for Seq {
     }
 }
 
-#[derive(Default)]
-struct Seen(RefCell<HashMap<String, UnixTime>>);
-
-impl Replay for Seen {
-    fn first_use(&self, id: &str, now: UnixTime, until: UnixTime) -> bool {
-        let mut seen = self.0.borrow_mut();
-        let fresh = seen.get(id).is_none_or(|u| *u <= now);
-        if fresh {
-            seen.insert(id.into(), until);
-        }
-        fresh
-    }
-}
-
 struct World {
     config: Config,
     keys: Keys,
-    seen: Seen,
+    store: MemStore,
 }
 
 fn world() -> World {
     World {
         config: Config::new("t/v1", ISSUER, "example.com", "E", &["https://example.com"]).unwrap(),
         keys: Keys::new(&[9; 32], "t/v1").unwrap(),
-        seen: Seen::default(),
+        store: MemStore::default(),
     }
 }
 
@@ -56,7 +41,7 @@ impl World {
     }
 
     fn check(&self, now: UnixTime, proof: &str, target: Target<'_>) -> Result<Proof, Error> {
-        verify(&self.ctx(now), &self.seen, proof, target)
+        block_on(verify(&self.ctx(now), proof, target)?.first_use(&self.store))
     }
 }
 
@@ -163,14 +148,17 @@ fn assertions() {
         let text = assertion(&key, NOW, &mut Seq(1), "dev", aud).unwrap();
         assert_eq!(assertion_subject(&text).unwrap(), "dev");
         let check = |text: &str, k: &SigningKey, sub: &str, aud: &str, now: UnixTime| {
-            verify_assertion(&w.ctx(now), &Seen::default(), text, &k.public(), sub, aud).is_ok()
+            let fresh = MemStore::default();
+            verify_assertion(&w.ctx(now), text, &k.public(), sub, aud)
+                .is_ok_and(|o| block_on(o.first_use(&fresh)).is_ok())
         };
         assert!(check(&text, &key, "dev", aud, NOW));
         assert!(check(&text, &key, "dev", aud, NOW.plus(299)) && !check(&text, &key, "dev", aud, NOW.plus(300)));
         assert!(!check(&text, &key, "other", aud, NOW) && !check(&text, &key, "dev", "x", NOW));
         assert!(!check(&text, &SigningKey::ed25519(&[2; 32]), "dev", aud, NOW));
-        let seen = Seen::default();
-        let once = || verify_assertion(&w.ctx(NOW), &seen, &text, &key.public(), "dev", aud);
+        let store = MemStore::default();
+        let once =
+            || block_on(verify_assertion(&w.ctx(NOW), &text, &key.public(), "dev", aud).unwrap().first_use(&store));
         assert!(once().is_ok() && once().is_err(), "one use");
     }
 }

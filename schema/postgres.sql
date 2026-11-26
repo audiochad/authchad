@@ -1,5 +1,5 @@
 CREATE TABLE "public"."auth_meta" ("version" BIGINT NOT NULL);
-INSERT INTO "public"."auth_meta" VALUES (5);
+INSERT INTO "public"."auth_meta" VALUES (6);
 
 CREATE TABLE "public"."auth_users" (
     "id" BYTEA NOT NULL,
@@ -290,3 +290,21 @@ CREATE TABLE "public"."auth_places" (
     PRIMARY KEY ("owner")
 );
 CREATE INDEX "auth_places_state" ON "public"."auth_places" ("state");
+
+CREATE TABLE "public"."auth_limits" (
+    "hash" BYTEA NOT NULL,
+    "id" BYTEA NOT NULL,
+    "expires" BIGINT NOT NULL,
+    "version" BIGINT NOT NULL,
+    PRIMARY KEY ("hash", "id")
+);
+CREATE INDEX "auth_limits_hash" ON "public"."auth_limits" ("hash");
+CREATE INDEX "auth_limits_expires" ON "public"."auth_limits" ("expires");
+
+CREATE TABLE "public"."auth_leases" (
+    "name" TEXT NOT NULL,
+    "expires" BIGINT NOT NULL,
+    "version" BIGINT NOT NULL,
+    PRIMARY KEY ("name")
+);
+CREATE INDEX "auth_leases_expires" ON "public"."auth_leases" ("expires");

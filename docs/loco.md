@@ -40,8 +40,7 @@ fn middlewares(ctx: &AppContext) -> Vec<Box<dyn MiddlewareLayer>> {
     auth::middlewares::<AppAuth>(ctx)                           // Loco's, and the caller
 }
 fn register_tasks(tasks: &mut Tasks) {
-    tasks.register(auth::Prune::<AppAuth>::default());          // schedule both
-    tasks.register(auth::SendMail::<AppAuth>::default());       // recovery mails
+    tasks.register(auth::Work::<AppAuth>::default());           // auth_work: prune, mails, places
 }
 ```
 
@@ -82,12 +81,27 @@ Remove `auth:` from the configuration, the `auth` feature of `loco-rs` if you ne
 
 Exclude the tables from `cargo loco db entities`: add them to `ignore-tables` in `[package.metadata.db.entity]`.
 
+## Worker
+
+Run the task `auth_work` from Loco's scheduler every few seconds. It removes expired rows, sends the mails that wait and
+runs the work of places. Any number of processes can run it at once.
+
+```yaml
+scheduler:
+  jobs:
+    auth_work:
+      run: auth_work
+      cron: "*/10 * * * * *"
+```
+
+Start the scheduler in the process that should do the work: `cargo loco start --scheduler`, or a worker process. Behind
+a load balancer, set Loco's trusted proxies (`remote_ip` middleware): auth-chad uses the address that Loco gives.
+
 ## Gaps
 
 | Gap | Effect | Plan |
 |---|---|---|
 | The router serves one tenant (the root) | Separate logins need own routes. The extractors already use a `Tenant` in the request | Tenant from the request in `adapters/axum` |
-| Replay guard and rate limits are in memory | One server process | By design: see `THESIS.md` |
 | A read of the database for each request with a credential | Slower than a JWT; a logout works at once | Accepted |
 | `cargo loco routes` does not list `/auth` and `/oauth` | Only the list | Loco lists its own routes only |
 | API keys are off | Machines use a device with its own key, and need DPoP | [api-keys](recipes/api-keys.md), if a program can send only a header |

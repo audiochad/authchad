@@ -45,7 +45,7 @@ await recoverWithLink({ token, userName: "jane", displayName: "Jane" });
 const { ready_at, hold_until } = await recovery();                    // show it: cancelRecovery(), undoRecovery()
 ```
 
-- Call `auth_chad::axum::deliver(&auth)` every few minutes: it sends a mail that failed again.
+- Run the worker (`auth_chad::axum::work`, see [load-balancer](load-balancer.md)): it sends a mail that failed again.
 - Show `ready_at` on every page of a logged-in user. A cancel there stops someone who has the mailbox.
 - Use `Hooks::commit_recovery` to add a notice for every other address of the user.
 

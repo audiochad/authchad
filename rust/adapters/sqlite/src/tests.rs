@@ -106,7 +106,7 @@ async fn version_4_gets_the_new_tables_and_keeps_its_rows() {
     SqliteStore::create(&path, &prefix, 1).unwrap().commit(vec![Write::insert(user(1))]).await.unwrap();
     let conn = Connection::open(&path).unwrap();
     conn.execute_batch(
-        "DROP TABLE auth_tenants; DROP TABLE auth_memberships; DROP TABLE auth_places; UPDATE auth_meta SET version = 4;",
+        "DROP TABLE auth_tenants; DROP TABLE auth_memberships; DROP TABLE auth_places; DROP TABLE auth_limits; DROP TABLE auth_leases; UPDATE auth_meta SET version = 4;",
     )
     .unwrap();
     drop(conn);

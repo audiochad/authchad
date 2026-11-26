@@ -56,7 +56,7 @@ pub fn proof(w: &World, key: &SigningKey, token: Option<&str>) -> Proof {
     let nonce = auth_chad_dpop::nonce(&w.keys, w.ctx().now).unwrap();
     let target = Target { method: "POST", path: "/x", token };
     let text = auth_chad_dpop::prove(key, w.ctx().now, &mut w.draws(), ISSUER, target, Some(&nonce)).unwrap();
-    auth_chad_dpop::verify(&w.ctx(), &w.replay, &text, target).unwrap()
+    block_on(auth_chad_dpop::verify(&w.ctx(), &text, target).unwrap().first_use(&w.store)).unwrap()
 }
 
 impl Person {

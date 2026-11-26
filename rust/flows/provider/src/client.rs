@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::{Client, ClientKind};
-use auth_chad_core::{Code, Ctx, Decision, Draws, Error, Reader, Replay, Stored, UnixTime, Write};
+use auth_chad_core::{Code, Ctx, Decision, Draws, Error, Reader, Store, Stored, UnixTime, Write};
 use auth_chad_dpop::verify_assertion;
 use auth_chad_jose::{KeySet, Unverified};
 use serde::Deserialize;
@@ -175,26 +175,28 @@ pub async fn client(ctx: &Ctx<'_>, reader: &impl Reader, id: &str) -> Result<Sto
     found.filter(|c| c.row.expires > ctx.now).ok_or_else(|| Code::InvalidClient.into())
 }
 
-/// Client authentication at the token and push endpoints. A client with keys must use them.
-pub fn check_client(
+/// Client authentication at the token and push endpoints. A client with keys must use them. Records the assertion as
+/// used.
+pub async fn check_client(
     ctx: &Ctx<'_>,
-    replay: &impl Replay,
+    store: &impl Store,
     client: &Client,
     assertion: Option<&str>,
     audiences: &[&str],
 ) -> Result<(), Error> {
     let refused = Error(Code::InvalidClient);
-    match (&client.jwks, assertion) {
-        (None, None) => Ok(()),
+    let once = match (&client.jwks, assertion) {
+        (None, None) => return Ok(()),
         (Some(jwks), Some(text)) => {
             let keys: KeySet = serde_json::from_str(jwks).map_err(|_| refused)?;
             let jws = Unverified::parse(text).map_err(|_| refused)?;
             let key = keys.find(jws.header().kid.as_deref(), &jws.header().alg).ok_or(refused)?;
-            let fits = |aud: &&str| verify_assertion(ctx, replay, text, &key, &client.id, aud).is_ok();
-            if audiences.iter().any(fits) { Ok(()) } else { Err(refused) }
+            let mut fits = audiences.iter().filter_map(|aud| verify_assertion(ctx, text, &key, &client.id, aud).ok());
+            fits.next().ok_or(refused)?
         }
-        _ => Err(refused),
-    }
+        _ => return Err(refused),
+    };
+    once.first_use(store).await.map_err(|e| if e.0 == Code::InvalidGrant { refused } else { e })
 }
 
 #[cfg(test)]

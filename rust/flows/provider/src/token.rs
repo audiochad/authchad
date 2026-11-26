@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 use auth_chad_core::encoding::b64;
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::{AuthCode, Client, ClientKind, CodeKind, Grant, Token, TokenKind, User};
-use auth_chad_core::{Code, Ctx, Decision, Draws, Error, GrantId, Reader, Replay, Stored, UserId, Write, token_hash};
+use auth_chad_core::{Code, Ctx, Decision, Draws, Error, GrantId, Reader, Store, Stored, UserId, Write, token_hash};
 use auth_chad_dpop::Proof;
 use auth_chad_jose::{Header, sign};
 use serde::{Deserialize, Serialize};
@@ -99,22 +99,21 @@ fn end_grant(id: GrantId) -> Write {
 /// refresh token ends the grant.
 pub async fn exchange(
     ctx: &Ctx<'_>,
-    reader: &impl Reader,
+    store: &impl Store,
     draws: &mut impl Draws,
-    replay: &impl Replay,
     provider: &Provider,
     call: Exchange<'_>,
 ) -> Result<Answer, Error> {
-    let stored = client(ctx, reader, call.auth.client_id).await?;
+    let stored = client(ctx, store, call.auth.client_id).await?;
     let c = stored.row.clone();
-    check_client(ctx, replay, &c, call.auth.assertion, &[&ctx.config.issuer, call.auth.token_endpoint])?;
+    check_client(ctx, store, &c, call.auth.assertion, &[&ctx.config.issuer, call.auth.token_endpoint]).await?;
     match call.request {
         TokenRequest::Code { code, verifier, redirect_uri } => {
             let presented = Presented { code, verifier, redirect_uri };
-            from_code(ctx, reader, draws, provider, &c, presented, call.proof).await
+            from_code(ctx, store, draws, provider, &c, presented, call.proof).await
         }
         TokenRequest::Refresh { refresh_token } => {
-            let done = from_refresh(ctx, reader, draws, &c.id, refresh_token, call.proof).await?;
+            let done = from_refresh(ctx, store, draws, &c.id, refresh_token, call.proof).await?;
             // A registered client that is in use does not expire.
             let keep = keep_alive(ctx, &stored).filter(|_| done.out.is_ok());
             Ok(done.and(keep))

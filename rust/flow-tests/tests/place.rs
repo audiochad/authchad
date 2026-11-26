@@ -38,18 +38,23 @@ fn a_place_is_ready_after_its_data_is_there() {
         assert_eq!(code(place::at(&w.store, ACME).await), Some(Code::NotReady));
         assert_eq!(code(place::at(&w.store, [5; 16]).await), Some(Code::NotFound));
         let disks = Disks::default();
-        assert_eq!(place::run(&w.store, &disks).await.unwrap(), Done { failed: 1, ..Done::default() });
+        assert_eq!(place::run(&w.store, &disks, w.ctx().now).await.unwrap(), Done { failed: 1, ..Done::default() });
         assert_eq!(code(place::at(&w.store, ACME).await), Some(Code::NotReady), "still waits");
         *disks.answer.lock().unwrap() = true;
-        assert_eq!(place::run(&w.store, &disks).await.unwrap(), Done { provisioned: 1, ..Done::default() });
-        assert_eq!(place::run(&w.store, &disks).await.unwrap(), Done::default(), "nothing left");
+        assert_eq!(place::run(&w.store, &disks, w.ctx().now).await.unwrap(), Done::default(), "the lease holds");
+        w.clock.advance(300);
+        assert_eq!(
+            place::run(&w.store, &disks, w.ctx().now).await.unwrap(),
+            Done { provisioned: 1, ..Done::default() }
+        );
+        assert_eq!(place::run(&w.store, &disks, w.ctx().now).await.unwrap(), Done::default(), "nothing left");
         let calls = disks.calls.lock().unwrap().clone();
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0], calls[1], "the same id again: safe to repeat");
         assert_eq!((calls[0].1, calls[0].2.as_str()), (ACME, r#"{"db":"a"}"#));
         let p = place::at(&w.store, ACME).await.unwrap();
         assert_eq!((p.state, p.generation), (PlaceState::Active, 1));
-        assert_eq!(auth_chad_recovery::deliver(&w.store, &NoMail).await.unwrap(), 0, "no mail");
+        assert_eq!(auth_chad_recovery::deliver(&w.store, &NoMail, w.ctx().now).await.unwrap(), 0, "no mail");
     });
 }
 
@@ -65,7 +70,7 @@ async fn active(w: &World, disks: &Disks) {
     let made = place::create(&w.ctx(), &mut w.draws(), ACME, "1").unwrap();
     done(w, Decision { out: (), writes: made }).await;
     *disks.answer.lock().unwrap() = true;
-    place::run(&w.store, disks).await.unwrap();
+    place::run(&w.store, disks, w.ctx().now).await.unwrap();
 }
 
 #[test]
@@ -103,7 +108,7 @@ fn a_removed_place_is_gone_for_requests_at_once_and_for_good_after_its_data() {
         assert_eq!(code(place::at(&w.store, ACME).await), Some(Code::NotFound));
         assert_eq!(place::in_states(&w.store, PlaceState::Removing).await.unwrap().len(), 1);
         done(&w, place::remove(&w.ctx(), &w.store, &mut w.draws(), ACME).await.unwrap()).await;
-        assert_eq!(place::run(&w.store, &disks).await.unwrap(), Done { removed: 1, ..Done::default() });
+        assert_eq!(place::run(&w.store, &disks, w.ctx().now).await.unwrap(), Done { removed: 1, ..Done::default() });
         assert_eq!((w.store.count("places"), w.store.count("outbox")), (0, 0));
     });
 }
@@ -117,7 +122,7 @@ fn work_for_a_place_that_was_removed_first_does_not_provision_it() {
         done(&w, place::remove(&w.ctx(), &w.store, &mut w.draws(), ACME).await.unwrap()).await;
         let disks = Disks::default();
         *disks.answer.lock().unwrap() = true;
-        assert_eq!(place::run(&w.store, &disks).await.unwrap(), Done { removed: 1, ..Done::default() });
+        assert_eq!(place::run(&w.store, &disks, w.ctx().now).await.unwrap(), Done { removed: 1, ..Done::default() });
         let kinds: Vec<_> = disks.calls.lock().unwrap().iter().map(|c| c.0.clone()).collect();
         assert_eq!(kinds, ["remove"]);
         assert_eq!((w.store.count("places"), w.store.count("outbox")), (0, 0));

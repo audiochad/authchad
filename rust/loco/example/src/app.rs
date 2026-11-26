@@ -63,8 +63,7 @@ impl Hooks for App {
     }
 
     fn register_tasks(tasks: &mut Tasks) {
-        tasks.register(auth::Prune::<AppAuth>::default());
-        tasks.register(auth::SendMail::<AppAuth>::default());
+        tasks.register(auth::Work::<AppAuth>::default());
     }
 
     async fn truncate(_: &AppContext) -> Result<()> {

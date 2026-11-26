@@ -111,11 +111,11 @@ fn other_databases_are_refused() {
 }
 
 #[tokio::test]
-async fn upgrade_adds_the_tables_of_version_5() {
+async fn upgrade_adds_the_tables_since_version_4() {
     let store = sqlite().await.unwrap();
     let db = store.db();
     db.execute_unprepared(
-        "DROP TABLE auth_tenants; DROP TABLE auth_memberships; DROP TABLE auth_places; UPDATE auth_meta SET version = 4;",
+        "DROP TABLE auth_tenants; DROP TABLE auth_memberships; DROP TABLE auth_places; DROP TABLE auth_limits; DROP TABLE auth_leases; UPDATE auth_meta SET version = 4;",
     )
     .await
     .unwrap();

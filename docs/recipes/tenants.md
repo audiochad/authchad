@@ -1,7 +1,8 @@
 # Tenants
 
 A tenant is an organization or a customer: a boundary for sessions, with members. Rules: [spec 14](../../spec/14-tenants.md).
-Which architecture to use: the [wiki](../wiki/architectures.html).
+How to grow: the [wiki](../wiki/scaling.html). Load balancer settings for both kinds of address:
+[load-balancer](load-balancer.md).
 
 ```rust
 use std::sync::Arc;
@@ -41,8 +42,9 @@ async fn report(who: FirstParty, here: Here, member: Member<Membership>) -> Stri
 }
 ```
 
-- **Where the tenant is in a request:** `Tenancy::Host` (`acme.example.com`, recommended: each tenant has its own web
-  origin) or `Tenancy::Path` (`/t/acme/`, one cookie for each tenant). The hosts of your configured origins are the root.
+- **Where the tenant is in a request:** `Tenancy::Host` (`acme.example.com`: each tenant has its own web origin; needs a
+  wildcard DNS record and certificate) or `Tenancy::Path` (`/t/acme/`: one host and certificate, one cookie for each
+  tenant). The hosts of your configured origins are the root.
 - **Members:** the table is in the database of the users. Your columns need a default:
   `auth-chad memberships sqlite role:text=member` prints the migration and the declaration. `Member<Membership>` reads
   them with each request in a tenant.

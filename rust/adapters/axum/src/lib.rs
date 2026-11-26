@@ -26,14 +26,14 @@ use auth_chad_core::Value;
 use auth_chad_core::member::Columns;
 use auth_chad_core::rows::User;
 use auth_chad_core::{
-    Authenticated, Clock, CommitError, Config, Ctx, Draws, Error, Keys, Replay, Store, Tenant, UnixTime, UserId, Writes,
+    Authenticated, Clock, CommitError, Config, Ctx, Draws, Error, Keys, Store, Tenant, UnixTime, UserId, Writes,
 };
 use auth_chad_jose::KeySet;
 use auth_chad_provider::Provider;
 use auth_chad_recovery::Mailer;
 use auth_chad_signup::Created;
 
-pub use auth_chad_core::{Limiter, MemoryReplay};
+pub use auth_chad_place::Done;
 pub use auth_chad_recovery::Mail;
 pub use error::{Refused, RefusedApp, status};
 pub use external::External;
@@ -192,26 +192,26 @@ pub struct Paths {
     pub login: Box<str>,
 }
 
-pub struct Auth<S, H = NoHooks, C = SystemClock, D = OsDraws, R = MemoryReplay, M = (), P = NoPlaces> {
+pub struct Auth<S, H = NoHooks, C = SystemClock, D = OsDraws, M = (), P = NoPlaces> {
     pub(crate) config: Config,
     pub(crate) keys: Keys,
     pub(crate) store: S,
     pub(crate) hooks: H,
     pub(crate) clock: C,
     pub(crate) draws: D,
-    pub(crate) replay: R,
     pub(crate) provider: Provider,
     pub(crate) external: Vec<External>,
     pub(crate) api_keys: Option<ApiKeys>,
     pub(crate) paths: Paths,
-    pub(crate) limiter: Option<Limiter>,
+    pub(crate) limit: Option<u32>,
+    pub(crate) proxies: u8,
     pub(crate) secure: bool,
     pub(crate) tenancy: Tenancy,
     pub(crate) placement: P,
     pub(crate) members: PhantomData<fn() -> M>,
 }
 
-impl<S, H, C, D, R, M, P> core::fmt::Debug for Auth<S, H, C, D, R, M, P> {
+impl<S, H, C, D, M, P> core::fmt::Debug for Auth<S, H, C, D, M, P> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "Auth({})", self.config.issuer)
     }
@@ -238,12 +238,12 @@ impl<S: Store> Auth<S> {
             hooks: NoHooks,
             clock: SystemClock,
             draws: OsDraws,
-            replay: MemoryReplay::default(),
             provider: Provider::default(),
             external: Vec::new(),
             api_keys: None,
             paths,
-            limiter: Some(Limiter::new(120)),
+            limit: Some(120),
+            proxies: 0,
             secure,
             tenancy: Tenancy::None,
             placement: NoPlaces,
@@ -252,8 +252,8 @@ impl<S: Store> Auth<S> {
     }
 }
 
-impl<S, H, C, D, R, M, P> Auth<S, H, C, D, R, M, P> {
-    pub fn with_hooks<H2>(self, hooks: H2) -> Auth<S, H2, C, D, R, M, P> {
+impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
+    pub fn with_hooks<H2>(self, hooks: H2) -> Auth<S, H2, C, D, M, P> {
         Auth {
             config: self.config,
             keys: self.keys,
@@ -261,12 +261,12 @@ impl<S, H, C, D, R, M, P> Auth<S, H, C, D, R, M, P> {
             hooks,
             clock: self.clock,
             draws: self.draws,
-            replay: self.replay,
             provider: self.provider,
             external: self.external,
             api_keys: self.api_keys,
             paths: self.paths,
-            limiter: self.limiter,
+            limit: self.limit,
+            proxies: self.proxies,
             secure: self.secure,
             tenancy: self.tenancy,
             placement: self.placement,
@@ -275,7 +275,7 @@ impl<S, H, C, D, R, M, P> Auth<S, H, C, D, R, M, P> {
     }
 
     /// For tests: another clock and another random source.
-    pub fn with_sources<C2, D2>(self, clock: C2, draws: D2) -> Auth<S, H, C2, D2, R, M, P> {
+    pub fn with_sources<C2, D2>(self, clock: C2, draws: D2) -> Auth<S, H, C2, D2, M, P> {
         Auth {
             config: self.config,
             keys: self.keys,
@@ -283,34 +283,12 @@ impl<S, H, C, D, R, M, P> Auth<S, H, C, D, R, M, P> {
             hooks: self.hooks,
             clock,
             draws,
-            replay: self.replay,
             provider: self.provider,
             external: self.external,
             api_keys: self.api_keys,
             paths: self.paths,
-            limiter: self.limiter,
-            secure: self.secure,
-            tenancy: self.tenancy,
-            placement: self.placement,
-            members: self.members,
-        }
-    }
-
-    /// A replay guard that several servers share. The default is in memory, for one server.
-    pub fn with_replay<R2>(self, replay: R2) -> Auth<S, H, C, D, R2, M, P> {
-        Auth {
-            config: self.config,
-            keys: self.keys,
-            store: self.store,
-            hooks: self.hooks,
-            clock: self.clock,
-            draws: self.draws,
-            replay,
-            provider: self.provider,
-            external: self.external,
-            api_keys: self.api_keys,
-            paths: self.paths,
-            limiter: self.limiter,
+            limit: self.limit,
+            proxies: self.proxies,
             secure: self.secure,
             tenancy: self.tenancy,
             placement: self.placement,
@@ -319,7 +297,7 @@ impl<S, H, C, D, R, M, P> Auth<S, H, C, D, R, M, P> {
     }
 
     /// Your own columns of the memberships table. [`Member`] gives them to a handler, read with each request.
-    pub fn with_members<M2: Columns + Clone>(self) -> Auth<S, H, C, D, R, M2, P> {
+    pub fn with_members<M2: Columns + Clone>(self) -> Auth<S, H, C, D, M2, P> {
         Auth {
             config: self.config,
             keys: self.keys,
@@ -327,12 +305,12 @@ impl<S, H, C, D, R, M, P> Auth<S, H, C, D, R, M, P> {
             hooks: self.hooks,
             clock: self.clock,
             draws: self.draws,
-            replay: self.replay,
             provider: self.provider,
             external: self.external,
             api_keys: self.api_keys,
             paths: self.paths,
-            limiter: self.limiter,
+            limit: self.limit,
+            proxies: self.proxies,
             secure: self.secure,
             tenancy: self.tenancy,
             placement: self.placement,
@@ -342,7 +320,7 @@ impl<S, H, C, D, R, M, P> Auth<S, H, C, D, R, M, P> {
 
     /// A separate directory: the data of each tenant or user is at a place that `placement` chooses. The auth
     /// database is then the directory database. [`At`] gives the place to a handler.
-    pub fn with_places<P2: Placement>(self, placement: P2) -> Auth<S, H, C, D, R, M, P2> {
+    pub fn with_places<P2: Placement>(self, placement: P2) -> Auth<S, H, C, D, M, P2> {
         Auth {
             config: self.config,
             keys: self.keys,
@@ -350,12 +328,12 @@ impl<S, H, C, D, R, M, P> Auth<S, H, C, D, R, M, P> {
             hooks: self.hooks,
             clock: self.clock,
             draws: self.draws,
-            replay: self.replay,
             provider: self.provider,
             external: self.external,
             api_keys: self.api_keys,
             paths: self.paths,
-            limiter: self.limiter,
+            limit: self.limit,
+            proxies: self.proxies,
             secure: self.secure,
             tenancy: self.tenancy,
             placement,
@@ -415,10 +393,20 @@ impl<S, H, C, D, R, M, P> Auth<S, H, C, D, R, M, P> {
         self
     }
 
-    /// Calls of unauthenticated endpoints per minute and address. `None` if a proxy does this.
+    /// Calls of unauthenticated endpoints per minute and address, counted in the store for all server processes. `None`
+    /// if a proxy does this.
     #[must_use]
     pub fn with_limit(mut self, per_minute: Option<u32>) -> Self {
-        self.limiter = per_minute.map(Limiter::new);
+        self.limit = per_minute;
+        self
+    }
+
+    /// The number of proxies in front of the server that add the client address to `X-Forwarded-For`. The address is
+    /// the entry that the outer proxy added. With 0, the default, it is the address of the connection. The server must
+    /// be reachable only through these proxies.
+    #[must_use]
+    pub const fn with_proxies(mut self, hops: u8) -> Self {
+        self.proxies = hops;
         self
     }
 
@@ -439,7 +427,6 @@ impl<S, H, C, D, R, M, P> Auth<S, H, C, D, R, M, P> {
 pub trait Service: Send + Sync + 'static {
     type Store: Store + 'static;
     type Hooks: Hooks<Self::Store>;
-    type Replay: Replay + Send + Sync + 'static;
     type Draws: Draws + Clone + Send + Sync + 'static;
     type Member: Columns + Clone;
     type Placement: Placement;
@@ -453,7 +440,6 @@ pub struct Parts<'a, T: Service + ?Sized> {
     pub keys: &'a Keys,
     pub store: &'a T::Store,
     pub hooks: &'a T::Hooks,
-    pub replay: &'a T::Replay,
     pub provider: &'a Provider,
     pub external: &'a [External],
     pub api_keys: Option<&'a ApiKeys>,
@@ -462,7 +448,8 @@ pub struct Parts<'a, T: Service + ?Sized> {
     pub millis: u16,
     pub tenancy: &'a Tenancy,
     pub placement: &'a T::Placement,
-    pub(crate) limiter: Option<&'a Limiter>,
+    pub(crate) limit: Option<u32>,
+    pub(crate) proxies: u8,
     pub(crate) secure: bool,
     draws: &'a T::Draws,
 }
@@ -477,19 +464,17 @@ impl<T: Service + ?Sized> Parts<'_, T> {
     }
 }
 
-impl<S, H, C, D, R, M, P> Service for Auth<S, H, C, D, R, M, P>
+impl<S, H, C, D, M, P> Service for Auth<S, H, C, D, M, P>
 where
     S: Store + 'static,
     H: Hooks<S>,
     C: Clock + Send + Sync + 'static,
     D: Draws + Clone + Send + Sync + 'static,
-    R: Replay + Send + Sync + 'static,
     M: Columns + Clone,
     P: Placement,
 {
     type Store = S;
     type Hooks = H;
-    type Replay = R;
     type Draws = D;
     type Member = M;
     type Placement = P;
@@ -501,7 +486,6 @@ where
             keys: &self.keys,
             store: &self.store,
             hooks: &self.hooks,
-            replay: &self.replay,
             provider: &self.provider,
             external: &self.external,
             api_keys: self.api_keys.as_ref(),
@@ -510,7 +494,8 @@ where
             millis: u16::try_from(millis).unwrap_or(0),
             tenancy: &self.tenancy,
             placement: &self.placement,
-            limiter: self.limiter.as_ref(),
+            limit: self.limit,
+            proxies: self.proxies,
             secure: self.secure,
             draws: &self.draws,
         }
@@ -525,10 +510,38 @@ impl<A: Service> Mailer for Sender<'_, A> {
     }
 }
 
-/// Sends the mails that wait. Call it every few minutes: a mail that failed is sent again.
+/// Sends the mails that wait. [`work`] calls it.
 pub async fn deliver<A: Service>(auth: &A) -> Result<u32, Error> {
     let p = auth.auth();
-    auth_chad_recovery::deliver(p.store, &Sender::<A>(p.hooks)).await
+    auth_chad_recovery::deliver(p.store, &Sender::<A>(p.hooks), p.now).await
+}
+
+/// Most prune batches in one call of [`work`]. The next call continues.
+const PRUNE_BATCHES: usize = 100;
+
+/// What one call of [`work`] did.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct Worked {
+    pub pruned: u64,
+    pub mailed: u32,
+    pub places: Done,
+}
+
+/// The background work of auth: removes expired rows, sends mails that wait, and runs the work of places. Call it
+/// every few seconds from a worker, or from a task in the web process. Any number of processes can call it at once.
+pub async fn work<A: Service>(auth: &A) -> Result<Worked, Error> {
+    let p = auth.auth();
+    let mut pruned = 0;
+    for _ in 0..PRUNE_BATCHES {
+        let batch = p.store.prune(p.now).await?;
+        pruned += batch;
+        if batch == 0 {
+            break;
+        }
+    }
+    let mailed = deliver(auth).await?;
+    let places = run_places(auth).await?;
+    Ok(Worked { pruned, mailed, places })
 }
 
 /// The API below [`Paths::mount`], for a single tenant.
@@ -541,7 +554,7 @@ pub fn oauth_router<A: Service, T: Clone + Send + Sync + 'static>(auth: Arc<A>) 
     oauth::router(auth)
 }
 
-impl<S, H, C, D, R, M, P> Auth<S, H, C, D, R, M, P>
+impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P>
 where
     Self: Service,
 {

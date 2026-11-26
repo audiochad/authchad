@@ -7,15 +7,15 @@
 //! | `initializers` | [`Tables`] |
 //! | `before_routes` | [`routes`] |
 //! | `middlewares` | [`middlewares`] |
-//! | `register_tasks` | [`Prune`], [`SendMail`] |
+//! | `register_tasks` | [`Work`] |
 
 use std::marker::PhantomData;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
-use auth_chad_axum::{Auth, Hooks, Refused, Service, authenticate, deliver, oauth_router, router};
-use auth_chad_core::{Config, Prefix, Store};
+use auth_chad_axum::{Auth, Hooks, Refused, Service, authenticate, oauth_router, router};
+use auth_chad_core::{Config, Prefix};
 use auth_chad_sea_orm::SeaOrmStore;
 use axum::Router;
 use axum::extract::{ConnectInfo, FromRequestParts, Request};
@@ -221,47 +221,23 @@ pub fn refused(e: impl Into<Refused>) -> Error {
     Error::CustomError(auth_chad_axum::status(code), detail)
 }
 
-/// `cargo loco task auth_prune`: removes expired rows. Schedule it.
-pub struct Prune<A>(PhantomData<fn() -> A>);
+/// `cargo loco task auth_work`: removes expired rows, sends the mails that wait and runs the work of places. Run it
+/// from Loco's scheduler every few seconds. Any number of processes can run it at once.
+pub struct Work<A>(PhantomData<fn() -> A>);
 
-impl<A> Default for Prune<A> {
+impl<A> Default for Work<A> {
     fn default() -> Self {
         Self(PhantomData)
     }
 }
 
 #[async_trait]
-impl<A: Service> Task for Prune<A> {
+impl<A: Service> Task for Work<A> {
     fn task(&self) -> TaskInfo {
-        TaskInfo { name: "auth_prune".into(), detail: "Remove expired sessions, tokens and ceremonies".into() }
+        TaskInfo { name: "auth_work".into(), detail: "Prune, send the mails that wait, run the work of places".into() }
     }
 
     async fn run(&self, ctx: &AppContext, _: &Vars) -> Result<()> {
-        let auth = get::<A>(ctx)?;
-        let p = auth.auth();
-        // Each call removes a batch.
-        while p.store.prune(p.now).await.map_err(message)? > 0 {}
-        Ok(())
-    }
-}
-
-/// `cargo loco task auth_mail`: sends the recovery mails that failed. Schedule it every few minutes. The words and the mailer
-/// are in `auth_chad_axum::Hooks::send`.
-pub struct SendMail<A>(PhantomData<fn() -> A>);
-
-impl<A> Default for SendMail<A> {
-    fn default() -> Self {
-        Self(PhantomData)
-    }
-}
-
-#[async_trait]
-impl<A: Service> Task for SendMail<A> {
-    fn task(&self) -> TaskInfo {
-        TaskInfo { name: "auth_mail".into(), detail: "Send the account mails that wait".into() }
-    }
-
-    async fn run(&self, ctx: &AppContext, _: &Vars) -> Result<()> {
-        deliver(get::<A>(ctx)?.as_ref()).await.map(|_| ()).map_err(message)
+        auth_chad_axum::work(get::<A>(ctx)?.as_ref()).await.map(|_| ()).map_err(message)
     }
 }

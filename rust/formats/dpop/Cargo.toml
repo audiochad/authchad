@@ -16,6 +16,7 @@ auth-chad-keys.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
+auth-chad-testing.workspace = true
 proptest.workspace = true
 serde_json = { workspace = true, features = ["std"] }
 

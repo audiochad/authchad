@@ -14,6 +14,7 @@
 | Another provider | [external-login](external-login.md) |
 | Tenants and members | [tenants](tenants.md) |
 | Data in other databases | [directory](directory.md) |
+| Many processes, load balancer, worker | [load-balancer](load-balancer.md) |
 | End-to-end encryption | [e2ee](e2ee.md) |
 | Support (view as a user) | [view-as](view-as.md) |
 | Tests | [testing](testing.md) |

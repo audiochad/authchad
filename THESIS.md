@@ -28,12 +28,12 @@ The library answers: **who, how, how recently, with which key, in which tenant.*
 do this.** Roles, permissions and sharing are out of scope. A tenant boundary is in scope, because a session belongs to
 a tenant.
 
-## One server
+## One program, any number of processes
 
-The design is for one server process with its database. Replay protection and rate limits are in its memory. Who and
-where fit on one server for most applications; what can be in many databases ([spec 15](spec/15-places.md)). An
-application that needs several servers puts a shared limiter in front, and gives its own `Replay`. We do not build that
-yet.
+The same program runs in every process; only its configuration changes. Each request is checked in the users' database,
+and no process trusts another process's word about a session. Rate limits, single-use marks and leases are in that
+database too, so one process and many behave the same. Who and where fit in one database for most applications; what
+can be in many ([spec 15](spec/15-places.md)). Many machines need PostgreSQL. Regions are out of scope for now.
 
 ## Two levels of client
 

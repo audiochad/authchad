@@ -136,7 +136,7 @@ async fn renew(w: &World, key: &SigningKey, of: &device::Issued) -> Result<devic
     let url = "https://api.example.com/oauth/token";
     let text = auth_chad_dpop::assertion(key, w.ctx().now, &mut w.draws(), &of.device.to_string(), url).unwrap();
     let proof = proof(w, key, None);
-    let got = device::assertion_grant(&w.ctx(), &w.store, &mut w.draws(), &w.replay, &text, &proof, url).await;
+    let got = device::assertion_grant(&w.ctx(), &w.store, &mut w.draws(), &text, &proof, url).await;
     attempt(w, got).await
 }
 
@@ -319,16 +319,19 @@ fn the_outbox_is_sent_once_and_never_keeps_a_secret() {
         let post = Post { fail: true.into(), sent: 0.into() };
         request(&w, &p).await.unwrap();
         for left in [2, 2, 2, 2, 0] {
-            assert_eq!(recovery::deliver(&w.store, &post).await.unwrap(), 0);
+            assert_eq!(recovery::deliver(&w.store, &post, w.ctx().now).await.unwrap(), 0);
             assert_eq!(w.store.count("outbox"), left);
+            assert_eq!(recovery::deliver(&w.store, &post, w.ctx().now).await.unwrap(), 0, "the lease holds");
+            w.clock.advance(60);
         }
         let who = p.who(&w).await.unwrap();
         attempt(&w, recovery::cancel(&w.ctx(), &mut w.draws(), &who)).await.unwrap();
         request(&w, &p).await.unwrap();
-        recovery::deliver(&w.store, &post).await.unwrap();
+        recovery::deliver(&w.store, &post, w.ctx().now).await.unwrap();
         post.fail.store(false, std::sync::atomic::Ordering::Relaxed);
-        assert_eq!(recovery::deliver(&w.store, &post).await.unwrap(), 2);
-        assert_eq!((recovery::deliver(&w.store, &post).await.unwrap(), w.store.count("outbox")), (0, 0));
+        w.clock.advance(60);
+        assert_eq!(recovery::deliver(&w.store, &post, w.ctx().now).await.unwrap(), 2);
+        assert_eq!((recovery::deliver(&w.store, &post, w.ctx().now).await.unwrap(), w.store.count("outbox")), (0, 0));
         assert_eq!(post.sent.load(std::sync::atomic::Ordering::Relaxed), 2);
         let status = recovery::status(&w.ctx(), &w.store, &who).await.unwrap();
         assert!(status.ready_at.is_some() && status.hold_until.is_none() && !status.has_key);
