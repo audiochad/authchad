@@ -20,5 +20,6 @@ Draft 0, profile `AC1`. The key words MUST, MUST NOT, SHOULD and MAY are used as
 | [13-api-keys](13-api-keys.md) | Secrets for programs that cannot hold a key |
 | [14-tenants](14-tenants.md) | Tenants, memberships, entering a tenant |
 | [15-places](15-places.md) | Where the data of a tenant or a user is, with a separate directory |
+| [16-encrypted-sync](16-encrypted-sync.md) | Draft, not built: an encrypted keyring and log for each user |
 
 Values marked † are proposals that need a review before the profile is final.
