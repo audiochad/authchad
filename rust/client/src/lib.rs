@@ -399,7 +399,8 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         self.call_with(method, path, &[], json.as_deref()).await
     }
 
-    /// [`Client::call`] with more headers, for example `If-Match`, and a body that is already JSON.
+    /// [`Client::call`] with more headers, for example `If-Match`, and a body that is already JSON. The client sets
+    /// `authorization`, `dpop` and `content-type` itself and refuses them here.
     pub async fn call_with(
         &mut self,
         method: &'static str,
@@ -407,6 +408,12 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         headers: &[(&'static str, String)],
         json: Option<&[u8]>,
     ) -> Result<Response, Error> {
+        if headers
+            .iter()
+            .any(|(k, _)| matches!(k.to_ascii_lowercase().as_str(), "authorization" | "dpop" | "content-type"))
+        {
+            return Err(Error::Malformed);
+        }
         let body = Body::Raw { headers, json };
         let token = self.current().await?;
         let mut res = self.attempt(method, path, Some(&token), &body).await?;

@@ -263,6 +263,6 @@ async fn undo<A: Service>(seen: Seen, who: InPerson, State(auth): St<A>) -> Resu
     let p = auth.auth();
     let ctx = seen.ctx(&p, Tenant::ROOT);
     let done = recovery::undo(&ctx, p.store, &mut p.draws(), &who.0).await?;
-    p.store.commit(done.writes).await?;
+    p.hooks.commit_undo(p.store, &who.0, &done.out, done.writes).await?;
     Ok(StatusCode::NO_CONTENT)
 }

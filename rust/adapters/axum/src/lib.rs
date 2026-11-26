@@ -159,6 +159,18 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
         std::future::ready(false)
     }
 
+    /// Commits the undo of a recovery, which revoked `revoked`. Add what a revocation of each needs, as in
+    /// [`Hooks::commit_revoke`].
+    fn commit_undo(
+        &self,
+        store: &S,
+        _who: &Authenticated,
+        _revoked: &[Device],
+        writes: Writes,
+    ) -> impl Future<Output = Result<(), Error>> + Send {
+        async move { Ok(store.commit(writes).await?) }
+    }
+
     /// Commits a recovery. Add a notice to every address of the user.
     fn commit_recovery(
         &self,

@@ -207,7 +207,11 @@ fn undo_leaves_the_thief_nothing_and_the_owner_everything() {
             assert!(uses(&w, &user, &as_user.access_token).await && uses(&w, &machine, &as_machine.access_token).await);
             let me = cookie_login(&w, &p, &p.soft, 1).await;
             let back = attempt(&w, recovery::undo(&w.ctx(), &w.store, &mut w.draws(), &me).await).await;
-            back.unwrap();
+            let mut revoked: Vec<_> = back.unwrap().iter().map(|d| d.id).collect();
+            let mut expected = [as_user.device, as_machine.device];
+            revoked.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(revoked, expected, "the answer names what the undo revoked");
             for (key, issued) in [(&user, &as_user), (&machine, &as_machine)] {
                 assert!(!uses(&w, key, &issued.access_token).await, "the token ended");
                 assert_eq!(code(renew(&w, key, issued).await), Some(Code::InvalidGrant), "and no new one");

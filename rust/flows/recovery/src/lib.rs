@@ -270,7 +270,7 @@ pub async fn complete(
     Ok(Decision { out: proved, writes })
 }
 
-/// Undoes a recovery, with a passkey that is older than it. Everything that was added since then goes: passkeys and their
+/// Undoes a recovery, with a passkey that is older than it. The answer lists the devices that it revoked. Everything that was added since then goes: passkeys and their
 /// sessions, devices, connected apps, API keys, external identities, a recovery key and the envelopes of the identity
 /// key that were sealed since.
 pub async fn undo(
@@ -278,7 +278,7 @@ pub async fn undo(
     reader: &impl Reader,
     draws: &mut impl Draws,
     who: &Authenticated,
-) -> Result<Decision<()>, Error> {
+) -> Result<Decision<Vec<Device>>, Error> {
     let user = who.in_person()?;
     let session = who.session().ok_or(Code::Forbidden)?;
     let session = reader.get::<Session>(&[session.store()]).await?.ok_or(Code::Unauthenticated)?;
@@ -300,7 +300,9 @@ pub async fn undo(
         writes.push(passkey.delete());
     }
     let devices = reader.find_by::<Device>("user", user.store()).await?;
+    let mut revoked = Vec::new();
     for device in devices.iter().filter(|d| d.row.created >= at && !d.row.revoked) {
+        revoked.push(device.row.clone());
         let mut event = ctx.event(draws, Some(user), "device_revoke");
         event.target = Some(device.row.id.to_string());
         writes.push(device.replace(Device { revoked: true, ..device.row.clone() }));
@@ -321,7 +323,7 @@ pub async fn undo(
     writes.push(Write::delete_where::<Recovery>("user", user.store()));
     writes.push(Write::delete_where::<ApiKey>("user", user.store()));
     writes.push(Write::insert(ctx.event(draws, Some(user), "recovery_undo")));
-    Ok(Decision { out: (), writes })
+    Ok(Decision { out: revoked, writes })
 }
 
 /// The signing key of a recovery key. The client derives it; the server sees only its public part.
