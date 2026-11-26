@@ -1,3 +1,4 @@
+mod docs;
 mod doctor;
 mod members;
 
@@ -13,7 +14,8 @@ const USAGE: &str = "usage:
   auth-chad feature sqlite|postgres tenants|places [--prefix auth_] [--schema public]
   auth-chad memberships sqlite|postgres [--prefix auth_] [--schema public] role:text=member seat:int? …
   auth-chad after-restore sqlite|postgres [--prefix auth_] [--schema public]
-  auth-chad doctor https://app.example.com [--api https://api.example.com] [--json]";
+  auth-chad doctor https://app.example.com [--api https://api.example.com] [--json]
+  auth-chad docs [page | --open]";
 
 fn option<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     let at = args.iter().position(|a| a == name)?;
@@ -75,6 +77,9 @@ fn run(args: &[String]) -> Result<(String, bool), String> {
             let json = args.iter().any(|a| a == "--json");
             Ok((if json { doctor::json(&checks) } else { doctor::text(&checks) }, ok))
         }
+        ["docs"] => Ok((docs::list(), true)),
+        ["docs", "--open"] => Ok((docs::open()?, true)),
+        ["docs", name] => Ok((docs::page(name)?, true)),
         _ => Err(USAGE.into()),
     }
 }

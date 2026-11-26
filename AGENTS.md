@@ -1,7 +1,17 @@
 # Contributor guide
 
-Read `THESIS.md` and the part of `spec/` that you change. The spec is the contract: change it in the same commit as the
-behavior.
+Read [docs/wiki/INDEX.md](docs/wiki/INDEX.md) first, then the wiki page and the part of `spec/` that you change. The
+spec is the contract: change it in the same commit as the behavior.
+
+## The wiki
+
+- A change to a concept, a table, a flow, an interface (trait, hook, extractor) or a crate updates the wiki page in
+  the same pull request: `concepts`, `data`, `flows`, `interfaces` or `map`.
+- Pages start with a header (summary, key terms, related), then "In plain words" (at most 5 short sentences and a
+  picture), then "For developers". Simple words, short sentences, one term for one meaning; new terms go in the
+  glossary in `concepts.md`.
+- Rust code on wiki and recipe pages compiles (`rust/recipes`). Pictures are Mermaid blocks.
+- `scripts/wiki.py check` must pass: every crate in `map.md`, every public trait in `interfaces.md`, every link valid.
 
 ## Where things are
 

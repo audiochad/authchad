@@ -1,6 +1,6 @@
 # 08 Provider
 
-An OAuth 2.1 authorization server with two fixed levels ([thesis](../THESIS.md)).
+An OAuth 2.1 authorization server with two fixed levels ([decision 001](../docs/decisions/001-authentication-only.md)).
 
 ## Both levels
 

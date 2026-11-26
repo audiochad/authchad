@@ -64,6 +64,19 @@ jobs:
             cargo check --quiet -p auth-chad --no-default-features --features $f
           done
 
+  wiki:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v5
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: mdbook@0.5.4
+      - run: python3 scripts/wiki.py check
+      - run: CHROMIUM=google-chrome python3 scripts/wiki.py build
+
   browser:
     runs-on: ubuntu-latest
     steps:

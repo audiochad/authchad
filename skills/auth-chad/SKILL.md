@@ -7,10 +7,13 @@ description: Add authentication to a Rust application with the auth-chad library
 
 ## Before you write code
 
-1. Find the recipe in the table. Read only that page of `docs/recipes/`.
-2. Never write passwords, JWT sessions, CSRF tokens or your own login tables next to this library. It has what replaces
+1. Find the recipe in the table. Read only that page: `docs/recipes/<page>.md` in the auth-chad repository, or
+   `auth-chad docs <page>` (for example `auth-chad docs start`) from the CLI of the pinned version.
+2. For the mental model, read `concepts` (ideas and glossary) and `interfaces` (hooks, extractors, traits) the same way.
+   `auth-chad docs` lists every page.
+3. Never write passwords, JWT sessions, CSRF tokens or your own login tables next to this library. It has what replaces
    them.
-3. Never print or log the master key, tokens, invite links, recovery keys or the database. Tests use fake ones.
+4. Never print or log the master key, tokens, invite links, recovery keys or the database. Tests use fake ones.
 
 | You need | Recipe | Feature |
 |---|---|---|

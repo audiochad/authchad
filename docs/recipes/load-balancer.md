@@ -1,7 +1,7 @@
 # Many processes behind a load balancer
 
 The same binary runs in every process. Each request is checked in the users' database, so any process serves any
-request. Steps and rules: the [wiki](../wiki/scaling.html).
+request. Steps and rules: the [wiki](../wiki/scaling.md).
 
 ```rust
 use std::sync::Arc;

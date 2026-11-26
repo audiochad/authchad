@@ -1,0 +1,19 @@
+# auth-chad wiki index
+
+For coding agents and search. One line for each page: what it answers, and its key terms. Read the page you need, not
+all of them. Exact rules are in `spec/`; task code is in `docs/recipes/`.
+
+- [index.md](index.md): what auth-chad is, what it is for and not for, where to start. Terms: passkey, device key, authentication, authorization, status.
+- [concepts.md](concepts.md): the mental model in seven ideas, and the glossary. Terms: flow, decision, write, commit, Authenticated, tenant, realm, policy, DPoP, ceremony, envelope, hold.
+- [map.md](map.md): repository and crate layout, dependency rules, where to change things, code rules, tests. Terms: formats, flows, adapters, crate, feature, no_std.
+- [data.md](data.md): every table, the request types, rows and versions, writes and their conditions. Terms: row, version, Stored, Write, Decision, Ctx, hash at rest, prefix.
+- [flows.md](flows.md): the request check, decide-then-commit, signup, login, device login, recovery, connected apps, outbox and worker. Terms: ceremony, fresh login, device code, grant, lease.
+- [interfaces.md](interfaces.md): traits and extractors: Hooks, Refusal, By, Store, Reader, Clock, Draws, Placement, Mailer, Columns, Http, Passkeys, Service, Row, Field, Worker; FirstParty, InPerson, FreshLogin, ConnectedApp, ApiKey, Member, Here, At, Caller.
+- [scaling.md](scaling.md): from one process to many, and from one database to many; network assumptions; the worker; unsupported patterns. Terms: step, users' database, directory, place, with_proxies.
+- [recipes.md](recipes.md): the task index, with the feature each task needs.
+- [../decisions/README.md](../decisions/README.md): decisions and their reasons.
+- [../../spec/README.md](../../spec/README.md): the normative spec, by topic.
+- [../../THREATS.md](../../THREATS.md): what the design protects against, and what it does not.
+
+Build the site: `scripts/wiki.py build` (output in `rust/target/wiki`). Check it: `scripts/wiki.py check`.
+From the CLI: `auth-chad docs`, `auth-chad docs <page>`, `auth-chad docs --open`.

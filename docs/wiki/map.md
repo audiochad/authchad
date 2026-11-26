@@ -1,0 +1,144 @@
+# Map
+
+> **Summary:** how the repository and the Rust crates are laid out, which crate may use which, and where to make a change.\
+> **Key terms:** formats, flows, adapters, crate, feature, no_std, dependency rule.\
+> **Related:** [Interfaces](interfaces.md) · [Data](data.md) · [AGENTS.md](../../AGENTS.md)
+
+## In plain words
+
+The code has three layers, like a kitchen. **Formats** check the ingredients: is this signature, key or token correct?
+**Flows** are the recipes: given what is in the fridge, what should happen? They decide, but they touch nothing.
+**Adapters** are the hands: they talk to the database, to the web and to the clock. A lower layer never calls a higher
+one, so the rules can be tested without a database or a network.
+
+```mermaid
+flowchart TB
+    subgraph adapters [Adapters: all I/O]
+        axum[axum: HTTP API]
+        sqlite[sqlite]
+        postgres[postgres]
+        seaorm[sea-orm]
+    end
+    subgraph flows [Flows: decisions, no I/O]
+        signup
+        passkey
+        session
+        device
+        recovery
+        more[tenant, place, provider, oidc, e2ee, api-key]
+    end
+    subgraph formats [Formats: parse and check]
+        core
+        webauthn
+        dpop
+        jose
+        keys
+    end
+    adapters --> flows --> formats
+    adapters --> formats
+```
+
+## The repository
+
+| Folder | What is in it |
+|---|---|
+| `spec/` | The exact rules. Change it in the same commit as the behavior |
+| `schema/` | Reference SQL for SQLite and PostgreSQL: the core tables, and each optional feature |
+| `docs/wiki/` | This wiki |
+| `docs/recipes/` | One page for each task. The Rust code on them compiles |
+| `docs/decisions/` | What we decided, and why |
+| `skills/` | Instructions for coding agents that use auth-chad in an application |
+| `rust/` | The Rust workspace |
+| `rust/loco/` | A separate workspace: the adapter for Loco, and an example |
+
+## The crates
+
+| Crate | Layer | Job |
+|---|---|---|
+| `auth-chad-core` | format | Shared types: IDs, rows and tables, writes and decisions, `Authenticated`, policies, errors, shared state (single-use marks, limits, leases), SQL text |
+| `auth-chad-keys` | format | ES256, Ed25519 and RS256 keys, JWK, thumbprints |
+| `auth-chad-webauthn` | format | Checks passkey registrations and assertions |
+| `auth-chad-jose` | format | A strict subset of JWS, JWK and JWT |
+| `auth-chad-dpop` | format | DPoP proofs and nonces |
+| `auth-chad-signup` | flow | Open, invite-only and external signup |
+| `auth-chad-passkey` | flow | Register, log in, add and remove passkeys |
+| `auth-chad-session` | flow | Cookie or key-bound sessions, renew, fresh login, logout, entering a tenant |
+| `auth-chad-tenant` | flow | Tenants and memberships |
+| `auth-chad-place` | flow | Where the data of a tenant or user is |
+| `auth-chad-recovery` | flow | Recovery key, tenant owners, email |
+| `auth-chad-device` | flow | Device login (RFC 8628) and machine keys |
+| `auth-chad-api-key` | flow | API keys (optional, not recommended) |
+| `auth-chad-oidc` | flow | Identity proof from another provider |
+| `auth-chad-provider` | flow | OAuth for first-party and connected apps |
+| `auth-chad-e2ee` | flow | End-to-end encryption: identity secrets, envelopes, recovery |
+| `auth-chad-sqlite` | adapter | Store on SQLite |
+| `auth-chad-postgres` | adapter | Store on PostgreSQL |
+| `auth-chad-sea-orm` | adapter | Store on the application's SeaORM connection |
+| `auth-chad-axum` | adapter | The HTTP API, extractors, hooks, the worker, the browser script |
+| `auth-chad` | facade | Re-exports the crates by feature. Applications depend on this one |
+| `auth-chad-client` | client | The account API from a CLI, or from wasm in a browser (feature `browser`) |
+| `auth-chad-cli` | tool | The `auth-chad` command: schema, features, memberships, after-restore, doctor, docs |
+| `auth-chad-testing` | test | A memory store, a fake clock, fake random bytes, a soft authenticator, storage tests |
+| `auth-chad-flow-tests` | test | Every flow together |
+| `auth-chad-recipes` | test | Compiles the Rust code in the recipes and in this wiki |
+| `example-minimal` | example | A whole application with passkeys |
+| `auth-chad-loco` | adapter | Loco integration (in `rust/loco/`) |
+| `example-loco` | example | A Loco application with auth-chad (in `rust/loco/`) |
+
+## For developers
+
+### Dependency rules
+
+1. `formats` depend on `formats` only. `flows` depend on `formats`. Adapters depend on both.
+2. A flow depends on no other flow, with these exceptions: `signup` and `recovery` use `passkey`; `recovery` and
+   `tenant` use `session` to end sessions. Shared types are in `core`.
+3. `formats` and `flows` are `no_std` with `alloc`: no async runtime, no clock, no randomness, no environment.
+4. Only adapters name a database, a web framework or an async runtime.
+5. Nothing here knows an application's domain.
+
+### Features of the `auth-chad` crate
+
+```toml
+auth-chad = { git = "https://github.com/audiochad/auth-chad", rev = "<commit>", features = ["axum", "postgres"] }
+```
+
+| Feature | Adds |
+|---|---|
+| `passkey`, `session`, `signup` | The default |
+| `tenant`, `place`, `recovery`, `device`, `provider`, `oidc`, `api-key`, `e2ee` | One flow each |
+| `sqlite`, `postgres`, `sea-orm` | A store |
+| `axum` | The HTTP API, with every flow it needs |
+| `client` | The Rust client |
+| `rs256-sign` | RS256 ID tokens for the provider |
+
+### Where to make a change
+
+| Change | Place |
+|---|---|
+| A table or column | `rust/formats/core/src/rows.rs`, then `AUTH_CHAD_BLESS=1 cargo test -p auth-chad-sqlite -p auth-chad-postgres` |
+| A limit or a policy | `rust/formats/core/src/{config,policy}.rs` |
+| A login, session or OAuth rule | `rust/flows/*` |
+| An HTTP route, extractor or hook | `rust/adapters/axum/src` |
+| A refusal code | `rust/formats/core/src/error.rs` and `rust/adapters/axum/src/error.rs` |
+| A task page | `docs/recipes/`, and add it to `rust/recipes/src/lib.rs` |
+
+### Code rules
+
+- Pure functions. Side effects behind traits, with generics and not `dyn`.
+- Borrow before own: `&str` before `String`.
+- No logging, no `unsafe`, no `unwrap` outside tests, no comments that repeat the code.
+- Tests run in parallel and need no network.
+- A new dependency needs a reason in the pull request. Never write cryptography.
+
+### Tests
+
+| Test | Covers |
+|---|---|
+| Official vectors, Wycheproof | `formats` |
+| Unit and property tests with a fake clock | Every flow |
+| Storage conformance (`auth-chad-testing::conformance`) | Every store |
+| HTTP tests (`rust/adapters/axum/tests`) | Every route |
+| Browser tests with a virtual authenticator | `example-minimal`, the Loco example |
+| Compiled recipes and wiki | `auth-chad-recipes` |
+
+All crates have one version and release together. Before 1.0 an application pins a commit.

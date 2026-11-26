@@ -1,0 +1,63 @@
+# Summary
+
+[auth-chad](docs/wiki/index.md)
+
+# Understand
+
+- [Concepts](docs/wiki/concepts.md)
+- [Map](docs/wiki/map.md)
+- [Data](docs/wiki/data.md)
+- [Flows](docs/wiki/flows.md)
+- [Interfaces](docs/wiki/interfaces.md)
+- [Scaling](docs/wiki/scaling.md)
+
+# Build
+
+- [Recipes](docs/wiki/recipes.md)
+    - [Start](docs/recipes/start.md)
+    - [Protect a route](docs/recipes/protect-a-route.md)
+    - [Sensitive action](docs/recipes/sensitive-action.md)
+    - [Invites](docs/recipes/invites.md)
+    - [Own tables](docs/recipes/own-tables.md)
+    - [Devices](docs/recipes/devices.md)
+    - [Connected apps](docs/recipes/connected-apps.md)
+    - [API keys](docs/recipes/api-keys.md)
+    - [Recovery](docs/recipes/recovery.md)
+    - [External login](docs/recipes/external-login.md)
+    - [Tenants](docs/recipes/tenants.md)
+    - [Directory](docs/recipes/directory.md)
+    - [Load balancer](docs/recipes/load-balancer.md)
+    - [Client](docs/recipes/client.md)
+    - [End-to-end encryption](docs/recipes/e2ee.md)
+    - [View as a user](docs/recipes/view-as.md)
+    - [Testing](docs/recipes/testing.md)
+    - [Loco](docs/loco.md)
+
+# Reference
+
+- [Specification](spec/README.md)
+    - [00 Conventions](spec/00-conventions.md)
+    - [01 Model](spec/01-model.md)
+    - [02 Flows](spec/02-flows.md)
+    - [03 Passkeys](spec/03-passkeys.md)
+    - [04 Sessions](spec/04-sessions.md)
+    - [05 Signup](spec/05-signup.md)
+    - [06 Recovery](spec/06-recovery.md)
+    - [07 Devices](spec/07-devices.md)
+    - [08 Provider](spec/08-provider.md)
+    - [09 External identity](spec/09-external-identity.md)
+    - [10 Storage](spec/10-storage.md)
+    - [11 Traces](spec/11-traces.md)
+    - [12 End-to-end encryption](spec/12-e2ee.md)
+    - [13 API keys](spec/13-api-keys.md)
+    - [14 Tenants](spec/14-tenants.md)
+    - [15 Places](spec/15-places.md)
+    - [16 Encrypted sync (draft)](spec/16-encrypted-sync.md)
+- [Threats](THREATS.md)
+- [Decisions](docs/decisions/README.md)
+    - [Authentication only](docs/decisions/001-authentication-only.md)
+    - [A scaling path](docs/decisions/002-scaling-path.md)
+    - [Tenants and places](docs/decisions/003-tenants-and-places.md)
+    - [Optional tables](docs/decisions/004-optional-tables.md)
+    - [End-to-end encryption in the routes](docs/decisions/005-e2ee-routes.md)
+- [Index for agents](docs/wiki/INDEX.md)

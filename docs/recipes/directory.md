@@ -2,7 +2,7 @@
 
 The users' database becomes the directory: users, sessions, tenants, memberships and the place of each tenant or user.
 Your data is on PostgreSQL servers: each with one database for many tenants, or one database for each. Rules:
-[spec 15](../../spec/15-places.md). When to use it: the [wiki](../wiki/scaling.html#step3).
+[spec 15](../../spec/15-places.md). When to use it: the [wiki](../wiki/scaling.md#step-3-your-data-on-database-servers).
 
 ```rust
 use std::collections::HashMap;

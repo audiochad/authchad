@@ -1,29 +1,26 @@
 # auth-chad
 
-Authentication parts that an application can combine and run itself, without a third-party provider. Strict about
-security, open about everything else.
+Passkey login, sessions, devices and recovery that an application runs itself, in its own database, without passwords
+and without a login company in the middle. Strict about security, open about everything else.
 
-**Status: before a first release.** The Rust crates work and are tested. There was no external security review yet, and
-the specification has values that need one (†).
+**Status: before a first release.** The Rust crates work and are tested. There was no external security review yet.
+
+**Start here: [the wiki](docs/wiki/index.md).** What it is for and not for, the concepts, the crates, the data, the
+flows and the interfaces, each with a plain summary first and code after it.
+
+| You want | Go to |
+|---|---|
+| To understand it | [Concepts](docs/wiki/concepts.md) |
+| To add it to an application | [Recipes](docs/wiki/recipes.md) |
+| The exact rules | [spec/](spec/README.md) |
+| To judge the security | [THREATS.md](THREATS.md) |
+| The reasons for a decision | [docs/decisions/](docs/decisions/README.md) |
+| To work on this repository (agents too) | [AGENTS.md](AGENTS.md) |
+| To use it from a coding agent | [skills/auth-chad](skills/auth-chad/SKILL.md) |
 
 ```sh
-cargo run -p example-minimal   # in rust/: a whole application with passkeys, on http://localhost:3000
+cd rust && cargo run -p example-minimal   # a whole application with passkeys, on http://localhost:3000
+scripts/wiki.py build --open              # the wiki in your browser
 ```
-
-For coding agents: [AGENTS.md](AGENTS.md) to work on this repository, [skills/auth-chad](skills/auth-chad/SKILL.md) to use it
-in an application.
-
-| Document | Content |
-|---|---|
-| [THESIS.md](THESIS.md) | What we believe, what we refuse |
-| [THREATS.md](THREATS.md) | What the design protects against, and what it does not |
-| [LAYOUT.md](LAYOUT.md) | Repository, crates, dependency rules, budgets, order of work |
-| [spec/](spec/README.md) | The normative specification |
-| [docs/recipes/](docs/recipes/README.md) | How to add one thing |
-| [docs/loco.md](docs/loco.md) | With Loco and SeaORM: wiring, examples, gaps |
-| [docs/wiki/](docs/wiki/scaling.html) | Pages to open in a browser. Now: how to grow from one process to many, and from one database to many |
-| [docs/extraction.md](docs/extraction.md) | How the first consumer moves its code here |
-
-The specification and its test traces are the product. Each language is an implementation of them. Rust is the first.
 
 MIT license.

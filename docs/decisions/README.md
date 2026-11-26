@@ -1,0 +1,16 @@
+# Decisions
+
+> **Summary:** what we decided, and why, one short page each. The wiki explains how things work; these pages keep the reasons.\
+> **Key terms:** decision, reason, refused, not now.\
+> **Related:** [wiki](../wiki/index.md) · [spec](../../spec/README.md)
+
+Each page has: the date, what was decided, why, and what it rules out. A new decision gets the next number. A
+decision that changes gets a new page that names the old one.
+
+| No. | Decision | Date |
+|---|---|---|
+| [001](001-authentication-only.md) | Authentication only, keys only, one strict profile | 2026-11-24 |
+| [002](002-scaling-path.md) | One program and a scaling path of three steps | 2026-11-25 |
+| [003](003-tenants-and-places.md) | Tenants as session boundaries; places by tenant or by user | 2026-11-25 |
+| [004](004-optional-tables.md) | Tenants and places are optional table features | 2026-11-25 |
+| [005](005-e2ee-routes.md) | End-to-end encryption and app hooks in the HTTP routes | 2026-11-26 |

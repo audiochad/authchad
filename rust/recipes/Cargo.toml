@@ -1,6 +1,6 @@
 [package]
 name = "auth-chad-recipes"
-description = "Compiles docs/recipes"
+description = "Compiles the Rust code in docs/recipes and docs/wiki"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

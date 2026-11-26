@@ -1,7 +1,7 @@
 # Tenants
 
 A tenant is an organization or a customer: a boundary for sessions, with members. Rules: [spec 14](../../spec/14-tenants.md).
-How to grow: the [wiki](../wiki/scaling.html). Load balancer settings for both kinds of address:
+How to grow: the [wiki](../wiki/scaling.md). Load balancer settings for both kinds of address:
 [load-balancer](load-balancer.md).
 
 ```rust
