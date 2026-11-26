@@ -15,6 +15,7 @@ axum.workspace = true
 tokio = { workspace = true, features = ["rt", "time"] }
 
 serde = { workspace = true, features = ["std"] }
+serde_json = { workspace = true, features = ["std"] }
 
 [lints]
 workspace = true

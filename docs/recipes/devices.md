@@ -16,15 +16,28 @@ Merge `auth.oauth_router()` at the root. A device makes a key, and sends it with
 ```rust
 use auth_chad::{Authenticated, Store};
 use auth_chad::axum::Hooks;
+use auth_chad::core::rows::DeviceKind;
 
 #[derive(Clone)]
 struct App;
 
 impl<S: Store> Hooks<S> for App {
+    async fn may_request_device(&self, scope: &str, _data: &str) -> bool {
+        scope == "user" || scope == "machine"   // anything else: invalid_scope
+    }
+
     async fn may_approve(&self, _who: &Authenticated, scope: &str, _data: &str) -> bool {
-        scope == "user"
+        scope == "user"   // also who may see and deny the request
+    }
+
+    fn device_kind(&self, scope: &str, _data: &str, _asked: DeviceKind) -> Option<DeviceKind> {
+        Some(if scope == "machine" { DeviceKind::Machine } else { DeviceKind::User })   // the scope decides
     }
 }
 ```
+
+- `commit_approve` gets the approval's own `"app"` field and the writes: add your rows, for example a key sealed to the
+  device, in the same commit. `commit_revoke` does the same for a revocation, and can refuse it.
+- `GET /auth/devices?kind=user` lists only one kind.
 
 A user device acts as the user. A machine acts as itself (`Subject::Machine`). Neither is ever fresh.

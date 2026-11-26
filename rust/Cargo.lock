@@ -306,6 +306,7 @@ dependencies = [
  "auth-chad-testing",
  "axum",
  "serde",
+ "serde_json",
  "tokio",
 ]
 

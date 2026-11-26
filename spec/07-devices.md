@@ -15,6 +15,8 @@ device code, a user code and the verification address. The **fingerprint** of th
 - A user code alone opens nothing: 8 characters from an unambiguous alphabet, rate-limited, single use, at most 15
   minutes.
 - Denying is one click, and ends the request.
+- The application decides which scopes a device may ask for, who may see, approve and deny a request, and the kind of
+  the approved device. It can add its own writes to the commits of an approval and a revocation.
 
 ## Tokens
 

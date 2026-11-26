@@ -164,6 +164,9 @@ async fn signup_start<A: Service>(
     Json(body): Json<SignupStart>,
 ) -> Result<Json<CreationOptions>> {
     let p = auth.auth();
+    if !p.hooks.valid_names(body.identifier.as_deref(), &body.display_name) {
+        return Err(Refused(Code::InvalidRequest));
+    }
     // Creating the user uses the identity up: it can belong to one user only.
     let who = if body.external { Some(crate::external::checked(&p, &headers, "signup")?.0) } else { None };
     let permission = match (&who, body.invite.as_deref()) {
@@ -194,6 +197,9 @@ struct SignupFinish {
     /// With end-to-end encryption.
     #[serde(default)]
     e2ee: Option<SignupKeys>,
+    /// The application's own data, for [`Hooks::commit_signup`].
+    #[serde(default)]
+    app: serde_json::Value,
 }
 
 async fn signup_finish<A: Service>(
@@ -218,7 +224,7 @@ async fn signup_finish<A: Service>(
     if let Some(keys) = &body.e2ee {
         writes.extend(e2ee::signup(&root, made.out.user.id, &body.credential.id, keys)?);
     }
-    p.hooks.commit_signup(p.store, &made.out, writes).await?;
+    p.hooks.commit_signup(p.store, &made.out, &body.app, writes).await?;
     Ok(opened(&p, made.out.user.id, session.out, bind, None))
 }
 
@@ -492,6 +498,9 @@ async fn add_start<A: Service>(
     Json(b): Json<NamesBody>,
 ) -> Result<Json<CreationOptions>> {
     let p = auth.auth();
+    if !p.hooks.valid_names(Some(&b.user_name), &b.display_name) {
+        return Err(Refused(Code::InvalidRequest));
+    }
     let names = Names { user_name: &b.user_name, display_name: &b.display_name };
     Ok(Json(passkey::add_start(&p.ctx(Tenant::ROOT, None), p.store, &mut p.draws(), fresh.0, names).await?))
 }
@@ -552,8 +561,9 @@ struct InviteBody {
 async fn invite<A: Service>(who: InPerson, State(auth): St<A>, Json(b): Json<InviteBody>) -> Result<Json<NewInvite>> {
     let user = inviter(auth.as_ref(), &who.0).await?;
     let p = auth.auth();
+    let data = p.hooks.invite_data(p.store, &who.0, Tenant::ROOT, &b.data).await.ok_or(Code::Forbidden)?;
     let ctx = p.ctx(Tenant::ROOT, None);
-    let made = signup::create_invite(&ctx, &mut p.draws(), Some(user), b.identifier.as_deref(), &b.data);
+    let made = signup::create_invite(&ctx, &mut p.draws(), Some(user), b.identifier.as_deref(), &data);
     p.store.commit(made.writes).await?;
     Ok(Json(made.out))
 }
@@ -562,6 +572,7 @@ async fn invite<A: Service>(who: InPerson, State(auth): St<A>, Json(b): Json<Inv
 struct InviteRow {
     id: String,
     identifier: Option<String>,
+    data: String,
     expires: UnixTime,
 }
 
@@ -569,8 +580,12 @@ async fn invites<A: Service>(who: InPerson, State(auth): St<A>) -> Result<Json<V
     inviter(auth.as_ref(), &who.0).await?;
     let p = auth.auth();
     let rows = signup::invites(&p.ctx(Tenant::ROOT, None), p.store).await?;
-    let row =
-        |i: auth_chad_core::rows::Invite| InviteRow { id: b64(&i.hash), identifier: i.identifier, expires: i.expires };
+    let row = |i: auth_chad_core::rows::Invite| InviteRow {
+        id: b64(&i.hash),
+        identifier: i.identifier,
+        data: i.data,
+        expires: i.expires,
+    };
     Ok(Json(rows.into_iter().map(row).collect()))
 }
 

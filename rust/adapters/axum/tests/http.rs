@@ -6,7 +6,7 @@ use auth_chad_api_key::ApiKeys;
 use auth_chad_axum::{ApiKey, Auth, ConnectedApp, External, FirstParty, FreshLogin, Hooks, InPerson, Mail, ViewMode};
 use auth_chad_core::encoding::{b64, unb64_array};
 use auth_chad_core::policy::Policy;
-use auth_chad_core::rows::User;
+use auth_chad_core::rows::{DeviceKind, User};
 use auth_chad_core::{Authenticated, Clock as _, Config, Draws as _, Reader as _, SignupMode, UserId};
 use auth_chad_dpop::{Target, prove};
 use auth_chad_jose::{Header, KeySet, sign};
@@ -43,6 +43,73 @@ impl Hooks<MemStore> for App {
 
     async fn may_approve(&self, _: &Authenticated, scope: &str, _: &str) -> bool {
         scope != "forbidden"
+    }
+
+    async fn commit_signup(
+        &self,
+        store: &MemStore,
+        _: &auth_chad_signup::Created,
+        app: &Value,
+        writes: Vec<auth_chad_core::Write>,
+    ) -> Result<(), auth_chad_core::Error> {
+        if app["block"] == true {
+            return Err(auth_chad_core::Code::InvalidRequest.into());
+        }
+        Ok(auth_chad_core::Store::commit(store, writes).await?)
+    }
+
+    fn valid_names(&self, _: Option<&str>, display_name: &str) -> bool {
+        !display_name.contains('!')
+    }
+
+    async fn invite_data(
+        &self,
+        _: &MemStore,
+        _: &Authenticated,
+        _: auth_chad_core::Tenant,
+        asked: &str,
+    ) -> Option<String> {
+        (asked != "admin").then(|| asked.into())
+    }
+
+    async fn may_request_device(&self, scope: &str, _: &str) -> bool {
+        scope != "never"
+    }
+
+    fn device_kind(&self, scope: &str, _: &str, asked: DeviceKind) -> Option<DeviceKind> {
+        match (scope, asked) {
+            ("machine", _) => Some(DeviceKind::Machine),
+            (_, DeviceKind::Machine) => None,
+            _ => Some(DeviceKind::User),
+        }
+    }
+
+    async fn commit_approve(
+        &self,
+        store: &MemStore,
+        _: &Authenticated,
+        _: &auth_chad_core::rows::DeviceRequest,
+        _: DeviceKind,
+        app: &Value,
+        writes: Vec<auth_chad_core::Write>,
+    ) -> Result<(), auth_chad_core::Error> {
+        if app["refuse"] == true {
+            return Err(auth_chad_core::Code::InvalidRequest.into());
+        }
+        Ok(auth_chad_core::Store::commit(store, writes).await?)
+    }
+
+    async fn commit_revoke(
+        &self,
+        store: &MemStore,
+        _: &Authenticated,
+        device: &auth_chad_core::rows::Device,
+        writes: Vec<auth_chad_core::Write>,
+    ) -> Result<(), auth_chad_core::Error> {
+        if device.kind == DeviceKind::Machine {
+            return Err(auth_chad_core::Code::Forbidden.into());
+        }
+        Ok(auth_chad_core::Store::commit(store, writes).await?)
     }
 
     async fn may_create_key(&self, _: &Authenticated, scopes: &[&str]) -> bool {
@@ -463,7 +530,30 @@ async fn devices() {
         StatusCode::FORBIDDEN,
         "the application said no"
     );
+    let page = s.call("GET", &format!("/auth/device/{code}"), &fresh, json!(null)).await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN, "nor may see it");
+    let deny = s.call("POST", &format!("/auth/device/{code}/deny"), &fresh, json!({})).await;
+    assert_eq!(deny.status, StatusCode::FORBIDDEN, "nor deny it");
+    let never = s.form("/oauth/device_authorization", Some(&key), &[("device_name", "n"), ("scope", "never")]).await;
+    assert_eq!((never.status, &never.body["error"]), (StatusCode::BAD_REQUEST, &json!("invalid_scope")));
+    let asked = s.form("/oauth/device_authorization", Some(&key), &[("device_name", "d")]).await;
+    let code = asked.body["user_code"].as_str().unwrap().to_owned();
+    let approve = format!("/auth/device/{code}/approve");
+    let refused = s.call("POST", &approve, &fresh, json!({ "app": { "refuse": true } })).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "the application refused the commit");
+    let machine = s.call("POST", &approve, &fresh, json!({ "machine": true })).await;
+    assert_eq!(machine.status, StatusCode::FORBIDDEN, "this scope gives no machine");
     assert_eq!(s.call("POST", &format!("/auth/device/{code}/deny"), &fresh, json!({})).await.status, 204);
+    let other = SigningKey::ed25519(&[33; 32]);
+    let asked =
+        s.form("/oauth/device_authorization", Some(&other), &[("device_name", "m"), ("scope", "machine")]).await;
+    let code = asked.body["user_code"].as_str().unwrap().to_owned();
+    assert_eq!(s.call("POST", &format!("/auth/device/{code}/approve"), &fresh, json!({})).await.status, 204);
+    let machines = s.call("GET", "/auth/devices?kind=machine", &fresh, json!(null)).await;
+    assert_eq!(machines.body.as_array().unwrap().len(), 1, "the scope made it a machine");
+    let machine_id = machines.body[0]["id"].as_str().unwrap().to_owned();
+    let revoke = s.call("DELETE", &format!("/auth/devices/{machine_id}"), &fresh, json!(null)).await;
+    assert_eq!(revoke.status, StatusCode::FORBIDDEN, "the application keeps machines");
     let asked = s.form("/oauth/device_authorization", Some(&key), &[("device_name", "y")]).await;
     let code = asked.body["user_code"].as_str().unwrap().to_owned();
     let device_code = asked.body["device_code"].as_str().unwrap().to_owned();
@@ -473,7 +563,8 @@ async fn devices() {
     let proof = s.proof(&key, "GET", "/hello", Some(&token)).await;
     let req = Request::get("/hello").header("authorization", format!("DPoP {token}")).header("dpop", proof);
     assert_eq!(s.send(req.body(Body::empty()).unwrap()).await.status, StatusCode::OK);
-    let rows = s.call("GET", "/auth/devices", &fresh, json!(null)).await;
+    let rows = s.call("GET", "/auth/devices?kind=user", &fresh, json!(null)).await;
+    assert_eq!(rows.body.as_array().unwrap().len(), 1);
     let id = rows.body[0]["id"].as_str().unwrap().to_owned();
     assert_eq!(s.call("DELETE", &format!("/auth/devices/{id}"), &fresh, json!(null)).await.status, 204);
     let proof = s.proof(&key, "GET", "/hello", Some(&token)).await;
@@ -1263,4 +1354,28 @@ async fn without_end_to_end_encryption_envelopes_are_refused() {
     body["e2ee"] = json!({ "envelope": envelope, "recovery_envelope": envelope, "recovery_verifier": verifier });
     let done = s.call("POST", "/auth/signup/finish", "", body).await;
     assert_eq!((done.status, &done.body["error"]), (StatusCode::BAD_REQUEST, &json!("invalid_request")));
+}
+
+#[tokio::test]
+async fn the_application_checks_names_invites_and_its_own_signup_data() {
+    let s = site();
+    let j = join(&s).await;
+    let bad = s.call("POST", "/auth/signup/start", "", json!({ "display_name": "a!" })).await;
+    assert_eq!(bad.body["error"], "invalid_request");
+    let admin = s.call("POST", "/auth/invites", &j.cookie, json!({ "data": "admin" })).await;
+    assert_eq!(admin.status, StatusCode::FORBIDDEN, "the hook keeps admin invites");
+    let made = s.call("POST", "/auth/invites", &j.cookie, json!({ "data": "team" })).await;
+    assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+    let list = s.call("GET", "/auth/invites", &j.cookie, json!(null)).await;
+    assert_eq!(list.body[0]["data"], "team");
+    let soft = World::passkey(7);
+    let options = s.call("POST", "/auth/signup/start", "", json!({ "display_name": "kim" })).await;
+    let mut body = created(&soft, &options.body);
+    body["app"] = json!({ "block": true });
+    let blocked = s.call("POST", "/auth/signup/finish", "", body).await;
+    assert_eq!(blocked.body["error"], "invalid_request", "the application refused the signup");
+    let options = s.call("POST", "/auth/signup/start", "", json!({ "display_name": "kim" })).await;
+    let mut body = created(&soft, &options.body);
+    body["app"] = json!({ "block": false });
+    assert_eq!(s.call("POST", "/auth/signup/finish", "", body).await.status, StatusCode::OK);
 }

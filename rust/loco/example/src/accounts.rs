@@ -84,12 +84,14 @@ impl Hooks<SeaOrmStore> for Accounts {
         &self,
         store: &SeaOrmStore,
         created: &Created,
+        _app: &serde_json::Value,
         writes: Vec<Write>,
-    ) -> Result<(), CommitError> {
+    ) -> Result<(), auth_chad::Error> {
         let tx = store.begin().await?;
         apply(&tx, store.sql(), writes).await?;
         add_user(&tx, created).await.map_err(|_| CommitError::Backend)?;
-        tx.commit().await.map_err(|_| CommitError::Backend)
+        tx.commit().await.map_err(|_| CommitError::Backend)?;
+        Ok(())
     }
 
     /// Support staff can see the application as a user, and change what that user can change.

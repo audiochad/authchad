@@ -435,6 +435,9 @@ async fn device_authorization<A: Service>(
     let Form(f) = form.map_err(|_| Code::InvalidRequest)?;
     let proof = proof?.0.ok_or(Code::DpopProof)?;
     let p = auth.auth();
+    if !p.hooks.may_request_device(&f.scope, &f.data).await {
+        return Err(Code::InvalidScope.into());
+    }
     let ctx = p.ctx(Tenant::ROOT, ip.as_deref());
     let ask = device::Request { name: &f.device_name, scope: &f.scope, data: &f.data };
     let d = device::request(&ctx, &mut p.draws(), &proof, ask)?;
@@ -557,6 +560,9 @@ async fn waiting<A: Service>(who: InPerson, State(auth): St<A>, Path(code): Path
     }
     let w = device::find(&p.ctx(Tenant::ROOT, None), p.store, &code).await?;
     let r = w.request();
+    if !p.hooks.may_approve(&who.0, &r.scope, &r.data).await {
+        return Err(Refused(Code::Forbidden));
+    }
     Ok(Json(WaitingBody {
         device: r.device,
         name: r.name.clone(),
@@ -573,6 +579,9 @@ struct ApproveBody {
     /// The device acts as itself, and not as the user.
     #[serde(default)]
     machine: bool,
+    /// The application's own data, for [`Hooks::commit_approve`](crate::Hooks::commit_approve).
+    #[serde(default)]
+    app: Value,
 }
 
 async fn approve<A: Service>(
@@ -588,9 +597,11 @@ async fn approve<A: Service>(
     if !p.hooks.may_approve(&who.0, &w.request().scope, &w.request().data).await {
         return Err(Refused(Code::Forbidden));
     }
-    let kind = if b.machine { DeviceKind::Machine } else { DeviceKind::User };
+    let asked = if b.machine { DeviceKind::Machine } else { DeviceKind::User };
+    let ask = w.request();
+    let kind = p.hooks.device_kind(&ask.scope, &ask.data, asked).ok_or(Code::Forbidden)?;
     let d = device::approve(&ctx, p.store, &mut p.draws(), fresh.0, &w, kind).await?;
-    p.store.commit(d.writes).await?;
+    p.hooks.commit_approve(p.store, &who.0, w.request(), kind, &b.app, d.writes).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -598,6 +609,9 @@ async fn deny<A: Service>(who: InPerson, State(auth): St<A>, Path(code): Path<St
     let p = auth.auth();
     let ctx = p.ctx(Tenant::ROOT, None);
     let w = device::find(&ctx, p.store, &code).await?;
+    if !p.hooks.may_approve(&who.0, &w.request().scope, &w.request().data).await {
+        return Err(Refused(Code::Forbidden));
+    }
     let d = device::deny(&ctx, &mut p.draws(), who.user()?, &w);
     p.store.commit(d.writes).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -613,8 +627,22 @@ struct DeviceRow {
     revoked: bool,
 }
 
-async fn devices<A: Service>(who: InPerson, State(auth): St<A>) -> Result<Json<Vec<DeviceRow>>> {
-    let rows = device::list(auth.auth().store, who.user()?).await?;
+#[derive(Deserialize)]
+struct DeviceQuery {
+    /// `user` or `machine`: only devices of this kind.
+    #[serde(default)]
+    kind: Option<String>,
+}
+
+async fn devices<A: Service>(
+    who: InPerson,
+    State(auth): St<A>,
+    Query(q): Query<DeviceQuery>,
+) -> Result<Json<Vec<DeviceRow>>> {
+    let mut rows = device::list(auth.auth().store, who.user()?).await?;
+    if let Some(kind) = q.kind.as_deref() {
+        rows.retain(|d| d.kind.as_str() == kind);
+    }
     let row = |d: auth_chad_core::rows::Device| DeviceRow {
         id: d.id,
         name: d.name,
@@ -630,10 +658,8 @@ async fn revoke_device<A: Service>(who: InPerson, State(auth): St<A>, Path(id): 
     let user = who.user()?;
     let p = auth.auth();
     let id = DeviceId::parse(&id).ok_or(Code::NotFound)?;
-    if !device::list(p.store, user).await?.iter().any(|d| d.id == id) {
-        return Err(Refused(Code::NotFound));
-    }
+    let found = device::list(p.store, user).await?.into_iter().find(|d| d.id == id).ok_or(Code::NotFound)?;
     let d = device::revoke(&p.ctx(Tenant::ROOT, None), p.store, &mut p.draws(), user, id).await?;
-    p.store.commit(d.writes).await?;
+    p.hooks.commit_revoke(p.store, &who.0, &found, d.writes).await?;
     Ok(StatusCode::NO_CONTENT)
 }

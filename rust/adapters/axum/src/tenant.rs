@@ -497,8 +497,9 @@ async fn invite<A: Service>(
 ) -> Result<Json<NewInvite>> {
     let p = auth.auth();
     let (user, t, guard) = inviter(&p, &who, &name).await?;
+    let data = p.hooks.invite_data(p.store, &who.0, t.id, &b.data).await.ok_or(Code::Forbidden)?;
     let ctx = p.ctx(t.id, None);
-    let made = signup::create_invite(&ctx, &mut p.draws(), Some(user), b.identifier.as_deref(), &b.data);
+    let made = signup::create_invite(&ctx, &mut p.draws(), Some(user), b.identifier.as_deref(), &data);
     let made = made.and(guard);
     p.store.commit(made.writes).await?;
     Ok(Json(made.out))
@@ -508,6 +509,7 @@ async fn invite<A: Service>(
 struct InviteRow {
     id: String,
     identifier: Option<String>,
+    data: String,
     expires: UnixTime,
 }
 
@@ -521,7 +523,7 @@ async fn invites<A: Service>(
     let rows = signup::invites(&p.ctx(t.id, None), p.store).await?;
     Ok(Json(
         rows.into_iter()
-            .map(|i| InviteRow { id: b64(&i.hash), identifier: i.identifier, expires: i.expires })
+            .map(|i| InviteRow { id: b64(&i.hash), identifier: i.identifier, data: i.data, expires: i.expires })
             .collect(),
     ))
 }

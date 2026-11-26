@@ -25,7 +25,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use auth_chad_api_key::ApiKeys;
 use auth_chad_core::Value;
 use auth_chad_core::member::Columns;
-use auth_chad_core::rows::User;
+use auth_chad_core::rows::{Device, DeviceKind, DeviceRequest, User};
 use auth_chad_core::schema::Feature;
 use auth_chad_core::{
     Authenticated, Clock, CommitError, Config, Ctx, Draws, Error, Keys, Store, Tenant, UnixTime, UserId, Writes,
@@ -45,14 +45,71 @@ pub use tenant::{Here, Member, Tenancy};
 
 /// What the application decides. Every method has a default.
 pub trait Hooks<S: Store>: Send + Sync + 'static {
-    /// Commits a signup. An application with its own tables adds its rows to the same transaction.
+    /// Commits a signup. An application with its own tables adds its rows to the same transaction. `app` is the
+    /// signup's own `app` field, `null` without one: check it, and refuse it with an error such as
+    /// `Code::InvalidRequest`.
     fn commit_signup(
         &self,
         store: &S,
         _created: &Created,
+        _app: &serde_json::Value,
         writes: Writes,
-    ) -> impl Future<Output = Result<(), CommitError>> + Send {
-        store.commit(writes)
+    ) -> impl Future<Output = Result<(), Error>> + Send {
+        async move { Ok(store.commit(writes).await?) }
+    }
+
+    /// Are these names good for a signup or a new passkey? For example a pattern for handles.
+    fn valid_names(&self, _identifier: Option<&str>, _display_name: &str) -> bool {
+        true
+    }
+
+    /// The data of a new invite, from what the person who invites asked for. `None` refuses it. The default stores what
+    /// was asked: an application that gives rights through the data checks it here.
+    fn invite_data(
+        &self,
+        _store: &S,
+        _who: &Authenticated,
+        _tenant: Tenant,
+        asked: &str,
+    ) -> impl Future<Output = Option<String>> + Send {
+        core::future::ready(Some(asked.into()))
+    }
+
+    /// May a device ask to log in with this scope and data? For example the scopes and the keys that the application
+    /// knows.
+    fn may_request_device(&self, _scope: &str, _data: &str) -> impl Future<Output = bool> + Send {
+        core::future::ready(true)
+    }
+
+    /// The kind of an approved device, from the kind that the approving person asked for. `None` refuses. For example
+    /// the kind that the scope says.
+    fn device_kind(&self, _scope: &str, _data: &str, asked: DeviceKind) -> Option<DeviceKind> {
+        Some(asked)
+    }
+
+    /// Commits the approval of a device. `app` is the approval's own `app` field, `null` without one.
+    fn commit_approve(
+        &self,
+        store: &S,
+        _who: &Authenticated,
+        _request: &DeviceRequest,
+        _kind: DeviceKind,
+        _app: &serde_json::Value,
+        writes: Writes,
+    ) -> impl Future<Output = Result<(), Error>> + Send {
+        async move { Ok(store.commit(writes).await?) }
+    }
+
+    /// Commits the revocation of a device. Refuse it with an error, for example a kind that this route must not
+    /// revoke.
+    fn commit_revoke(
+        &self,
+        store: &S,
+        _who: &Authenticated,
+        _device: &Device,
+        writes: Writes,
+    ) -> impl Future<Output = Result<(), Error>> + Send {
+        async move { Ok(store.commit(writes).await?) }
     }
 
     /// May this user create and cancel invites of this tenant? [`Tenant::ROOT`] is the realm.
@@ -71,7 +128,7 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
         std::future::ready(false)
     }
 
-    /// May this user approve a device with this scope and data?
+    /// May this user see, approve and deny a device request with this scope and data?
     fn may_approve(&self, _who: &Authenticated, _scope: &str, _data: &str) -> impl Future<Output = bool> + Send {
         std::future::ready(true)
     }
