@@ -37,24 +37,32 @@ use auth_chad_signup::Created;
 
 pub use auth_chad_place::Done;
 pub use auth_chad_recovery::Mail;
-pub use error::{Refused, RefusedApp, status};
+pub use error::{Refusal, Refused, RefusedApp, status};
 pub use external::External;
 pub use extract::{ApiKey, Caller, ConnectedApp, FirstParty, FreshLogin, InPerson, authenticate};
 pub use place::{At, NoPlaces, PlaceBy, Placement, run_places};
 pub use tenant::{Here, Member, Tenancy};
 
+/// Who does an action that a hook commits, and the address of the request (none with
+/// [`Auth::without_addresses`]).
+#[derive(Clone, Copy, Debug)]
+pub struct By<'a> {
+    pub who: &'a Authenticated,
+    pub ip: Option<&'a str>,
+}
+
 /// What the application decides. Every method has a default.
 pub trait Hooks<S: Store>: Send + Sync + 'static {
     /// Commits a signup. An application with its own tables adds its rows to the same transaction. `app` is the
-    /// signup's own `app` field, `null` without one: check it, and refuse it with an error such as
-    /// `Code::InvalidRequest`.
+    /// signup's own `app` field, `null` without one: check it, and refuse it with a [`Refusal`]: a code such as
+    /// `Code::InvalidRequest`, or the application's own.
     fn commit_signup(
         &self,
         store: &S,
         _created: &Created,
         _app: &serde_json::Value,
         writes: Writes,
-    ) -> impl Future<Output = Result<(), Error>> + Send {
+    ) -> impl Future<Output = Result<(), Refusal>> + Send {
         async move { Ok(store.commit(writes).await?) }
     }
 
@@ -91,12 +99,12 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
     fn commit_approve(
         &self,
         store: &S,
-        _who: &Authenticated,
+        _by: By<'_>,
         _request: &DeviceRequest,
         _kind: DeviceKind,
         _app: &serde_json::Value,
         writes: Writes,
-    ) -> impl Future<Output = Result<(), Error>> + Send {
+    ) -> impl Future<Output = Result<(), Refusal>> + Send {
         async move { Ok(store.commit(writes).await?) }
     }
 
@@ -105,10 +113,10 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
     fn commit_revoke(
         &self,
         store: &S,
-        _who: &Authenticated,
+        _by: By<'_>,
         _device: &Device,
         writes: Writes,
-    ) -> impl Future<Output = Result<(), Error>> + Send {
+    ) -> impl Future<Output = Result<(), Refusal>> + Send {
         async move { Ok(store.commit(writes).await?) }
     }
 
@@ -164,10 +172,10 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
     fn commit_undo(
         &self,
         store: &S,
-        _who: &Authenticated,
+        _by: By<'_>,
         _revoked: &[Device],
         writes: Writes,
-    ) -> impl Future<Output = Result<(), Error>> + Send {
+    ) -> impl Future<Output = Result<(), Refusal>> + Send {
         async move { Ok(store.commit(writes).await?) }
     }
 

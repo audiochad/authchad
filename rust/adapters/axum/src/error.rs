@@ -71,6 +71,57 @@ impl IntoResponse for Refused {
     }
 }
 
+/// A refusal by a hook: one of the library's codes, or the application's own status and code, as
+/// `{"error": "<code>"}`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Refusal {
+    Auth(Code),
+    App(StatusCode, &'static str),
+}
+
+impl From<Code> for Refusal {
+    fn from(code: Code) -> Self {
+        Self::Auth(code)
+    }
+}
+
+impl From<Error> for Refusal {
+    fn from(e: Error) -> Self {
+        Self::Auth(e.code())
+    }
+}
+
+impl From<Refused> for Refusal {
+    fn from(r: Refused) -> Self {
+        Self::Auth(r.0)
+    }
+}
+
+impl From<CommitError> for Refusal {
+    fn from(e: CommitError) -> Self {
+        Self::Auth(Error::from(e).code())
+    }
+}
+
+impl From<StoreError> for Refusal {
+    fn from(_: StoreError) -> Self {
+        Self::Auth(Code::Backend)
+    }
+}
+
+impl IntoResponse for Refusal {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Auth(code) => Refused(code).into_response(),
+            Self::App(status, code) => {
+                let mut res = (status, Json(serde_json::json!({ "error": code }))).into_response();
+                res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                res
+            }
+        }
+    }
+}
+
 /// A refusal of a bearer token. For a connected app, it says where the app can ask for access (RFC 9728), as MCP clients
 /// need.
 #[derive(Clone, PartialEq, Eq, Debug)]

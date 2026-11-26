@@ -3,7 +3,9 @@
 use std::sync::{Arc, Mutex};
 
 use auth_chad_api_key::ApiKeys;
-use auth_chad_axum::{ApiKey, Auth, ConnectedApp, External, FirstParty, FreshLogin, Hooks, InPerson, Mail, ViewMode};
+use auth_chad_axum::{
+    ApiKey, Auth, By, ConnectedApp, External, FirstParty, FreshLogin, Hooks, InPerson, Mail, Refusal, ViewMode,
+};
 use auth_chad_core::encoding::{b64, unb64_array};
 use auth_chad_core::policy::Policy;
 use auth_chad_core::rows::{DeviceKind, User};
@@ -30,6 +32,8 @@ struct App {
     view: Arc<std::sync::atomic::AtomicU8>,
     /// The provider's next answer.
     id_token: Arc<Mutex<Option<String>>>,
+    /// The address that the last approval came from.
+    approved_from: Arc<Mutex<Option<String>>>,
 }
 
 fn idp() -> SigningKey {
@@ -51,7 +55,7 @@ impl Hooks<MemStore> for App {
         _: &auth_chad_signup::Created,
         app: &Value,
         writes: Vec<auth_chad_core::Write>,
-    ) -> Result<(), auth_chad_core::Error> {
+    ) -> Result<(), Refusal> {
         if app["block"] == true {
             return Err(auth_chad_core::Code::InvalidRequest.into());
         }
@@ -87,25 +91,29 @@ impl Hooks<MemStore> for App {
     async fn commit_approve(
         &self,
         store: &MemStore,
-        _: &Authenticated,
+        by: By<'_>,
         _: &auth_chad_core::rows::DeviceRequest,
         _: DeviceKind,
         app: &Value,
         writes: Vec<auth_chad_core::Write>,
-    ) -> Result<(), auth_chad_core::Error> {
+    ) -> Result<(), Refusal> {
         if app["refuse"] == true {
             return Err(auth_chad_core::Code::InvalidRequest.into());
         }
+        if app["busy"] == true {
+            return Err(Refusal::App(StatusCode::CONFLICT, "rotation_required"));
+        }
+        *self.approved_from.lock().unwrap() = by.ip.map(str::to_owned);
         Ok(auth_chad_core::Store::commit(store, writes).await?)
     }
 
     async fn commit_revoke(
         &self,
         store: &MemStore,
-        _: &Authenticated,
+        _: By<'_>,
         device: &auth_chad_core::rows::Device,
         writes: Vec<auth_chad_core::Write>,
-    ) -> Result<(), auth_chad_core::Error> {
+    ) -> Result<(), Refusal> {
         if device.kind == DeviceKind::Machine {
             return Err(auth_chad_core::Code::Forbidden.into());
         }
@@ -248,6 +256,10 @@ impl Site {
     }
 
     async fn call(&self, method: &str, path: &str, cookie: &str, body: Value) -> Answer {
+        self.call_from(None, method, path, cookie, body).await
+    }
+
+    async fn call_from(&self, ip: Option<[u8; 4]>, method: &str, path: &str, cookie: &str, body: Value) -> Answer {
         let req = Request::builder()
             .method(method)
             .uri(path)
@@ -255,7 +267,11 @@ impl Site {
             .header("sec-fetch-site", "same-origin")
             .header("content-type", "application/json");
         let req = if cookie.is_empty() { req } else { req.header("cookie", format!("a=b; {cookie}")) };
-        self.send(req.body(Body::from(body.to_string())).unwrap()).await
+        let mut req = req.body(Body::from(body.to_string())).unwrap();
+        if let Some(ip) = ip {
+            req.extensions_mut().insert(std::net::IpAddr::from(ip));
+        }
+        self.send(req).await
     }
 
     async fn nonce(&self) -> String {
@@ -543,6 +559,8 @@ async fn devices() {
     let approve = format!("/auth/device/{code}/approve");
     let refused = s.call("POST", &approve, &fresh, json!({ "app": { "refuse": true } })).await;
     assert_eq!(refused.status, StatusCode::BAD_REQUEST, "the application refused the commit");
+    let busy = s.call("POST", &approve, &fresh, json!({ "app": { "busy": true } })).await;
+    assert_eq!((busy.status, &busy.body["error"]), (StatusCode::CONFLICT, &json!("rotation_required")), "its own code");
     let machine = s.call("POST", &approve, &fresh, json!({ "machine": true })).await;
     assert_eq!(machine.status, StatusCode::FORBIDDEN, "this scope gives no machine");
     assert_eq!(s.call("POST", &format!("/auth/device/{code}/deny"), &fresh, json!({})).await.status, 204);
@@ -550,7 +568,9 @@ async fn devices() {
     let asked =
         s.form("/oauth/device_authorization", Some(&other), &[("device_name", "m"), ("scope", "machine")]).await;
     let code = asked.body["user_code"].as_str().unwrap().to_owned();
-    assert_eq!(s.call("POST", &format!("/auth/device/{code}/approve"), &fresh, json!({})).await.status, 204);
+    let path = format!("/auth/device/{code}/approve");
+    assert_eq!(s.call_from(Some([192, 0, 2, 8]), "POST", &path, &fresh, json!({})).await.status, 204);
+    assert_eq!(s.app.approved_from.lock().unwrap().as_deref(), Some("192.0.2.8"), "the hook sees the address");
     let machines = s.call("GET", "/auth/devices?kind=machine", &fresh, json!(null)).await;
     assert_eq!(machines.body.as_array().unwrap().len(), 1, "the scope made it a machine");
     let machine_id = machines.body[0]["id"].as_str().unwrap().to_owned();

@@ -1,6 +1,6 @@
 //! The application's side of its accounts: one row in `users` for each auth-chad user.
 
-use auth_chad::axum::{Hooks, Mail, ViewMode};
+use auth_chad::axum::{Hooks, Mail, Refusal, ViewMode};
 use auth_chad::core::CommitError;
 use auth_chad::core::config::SignupMode;
 use auth_chad::provider::{Provider, Scope};
@@ -86,7 +86,7 @@ impl Hooks<SeaOrmStore> for Accounts {
         created: &Created,
         _app: &serde_json::Value,
         writes: Vec<Write>,
-    ) -> Result<(), auth_chad::Error> {
+    ) -> Result<(), Refusal> {
         let tx = store.begin().await?;
         apply(&tx, store.sql(), writes).await?;
         add_user(&tx, created).await.map_err(|_| CommitError::Backend)?;

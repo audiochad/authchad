@@ -38,6 +38,9 @@ impl<S: Store> Hooks<S> for App {
 
 - `commit_approve` gets the approval's own `"app"` field and the writes: add your rows, for example a key sealed to the
   device, in the same commit. `commit_revoke` does the same for a revocation, and can refuse it.
+- These hooks get `By { who, ip }`: who acts, and the address of the request, for your own audit rows. `ip` is `None`
+  with `without_addresses`.
+- A hook refuses with a `Refusal`: a library code, or your own status and code (`Refusal::App`).
 - `GET /auth/devices?kind=user` lists only one kind.
 - The request page and the list have the device's `public_key` (a canonical JWK), and the list has your `data`: an
   application can show a fingerprint of its own.

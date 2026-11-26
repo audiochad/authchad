@@ -4,8 +4,8 @@
 use auth_chad::core::CommitError;
 use auth_chad::signup::Created;
 use auth_chad::sqlite::SqliteStore;
-use auth_chad::axum::Hooks;
-use auth_chad::{Code, Error, Write};
+use auth_chad::axum::{Hooks, Refusal};
+use auth_chad::{Code, Write};
 
 #[derive(Clone)]
 struct App;
@@ -17,7 +17,7 @@ impl Hooks<SqliteStore> for App {
         created: &Created,
         app: &serde_json::Value,
         writes: Vec<Write>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), Refusal> {
         let user = created.user.id.0;
         let color = app["color"].as_str().unwrap_or("blue").to_owned();   // the signup's own "app" field
         if color.len() > 20 {
@@ -36,7 +36,8 @@ impl Hooks<SqliteStore> for App {
 ```
 
 `profiles.owner` can be `BLOB REFERENCES auth_users (id)`. If your check or your insert fails, the user is not created.
-The signup's JSON can carry your own data in `"app"`.
+The signup's JSON can carry your own data in `"app"`. To refuse with your own code, return
+`Refusal::App(StatusCode::CONFLICT, "name_taken")`: the client gets that status and `{"error": "name_taken"}`.
 
 An application with its own connections calls `auth_chad::sqlite::apply(&tx, &sql, writes)` or
 `auth_chad::postgres::apply(&tx, &sql, writes).await` inside its own transaction. `get` and `find` read with any

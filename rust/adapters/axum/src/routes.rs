@@ -19,7 +19,7 @@ use crate::extract::{
 };
 use crate::place::{PlaceBy, new_place};
 use crate::tenant::{Here, cookie_for, signup_tenant};
-use crate::{Hooks, Parts, Refused, Service, ViewMode};
+use crate::{Hooks, Parts, Refusal, Refused, Service, ViewMode};
 use auth_chad_e2ee::Envelope;
 
 type St<A> = State<Arc<A>>;
@@ -241,7 +241,7 @@ async fn signup_finish<A: Service>(
     proof: MaybeProof,
     headers: HeaderMap,
     Json(body): Json<SignupFinish>,
-) -> Result<Response> {
+) -> core::result::Result<Response, Refusal> {
     let p = auth.auth();
     e2ee::expect(p.e2ee, body.e2ee.as_ref())?;
     let bind = page(&p, &headers, &proof)?;

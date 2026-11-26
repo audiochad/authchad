@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::e2ee;
 use crate::extract::{FreshLogin, InPerson, MaybeProof, Public, Seen};
 use crate::routes::{Finish, SENSITIVE, opened, page};
-use crate::{Hooks, Parts, Refused, Service, deliver};
+use crate::{By, Hooks, Parts, Refusal, Refused, Service, deliver};
 use auth_chad_e2ee::Envelope;
 
 type St<A> = State<Arc<A>>;
@@ -259,10 +259,10 @@ async fn cancel<A: Service>(seen: Seen, who: InPerson, State(auth): St<A>) -> Re
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn undo<A: Service>(seen: Seen, who: InPerson, State(auth): St<A>) -> Result<StatusCode> {
+async fn undo<A: Service>(seen: Seen, who: InPerson, State(auth): St<A>) -> core::result::Result<StatusCode, Refusal> {
     let p = auth.auth();
     let ctx = seen.ctx(&p, Tenant::ROOT);
     let done = recovery::undo(&ctx, p.store, &mut p.draws(), &who.0).await?;
-    p.hooks.commit_undo(p.store, &who.0, &done.out, done.writes).await?;
+    p.hooks.commit_undo(p.store, By { who: &who.0, ip: ctx.ip }, &done.out, done.writes).await?;
     Ok(StatusCode::NO_CONTENT)
 }

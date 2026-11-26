@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::extract::{FreshLogin, InPerson, MaybeProof, Public, Seen};
-use crate::{Hooks, Refused, Service};
+use crate::{By, Hooks, Refusal, Refused, Service};
 
 type St<A> = State<Arc<A>>;
 type Result<T> = core::result::Result<T, Refused>;
@@ -614,19 +614,19 @@ async fn approve<A: Service>(
     State(auth): St<A>,
     Path(code): Path<String>,
     Json(b): Json<ApproveBody>,
-) -> Result<StatusCode> {
+) -> core::result::Result<StatusCode, Refusal> {
     let p = auth.auth();
     per_user(&p, &who).await?;
     let ctx = seen.ctx(&p, Tenant::ROOT);
     let w = device::find(&ctx, p.store, &code).await?;
     if !p.hooks.may_approve(&who.0, &w.request().scope, &w.request().data).await {
-        return Err(Refused(Code::Forbidden));
+        return Err(Code::Forbidden.into());
     }
     let asked = if b.machine { DeviceKind::Machine } else { DeviceKind::User };
     let ask = w.request();
     let kind = p.hooks.device_kind(&ask.scope, &ask.data, asked).ok_or(Code::Forbidden)?;
     let d = device::approve(&ctx, p.store, &mut p.draws(), fresh.0, &w, kind).await?;
-    p.hooks.commit_approve(p.store, &who.0, w.request(), kind, &b.app, d.writes).await?;
+    p.hooks.commit_approve(p.store, By { who: &who.0, ip: ctx.ip }, w.request(), kind, &b.app, d.writes).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -699,12 +699,13 @@ async fn revoke_device<A: Service>(
     who: InPerson,
     State(auth): St<A>,
     Path(id): Path<String>,
-) -> Result<StatusCode> {
+) -> core::result::Result<StatusCode, Refusal> {
     let user = who.user()?;
     let p = auth.auth();
     let id = DeviceId::parse(&id).ok_or(Code::NotFound)?;
     let found = device::list(p.store, user).await?.into_iter().find(|d| d.id == id).ok_or(Code::NotFound)?;
-    let d = device::revoke(&seen.ctx(&p, Tenant::ROOT), p.store, &mut p.draws(), user, id).await?;
-    p.hooks.commit_revoke(p.store, &who.0, &found, d.writes).await?;
+    let ctx = seen.ctx(&p, Tenant::ROOT);
+    let d = device::revoke(&ctx, p.store, &mut p.draws(), user, id).await?;
+    p.hooks.commit_revoke(p.store, By { who: &who.0, ip: ctx.ip }, &found, d.writes).await?;
     Ok(StatusCode::NO_CONTENT)
 }
