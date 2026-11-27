@@ -1,7 +1,9 @@
 # auth-chad
 
-A Rust authentication library for passkey login, sessions, device login and account recovery. It runs inside your
-application and stores its data in your database. It has no passwords and no hosted login service.
+A specification of authentication patterns (passkey login, sessions, device login, connected apps and account
+recovery), with guidance on when and how to use each one. The authentication code runs inside your application and
+stores its data in your database. The Rust crates in `rust/` are the first implementation; other languages will follow
+the same spec.
 
 **Status: before a first release.** The Rust crates work and are tested. No external security review has happened yet.
 

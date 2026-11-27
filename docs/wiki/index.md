@@ -4,10 +4,11 @@
 > **Key terms:** passkey, device key, first-party, connected app, authentication, authorization.\
 > **Related:** [Concepts](concepts.md) · [Map](map.md) · [Recipes](recipes.md)
 
-auth-chad is a Rust authentication library that runs inside your application and stores its data in your database.
-People sign in with **passkeys**, which are bound to the site and resist phishing. Programs such as CLIs, servers and
-build jobs sign in with **device keys** that a person approves once. Other companies' apps get short, scoped tokens
-through OAuth after the user consents.
+auth-chad is a specification of authentication patterns, with guidance on when and how to use each one. The patterns
+cover passkey login, sessions, device login, connected apps and account recovery. The authentication code runs inside
+your application and stores its data in your database. The Rust crates are the first implementation; implementations
+for other languages will follow the same spec. People sign in with **passkeys**, programs with **device keys** that a
+person approves once, and other companies' apps with short, scoped OAuth tokens after the user consents.
 
 auth-chad establishes who made a request and how recently they proved it. Your application decides what that person
 may do.
