@@ -9,6 +9,14 @@ can run on the same data. Column meanings are part of this specification. Indexe
 Secrets in rows are hashes, public keys, verifiers or ciphertexts. No row alone lets its reader act as a user, except an
 unsent mail in the outbox.
 
+## Outbox
+
+The outbox holds work for after a commit: one entry has a kind, a recipient, data and a count of attempts. The library
+queues its own kinds (`recovery_link`, `recovery_notice`). An application can queue entries of its own kinds in the
+commit of its change; the sender gives them to the application unchanged. An entry is sent at least once: a sender
+holds a lease of one minute on it, a failed entry waits a minute, and after five attempts it is removed. A sent entry
+is removed, so its data can be a secret.
+
 ## Table prefix
 
 Auth tables live in the application's database. Their prefix is configurable.

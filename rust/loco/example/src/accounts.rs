@@ -115,6 +115,7 @@ impl Hooks<SeaOrmStore> for Accounts {
             Mail::Notice { to, ready_at } => {
                 (to, "Someone asked for a new passkey", format!("Log in to cancel it. It works at {}.", ready_at.0))
             }
+            Mail::App { .. } => return false,
         };
         let email = Email { to: to.into(), subject: subject.into(), html: text.clone(), text, ..Default::default() };
         let Some(mailer) = &self.mailer else { return false };

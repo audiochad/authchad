@@ -351,3 +351,29 @@ fn the_outbox_is_sent_once_and_never_keeps_a_secret() {
         assert!(status.ready_at.is_some() && status.hold_until.is_none() && !status.has_key);
     });
 }
+
+struct Kept(std::sync::Mutex<Vec<String>>);
+
+impl recovery::Mailer for Kept {
+    fn send(&self, mail: recovery::Mail<'_>) -> impl Future<Output = bool> + Send {
+        if let recovery::Mail::App { kind, to, data } = mail {
+            self.0.lock().unwrap().push(format!("{kind} {to} {data}"));
+        }
+        std::future::ready(true)
+    }
+}
+
+#[test]
+fn the_application_queues_its_own_mail() {
+    block_on(async {
+        let w = World::default();
+        let entry = recovery::queue(&w.ctx(), &mut w.draws(), "welcome", "jane@example.com", "{}".into());
+        w.store.commit([entry].into()).await.unwrap();
+        let post = Kept(std::sync::Mutex::new(Vec::new()));
+        assert_eq!(recovery::deliver(&w.store, &post, w.ctx().now).await.unwrap(), 1);
+        assert_eq!(
+            (w.store.count("outbox"), post.0.lock().unwrap().as_slice()),
+            (0, &["welcome jane@example.com {}".to_owned()][..])
+        );
+    });
+}

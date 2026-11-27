@@ -201,6 +201,31 @@ fn signup_rules() {
 }
 
 #[test]
+fn an_invite_for_an_identifier_gives_it_to_the_signup() {
+    block_on(async {
+        let w = World::default();
+        let mut draws = w.draws();
+        let invite = done(&w, signup::create_invite(&w.ctx(), &mut draws, None, Some("carol@example.com"), "")).await;
+        let permission = Permission::Invite(&invite.token);
+        let options = signup::start(&w.ctx(), &w.store, &mut draws, permission, None, NAMES).await.unwrap();
+        assert_eq!(
+            (options.user_name.as_str(), options.display_name.as_str()),
+            ("carol@example.com", NAMES.display_name)
+        );
+        let credential = new_credential(&World::passkey(5), &options);
+        let made = signup::finish(&w.ctx(), &w.store, &mut draws, &options.ceremony, &credential).await.unwrap();
+        assert_eq!(made.out.user.identifier.as_deref(), Some("carol@example.com"));
+        attempt(&w, Ok(made)).await.unwrap();
+
+        let open = signup::start(&w.ctx(), &w.store, &mut draws, Permission::Open, None, NAMES).await.unwrap();
+        assert_eq!(open.user_name, NAMES.user_name, "without an invite, the given names");
+        let again = done(&w, signup::create_invite(&w.ctx(), &mut draws, None, Some("carol@example.com"), "")).await;
+        let taken = signup::start(&w.ctx(), &w.store, &mut draws, Permission::Invite(&again.token), None, NAMES).await;
+        assert_eq!(code(taken), Some(Code::Taken));
+    });
+}
+
+#[test]
 fn invites_work_once_for_one_tenant_and_seven_days() {
     block_on(async {
         let w = World::default();

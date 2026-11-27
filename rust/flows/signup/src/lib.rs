@@ -116,7 +116,8 @@ fn text_ok(text: &str, max: usize) -> bool {
     !text.trim().is_empty() && text.len() <= max && !text.chars().any(char::is_control)
 }
 
-/// Starts a signup. `identifier` is unique in the realm, if the application uses one.
+/// Starts a signup. `identifier` is unique in the realm, if the application uses one. An invite for an identifier gives
+/// it: the signup can leave it out, and the passkey's user name is that identifier.
 pub async fn start(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
@@ -141,12 +142,14 @@ pub async fn start(
     if !names_ok || identifier.is_some_and(|i| !text_ok(i, MAX_IDENTIFIER)) {
         return Err(Code::InvalidRequest.into());
     }
-    if let Some(hash) = hash {
-        let found = invite(ctx, reader, hash).await?;
-        if found.row.identifier.is_some() && found.row.identifier.as_deref() != identifier {
-            return Err(Code::Forbidden.into());
-        }
+    let fixed = match hash {
+        Some(hash) => invite(ctx, reader, hash).await?.row.identifier,
+        None => None,
+    };
+    if fixed.is_some() && identifier.is_some() && fixed.as_deref() != identifier {
+        return Err(Code::Forbidden.into());
     }
+    let identifier = identifier.or(fixed.as_deref());
     if let Some(e) = &external {
         let key = [e.issuer.clone().store(), e.subject.clone().store()];
         if reader.get::<ExternalIdentity>(&key).await?.is_some() {
@@ -168,6 +171,7 @@ pub async fn start(
         external,
     };
     let started = ceremony::start(ctx, draws, "signup", data)?;
+    let names = Names { user_name: fixed.as_deref().unwrap_or(names.user_name), ..names };
     Ok(creation_options(ctx, started, user, names, &[]))
 }
 

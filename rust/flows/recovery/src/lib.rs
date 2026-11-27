@@ -32,7 +32,9 @@ async fn active(reader: &impl Reader, user: UserId) -> Result<Stored<User>, Erro
     reader.get::<User>(&[user.store()]).await?.filter(|u| !u.row.disabled).ok_or_else(|| Code::Forbidden.into())
 }
 
-fn mail(ctx: &Ctx<'_>, draws: &mut impl Draws, kind: &str, to: &str, data: String) -> Write {
+/// An outbox entry, for the commit of the change that sends it. [`deliver`] gives an entry of a kind that the library does
+/// not know to the application as [`Mail::App`]. `data` can be a secret: the entry is removed when it is sent.
+pub fn queue(ctx: &Ctx<'_>, draws: &mut impl Draws, kind: &str, to: &str, data: String) -> Write {
     Write::insert(Outbox {
         id: auth_chad_core::id::sortable(ctx.now, ctx.millis, draws.bytes("outbox")),
         kind: kind.into(),
@@ -54,6 +56,8 @@ pub enum Mail<'a> {
     Link { to: &'a str, token: &'a str },
     /// Someone asked for a recovery. The owner can cancel it until then.
     Notice { to: &'a str, ready_at: UnixTime },
+    /// An entry that the application queued with [`queue`], of its own kind.
+    App { kind: &'a str, to: &'a str, data: &'a str },
 }
 
 /// Sends messages for [`deliver`].
@@ -65,7 +69,7 @@ fn read(row: &Outbox) -> Option<Mail<'_>> {
     match row.kind.as_str() {
         RECOVERY_LINK => Some(Mail::Link { to: &row.to, token: &row.data }),
         RECOVERY_NOTICE => Some(Mail::Notice { to: &row.to, ready_at: UnixTime(row.data.parse().ok()?) }),
-        _ => None,
+        kind => Some(Mail::App { kind, to: &row.to, data: &row.data }),
     }
 }
 
@@ -158,8 +162,8 @@ pub async fn email_start(
     let writes = [
         user.touch(),
         Write::insert(row),
-        mail(ctx, draws, RECOVERY_LINK, account.address, token),
-        mail(ctx, draws, RECOVERY_NOTICE, account.address, ready_at.0.to_string()),
+        queue(ctx, draws, RECOVERY_LINK, account.address, token),
+        queue(ctx, draws, RECOVERY_NOTICE, account.address, ready_at.0.to_string()),
         Write::insert(ctx.event(draws, Some(account.user), "recovery_start")),
     ];
     Ok(Decision { out: (), writes: writes.into() })

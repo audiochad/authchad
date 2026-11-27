@@ -145,6 +145,7 @@ impl Hooks<MemStore> for App {
         let text = match mail {
             Mail::Link { to, token } => format!("link {to} {token}"),
             Mail::Notice { to, ready_at } => format!("notice {to} {}", ready_at.0),
+            Mail::App { kind, to, data } => format!("{kind} {to} {data}"),
         };
         self.mails.lock().unwrap().push(text);
         true
