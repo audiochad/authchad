@@ -1,0 +1,260 @@
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::{Code, DeviceId, Error, GrantId, KeyId, SessionId, Tenant, UnixTime, UserId};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Subject {
+    User(UserId),
+    /// A machine. It acts as itself.
+    Machine(DeviceId),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Binding {
+    Key([u8; 32]),
+    Cookie,
+    Bearer,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Level {
+    FirstParty,
+    Connected {
+        grant: GrantId,
+        client: String,
+        audience: String,
+    },
+    /// Whoever has the secret. Never first-party.
+    ApiKey(KeyId),
+}
+
+/// A person who sees the application as another user, for example for support.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct View {
+    pub by: UserId,
+    /// The person's own session.
+    pub parent: SessionId,
+    pub read_only: bool,
+}
+
+/// Proof that a request was authenticated. Only [`Authenticated::assert`] makes one, and only session code calls it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Authenticated {
+    subject: Subject,
+    tenant: Tenant,
+    level: Level,
+    binding: Binding,
+    session: Option<SessionId>,
+    device: Option<DeviceId>,
+    proved_at: Option<UnixTime>,
+    scopes: Vec<String>,
+    view: Option<View>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Claims {
+    pub subject: Subject,
+    pub tenant: Tenant,
+    pub level: Level,
+    pub binding: Binding,
+    pub session: Option<SessionId>,
+    pub device: Option<DeviceId>,
+    pub proved_at: Option<UnixTime>,
+    pub scopes: Vec<String>,
+    pub view: Option<View>,
+}
+
+impl Authenticated {
+    /// For authentication code and tests. An application never calls this.
+    #[doc(hidden)]
+    pub fn assert(c: Claims) -> Self {
+        Self {
+            subject: c.subject,
+            tenant: c.tenant,
+            level: c.level,
+            binding: c.binding,
+            session: c.session,
+            device: c.device,
+            proved_at: c.proved_at,
+            scopes: c.scopes,
+            view: c.view,
+        }
+    }
+
+    pub const fn subject(&self) -> Subject {
+        self.subject
+    }
+
+    pub const fn tenant(&self) -> Tenant {
+        self.tenant
+    }
+
+    pub const fn level(&self) -> &Level {
+        &self.level
+    }
+
+    pub const fn binding(&self) -> Binding {
+        self.binding
+    }
+
+    pub const fn session(&self) -> Option<SessionId> {
+        self.session
+    }
+
+    pub const fn device(&self) -> Option<DeviceId> {
+        self.device
+    }
+
+    pub const fn proved_at(&self) -> Option<UnixTime> {
+        self.proved_at
+    }
+
+    pub fn has_scope(&self, scope: &str) -> bool {
+        self.scopes.iter().any(|s| s == scope)
+    }
+
+    pub fn scopes(&self) -> &[String] {
+        &self.scopes
+    }
+
+    pub const fn is_first_party(&self) -> bool {
+        matches!(self.level, Level::FirstParty)
+    }
+
+    /// Someone else who sees the application as this user. Record it with everything that this request does.
+    pub const fn view(&self) -> Option<&View> {
+        self.view.as_ref()
+    }
+
+    /// The user in person, and not someone who views as the user. Account changes need it.
+    pub const fn in_person(&self) -> Result<UserId, Error> {
+        match self.view {
+            Some(_) => Err(Error(Code::Viewing)),
+            None => self.user(),
+        }
+    }
+
+    /// The user, on the first-party level only. It can be someone who views as the user: see [`Self::view`].
+    pub const fn user(&self) -> Result<UserId, Error> {
+        match (self.subject, &self.level) {
+            (Subject::User(u), Level::FirstParty) => Ok(u),
+            _ => Err(Error(Code::Forbidden)),
+        }
+    }
+
+    /// Proof of a passkey assertion in the last `SECS` seconds. At most 900 compiles.
+    pub fn fresh<const SECS: u64>(&self, now: UnixTime) -> Result<Fresh<SECS>, Error> {
+        const { assert!(SECS <= crate::Limits::PROFILE.fresh, "the profile allows at most 900 seconds") };
+        let user = self.in_person()?;
+        match self.proved_at {
+            Some(at) if at.age(now) <= SECS && at <= now => Ok(Fresh { user, session: self.session }),
+            _ => Err(Error(Code::StepUp)),
+        }
+    }
+}
+
+/// A passkey assertion that was checked a moment ago. Only passkey code makes one.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Proved {
+    user: UserId,
+    credential: Vec<u8>,
+    at: UnixTime,
+    external: Option<String>,
+    joined: Option<Tenant>,
+}
+
+impl Proved {
+    /// For passkey code and tests. An application never calls this.
+    #[doc(hidden)]
+    pub const fn assert(user: UserId, credential: Vec<u8>, at: UnixTime) -> Self {
+        Self { user, credential, at, external: None, joined: None }
+    }
+
+    /// For signup code: the issuer that gave the permission. Its row is in the same commit, so a reader cannot see it.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_external(mut self, issuer: &str) -> Self {
+        self.external = Some(issuer.into());
+        self
+    }
+
+    /// For signup code: the tenant whose membership is in the same commit, so a reader cannot see it.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn with_membership(mut self, tenant: Tenant) -> Self {
+        self.joined = Some(tenant);
+        self
+    }
+
+    pub const fn joined(&self) -> Option<Tenant> {
+        self.joined
+    }
+
+    pub fn external(&self) -> Option<&str> {
+        self.external.as_deref()
+    }
+
+    pub const fn user(&self) -> UserId {
+        self.user
+    }
+
+    pub fn credential(&self) -> &[u8] {
+        &self.credential
+    }
+
+    pub const fn at(&self) -> UnixTime {
+        self.at
+    }
+}
+
+/// A login that is at most `SECS` seconds old. Sensitive functions take one as an argument.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Fresh<const SECS: u64> {
+    user: UserId,
+    session: Option<SessionId>,
+}
+
+impl<const SECS: u64> Fresh<SECS> {
+    pub const fn user(&self) -> UserId {
+        self.user
+    }
+
+    pub const fn session(&self) -> Option<SessionId> {
+        self.session
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn who(level: Level, proved_at: Option<u64>) -> Authenticated {
+        Authenticated::assert(Claims {
+            subject: Subject::User(UserId([1; 16])),
+            tenant: Tenant::ROOT,
+            level,
+            binding: Binding::Cookie,
+            session: None,
+            device: None,
+            proved_at: proved_at.map(UnixTime),
+            scopes: Vec::new(),
+            view: None,
+        })
+    }
+
+    #[test]
+    fn freshness_is_exact_and_first_party_only() {
+        let now = UnixTime(1000);
+        assert!(who(Level::FirstParty, Some(700)).fresh::<300>(now).is_ok());
+        assert_eq!(who(Level::FirstParty, Some(699)).fresh::<300>(now), Err(Error(Code::StepUp)));
+        assert_eq!(who(Level::FirstParty, Some(1001)).fresh::<300>(now), Err(Error(Code::StepUp)));
+        assert_eq!(who(Level::FirstParty, None).fresh::<300>(now), Err(Error(Code::StepUp)));
+        let app = Level::Connected { grant: GrantId([0; 16]), client: "c".into(), audience: "a".into() };
+        for level in [app, Level::ApiKey(KeyId([0; 16]))] {
+            let who = who(level, Some(1000));
+            assert_eq!(who.fresh::<300>(now), Err(Error(Code::Forbidden)));
+            assert_eq!((who.user(), who.is_first_party()), (Err(Error(Code::Forbidden)), false));
+        }
+    }
+}

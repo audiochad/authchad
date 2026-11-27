@@ -3,8 +3,8 @@
 ## Realm and tenant
 
 - A **realm** is one set of users, one WebAuthn RP ID and one login origin.
-- A **tenant** belongs to one realm. A realm has one or more tenants. An application without tenants has one, and its
-  tenant type is the unit type.
+- A **tenant** belongs to one realm and has a 16-byte ID. An application without tenants uses the root tenant: 16 zero
+  bytes.
 - A passkey belongs to a realm, because it is bound to the RP ID. Tenants on other domains use the provider
   ([08](08-provider.md)) and send the user to the login origin. Implementations MUST NOT use related origins to share
   passkeys between tenants.
@@ -18,7 +18,7 @@
 
 ## User
 
-A user has an ID (16 random bytes by default; the application can use its own type), a state (`active` or `disabled`)
+A user has an ID (16 bytes, random by default; an application maps its own IDs to 16 bytes), a state (`active` or `disabled`)
 and credentials. Names, addresses and profile data belong to the application. An identifier such as a handle or an
 email address is optional, and unique in the realm if used.
 
@@ -26,14 +26,9 @@ Disabling a user ends sessions, tokens and device keys in the same commit.
 
 ## Entering a tenant
 
-The application implements one port:
-
-```
-may_enter(user, tenant) -> yes | no
-```
-
-A session is for one tenant. Entering another tenant creates another session, and can need another login if that
-tenant's policy is stricter. The library stores no roles.
+A user may enter a tenant with an active membership ([14](14-tenants.md)). A session is for one tenant. Entering
+another tenant creates another session, and can need another login if that tenant's policy is stricter. The library
+stores no roles: the application adds its own columns to the memberships table.
 
 ## Credentials
 
@@ -42,6 +37,7 @@ tenant's policy is stricter. The library stores no roles.
 | Passkey | A person | The person |
 | Device key | A CLI, native app or machine | The device, and the user that approved it |
 | Session key (DPoP) | A browser or app | The session |
+| API key ([13](13-api-keys.md)) | Whoever has it | The scopes that its user gave it |
 | External identity | A person at another provider | A claim, never a login |
 | Recovery method | A person | Permission to create a passkey |
 
@@ -53,7 +49,7 @@ A successful check gives an `Authenticated` value:
 |---|---|
 | `subject` | User or device |
 | `tenant` | Tenant |
-| `level` | `first_party` or `connected(client, scopes)` |
+| `level` | `first_party`, `connected(client, scopes)` or `api_key(id, scopes)` |
 | `methods` | What was proved, for example passkey with user verification |
 | `proved_at` | Time of the last passkey assertion |
 | `binding` | Key thumbprint, or `cookie`, or `bearer` |

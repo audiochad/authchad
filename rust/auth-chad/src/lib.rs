@@ -1,0 +1,64 @@
+//! Authentication parts that an application can combine and run itself.
+//!
+//! Each feature is one part. `axum` has a whole HTTP API; the others work without a web framework.
+//!
+//! | Feature | Part |
+//! |---|---|
+//! | `passkey` | Register passkeys, log in, add and remove |
+//! | `session` | Cookie and key-bound sessions, fresh login, signed links |
+//! | `signup` | Open, invite-only and external signup |
+//! | `tenant` | Tenants and memberships |
+//! | `place` | Where the data of each tenant or user is, with a separate directory |
+//! | `recovery` | Email, recovery key, owners |
+//! | `device` | CLIs and machines |
+//! | `api-key` | Secrets for programs that cannot hold a key. Not recommended |
+//! | `provider` | `OAuth` for first-party and connected apps |
+//! | `rs256-sign` | RS256 ID tokens |
+//! | `oidc` | Identity proof from another provider |
+//! | `e2ee` | Identity keys that the server cannot read |
+//! | `sqlite`, `postgres`, `sea-orm` | Storage |
+//! | `axum` | HTTP API, extractors, browser code |
+#![no_std]
+
+pub use auth_chad_core as core;
+pub use auth_chad_core::schema::Feature;
+pub use auth_chad_core::{
+    Authenticated, Code, Config, Ctx, Decision, Error, Fresh, Keys, Limits, Prefix, Reader, Store, Tenant, UnixTime,
+    UserId, Write,
+};
+pub use auth_chad_keys as keys;
+
+#[cfg(feature = "api-key")]
+pub use auth_chad_api_key as api_key;
+#[cfg(feature = "axum")]
+pub use auth_chad_axum as axum;
+#[cfg(feature = "client")]
+pub use auth_chad_client as client;
+#[cfg(feature = "device")]
+pub use auth_chad_device as device;
+#[cfg(feature = "session")]
+pub use auth_chad_dpop as dpop;
+#[cfg(feature = "e2ee")]
+pub use auth_chad_e2ee as e2ee;
+#[cfg(feature = "oidc")]
+pub use auth_chad_oidc as oidc;
+#[cfg(feature = "passkey")]
+pub use auth_chad_passkey as passkey;
+#[cfg(feature = "place")]
+pub use auth_chad_place as place;
+#[cfg(feature = "postgres")]
+pub use auth_chad_postgres as postgres;
+#[cfg(feature = "provider")]
+pub use auth_chad_provider as provider;
+#[cfg(feature = "recovery")]
+pub use auth_chad_recovery as recovery;
+#[cfg(feature = "sea-orm")]
+pub use auth_chad_sea_orm as sea_orm;
+#[cfg(feature = "session")]
+pub use auth_chad_session as session;
+#[cfg(feature = "signup")]
+pub use auth_chad_signup as signup;
+#[cfg(feature = "sqlite")]
+pub use auth_chad_sqlite as sqlite;
+#[cfg(feature = "tenant")]
+pub use auth_chad_tenant as tenant;

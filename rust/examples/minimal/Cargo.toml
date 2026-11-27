@@ -1,0 +1,18 @@
+[package]
+name = "example-minimal"
+description = "A whole application with passkey accounts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+auth-chad = { workspace = true, features = ["axum", "sqlite"] }
+axum = { workspace = true, features = ["http1", "tokio"] }
+getrandom.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time"] }
+
+[lints]
+workspace = true

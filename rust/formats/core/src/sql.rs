@@ -1,0 +1,213 @@
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::row::{Row as _, Table};
+use crate::rows::TABLES;
+use crate::schema::{Dialect, Prefix};
+use crate::store::{Query, Write};
+
+struct Statements {
+    get: String,
+    insert: String,
+    replace: String,
+    delete: String,
+    require: String,
+}
+
+/// The SQL of every table, built once.
+pub struct Sql {
+    dialect: Dialect,
+    place: String,
+    prefix: Prefix,
+    tables: Vec<(&'static Table, Statements)>,
+}
+
+impl core::fmt::Debug for Sql {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "Sql({:?}, {}{})", self.dialect, self.place, self.prefix.as_str())
+    }
+}
+
+fn joined(items: impl Iterator<Item = String>, by: &str) -> String {
+    let mut out = String::new();
+    for (i, item) in items.enumerate() {
+        if i > 0 {
+            out.push_str(by);
+        }
+        out.push_str(&item);
+    }
+    out
+}
+
+impl Sql {
+    /// `place` is empty, or a quoted PostgreSQL schema with a dot.
+    pub fn new(dialect: Dialect, place: &str, prefix: &Prefix) -> Self {
+        let mut sql = Self { dialect, place: place.into(), prefix: prefix.clone(), tables: Vec::new() };
+        sql.tables = TABLES.iter().map(|t| (*t, sql.statements(t))).collect();
+        sql
+    }
+
+    const fn mark(&self) -> char {
+        match self.dialect {
+            Dialect::Sqlite => '?',
+            Dialect::Postgres => '$',
+        }
+    }
+
+    fn name(&self, table: &Table) -> String {
+        format!("{}\"{}\"", self.place, self.prefix.name(table.name))
+    }
+
+    fn equal(&self, columns: &[crate::row::Column], from: usize) -> String {
+        let mark = self.mark();
+        joined(columns.iter().enumerate().map(|(i, c)| format!("\"{}\" = {mark}{}", c.name, i + from)), " AND ")
+    }
+
+    fn statements(&self, table: &Table) -> Statements {
+        let (name, mark) = (self.name(table), self.mark());
+        let (key, rest) = table.columns.split_at(table.key);
+        let all = joined(table.columns.iter().map(|c| format!("\"{}\"", c.name)), ", ");
+        let marks = joined((1..=table.columns.len()).map(|i| format!("{mark}{i}")), ", ");
+        let sets =
+            joined(rest.iter().enumerate().map(|(i, c)| format!("\"{}\" = {mark}{}", c.name, i + key.len() + 1)), ", ");
+        let comma = if rest.is_empty() { "" } else { ", " };
+        let last = table.columns.len() + 1;
+        let lock = if self.dialect == Dialect::Postgres { " FOR UPDATE" } else { "" };
+        let by_key = self.equal(key, 1);
+        Statements {
+            get: format!("SELECT {all}, \"version\" FROM {name} WHERE {by_key}"),
+            insert: format!("INSERT INTO {name} ({all}, \"version\") VALUES ({marks}, 1)"),
+            replace: format!(
+                "UPDATE {name} SET {sets}{comma}\"version\" = \"version\" + 1 WHERE {by_key} AND \"version\" = {mark}{last}"
+            ),
+            delete: format!("DELETE FROM {name} WHERE {by_key} AND \"version\" = {mark}{}", key.len() + 1),
+            require: format!("SELECT 1 FROM {name} WHERE {by_key} AND \"version\" = {mark}{}{lock}", key.len() + 1),
+        }
+    }
+
+    fn of(&self, table: &'static Table) -> Option<&Statements> {
+        self.tables.iter().find(|(t, _)| core::ptr::eq(*t, table) || t.name == table.name).map(|(_, s)| s)
+    }
+
+    pub fn get(&self, table: &'static Table) -> &str {
+        self.of(table).map_or("", |s| &s.get)
+    }
+
+    /// The statement of a write. Its parameters are [`parameters`].
+    pub fn write(&self, write: &Write) -> String {
+        let name = || self.name(write.table());
+        let mark = self.mark();
+        match write {
+            Write::Insert { table, .. } => self.of(table).map_or_else(String::new, |s| s.insert.clone()),
+            Write::Replace { table, .. } => self.of(table).map_or_else(String::new, |s| s.replace.clone()),
+            Write::Delete { table, .. } => self.of(table).map_or_else(String::new, |s| s.delete.clone()),
+            Write::Require { table, .. } => self.of(table).map_or_else(String::new, |s| s.require.clone()),
+            Write::DeleteWhere { table, column, except, .. } => {
+                let but = match (except, table.columns.first()) {
+                    (Some(_), Some(key)) => format!(" AND \"{}\" <> {mark}2", key.name),
+                    _ => String::new(),
+                };
+                format!("DELETE FROM {} WHERE \"{column}\" = {mark}1{but}", name())
+            }
+        }
+    }
+
+    pub fn find(&self, q: &Query) -> String {
+        let mark = self.mark();
+        let all = joined(q.table.columns.iter().map(|c| format!("\"{}\"", c.name)), ", ");
+        let order = if q.descending { " DESC" } else { "" };
+        let keys = joined(q.table.columns.iter().take(q.table.key).map(|c| format!("\"{}\"{order}", c.name)), ", ");
+        let after = match (&q.after, q.table.columns.first()) {
+            (Some(_), Some(key)) => format!(" AND \"{}\" {} {mark}2", key.name, if q.descending { '<' } else { '>' }),
+            _ => String::new(),
+        };
+        format!(
+            "SELECT {all}, \"version\" FROM {} WHERE \"{}\" = {mark}1{after} ORDER BY {keys} LIMIT {}",
+            self.name(q.table),
+            q.column,
+            q.limit
+        )
+    }
+
+    /// Deletes a batch of expired rows.
+    pub fn prune(&self, table: &'static Table) -> Option<String> {
+        let mark = self.mark();
+        let name = self.name(table);
+        table.position("expires")?;
+        let key = joined(table.columns.iter().take(table.key).map(|c| format!("\"{}\"", c.name)), ", ");
+        Some(format!(
+            "DELETE FROM {name} WHERE ({key}) IN (SELECT {key} FROM {name} WHERE \"expires\" <= {mark}1 LIMIT 500)"
+        ))
+    }
+
+    /// Deletes account events before a time, and addresses before another time.
+    pub fn prune_events(&self) -> [String; 2] {
+        let (name, mark) = (self.name(crate::rows::Event::TABLE), self.mark());
+        [
+            format!("DELETE FROM {name} WHERE \"time\" < {mark}1"),
+            format!("UPDATE {name} SET \"ip\" = NULL WHERE \"ip\" IS NOT NULL AND \"time\" < {mark}1"),
+        ]
+    }
+
+    /// Ends every session, token, code and API key, for a database that was restored from a copy: the copy has
+    /// sessions that were ended since.
+    pub fn after_restore(&self) -> String {
+        use crate::row::Row as _;
+        use crate::rows::{ApiKey, AuthCode, Session, Token};
+        let tables = [Token::TABLE, Session::TABLE, AuthCode::TABLE, ApiKey::TABLE];
+        joined(tables.iter().map(|t| format!("DELETE FROM {};\n", self.name(t))), "")
+    }
+
+    /// Adds the application's own columns to the memberships table.
+    pub fn add_member_column(&self, column: &str, kind: crate::row::Kind, default: Option<&str>) -> String {
+        let name = self.name(crate::rows::Membership::TABLE);
+        let kind = self.dialect.kind(kind);
+        let tail = default.map_or_else(String::new, |d| format!(" NOT NULL DEFAULT {d}"));
+        format!("ALTER TABLE {name} ADD COLUMN \"{column}\" {kind}{tail};\n")
+    }
+
+    pub fn version(&self) -> String {
+        format!("SELECT \"version\" FROM {}\"{}\"", self.place, self.prefix.name("meta"))
+    }
+
+    /// The SQL from schema version `from` to the current one, if a migration exists.
+    pub fn upgrade(&self, from: i64) -> Option<String> {
+        crate::schema::upgrade(self.dialect, &self.place, &self.prefix, u32::try_from(from).ok()?)
+    }
+
+    pub fn create(&self, features: &[crate::schema::Feature]) -> String {
+        crate::schema::create(self.dialect, &self.place, &self.prefix, features)
+    }
+
+    /// The SQL that adds the tables of a feature.
+    pub fn add_feature(&self, feature: crate::schema::Feature) -> String {
+        crate::schema::add_feature(self.dialect, &self.place, &self.prefix, feature)
+    }
+
+    /// The names of the features that the database has.
+    pub fn features(&self) -> String {
+        format!("SELECT \"name\" FROM {}", self.name(crate::rows::FeatureRow::TABLE))
+    }
+
+    pub const fn prefix(&self) -> &Prefix {
+        &self.prefix
+    }
+}
+
+/// The parameters of [`Sql::write`], in order.
+pub fn parameters(write: Write) -> Vec<crate::Value> {
+    let version = |n: u64| crate::Value::Int(i64::try_from(n).unwrap_or(-1));
+    match write {
+        Write::Insert { values, .. } => values,
+        Write::Replace { mut values, expect, .. } => {
+            values.push(version(expect));
+            values
+        }
+        Write::Delete { mut key, expect, .. } | Write::Require { mut key, expect, .. } => {
+            key.push(version(expect));
+            key
+        }
+        Write::DeleteWhere { value, except, .. } => core::iter::once(value).chain(except).collect(),
+    }
+}

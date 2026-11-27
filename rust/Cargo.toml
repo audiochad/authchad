@@ -1,0 +1,98 @@
+[workspace]
+resolver = "3"
+members = ["formats/*", "flows/*", "adapters/sqlite", "adapters/postgres", "adapters/sea-orm", "adapters/axum", "auth-chad", "cli", "client", "testing", "flow-tests", "recipes", "examples/*"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+repository = "https://github.com/audiochad/auth-chad"
+publish = false
+
+[workspace.dependencies]
+auth-chad-core = { path = "formats/core" }
+auth-chad-keys = { path = "formats/keys" }
+auth-chad-webauthn = { path = "formats/webauthn" }
+auth-chad-jose = { path = "formats/jose" }
+auth-chad-dpop = { path = "formats/dpop" }
+auth-chad-passkey = { path = "flows/passkey" }
+auth-chad-session = { path = "flows/session" }
+auth-chad-signup = { path = "flows/signup" }
+auth-chad-tenant = { path = "flows/tenant" }
+auth-chad-place = { path = "flows/place" }
+auth-chad-recovery = { path = "flows/recovery" }
+auth-chad-api-key = { path = "flows/api-key" }
+auth-chad-device = { path = "flows/device" }
+auth-chad-provider = { path = "flows/provider" }
+auth-chad-oidc = { path = "flows/oidc" }
+auth-chad-e2ee = { path = "flows/e2ee" }
+auth-chad-sqlite = { path = "adapters/sqlite" }
+auth-chad-postgres = { path = "adapters/postgres" }
+auth-chad-sea-orm = { path = "adapters/sea-orm" }
+auth-chad-axum = { path = "adapters/axum" }
+auth-chad-client = { path = "client" }
+auth-chad = { path = "auth-chad" }
+auth-chad-testing = { path = "testing" }
+
+base64 = { version = "0.23", default-features = false, features = ["alloc"] }
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["zeroize"] }
+ed25519-dalek = { version = "3", default-features = false, features = ["fast", "zeroize"] }
+hkdf = { version = "0.13", default-features = false }
+hmac = { version = "0.13", default-features = false }
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "alloc"] }
+rsa = { version = "0.10", default-features = false, features = ["pkcs1v15"] }
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+serde_json = { version = "1", default-features = false, features = ["alloc"] }
+sha2 = { version = "0.11", default-features = false }
+thiserror = { version = "2", default-features = false }
+zeroize = { version = "1.9", default-features = false, features = ["alloc", "derive"] }
+
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query", "form", "original-uri"] }
+getrandom = "0.4"
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", default-features = false }
+http-body-util = "0.1"
+rusqlite = { version = "0.43", features = ["bundled"] }
+sea-orm = { version = "2", default-features = false }
+tokio = { version = "1.54", default-features = false }
+tokio-postgres = { version = "0.7", default-features = false, features = ["runtime"] }
+ureq = { version = "3.5", default-features = false, features = ["rustls"] }
+tower = { version = "0.5", default-features = false }
+ciborium = { version = "0.2", default-features = false, features = ["std"] }
+proptest = { version = "1.12", default-features = false, features = ["std"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+todo = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "warn"
+redundant_clone = "deny"
+clone_on_ref_ptr = "deny"
+inefficient_to_string = "deny"
+large_types_passed_by_value = "deny"
+needless_pass_by_value = "deny"
+trivially_copy_pass_by_ref = "deny"
+module_name_repetitions = "allow"
+similar_names = "allow"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+
+[profile.test]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2

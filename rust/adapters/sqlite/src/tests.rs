@@ -1,0 +1,192 @@
+#![allow(clippy::unwrap_used)]
+
+use super::*;
+use auth_chad_core::row::Field as _;
+use auth_chad_core::rows::{Used, User};
+use auth_chad_core::schema::Feature;
+use auth_chad_core::{Row, UserId};
+use auth_chad_testing::conformance;
+
+conformance!(async { super::SqliteStore::in_memory(&Prefix::default()).unwrap() });
+
+mod other_prefix {
+    use super::*;
+    conformance!(async { super::SqliteStore::in_memory(&Prefix::new("").unwrap()).unwrap() });
+}
+
+fn user(n: u8) -> User {
+    User {
+        id: UserId([n; 16]),
+        identifier: None,
+        created: UnixTime(1),
+        disabled: false,
+        hold_until: None,
+        recovered_at: None,
+    }
+}
+
+fn dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("auth-chad-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[tokio::test]
+async fn a_wrong_prefix_does_not_open() {
+    let dir = dir("prefix");
+    let path = dir.join("a.db");
+    let a = Prefix::default();
+    assert!(SqliteStore::open(&path, &a, 1).is_err(), "no file");
+    SqliteStore::create(&path, &a, 1, &[]).unwrap().commit(vec![Write::insert(user(1))]).await.unwrap();
+    let b = Prefix::new("auht_").unwrap();
+    assert!(matches!(SqliteStore::open(&path, &b, 1), Err(OpenError::SchemaMissing(p)) if p == "auht_"));
+    let again = SqliteStore::open(&path, &a, 1).unwrap();
+    assert!(again.get::<User>(&user(1).key()).await.unwrap().is_some());
+    SqliteStore::create(&path, &b, 1, &[]).unwrap();
+    let other = SqliteStore::open(&path, &b, 1).unwrap();
+    assert!(other.get::<User>(&user(1).key()).await.unwrap().is_none(), "two installations share nothing");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn the_application_shares_the_transaction() {
+    let store = SqliteStore::in_memory(&Prefix::default()).unwrap();
+    let setup = "CREATE TABLE notes (owner BLOB NOT NULL REFERENCES auth_users (id), text TEXT NOT NULL) STRICT";
+    store.commit_with(vec![], move |tx| tx.execute_batch(setup).map_err(|_| CommitError::Backend)).await.unwrap();
+    let note = |tx: &Transaction<'_>, owner: [u8; 16]| {
+        tx.execute("INSERT INTO notes VALUES (?1, 'hello')", [owner]).map(|_| ()).map_err(|_| CommitError::Backend)
+    };
+    store.commit_with(vec![Write::insert(user(1))], move |tx| note(tx, [1; 16])).await.unwrap();
+
+    let failed = store.commit_with(vec![Write::insert(user(2))], move |tx| note(tx, [9; 16])).await;
+    assert_eq!(failed, Err(CommitError::Backend), "no such user");
+    assert!(store.get::<User>(&user(2).key()).await.unwrap().is_none(), "the auth write rolled back");
+
+    let refused = store.commit_with(vec![Write::insert(user(1))], move |tx| note(tx, [1; 16])).await;
+    assert_eq!(refused, Err(CommitError::Duplicate("users")));
+    let count = |tx: &Transaction<'_>| {
+        tx.query_row("SELECT COUNT(*) FROM notes", [], |r| r.get::<_, i64>(0)).map_err(|_| CommitError::Backend)
+    };
+    assert_eq!(store.commit_with(vec![], count).await, Ok(1), "the application write rolled back");
+}
+
+#[tokio::test]
+async fn concurrent_commits_use_a_row_once() {
+    let store = SqliteStore::in_memory(&Prefix::default()).unwrap();
+    let mark = Used { hash: [1; 32], expires: UnixTime(9) };
+    store.commit(vec![Write::insert(mark.clone())]).await.unwrap();
+    let stored = store.get::<Used>(&mark.key()).await.unwrap().unwrap();
+    let tries: Vec<_> = (0..16)
+        .map(|_| {
+            let (store, delete) = (store.clone(), stored.delete());
+            tokio::spawn(async move { store.commit(vec![delete]).await })
+        })
+        .collect();
+    let mut won = 0;
+    for t in tries {
+        won += usize::from(t.await.unwrap().is_ok());
+    }
+    assert_eq!(won, 1);
+}
+
+#[test]
+fn the_reference_schema_is_current() {
+    let sql = sql(&Prefix::default());
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../schema/");
+    let files = [
+        ("sqlite.sql", sql.create(&[])),
+        ("sqlite.tenants.sql", sql.add_feature(Feature::Tenants)),
+        ("sqlite.places.sql", sql.add_feature(Feature::Places)),
+    ];
+    for (name, want) in files {
+        let path = format!("{dir}{name}");
+        if std::env::var_os("AUTH_CHAD_BLESS").is_some() {
+            std::fs::write(&path, &want).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), want, "{name}: run with AUTH_CHAD_BLESS=1");
+    }
+}
+
+#[tokio::test]
+async fn version_4_gets_the_core_tables_then_features_and_keeps_its_rows() {
+    let dir = dir("upgrade");
+    let path = dir.join("a.db");
+    let prefix = Prefix::default();
+    SqliteStore::create(&path, &prefix, 1, &[]).unwrap().commit(vec![Write::insert(user(1))]).await.unwrap();
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "DROP TABLE auth_limits; DROP TABLE auth_leases; DROP TABLE auth_features; UPDATE auth_meta SET version = 4;",
+    )
+    .unwrap();
+    drop(conn);
+    assert!(matches!(SqliteStore::open(&path, &prefix, 1), Err(OpenError::Version(4))), "opening never migrates");
+    let store = SqliteStore::create(&path, &prefix, 1, &[]).unwrap();
+    assert!(store.get::<User>(&[UserId([1; 16]).store()]).await.unwrap().is_some());
+    let tables = |path: &std::path::Path| {
+        let conn = Connection::open(path).unwrap();
+        let mut q = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").unwrap();
+        q.query_map([], |r| r.get::<_, String>(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap()
+    };
+    let have = tables(&path);
+    assert!(have.contains(&"auth_leases".to_owned()) && !have.contains(&"auth_tenants".to_owned()));
+    assert_eq!(auth_chad_core::store::missing(&store, &Feature::ALL).await, Ok(Some(Feature::Tenants)));
+    SqliteStore::create(&path, &prefix, 1, &[Feature::Places]).unwrap();
+    SqliteStore::create(&path, &prefix, 1, &[Feature::Places]).unwrap();
+    let have = tables(&path);
+    assert!(have.contains(&"auth_places".to_owned()) && !have.contains(&"auth_memberships".to_owned()));
+    assert_eq!(auth_chad_core::store::missing(&store, &[Feature::Places]).await, Ok(None));
+    assert!(SqliteStore::open(&path, &prefix, 1).is_ok());
+    let conn = Connection::open(&path).unwrap();
+    conn.execute("UPDATE auth_meta SET version = 3", []).unwrap();
+    drop(conn);
+    assert!(matches!(SqliteStore::create(&path, &prefix, 1, &[]), Err(OpenError::Version(3))), "no migration from 3");
+}
+
+#[tokio::test]
+async fn expired_rows_with_a_key_of_two_columns_are_pruned() {
+    use auth_chad_core::rows::Limit;
+    let store = SqliteStore::in_memory(&Prefix::default()).unwrap();
+    let row = |id: u8, expires: u64| Write::insert(Limit { hash: [1; 32], id: [id; 16], expires: UnixTime(expires) });
+    store.commit(vec![row(1, 60), row(2, 60), row(3, 120)]).await.unwrap();
+    assert_eq!(store.prune(UnixTime(60)).await.unwrap(), 2);
+    assert_eq!(store.prune(UnixTime(120)).await.unwrap(), 1);
+}
+
+auth_chad_core::member_columns! {
+    struct Role { role: String, seat: Option<u32> }
+}
+
+#[tokio::test]
+async fn memberships_have_the_applications_columns() {
+    use auth_chad_core::Tenant;
+    use auth_chad_core::member::{self, Member};
+    use auth_chad_core::rows::{MemberState, Membership};
+    let dir = dir("member");
+    let path = dir.join("a.db");
+    let store = SqliteStore::create(&path, &Prefix::default(), 1, &[Feature::Tenants]).unwrap();
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "ALTER TABLE auth_memberships ADD COLUMN role TEXT NOT NULL DEFAULT 'member';
+         ALTER TABLE auth_memberships ADD COLUMN seat INTEGER;",
+    )
+    .unwrap();
+    drop(conn);
+    let (t, u) = (Tenant([5; 16]), UserId([1; 16]));
+    let row = Membership { tenant: t, user: u, state: MemberState::Active };
+    store
+        .commit_with(vec![Write::insert(user(1)), Write::insert(row)], move |tx| {
+            tx.execute("UPDATE auth_memberships SET seat = 3", []).map(|_| ()).map_err(|_| CommitError::Backend)
+        })
+        .await
+        .unwrap();
+    let got: Option<Member<Role>> = member::read(&store, t, u).await.unwrap();
+    assert_eq!(
+        got.map(|m| (m.state, m.columns)),
+        Some((MemberState::Active, Role { role: "member".into(), seat: Some(3) }))
+    );
+    assert!(member::read::<Role>(&store, Tenant([6; 16]), u).await.unwrap().is_none());
+    let plain = store.get::<Membership>(&[t.store(), u.store()]).await.unwrap().unwrap();
+    store.commit(vec![plain.replace(Membership { state: MemberState::Suspended, ..plain.row.clone() })]).await.unwrap();
+    let got = member::read::<Role>(&store, t, u).await.unwrap().unwrap();
+    assert_eq!((got.state, got.columns.role.as_str()), (MemberState::Suspended, "member"), "library writes keep them");
+}

@@ -1,0 +1,199 @@
+// Passkeys in the browser. Every function returns a promise and throws an Error with `code`.
+const BASE = new URL(".", import.meta.url).pathname;
+
+const enc = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const dec = (t) => Uint8Array.from(atob(t.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+
+export class AuthError extends Error {
+  constructor(code) {
+    super(code);
+    this.code = code;
+  }
+}
+
+export async function call(method, path, body) {
+  const res = await fetch(BASE + path, {
+    method,
+    credentials: "same-origin",
+    headers: body === undefined ? {} : { "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (res.status === 204 || res.status === 201 || res.status === 202) return null;
+  const answer = await res.json().catch(() => ({}));
+  if (!res.ok) throw new AuthError(answer.error ?? "unavailable");
+  return answer;
+}
+
+async function prompt(kind, publicKey) {
+  try {
+    return await navigator.credentials[kind]({ publicKey });
+  } catch (e) {
+    throw new AuthError(e.name === "InvalidStateError" ? "already_registered" : "cancelled");
+  }
+}
+
+async function create(o) {
+  const c = await prompt("create", {
+    challenge: dec(o.challenge),
+    rp: { id: o.rp_id, name: o.rp_name },
+    user: { id: dec(o.user_id), name: o.user_name, displayName: o.display_name },
+    pubKeyCredParams: o.algorithms.map((alg) => ({ type: "public-key", alg })),
+    excludeCredentials: o.exclude.map((id) => ({ type: "public-key", id: dec(id) })),
+    attestation: "none",
+    authenticatorSelection: { residentKey: "required", requireResidentKey: true, userVerification: "required" },
+  });
+  const r = c.response;
+  const credential = { id: enc(c.rawId), client_data_json: enc(r.clientDataJSON), attestation_object: enc(r.attestationObject) };
+  return { ceremony: o.ceremony, credential };
+}
+
+async function get(o) {
+  const c = await prompt("get", { challenge: dec(o.challenge), rpId: o.rp_id, userVerification: "required" });
+  const r = c.response;
+  const credential = {
+    id: enc(c.rawId),
+    user_handle: enc(r.userHandle),
+    client_data_json: enc(r.clientDataJSON),
+    authenticator_data: enc(r.authenticatorData),
+    signature: enc(r.signature),
+  };
+  return { ceremony: o.ceremony, credential };
+}
+
+// Creates an account. Call it from a click.
+export async function signup({ displayName, identifier, invite, external }) {
+  const options = await call("POST", "signup/start", { display_name: displayName, identifier, invite, external });
+  return call("POST", "signup/finish", await create(options));
+}
+
+// Logs in. Call it from a click.
+export async function login() {
+  return call("POST", "login/finish", await get(await call("POST", "login/start", {})));
+}
+
+// Proves the user again, for one named action. Call it from a click.
+export async function stepUp(action) {
+  const answer = await get(await call("POST", "step-up/start", { action }));
+  return call("POST", "step-up/finish", { action, ...answer });
+}
+
+export async function addPasskey({ userName, displayName }) {
+  const options = await call("POST", "passkeys/start", { user_name: userName, display_name: displayName });
+  return call("POST", "passkeys", await create(options));
+}
+
+// The logged-in user, or null.
+export async function session() {
+  try {
+    return await call("GET", "session");
+  } catch (e) {
+    if (e.code === "unauthenticated") return null;
+    throw e;
+  }
+}
+
+export const logout = () => call("DELETE", "session");
+
+// Recovery: what the owner sees. `ready_at` is a recovery that someone started.
+export const recovery = () => call("GET", "recovery");
+export const cancelRecovery = () => call("POST", "recovery/cancel");
+export const undoRecovery = () => call("POST", "recovery/undo");
+
+// Asks for a link by email. The answer is the same if there is no account.
+export const recoverByEmail = (address) => call("POST", "recovery/email", { address });
+
+// Uses a link. Call it from a click, not when the page opens: mail scanners open links.
+export async function recoverWithLink({ token, userName, displayName }) {
+  const options = await call("POST", "recovery/link/start", { token, user_name: userName, display_name: displayName });
+  return call("POST", "recovery/link/finish", await create(options));
+}
+
+const DIGITS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+function digits(bytes) {
+  let acc = 0, bits = 0, out = "";
+  for (const b of bytes) {
+    acc = ((acc << 8) | b) & 0xffff;
+    for (bits += 8; bits >= 5; ) out += DIGITS[(acc >> (bits -= 5)) & 31];
+  }
+  return bits ? out + DIGITS[(acc << (5 - bits)) & 31] : out;
+}
+
+function undigits(text, length) {
+  const out = [];
+  let acc = 0, bits = 0;
+  for (const c of text) {
+    acc = ((acc << 5) | DIGITS.indexOf(c)) & 0xfff;
+    if ((bits += 5) >= 8) out.push((acc >> (bits -= 8)) & 255);
+  }
+  if (out.length !== length || acc & ((1 << bits) - 1)) throw new AuthError("recovery_key_invalid");
+  return Uint8Array.from(out);
+}
+
+const checksum = async (key) => new Uint8Array(await crypto.subtle.digest("SHA-256", key)).slice(0, 2);
+
+async function parseKey(text) {
+  const clean = text.toUpperCase().replace(/[-\s]/g, "").replace(/O/g, "0").replace(/[IL]/g, "1");
+  if (clean.length !== 56 || [...clean].some((c) => !DIGITS.includes(c))) throw new AuthError("recovery_key_invalid");
+  const key = undigits(clean.slice(0, 52), 32);
+  if (digits(await checksum(key)) !== clean.slice(52)) throw new AuthError("recovery_key_invalid");
+  return key;
+}
+
+const utf8 = (t) => new TextEncoder().encode(t);
+
+function joined(...parts) {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  parts.reduce((at, p) => (out.set(p, at), at + p.length), 0);
+  return out;
+}
+
+const PKCS8 = Uint8Array.from([48, 46, 2, 1, 0, 48, 5, 6, 3, 43, 101, 112, 4, 34, 4, 32]);
+
+async function signer(namespace, key) {
+  const ikm = await crypto.subtle.importKey("raw", key, "HKDF", false, ["deriveBits"]);
+  const info = utf8(namespace + "/recovery-key");
+  const seed = await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(), info }, ikm, 256);
+  return crypto.subtle.importKey("pkcs8", joined(PKCS8, new Uint8Array(seed)), "Ed25519", true, ["sign"]);
+}
+
+// Makes a recovery key, and returns its text. Show it once. The server never sees it. Needs a recent passkey.
+export async function newRecoveryKey() {
+  const { namespace } = await recovery();
+  const key = crypto.getRandomValues(new Uint8Array(32));
+  const verifier = (await crypto.subtle.exportKey("jwk", await signer(namespace, key))).x;
+  await call("PUT", "recovery/key", { verifier });
+  return (digits(key) + digits(await checksum(key))).match(/.{4}/g).join("-");
+}
+
+// Makes a new passkey with the recovery key. Call it from a click.
+export async function recoverWithKey({ identifier, displayName, key }) {
+  const secret = await parseKey(key);
+  const options = await call("POST", "recovery/key/start", { identifier, display_name: displayName });
+  const part = (b) => joined(new Uint8Array(new Uint32Array([b.length]).buffer).reverse(), b);
+  const message = joined(utf8(options.namespace + "/recovery-proof"), part(dec(options.challenge)), part(dec(options.user_id)));
+  const signature = enc(await crypto.subtle.sign("Ed25519", await signer(options.namespace, secret), message));
+  return call("POST", "recovery/key/finish", { ...(await create(options)), signature });
+}
+
+// Goes to another provider. `purpose` is "signup", "link" or "refresh". The browser comes back to the page of
+// `with_external`, with `?purpose=` or `?error=`.
+export async function external(provider, purpose) {
+  const { redirect } = await call("POST", `external/${provider}/start`, { purpose });
+  location.assign(redirect);
+}
+
+export const linkExternal = () => call("POST", "external/link");
+export const externals = () => call("GET", "external");
+export const unlinkExternal = (issuer, subject) => call("POST", "external/unlink", { issuer, subject });
+
+// Sees the application as another user, for support. Needs a recent passkey. `session()` then has `view`: show it.
+export const viewAs = (user) => call("POST", "view", { user });
+
+// Back to your own session. Also after `view_ended`.
+export const endView = () => call("DELETE", "view");
+
+// API keys, if the application has them. `secret` is in the answer once: show it, and keep it nowhere.
+export const apiKeys = () => call("GET", "keys");
+export const newApiKey = ({ name, scopes, days }) => call("POST", "keys", { name, scopes, lifetime: days * 86400 });
+export const endApiKey = (id) => call("DELETE", `keys/${id}`);

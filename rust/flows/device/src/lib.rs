@@ -1,0 +1,330 @@
+#![no_std]
+
+extern crate alloc;
+
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use core::fmt::Write as _;
+
+use auth_chad_core::crypto::sha256;
+use auth_chad_core::row::Field;
+use auth_chad_core::rows::{Device, DeviceKind, DeviceRequest, RequestState, Token, TokenKind, User};
+use auth_chad_core::{
+    Code, Ctx, Decision, DeviceId, Draws, Error, Fresh, Reader, Store, Stored, UserId, Write, token_hash,
+};
+use auth_chad_dpop::{Proof, assertion_subject, verify_assertion};
+use auth_chad_keys::{PublicKey, canonical, from_canonical};
+use serde::{Deserialize, Serialize};
+
+pub const DEVICE_CODE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
+pub const JWT_BEARER_GRANT: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
+pub const POLL_INTERVAL_SECS: u64 = 5;
+const MAX_NAME: usize = 64;
+const MAX_TEXT: usize = 2048;
+const ALPHABET: &[u8; 20] = b"BCDFGHJKLMNPQRSTVWXZ";
+const CODE_LEN: usize = 8;
+
+/// What a device asks for. `scope` and `data` mean what the application wants.
+#[derive(Clone, Copy, Debug)]
+pub struct Request<'a> {
+    pub name: &'a str,
+    pub scope: &'a str,
+    pub data: &'a str,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Requested {
+    pub device_code: String,
+    pub user_code: String,
+    pub expires_in: u64,
+    pub interval: u64,
+    pub device: DeviceId,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Issued {
+    pub access_token: String,
+    pub expires_in: u64,
+    pub device: DeviceId,
+    pub scope: String,
+    /// The user that the device acts as. A machine acts as itself.
+    pub user: Option<UserId>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Poll {
+    Pending,
+    SlowDown,
+    Denied,
+    Issued(Issued),
+}
+
+/// The text that a person compares: 80 bits of the key's hash.
+pub fn fingerprint(key: &PublicKey) -> String {
+    let hash = sha256(canonical(key).as_bytes());
+    let mut out = String::with_capacity(24);
+    for (i, b) in hash.iter().take(10).enumerate() {
+        if i > 0 && i % 2 == 0 {
+            out.push('-');
+        }
+        write!(out, "{b:02X}").ok();
+    }
+    out
+}
+
+/// The canonical form of a typed code: without dashes and spaces, upper case.
+pub fn normalize(code: &str) -> Option<String> {
+    let text: String = code
+        .chars()
+        .filter(|c| *c != '-' && !c.is_whitespace())
+        .map(|c| c.to_ascii_uppercase())
+        .take(CODE_LEN + 1)
+        .collect();
+    let ok = text.len() == CODE_LEN && text.bytes().all(|b| ALPHABET.contains(&b));
+    ok.then_some(text)
+}
+
+fn user_code(draws: &mut impl Draws) -> String {
+    let mut out = String::with_capacity(CODE_LEN);
+    while out.len() < CODE_LEN {
+        for b in draws.bytes::<16>("user_code") {
+            if b < 240 && out.len() < CODE_LEN {
+                out.extend(ALPHABET.get(usize::from(b % 20)).map(|c| char::from(*c)));
+            }
+        }
+    }
+    out
+}
+
+fn code_hash(ctx: &Ctx<'_>, code: &str) -> [u8; 32] {
+    ctx.keys.link_mac(&[b"user-code", &ctx.tenant.0, code.as_bytes()]).unwrap_or_default()
+}
+
+fn plain(text: &str, max: usize) -> bool {
+    text.chars().count() <= max && !text.chars().any(char::is_control)
+}
+
+/// RFC 8628, step 1. The proof shows that the device has its key.
+pub fn request(
+    ctx: &Ctx<'_>,
+    draws: &mut impl Draws,
+    proof: &Proof,
+    request: Request<'_>,
+) -> Result<Decision<Requested>, Error> {
+    let name_ok = !request.name.trim().is_empty() && plain(request.name, MAX_NAME);
+    if !name_ok || request.scope.len() > MAX_TEXT || request.data.len() > MAX_TEXT {
+        return Err(Code::InvalidRequest.into());
+    }
+    let device_code = draws.token("device_code");
+    let code = user_code(draws);
+    let row = DeviceRequest {
+        hash: token_hash(&device_code),
+        user_code: code_hash(ctx, &code),
+        tenant: ctx.tenant,
+        device: DeviceId(draws.bytes("device")),
+        name: request.name.into(),
+        public_key: canonical(&proof.key),
+        jkt: proof.jkt,
+        scope: request.scope.into(),
+        data: request.data.into(),
+        ip: ctx.ip.map(Into::into),
+        created: ctx.now,
+        expires: ctx.now.plus(ctx.config.limits.device_code),
+        state: RequestState::Pending,
+        last_poll: None,
+    };
+    let (head, tail) = code.split_at(CODE_LEN / 2);
+    let out = Requested {
+        device_code,
+        user_code: format!("{head}-{tail}"),
+        expires_in: ctx.config.limits.device_code,
+        interval: POLL_INTERVAL_SECS,
+        device: row.device,
+    };
+    Ok(Decision { out, writes: [Write::insert(row)].into() })
+}
+
+/// A request that waits for a decision. The page shows its fingerprint, and the person compares it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Waiting {
+    stored: Stored<DeviceRequest>,
+    key: PublicKey,
+}
+
+impl Waiting {
+    pub const fn request(&self) -> &DeviceRequest {
+        &self.stored.row
+    }
+
+    pub fn fingerprint(&self) -> String {
+        fingerprint(&self.key)
+    }
+}
+
+fn parse_key(text: &str) -> Result<PublicKey, Error> {
+    from_canonical(text).map_err(|_| Code::Backend.into())
+}
+
+/// Finds a waiting request by the code that the person typed.
+pub async fn find(ctx: &Ctx<'_>, reader: &impl Reader, code: &str) -> Result<Waiting, Error> {
+    let code = normalize(code).ok_or(Code::NotFound)?;
+    let found = reader.find_by::<DeviceRequest>("user_code", code_hash(ctx, &code).store()).await?;
+    let open = |r: &DeviceRequest| r.state == RequestState::Pending && r.expires > ctx.now && r.tenant == ctx.tenant;
+    let stored = found.into_iter().find(|r| open(&r.row)).ok_or(Code::NotFound)?;
+    let key = parse_key(&stored.row.public_key)?;
+    Ok(Waiting { stored, key })
+}
+
+/// Approves. The application checks the scope first, and can add its own writes.
+pub async fn approve<const S: u64>(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    fresh: Fresh<S>,
+    waiting: &Waiting,
+    kind: DeviceKind,
+) -> Result<Decision<Device>, Error> {
+    let user = fresh.user();
+    let owner = reader.get::<User>(&[user.store()]).await?.filter(|u| !u.row.disabled).ok_or(Code::Forbidden)?;
+    let r = waiting.request();
+    let device = Device {
+        id: r.device,
+        tenant: ctx.tenant,
+        kind,
+        user,
+        name: r.name.clone(),
+        public_key: r.public_key.clone(),
+        jkt: r.jkt,
+        scope: r.scope.clone(),
+        data: r.data.clone(),
+        created: ctx.now,
+        revoked: false,
+    };
+    let mut event = ctx.event(draws, Some(user), "device_approve");
+    event.target = Some(device.id.to_string());
+    let next = DeviceRequest { state: RequestState::Approved, ..r.clone() };
+    let mut writes =
+        Vec::from([owner.require(), waiting.stored.replace(next), Write::insert(device.clone()), Write::insert(event)]);
+    writes.extend(auth_chad_core::member::active(ctx, reader, user).await?.map(|m| m.require()));
+    Ok(Decision { out: device, writes })
+}
+
+pub fn deny(ctx: &Ctx<'_>, draws: &mut impl Draws, user: UserId, waiting: &Waiting) -> Decision<()> {
+    let r = waiting.request();
+    let mut event = ctx.event(draws, Some(user), "device_deny");
+    event.target = Some(r.device.to_string());
+    let next = DeviceRequest { state: RequestState::Denied, ..r.clone() };
+    Decision { out: (), writes: [waiting.stored.replace(next), Write::insert(event)].into() }
+}
+
+fn issue(ctx: &Ctx<'_>, draws: &mut impl Draws, device: &Stored<Device>) -> Decision<Issued> {
+    let token = draws.token("token");
+    let row = &device.row;
+    let user = (row.kind == DeviceKind::User).then_some(row.user);
+    let lifetime = ctx.config.limits.access_token;
+    let token_row = Token {
+        hash: token_hash(&token),
+        kind: TokenKind::Access,
+        tenant: ctx.tenant,
+        user,
+        device: Some(row.id),
+        session: None,
+        grant: None,
+        jkt: Some(row.jkt),
+        used: false,
+        expires: ctx.now.plus(lifetime),
+    };
+    let out = Issued { access_token: token, expires_in: lifetime, device: row.id, scope: row.scope.clone(), user };
+    Decision { out, writes: [device.require(), Write::insert(token_row)].into() }
+}
+
+async fn usable(ctx: &Ctx<'_>, reader: &impl Reader, id: DeviceId) -> Result<Stored<Device>, Error> {
+    let refused = Error(Code::InvalidGrant);
+    let device = reader.get::<Device>(&[id.store()]).await?;
+    let device = device.filter(|d| !d.row.revoked && d.row.tenant == ctx.tenant).ok_or(refused)?;
+    if device.row.kind == DeviceKind::User {
+        let owner = reader.get::<User>(&[device.row.user.store()]).await?;
+        owner.filter(|u| !u.row.disabled).ok_or(refused)?;
+    }
+    Ok(device)
+}
+
+/// RFC 8628, step 3. Commit the decision in every case.
+pub async fn poll(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    device_code: &str,
+    proof: &Proof,
+) -> Result<Decision<Poll>, Error> {
+    let found = reader.get::<DeviceRequest>(&[token_hash(device_code).store()]).await?;
+    let found = found.filter(|r| r.row.tenant == ctx.tenant).ok_or(Code::InvalidGrant)?;
+    let r = &found.row;
+    if proof.jkt != r.jkt {
+        return Err(Code::DpopProof.into());
+    }
+    if r.expires <= ctx.now {
+        return Err(Code::Expired.into());
+    }
+    match r.state {
+        RequestState::Pending => {
+            let early = r.last_poll.is_some_and(|at| at.age(ctx.now) < POLL_INTERVAL_SECS);
+            let next = DeviceRequest { last_poll: Some(ctx.now), ..r.clone() };
+            let out = if early { Poll::SlowDown } else { Poll::Pending };
+            Ok(Decision { out, writes: [found.replace(next)].into() })
+        }
+        RequestState::Denied => Ok(Decision { out: Poll::Denied, writes: [found.delete()].into() }),
+        RequestState::Approved => {
+            let device = usable(ctx, reader, r.device).await?;
+            let mut event = ctx.event(draws, Some(device.row.user), "device_login");
+            event.device = Some(device.row.id);
+            let done = issue(ctx, draws, &device).and([found.delete(), Write::insert(event)]);
+            Ok(done.map(Poll::Issued))
+        }
+    }
+}
+
+/// RFC 7523: a device gets a token with its key.
+/// Records the assertion as used.
+pub async fn assertion_grant(
+    ctx: &Ctx<'_>,
+    store: &impl Store,
+    draws: &mut impl Draws,
+    assertion: &str,
+    proof: &Proof,
+    token_endpoint: &str,
+) -> Result<Decision<Issued>, Error> {
+    let refused = Error(Code::InvalidGrant);
+    let subject = assertion_subject(assertion)?;
+    let id = DeviceId::parse(&subject).ok_or(refused)?;
+    let device = usable(ctx, store, id).await?;
+    let key = parse_key(&device.row.public_key)?;
+    if proof.jkt != device.row.jkt {
+        return Err(Code::DpopProof.into());
+    }
+    verify_assertion(ctx, assertion, &key, &subject, token_endpoint)?.first_use(store).await?;
+    Ok(issue(ctx, draws, &device))
+}
+
+pub async fn list(reader: &impl Reader, user: UserId) -> Result<Vec<Device>, Error> {
+    Ok(reader.find_by::<Device>("user", user.store()).await?.into_iter().map(|d| d.row).collect())
+}
+
+/// Revokes a device and ends its tokens. The application checks that the caller may do this.
+pub async fn revoke(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    by: UserId,
+    id: DeviceId,
+) -> Result<Decision<Device>, Error> {
+    let device = reader.get::<Device>(&[id.store()]).await?;
+    let device = device.filter(|d| !d.row.revoked && d.row.tenant == ctx.tenant).ok_or(Code::NotFound)?;
+    let mut event = ctx.event(draws, Some(by), "device_revoke");
+    event.target = Some(id.to_string());
+    let next = Device { revoked: true, ..device.row.clone() };
+    let writes =
+        [device.replace(next.clone()), Write::delete_where::<Token>("device", id.store()), Write::insert(event)];
+    Ok(Decision { out: next, writes: writes.into() })
+}

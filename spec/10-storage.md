@@ -2,7 +2,8 @@
 
 ## Schema
 
-`schema/` has the reference schema for SQLite and PostgreSQL. An implementation in any language that uses these tables
+`schema/` has the reference schema for SQLite and PostgreSQL: the core (`sqlite.sql`, `postgres.sql`) and each feature
+(`sqlite.tenants.sql`, …). An implementation in any language that uses these tables
 can run on the same data. Column meanings are part of this specification. Indexes are not.
 
 Secrets in rows are hashes, public keys, verifiers or ciphertexts. No row alone lets its reader act as a user, except an
@@ -37,10 +38,49 @@ preconditions hold until commit: SQLite with an immediate transaction; PostgreSQ
 
 ## Migrations
 
-The version number is in `<prefix>meta`. Migrations are append-only and apply in one transaction where the database
-allows it. A server refuses a version that it does not know.
+The version number of the core is in `<prefix>meta`. Migrations are append-only and apply in one transaction where the
+database allows it. A server refuses a version that it does not know. Opening never migrates: the migration step does,
+from version 4 on.
+
+| Version | Adds |
+|---|---|
+| 6 | `limits`, `leases`, `features` |
+
+Version 5 existed only before a release, and has no migration.
+
+## Features
+
+Some tables exist only when the application uses them. The migration step adds the tables of the features that it is
+given, and records each in `<prefix>features` with its level. It never removes a feature.
+
+| Feature | Tables | Needed for |
+|---|---|---|
+| `tenants` | `tenants`, `memberships` | Tenants ([14](14-tenants.md)) |
+| `places` | `places` | A separate directory ([15](15-places.md)) |
+
+A server that is configured for a feature MUST refuse to start when the database does not have its tables. Columns
+named `tenant` in core tables exist in every database: without tenants they hold the root tenant.
+
+## Shared state
+
+Any number of server processes can use one store. State that a check needs is in the store, never in the memory of one
+process:
+
+- **Single-use marks** (`used`): the hash of each `DPoP` proof's key and `jti`, and of each client or device assertion's
+  subject and `jti`, until the proof or assertion expires. A second use is refused. A ceremony's challenge is a mark too.
+- **Call limits** (`limits`): one row for each counted call, under the hash of its key (a client address, or a user)
+  and the minute. A refused call writes nothing, so a key has at most its limit of rows. Calls at the same moment can
+  pass the limit by their number. The key is hashed, so the table holds no address.
+- **Leases** (`leases`): a piece of background work runs in one process at a time. A lease has an end, so a process that
+  stops does not hold it for ever. Work that takes longer than its lease can run twice.
+
+The client address that limits count is the address of the connection. Behind `n` proxies it is the `n`-th entry from the
+end of `X-Forwarded-For`, without a port: each proxy adds one, so a client cannot choose it. An entry that is not an
+address gives no address. The server must be reachable only through
+these proxies.
 
 ## Retention
 
-Expired tokens, challenges and invites are removed in small batches. Audit events and client addresses have separate
+Expired rows (tokens, challenges, invites, single-use marks, limits and leases) are removed in small batches, by
+background work that runs every few seconds. Audit events and client addresses have separate
 retention times that the application sets.

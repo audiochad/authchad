@@ -1,0 +1,742 @@
+//! An authentication API for axum.
+//!
+//! 1. Make an [`Auth`] with a [`Config`] and a store.
+//! 2. Mount [`Auth::router`] below `/auth`.
+//! 3. Add [`Auth::layer`] to the application's routes.
+//! 4. Add [`FirstParty`] or [`FreshLogin`] to the arguments of a handler, with any state.
+//!
+//! `examples/minimal` is a whole application.
+
+mod api_key;
+mod e2ee;
+mod error;
+mod external;
+mod extract;
+mod oauth;
+mod place;
+mod recover;
+mod routes;
+mod tenant;
+
+use std::marker::PhantomData;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use auth_chad_api_key::ApiKeys;
+use auth_chad_core::Value;
+use auth_chad_core::member::Columns;
+use auth_chad_core::rows::{Device, DeviceKind, DeviceRequest, User};
+use auth_chad_core::schema::Feature;
+use auth_chad_core::{
+    Authenticated, Clock, CommitError, Config, Ctx, Draws, Error, Keys, Store, Tenant, UnixTime, UserId, Writes,
+};
+use auth_chad_jose::KeySet;
+use auth_chad_provider::Provider;
+use auth_chad_recovery::Mailer;
+use auth_chad_signup::Created;
+
+pub use auth_chad_place::Done;
+pub use auth_chad_recovery::Mail;
+pub use error::{Refusal, Refused, RefusedApp, status};
+pub use external::External;
+pub use extract::{ApiKey, Caller, ConnectedApp, FirstParty, FreshLogin, InPerson, authenticate};
+pub use place::{At, NoPlaces, PlaceBy, Placement, run_places};
+pub use tenant::{Here, Member, Tenancy};
+
+/// Who does an action that a hook commits, and the address of the request (none with
+/// [`Auth::without_addresses`]).
+#[derive(Clone, Copy, Debug)]
+pub struct By<'a> {
+    pub who: &'a Authenticated,
+    pub ip: Option<&'a str>,
+}
+
+/// What the application decides. Every method has a default.
+pub trait Hooks<S: Store>: Send + Sync + 'static {
+    /// Commits a signup. An application with its own tables adds its rows to the same transaction. `app` is the
+    /// signup's own `app` field, `null` without one: check it, and refuse it with a [`Refusal`]: a code such as
+    /// `Code::InvalidRequest`, or the application's own.
+    fn commit_signup(
+        &self,
+        store: &S,
+        _created: &Created,
+        _app: &serde_json::Value,
+        writes: Writes,
+    ) -> impl Future<Output = Result<(), Refusal>> + Send {
+        async move { Ok(store.commit(writes).await?) }
+    }
+
+    /// Are these names good for a signup or a new passkey? For example a pattern for handles.
+    fn valid_names(&self, _identifier: Option<&str>, _display_name: &str) -> bool {
+        true
+    }
+
+    /// The data of a new invite, from what the person who invites asked for. `None` refuses it. The default stores what
+    /// was asked: an application that gives rights through the data checks it here.
+    fn invite_data(
+        &self,
+        _store: &S,
+        _who: &Authenticated,
+        _tenant: Tenant,
+        asked: &str,
+    ) -> impl Future<Output = Option<String>> + Send {
+        core::future::ready(Some(asked.into()))
+    }
+
+    /// May a device ask to log in with this scope and data? For example the scopes and the keys that the application
+    /// knows.
+    fn may_request_device(&self, _scope: &str, _data: &str) -> impl Future<Output = bool> + Send {
+        core::future::ready(true)
+    }
+
+    /// The kind of an approved device, from the kind that the approving person asked for. `None` refuses. For example
+    /// the kind that the scope says.
+    fn device_kind(&self, _scope: &str, _data: &str, asked: DeviceKind) -> Option<DeviceKind> {
+        Some(asked)
+    }
+
+    /// Commits the approval of a device. `app` is the approval's own `app` field, `null` without one.
+    fn commit_approve(
+        &self,
+        store: &S,
+        _by: By<'_>,
+        _request: &DeviceRequest,
+        _kind: DeviceKind,
+        _app: &serde_json::Value,
+        writes: Writes,
+    ) -> impl Future<Output = Result<(), Refusal>> + Send {
+        async move { Ok(store.commit(writes).await?) }
+    }
+
+    /// Commits the revocation of a device. Refuse it with an error, for example a kind that this route must not
+    /// revoke.
+    fn commit_revoke(
+        &self,
+        store: &S,
+        _by: By<'_>,
+        _device: &Device,
+        writes: Writes,
+    ) -> impl Future<Output = Result<(), Refusal>> + Send {
+        async move { Ok(store.commit(writes).await?) }
+    }
+
+    /// May this user create and cancel invites of this tenant? [`Tenant::ROOT`] is the realm.
+    fn may_invite(&self, _store: &S, _who: &Authenticated, _tenant: Tenant) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
+
+    /// May this user create a tenant? The user becomes its first member.
+    fn may_create_tenant(&self, _who: &Authenticated) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
+
+    /// May this user list, add, suspend and remove the members of this tenant? Read your own columns of the
+    /// memberships table to decide, for example a role.
+    fn may_manage(&self, _store: &S, _who: &Authenticated, _tenant: Tenant) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
+
+    /// May this user see, approve and deny a device request with this scope and data?
+    fn may_approve(&self, _who: &Authenticated, _scope: &str, _data: &str) -> impl Future<Output = bool> + Send {
+        std::future::ready(true)
+    }
+
+    /// May this user make an API key with these scopes? Called only if [`Auth::with_api_keys`] turned them on.
+    fn may_create_key(&self, _who: &Authenticated, _scopes: &[&str]) -> impl Future<Output = bool> + Send {
+        std::future::ready(true)
+    }
+
+    /// The user with this verified address, for a recovery by email. Never a user that only typed it.
+    fn verified_address(&self, _store: &S, _address: &str) -> impl Future<Output = Option<UserId>> + Send {
+        std::future::ready(None)
+    }
+
+    /// The user with this name, for a recovery with a key.
+    fn find_account(&self, store: &S, name: &str) -> impl Future<Output = Option<UserId>> + Send {
+        let name = Value::Text(name.into());
+        async move { store.find_by::<User>("identifier", name).await.ok()?.pop().map(|u| u.row.id) }
+    }
+
+    /// May this person see the application as that user, for example for support? Nobody may, by default.
+    fn may_view(&self, _who: &Authenticated, _user: UserId) -> impl Future<Output = Option<ViewMode>> + Send {
+        std::future::ready(None)
+    }
+
+    /// May this user approve the recovery of that user? For example an owner of the same organization.
+    fn may_recover(&self, _who: &Authenticated, _user: UserId) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
+
+    /// Commits the undo of a recovery, which revoked `revoked`. Add what a revocation of each needs, as in
+    /// [`Hooks::commit_revoke`].
+    fn commit_undo(
+        &self,
+        store: &S,
+        _by: By<'_>,
+        _revoked: &[Device],
+        writes: Writes,
+    ) -> impl Future<Output = Result<(), Refusal>> + Send {
+        async move { Ok(store.commit(writes).await?) }
+    }
+
+    /// Commits a recovery. Add a notice to every address of the user.
+    fn commit_recovery(
+        &self,
+        store: &S,
+        _user: UserId,
+        writes: Writes,
+    ) -> impl Future<Output = Result<(), CommitError>> + Send {
+        store.commit(writes)
+    }
+
+    /// Sends a message. `false` tries again later.
+    fn send(&self, _mail: Mail<'_>) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
+
+    /// Posts `form` to the token endpoint of an external provider, with the client's secret or key, and returns
+    /// `id_token`. Use a timeout, no redirects, and a limit for the size.
+    fn exchange(
+        &self,
+        _provider: &External,
+        _form: &[(&'static str, String)],
+    ) -> impl Future<Output = Option<String>> + Send {
+        std::future::ready(None)
+    }
+
+    /// The keys of an external provider. Fetch them, and keep them for some minutes.
+    fn provider_keys(&self, _provider: &External) -> impl Future<Output = Option<KeySet>> + Send {
+        std::future::ready(None)
+    }
+
+    /// A client metadata document (an `https` URL), for connected apps. The application fetches it: public addresses
+    /// only, no redirects, at most 64 KiB, with a timeout. Without this, only registered clients work.
+    fn fetch_client(&self, _url: &str) -> impl Future<Output = Option<String>> + Send {
+        std::future::ready(None)
+    }
+}
+
+/// How a person may see the application as another user.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ViewMode {
+    /// Only `GET`, `HEAD`, `OPTIONS` and `TRACE`.
+    ReadOnly,
+    /// What the user may do, without account changes and without anything that needs a recent passkey.
+    Write,
+}
+
+/// Every default.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct NoHooks;
+
+impl<S: Store> Hooks<S> for NoHooks {}
+
+#[derive(Clone, Copy, Default, Debug)]
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> UnixTime {
+        UnixTime(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()))
+    }
+}
+
+/// The operating system's random source.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct OsDraws;
+
+impl Draws for OsDraws {
+    fn fill(&mut self, _: &'static str, out: &mut [u8]) {
+        // Without randomness nothing here is safe, and there is nothing to recover.
+        if getrandom::fill(out).is_err() {
+            std::process::abort();
+        }
+    }
+}
+
+/// Where the parts of the application are.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Paths {
+    /// Where [`Auth::router`] is mounted, for example `/auth`.
+    pub mount: Box<str>,
+    /// The page that asks for consent. It gets `?request=<id>`.
+    pub consent: Box<str>,
+    /// The page that approves devices. It gets `?user_code=<code>`.
+    pub device: Box<str>,
+    /// The page that continues after another provider. It gets `?purpose=<purpose>`, or `?error=<code>`.
+    pub external: Box<str>,
+    /// The audience of bearer tokens that [`ConnectedApp`] accepts.
+    pub audience: Arc<str>,
+    /// The login page, for a person who enters a tenant on its own host without a session. It gets `?return=<path>`.
+    pub login: Box<str>,
+}
+
+pub struct Auth<S, H = NoHooks, C = SystemClock, D = OsDraws, M = (), P = NoPlaces> {
+    pub(crate) config: Config,
+    pub(crate) keys: Keys,
+    pub(crate) store: S,
+    pub(crate) hooks: H,
+    pub(crate) clock: C,
+    pub(crate) draws: D,
+    pub(crate) provider: Provider,
+    pub(crate) external: Vec<External>,
+    pub(crate) api_keys: Option<ApiKeys>,
+    pub(crate) paths: Paths,
+    pub(crate) limit: Option<u32>,
+    pub(crate) proxies: u8,
+    pub(crate) e2ee: bool,
+    pub(crate) addresses: bool,
+    pub(crate) web_origins: Vec<Box<str>>,
+    pub(crate) secure: bool,
+    pub(crate) tenancy: Tenancy,
+    pub(crate) placement: P,
+    pub(crate) members: PhantomData<fn() -> M>,
+}
+
+impl<S, H, C, D, M, P> core::fmt::Debug for Auth<S, H, C, D, M, P> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "Auth({})", self.config.issuer)
+    }
+}
+
+impl<S: Store> Auth<S> {
+    /// `master` is 32 random bytes that the application keeps secret. A new value ends open ceremonies and links, not
+    /// sessions.
+    pub fn new(config: Config, master: &[u8; 32], store: S) -> Result<Self, Error> {
+        let keys = Keys::new(master, &config.namespace)?;
+        let secure = config.origins.iter().any(|o| o.starts_with("https://"));
+        let paths = Paths {
+            mount: "/auth".into(),
+            consent: "/consent".into(),
+            device: "/device".into(),
+            external: "/".into(),
+            audience: config.issuer.as_ref().into(),
+            login: "/".into(),
+        };
+        Ok(Self {
+            config,
+            keys,
+            store,
+            hooks: NoHooks,
+            clock: SystemClock,
+            draws: OsDraws,
+            provider: Provider::default(),
+            external: Vec::new(),
+            api_keys: None,
+            paths,
+            limit: Some(120),
+            proxies: 0,
+            e2ee: false,
+            addresses: true,
+            web_origins: Vec::new(),
+            secure,
+            tenancy: Tenancy::None,
+            placement: NoPlaces,
+            members: PhantomData,
+        })
+    }
+}
+
+impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
+    pub fn with_hooks<H2>(self, hooks: H2) -> Auth<S, H2, C, D, M, P> {
+        Auth {
+            config: self.config,
+            keys: self.keys,
+            store: self.store,
+            hooks,
+            clock: self.clock,
+            draws: self.draws,
+            provider: self.provider,
+            external: self.external,
+            api_keys: self.api_keys,
+            paths: self.paths,
+            limit: self.limit,
+            proxies: self.proxies,
+            e2ee: self.e2ee,
+            addresses: self.addresses,
+            web_origins: self.web_origins,
+            secure: self.secure,
+            tenancy: self.tenancy,
+            placement: self.placement,
+            members: self.members,
+        }
+    }
+
+    /// For tests: another clock and another random source.
+    pub fn with_sources<C2, D2>(self, clock: C2, draws: D2) -> Auth<S, H, C2, D2, M, P> {
+        Auth {
+            config: self.config,
+            keys: self.keys,
+            store: self.store,
+            hooks: self.hooks,
+            clock,
+            draws,
+            provider: self.provider,
+            external: self.external,
+            api_keys: self.api_keys,
+            paths: self.paths,
+            limit: self.limit,
+            proxies: self.proxies,
+            e2ee: self.e2ee,
+            addresses: self.addresses,
+            web_origins: self.web_origins,
+            secure: self.secure,
+            tenancy: self.tenancy,
+            placement: self.placement,
+            members: self.members,
+        }
+    }
+
+    /// Your own columns of the memberships table. [`Member`] gives them to a handler, read with each request.
+    pub fn with_members<M2: Columns + Clone>(self) -> Auth<S, H, C, D, M2, P> {
+        Auth {
+            config: self.config,
+            keys: self.keys,
+            store: self.store,
+            hooks: self.hooks,
+            clock: self.clock,
+            draws: self.draws,
+            provider: self.provider,
+            external: self.external,
+            api_keys: self.api_keys,
+            paths: self.paths,
+            limit: self.limit,
+            proxies: self.proxies,
+            e2ee: self.e2ee,
+            addresses: self.addresses,
+            web_origins: self.web_origins,
+            secure: self.secure,
+            tenancy: self.tenancy,
+            placement: self.placement,
+            members: PhantomData,
+        }
+    }
+
+    /// A separate directory: the data of each tenant or user is at a place that `placement` chooses. The auth
+    /// database is then the directory database. [`At`] gives the place to a handler.
+    pub fn with_places<P2: Placement>(self, placement: P2) -> Auth<S, H, C, D, M, P2> {
+        Auth {
+            config: self.config,
+            keys: self.keys,
+            store: self.store,
+            hooks: self.hooks,
+            clock: self.clock,
+            draws: self.draws,
+            provider: self.provider,
+            external: self.external,
+            api_keys: self.api_keys,
+            paths: self.paths,
+            limit: self.limit,
+            proxies: self.proxies,
+            e2ee: self.e2ee,
+            addresses: self.addresses,
+            web_origins: self.web_origins,
+            secure: self.secure,
+            tenancy: self.tenancy,
+            placement,
+            members: self.members,
+        }
+    }
+
+    /// How a request names its tenant. The default is no tenants.
+    #[must_use]
+    pub fn with_tenancy(mut self, tenancy: Tenancy) -> Self {
+        self.tenancy = tenancy;
+        self
+    }
+
+    /// The login page, for a person who enters a tenant on its own host without a session.
+    #[must_use]
+    pub fn with_login_page(mut self, path: &str) -> Self {
+        self.paths.login = path.into();
+        self
+    }
+
+    /// Turns on connected apps.
+    #[must_use]
+    pub fn with_provider(mut self, provider: Provider) -> Self {
+        if let Some(first) = provider.audiences.first() {
+            self.paths.audience = first.as_str().into();
+        }
+        self.provider = provider;
+        self
+    }
+
+    /// Turns on API keys. They are off by default, and not recommended: whoever has one can use it.
+    #[must_use]
+    pub fn with_api_keys(mut self, keys: ApiKeys) -> Self {
+        self.api_keys = Some(keys);
+        self
+    }
+
+    #[must_use]
+    pub fn with_pages(mut self, consent: &str, device: &str) -> Self {
+        self.paths.consent = consent.into();
+        self.paths.device = device.into();
+        self
+    }
+
+    /// Other providers that prove a claim. `page` continues after them.
+    #[must_use]
+    pub fn with_external(mut self, providers: Vec<External>, page: &str) -> Self {
+        self.external = providers;
+        self.paths.external = page.into();
+        self
+    }
+
+    #[must_use]
+    pub fn mounted_at(mut self, path: &str) -> Self {
+        self.paths.mount = path.into();
+        self
+    }
+
+    /// Calls of unauthenticated endpoints per minute and address, counted in the store for all server processes. `None`
+    /// if a proxy does this.
+    #[must_use]
+    pub fn with_limit(mut self, per_minute: Option<u32>) -> Self {
+        self.limit = per_minute;
+        self
+    }
+
+    /// End-to-end encryption: signup, passkeys and the recovery key carry the envelopes of the identity key, and
+    /// recovery by email or by owners is refused, because it cannot restore the key. See spec 12.
+    #[must_use]
+    pub const fn with_e2ee(mut self) -> Self {
+        self.e2ee = true;
+        self
+    }
+
+    /// Keeps client addresses out of every stored row: audit events, device requests and the last address of an API
+    /// key. Rate limits still count by address.
+    #[must_use]
+    pub const fn without_addresses(mut self) -> Self {
+        self.addresses = false;
+        self
+    }
+
+    /// Pages on these other origins may call the account API, for example a web app on its own host. They get CORS
+    /// headers without credentials, so a browser sends no cookie with them. List each origin in `Config` origins too:
+    /// passkeys work only there. Pages there then log in with a key-bound token.
+    #[must_use]
+    pub fn with_web_origins(mut self, origins: &[&str]) -> Self {
+        self.web_origins = origins.iter().map(|o| (*o).into()).collect();
+        self
+    }
+
+    /// The number of proxies in front of the server that add the client address to `X-Forwarded-For`. The address is
+    /// the entry that the outer proxy added. With 0, the default, it is the address of the connection. The server must
+    /// be reachable only through these proxies.
+    #[must_use]
+    pub const fn with_proxies(mut self, hops: u8) -> Self {
+        self.proxies = hops;
+        self
+    }
+
+    pub const fn store(&self) -> &S {
+        &self.store
+    }
+
+    pub const fn config(&self) -> &Config {
+        &self.config
+    }
+
+    pub const fn provider(&self) -> &Provider {
+        &self.provider
+    }
+}
+
+/// The database does not have the tables of this feature. Migrate with it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct TablesMissing(pub &'static str);
+
+impl core::fmt::Display for TablesMissing {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "the tables of {} are missing: migrate with this feature", self.0)
+    }
+}
+
+impl std::error::Error for TablesMissing {}
+
+/// The features whose tables a configuration needs.
+pub fn features<A: Service>(auth: &A) -> Vec<Feature> {
+    let tenants = (*auth.auth().tenancy != Tenancy::None).then_some(Feature::Tenants);
+    let places = A::Placement::BY.map(|_| Feature::Places);
+    tenants.into_iter().chain(places).collect()
+}
+
+/// Fails when the database does not have the tables of a feature that the configuration uses. Call it at start.
+pub async fn check_tables<A: Service>(auth: &A) -> Result<(), TablesMissing> {
+    match auth_chad_core::store::missing(auth.auth().store, &features(auth)).await {
+        Ok(None) => Ok(()),
+        Ok(Some(feature)) => Err(TablesMissing(feature.name())),
+        Err(_) => Err(TablesMissing("core")),
+    }
+}
+
+/// The bounds of a running [`Auth`].
+pub trait Service: Send + Sync + 'static {
+    type Store: Store + 'static;
+    type Hooks: Hooks<Self::Store>;
+    type Draws: Draws + Clone + Send + Sync + 'static;
+    type Member: Columns + Clone;
+    type Placement: Placement;
+
+    fn auth(&self) -> Parts<'_, Self>;
+}
+
+/// The parts of an [`Auth`], for handlers.
+pub struct Parts<'a, T: Service + ?Sized> {
+    pub config: &'a Config,
+    pub keys: &'a Keys,
+    pub store: &'a T::Store,
+    pub hooks: &'a T::Hooks,
+    pub provider: &'a Provider,
+    pub external: &'a [External],
+    pub api_keys: Option<&'a ApiKeys>,
+    pub paths: &'a Paths,
+    pub now: UnixTime,
+    pub millis: u16,
+    pub tenancy: &'a Tenancy,
+    pub placement: &'a T::Placement,
+    pub(crate) limit: Option<u32>,
+    pub(crate) proxies: u8,
+    pub(crate) e2ee: bool,
+    pub(crate) addresses: bool,
+    pub(crate) web_origins: &'a [Box<str>],
+    pub(crate) secure: bool,
+    draws: &'a T::Draws,
+}
+
+impl<T: Service + ?Sized> Parts<'_, T> {
+    pub fn ctx<'a>(&'a self, tenant: Tenant, ip: Option<&'a str>) -> Ctx<'a> {
+        let ip = ip.filter(|_| self.addresses);
+        Ctx { now: self.now, millis: self.millis, tenant, config: self.config, keys: self.keys, ip, device: None }
+    }
+
+    pub fn draws(&self) -> T::Draws {
+        self.draws.clone()
+    }
+}
+
+impl<S, H, C, D, M, P> Service for Auth<S, H, C, D, M, P>
+where
+    S: Store + 'static,
+    H: Hooks<S>,
+    C: Clock + Send + Sync + 'static,
+    D: Draws + Clone + Send + Sync + 'static,
+    M: Columns + Clone,
+    P: Placement,
+{
+    type Store = S;
+    type Hooks = H;
+    type Draws = D;
+    type Member = M;
+    type Placement = P;
+
+    fn auth(&self) -> Parts<'_, Self> {
+        let millis = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.subsec_millis());
+        Parts {
+            config: &self.config,
+            keys: &self.keys,
+            store: &self.store,
+            hooks: &self.hooks,
+            provider: &self.provider,
+            external: &self.external,
+            api_keys: self.api_keys.as_ref(),
+            paths: &self.paths,
+            now: self.clock.now(),
+            millis: u16::try_from(millis).unwrap_or(0),
+            tenancy: &self.tenancy,
+            placement: &self.placement,
+            limit: self.limit,
+            proxies: self.proxies,
+            e2ee: self.e2ee,
+            addresses: self.addresses,
+            web_origins: &self.web_origins,
+            secure: self.secure,
+            draws: &self.draws,
+        }
+    }
+}
+
+struct Sender<'a, A: Service>(&'a A::Hooks);
+
+impl<A: Service> Mailer for Sender<'_, A> {
+    fn send(&self, mail: Mail<'_>) -> impl Future<Output = bool> + Send {
+        self.0.send(mail)
+    }
+}
+
+/// Sends the mails that wait. [`work`] calls it.
+pub async fn deliver<A: Service>(auth: &A) -> Result<u32, Error> {
+    let p = auth.auth();
+    auth_chad_recovery::deliver(p.store, &Sender::<A>(p.hooks), p.now).await
+}
+
+/// Most prune batches in one call of [`work`]. The next call continues.
+const PRUNE_BATCHES: usize = 100;
+
+/// What one call of [`work`] did.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct Worked {
+    pub pruned: u64,
+    pub mailed: u32,
+    pub places: Done,
+}
+
+/// The background work of auth: removes expired rows, sends mails that wait, and runs the work of places. Call it
+/// every few seconds from a worker, or from a task in the web process. Any number of processes can call it at once.
+pub async fn work<A: Service>(auth: &A) -> Result<Worked, Error> {
+    let p = auth.auth();
+    let mut pruned = 0;
+    for _ in 0..PRUNE_BATCHES {
+        let batch = p.store.prune(p.now).await?;
+        pruned += batch;
+        if batch == 0 {
+            break;
+        }
+    }
+    let mailed = deliver(auth).await?;
+    let places = run_places(auth).await?;
+    Ok(Worked { pruned, mailed, places })
+}
+
+/// The API below [`Paths::mount`], for a single tenant.
+pub fn router<A: Service, T: Clone + Send + Sync + 'static>(auth: Arc<A>) -> axum::Router<T> {
+    routes::router(auth)
+}
+
+/// The `OAuth` endpoints and metadata, at fixed paths: merge it at the root.
+pub fn oauth_router<A: Service, T: Clone + Send + Sync + 'static>(auth: Arc<A>) -> axum::Router<T> {
+    oauth::router(auth)
+}
+
+impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P>
+where
+    Self: Service,
+{
+    /// The features whose tables this configuration needs.
+    pub fn features(&self) -> Vec<Feature> {
+        features(self)
+    }
+
+    /// See [`check_tables`].
+    pub async fn check_tables(&self) -> Result<(), TablesMissing> {
+        check_tables(self).await
+    }
+
+    /// The API below [`Paths::mount`], for a single tenant.
+    pub fn router<T: Clone + Send + Sync + 'static>(self: &Arc<Self>) -> axum::Router<T> {
+        routes::router(Arc::clone(self))
+    }
+
+    /// The OAuth endpoints and metadata, at fixed paths: merge it at the root.
+    pub fn oauth_router<T: Clone + Send + Sync + 'static>(self: &Arc<Self>) -> axum::Router<T> {
+        oauth::router(Arc::clone(self))
+    }
+
+    /// Adds [`authenticate`] to the routes that `router` has now. Their handlers can use the extractors.
+    pub fn layer<T: Clone + Send + Sync + 'static>(self: &Arc<Self>, router: axum::Router<T>) -> axum::Router<T> {
+        router.layer(axum::middleware::from_fn_with_state(Arc::clone(self), authenticate::<Self>))
+    }
+}

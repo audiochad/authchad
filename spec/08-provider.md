@@ -1,11 +1,13 @@
 # 08 Provider
 
-An OAuth 2.1 authorization server with two fixed levels ([thesis](../THESIS.md)).
+An OAuth 2.1 authorization server with two fixed levels ([decision 001](../docs/decisions/001-authentication-only.md)).
 
 ## Both levels
 
 - Authorization code with PKCE `S256` only. A code lives 60 seconds, works once, and reuse revokes what it gave.
 - Redirect URIs match exactly. Loopback addresses (RFC 8252) may differ in port only.
+- A bad request shows an error page and never redirects: anyone can register a client, so a redirect without the user's
+  choice would make the server an open redirector.
 - `iss` in every authorization response (RFC 9207). Metadata per RFC 8414.
 - `resource` (RFC 8707) is required. A token has one audience, and an API MUST check it.
 - Tokens are opaque. ID tokens exist only for `openid` requests, are signed, and are for the client only.
@@ -38,5 +40,6 @@ client's host name, because a name in a document proves nothing.
 
 ## Relation to other profiles
 
-First-party clients follow the direction of FAPI 2.0, plus rules for public clients. A provider that signs with ES256
-only is not a complete OpenID Provider: OpenID Connect Core requires RS256. This is an open decision.
+First-party clients follow the direction of FAPI 2.0, plus rules for public clients. ID tokens are signed with ES256. An
+application whose clients need RS256 adds an RSA key, which OpenID Connect Core requires of a provider. Other parts of
+OpenID Connect (userinfo, dynamic scopes, front-channel logout) do not exist, so this is not a certified provider.

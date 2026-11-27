@@ -15,6 +15,7 @@ the users' identity keys.
 | Thief of a first-party token | Replay it | Use it | DPoP with server nonces |
 | Thief of a session cookie | Use it until it ends | Change credentials, stay forever | Short life, hashed, fresh proof for sensitive actions |
 | Thief of a connected-app token | Use its scopes at one audience until it ends | Change the account, use another API, renew after reuse | Audience, scope, one-use refresh tokens |
+| Thief of an API key | Use its scopes until it ends or the owner ends it | Change the account, reach a first-party route | Off by default, own level, hashed, at most 90 days, last use and address shown |
 | Malicious connected app | Ask for consent | Get more than the consent, pose as another app | Verified client identity, exact redirect URIs, consent page |
 | Owner of a mailbox | Receive links | Log in silently, remove the owner's passkeys | Delay, notices, cancel, frozen credential removal |
 | Malicious identity provider | Claim any identity | Log in without the passkey | Rule 3 |
@@ -40,7 +41,8 @@ the users' identity keys.
 
 1. Recovery by email, where an application enables it.
 2. Device approval by a careless user.
-3. Session cookies.
-4. The passkey provider's account recovery.
+3. API keys, where an application turns them on.
+4. Session cookies.
+5. The passkey provider's account recovery.
 
 A change that adds a weaker link than these needs a change to the thesis first.

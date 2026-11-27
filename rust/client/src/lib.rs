@@ -1,0 +1,674 @@
+//! A client of the account API, for a CLI and for wasm in a browser. It sends requests through [`Http`], proves its key
+//! with `DPoP` on each request, renews its token, and with end-to-end encryption seals and opens the identity key.
+
+#[cfg(feature = "browser")]
+pub mod browser;
+
+use core::fmt::Write as _;
+use core::future::Future;
+
+use auth_chad_core::encoding::{b64, unb64_array};
+use auth_chad_core::{Clock, DeviceId, Draws, SessionId, UnixTime, UserId};
+use auth_chad_dpop::{Target, assertion, prove};
+use auth_chad_e2ee::{self as e2ee, Context, Envelope, Method, RECOVERY_KID, RecoveryKey, SECRET_LEN};
+use auth_chad_keys::SigningKey;
+pub use auth_chad_passkey::{Assertion, CreationOptions, NewCredential, RequestOptions};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use zeroize::Zeroizing;
+
+const JWT_BEARER: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
+const DEVICE_CODE: &str = "urn:ietf:params:oauth:grant-type:device_code";
+/// A token is renewed when it ends within this many seconds.
+const RENEW_MARGIN: u64 = 30;
+
+pub type Prf = Zeroizing<[u8; 32]>;
+pub type Secret = Zeroizing<[u8; SECRET_LEN]>;
+
+#[derive(Clone, PartialEq, Eq, Debug, thiserror::Error)]
+pub enum Error {
+    #[error("the network failed")]
+    Network,
+    #[error("the server's answer has an unexpected shape")]
+    Malformed,
+    #[error("the server refused: {code} ({status})")]
+    Refused { status: u16, code: String },
+    #[error("use the passkey again first")]
+    StepUp,
+    #[error("the session ended: log in again")]
+    LoggedOut,
+    #[error("the passkey was not used: {0}")]
+    Passkey(&'static str),
+    #[error("this passkey cannot unlock the key: no PRF")]
+    NoPrf,
+    #[error("the key does not open")]
+    Key,
+}
+
+impl Error {
+    /// The server's error code, for example `step_up_required`.
+    pub fn code(&self) -> Option<&str> {
+        match self {
+            Self::Refused { code, .. } => Some(code),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Request {
+    pub method: &'static str,
+    pub url: String,
+    pub headers: Vec<(&'static str, String)>,
+    pub body: Vec<u8>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Response {
+    pub status: u16,
+    pub dpop_nonce: Option<String>,
+    pub body: Vec<u8>,
+}
+
+/// Sends one request. A CLI uses its HTTP library, a browser `browser::Fetch`.
+pub trait Http {
+    fn send(&self, request: Request) -> impl Future<Output = Result<Response, Error>>;
+}
+
+/// A new passkey, and its PRF output if the authenticator gave one.
+pub struct Created {
+    pub credential: NewCredential,
+    pub prf: Option<Prf>,
+}
+
+/// A used passkey, and its PRF output if asked for.
+pub struct Used {
+    pub credential: Assertion,
+    pub prf: Option<Prf>,
+}
+
+/// Makes and uses passkeys: `browser::Passkey` in a browser. `prf` is the input of the PRF extension, if the key
+/// must be unlocked.
+pub trait Passkeys {
+    fn create(&self, options: &CreationOptions, prf: Option<&[u8]>) -> impl Future<Output = Result<Created, Error>>;
+    fn get(&self, options: &RequestOptions, prf: Option<&[u8]>) -> impl Future<Output = Result<Used, Error>>;
+    /// The PRF output of one passkey, for an authenticator that gave none at creation.
+    fn prf(&self, credential: &[u8], prf: &[u8]) -> impl Future<Output = Result<Prf, Error>>;
+}
+
+/// A session as the server answers it.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Session {
+    pub user: UserId,
+    pub session: SessionId,
+    #[serde(default)]
+    access_token: Option<String>,
+    pub expires_in: u64,
+    #[serde(default)]
+    envelope: Option<Envelope>,
+}
+
+/// After a login, and with end-to-end encryption the identity secret.
+pub struct LoggedIn {
+    pub session: Session,
+    pub secret: Option<Secret>,
+}
+
+/// After a signup with end-to-end encryption: the identity secret, and the recovery key to show once.
+pub struct Keys {
+    pub secret: Secret,
+    pub recovery: RecoveryKey,
+}
+
+/// What a signup asks for.
+#[derive(Clone, Default)]
+pub struct Signup<'a> {
+    pub invite: Option<&'a str>,
+    pub identifier: Option<&'a str>,
+    pub display_name: &'a str,
+    /// The application's own data, for its signup hook.
+    pub app: Value,
+    /// With end-to-end encryption: the identity secret to seal. `None` makes a new one. An application that puts
+    /// something that comes from the secret into `app`, for example public keys, makes it first.
+    pub secret: Option<&'a Secret>,
+}
+
+impl core::fmt::Debug for Signup<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Signup")
+            .field("invite", &self.invite.map(|_| "…"))
+            .field("identifier", &self.identifier)
+            .field("display_name", &self.display_name)
+            .field("app", &self.app)
+            .field("secret", &self.secret.map(|_| "…"))
+            .finish()
+    }
+}
+
+/// A device that waits for a person to approve it.
+#[derive(Clone, Debug, Deserialize)]
+pub struct DeviceCode {
+    pub device_code: String,
+    pub user_code: String,
+    pub verification_uri: String,
+    pub verification_uri_complete: String,
+    pub expires_in: u64,
+    pub interval: u64,
+    pub device_id: DeviceId,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Poll {
+    Pending,
+    SlowDown,
+    Approved,
+}
+
+#[derive(Deserialize)]
+struct TokenAnswer {
+    access_token: String,
+    expires_in: u64,
+}
+
+#[derive(Deserialize)]
+struct ErrorBody {
+    error: String,
+}
+
+#[derive(Deserialize)]
+struct KeyOptions {
+    #[serde(flatten)]
+    options: CreationOptions,
+    #[serde(default)]
+    envelope: Option<Envelope>,
+}
+
+struct Token {
+    value: Zeroizing<String>,
+    expires: UnixTime,
+}
+
+/// One account's connection to one server.
+pub struct Client<H, C, D> {
+    pub http: H,
+    pub clock: C,
+    pub draws: D,
+    origin: String,
+    mount: String,
+    namespace: String,
+    key: SigningKey,
+    token: Option<Token>,
+    nonce: Option<String>,
+    device: Option<DeviceId>,
+    label: fn(UserId) -> String,
+}
+
+fn label(user: UserId) -> String {
+    user.to_string()
+}
+
+fn code(res: &Response) -> String {
+    serde_json::from_slice::<ErrorBody>(&res.body).map_or_else(|_| String::new(), |e| e.error)
+}
+
+fn refused(res: &Response) -> Error {
+    Error::Refused { status: res.status, code: code(res) }
+}
+
+fn parse<T: DeserializeOwned>(res: &Response) -> Result<T, Error> {
+    serde_json::from_slice(&res.body).map_err(|_| Error::Malformed)
+}
+
+/// `application/x-www-form-urlencoded`.
+fn form(pairs: &[(&str, &str)]) -> Vec<u8> {
+    let mut out = String::new();
+    for (i, (k, v)) in pairs.iter().enumerate() {
+        if i > 0 {
+            out.push('&');
+        }
+        out.push_str(k);
+        out.push('=');
+        for b in v.bytes() {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                out.push(char::from(b));
+            } else {
+                let _ = write!(out, "%{b:02X}");
+            }
+        }
+    }
+    out.into_bytes()
+}
+
+impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
+    /// `origin` is the server, for example `https://api.example.com`. `namespace` is the server's `Config` namespace.
+    /// `key` is this client's own key: keep it as long as the session.
+    pub fn new(http: H, clock: C, draws: D, origin: &str, namespace: &str, key: SigningKey) -> Self {
+        Self {
+            http,
+            clock,
+            draws,
+            origin: origin.trim_end_matches('/').into(),
+            mount: "/auth".into(),
+            namespace: namespace.into(),
+            key,
+            token: None,
+            nonce: None,
+            device: None,
+            label,
+        }
+    }
+
+    /// Where the server mounted the account API. The default is `/auth`.
+    #[must_use]
+    pub fn mounted_at(mut self, path: &str) -> Self {
+        self.mount = path.trim_end_matches('/').into();
+        self
+    }
+
+    /// The text of a user in the envelopes of the identity key. The default is the user ID.
+    #[must_use]
+    pub fn with_label(mut self, label: fn(UserId) -> String) -> Self {
+        self.label = label;
+        self
+    }
+
+    pub const fn key(&self) -> &SigningKey {
+        &self.key
+    }
+
+    /// The current token and its end, to keep it between runs.
+    pub fn token(&self) -> Option<(&str, UnixTime)> {
+        self.token.as_ref().map(|t| (t.value.as_str(), t.expires))
+    }
+
+    /// Continues with a token that this client had before.
+    pub fn resume(&mut self, token: String, expires: UnixTime) {
+        self.token = Some(Token { value: Zeroizing::new(token), expires });
+    }
+
+    /// From now on this client is an approved device, and renews with its key.
+    pub const fn set_device(&mut self, device: DeviceId) {
+        self.device = Some(device);
+    }
+
+    fn set_token(&mut self, value: String, expires_in: u64) {
+        let expires = self.clock.now().plus(expires_in);
+        self.token = Some(Token { value: Zeroizing::new(value), expires });
+    }
+
+    fn account(&self, path: &str) -> String {
+        format!("{}{path}", self.mount)
+    }
+
+    async fn attempt(
+        &mut self,
+        method: &'static str,
+        path: &str,
+        token: Option<&str>,
+        body: &Body<'_>,
+    ) -> Result<Response, Error> {
+        let mut last = None;
+        for _ in 0..2 {
+            let target = Target { method, path: path.split('?').next().unwrap_or(path), token };
+            let mut draws = self.draws.clone();
+            let proof = prove(&self.key, self.clock.now(), &mut draws, &self.origin, target, self.nonce.as_deref())
+                .map_err(|_| Error::Key)?;
+            let mut headers = vec![("dpop", proof)];
+            if let Some(t) = token {
+                headers.push(("authorization", format!("DPoP {t}")));
+            }
+            let (kind, bytes) = match body {
+                Body::None => (None, Vec::new()),
+                Body::Json(v) => (Some("application/json"), serde_json::to_vec(v).map_err(|_| Error::Malformed)?),
+                Body::Form(f) => (Some("application/x-www-form-urlencoded"), f.clone()),
+                Body::Raw { headers: extra, json } => {
+                    headers.extend(extra.iter().cloned());
+                    (json.map(|_| "application/json"), json.map_or_default(<[u8]>::to_vec))
+                }
+            };
+            if let Some(kind) = kind {
+                headers.push(("content-type", kind.into()));
+            }
+            let url = format!("{}{path}", self.origin);
+            let res = self.http.send(Request { method, url, headers, body: bytes }).await?;
+            if let Some(n) = &res.dpop_nonce {
+                self.nonce = Some(n.clone());
+            }
+            let again = res.status >= 400 && code(&res) == "use_dpop_nonce";
+            last = Some(res);
+            if !again {
+                break;
+            }
+        }
+        last.ok_or(Error::Network)
+    }
+
+    /// A call without a login.
+    async fn public<T: DeserializeOwned>(
+        &mut self,
+        method: &'static str,
+        path: &str,
+        body: Body<'_>,
+    ) -> Result<T, Error> {
+        let res = self.attempt(method, path, None, &body).await?;
+        if res.status < 300 { parse(&res) } else { Err(refused(&res)) }
+    }
+
+    /// Renews the token: with the device key for a device, else with the session.
+    pub async fn renew(&mut self) -> Result<(), Error> {
+        if let Some(device) = self.device {
+            let url = format!("{}/oauth/token", self.origin);
+            let mut draws = self.draws.clone();
+            let signed = assertion(&self.key, self.clock.now(), &mut draws, &device.to_string(), &url)
+                .map_err(|_| Error::Key)?;
+            let body = Body::Form(form(&[("grant_type", JWT_BEARER), ("assertion", &signed)]));
+            let got: TokenAnswer = self.public("POST", "/oauth/token", body).await?;
+            self.set_token(got.access_token, got.expires_in);
+            return Ok(());
+        }
+        let token = self.token.as_ref().map(|t| t.value.clone()).ok_or(Error::LoggedOut)?;
+        let path = self.account("/session");
+        let res = self.attempt("POST", &path, Some(&token), &Body::None).await?;
+        match res.status {
+            200 => {
+                let s: Session = parse(&res)?;
+                self.set_token(s.access_token.ok_or(Error::Malformed)?, s.expires_in);
+                Ok(())
+            }
+            401 | 403 => {
+                self.token = None;
+                Err(Error::LoggedOut)
+            }
+            _ => Err(refused(&res)),
+        }
+    }
+
+    async fn current(&mut self) -> Result<Zeroizing<String>, Error> {
+        let soon = self.clock.now().plus(RENEW_MARGIN);
+        if self.token.as_ref().is_none_or(|t| t.expires <= soon) {
+            self.renew().await?;
+        }
+        self.token.as_ref().map(|t| t.value.clone()).ok_or(Error::LoggedOut)
+    }
+
+    /// A call with the login. It renews the token when needed, and gives [`Error::StepUp`] when the passkey must be
+    /// used again.
+    pub async fn call(&mut self, method: &'static str, path: &str, body: Option<&Value>) -> Result<Response, Error> {
+        let json = body.map(serde_json::to_vec).transpose().map_err(|_| Error::Malformed)?;
+        self.call_with(method, path, &[], json.as_deref()).await
+    }
+
+    /// [`Client::call`] with more headers, for example `If-Match`, and a body that is already JSON. The client sets
+    /// `authorization`, `dpop` and `content-type` itself and refuses them here.
+    pub async fn call_with(
+        &mut self,
+        method: &'static str,
+        path: &str,
+        headers: &[(&'static str, String)],
+        json: Option<&[u8]>,
+    ) -> Result<Response, Error> {
+        if headers
+            .iter()
+            .any(|(k, _)| matches!(k.to_ascii_lowercase().as_str(), "authorization" | "dpop" | "content-type"))
+        {
+            return Err(Error::Malformed);
+        }
+        let body = Body::Raw { headers, json };
+        let token = self.current().await?;
+        let mut res = self.attempt(method, path, Some(&token), &body).await?;
+        if res.status == 401 && code(&res) == "step_up_required" {
+            return Err(Error::StepUp);
+        }
+        if res.status == 401 {
+            self.renew().await?;
+            let token = self.current().await?;
+            res = self.attempt(method, path, Some(&token), &body).await?;
+        }
+        if res.status < 300 { Ok(res) } else { Err(refused(&res)) }
+    }
+
+    /// [`Client::call`] on the account API, with a JSON answer.
+    pub async fn get<T: DeserializeOwned>(&mut self, path: &str) -> Result<T, Error> {
+        let path = self.account(path);
+        parse(&self.call("GET", &path, None).await?)
+    }
+
+    fn prf_input(&self) -> Vec<u8> {
+        e2ee::prf_input(&self.namespace)
+    }
+
+    fn context<'a>(&'a self, user: &'a str, kid: &'a str, method: Method) -> Context<'a> {
+        Context { namespace: &self.namespace, user, kid, method }
+    }
+
+    async fn prf_of(&self, passkeys: &impl Passkeys, credential: &[u8], given: Option<Prf>) -> Result<Prf, Error> {
+        match given {
+            Some(prf) => Ok(prf),
+            None => passkeys.prf(credential, &self.prf_input()).await,
+        }
+    }
+
+    fn opened(&mut self, session: Session) -> Session {
+        if let Some(token) = &session.access_token {
+            self.set_token(token.clone(), session.expires_in);
+        }
+        session
+    }
+
+    /// Creates an account with a new passkey. With `e2ee`, it makes the identity secret and a recovery key, and seals
+    /// both envelopes.
+    pub async fn signup(
+        &mut self,
+        passkeys: &impl Passkeys,
+        ask: Signup<'_>,
+        e2ee: bool,
+    ) -> Result<(Session, Option<Keys>), Error> {
+        let start = json!({ "invite": ask.invite, "identifier": ask.identifier, "display_name": ask.display_name });
+        let options: CreationOptions = self.public("POST", &self.account("/signup/start"), Body::Json(start)).await?;
+        let input = self.prf_input();
+        let made = passkeys.create(&options, e2ee.then_some(input.as_slice())).await?;
+        let mut body = json!({ "ceremony": options.ceremony, "credential": made.credential, "app": ask.app });
+        let mut keys = None;
+        if e2ee {
+            let prf = self.prf_of(passkeys, &made.credential.id, made.prf).await?;
+            let mut draws = self.draws.clone();
+            let secret = ask.secret.map_or_else(|| Zeroizing::new(draws.bytes::<SECRET_LEN>("identity")), Clone::clone);
+            let recovery = RecoveryKey::generate(&mut draws);
+            let user = (self.label)(options.user_id);
+            let kid = e2ee::passkey_kid(&made.credential.id);
+            let envelope = e2ee::seal(&mut draws, &prf, self.context(&user, &kid, Method::Prf), &secret);
+            let sealed = e2ee::seal(
+                &mut draws,
+                recovery.as_bytes(),
+                self.context(&user, RECOVERY_KID, Method::Recovery),
+                &secret,
+            );
+            let verifier = verifier(&self.namespace, &recovery)?;
+            put(
+                &mut body,
+                "e2ee",
+                json!({
+                    "envelope": envelope.map_err(|_| Error::Key)?,
+                    "recovery_envelope": sealed.map_err(|_| Error::Key)?,
+                    "recovery_verifier": verifier,
+                }),
+            );
+            keys = Some(Keys { secret, recovery });
+        }
+        let session: Session = self.public("POST", &self.account("/signup/finish"), Body::Json(body)).await?;
+        Ok((self.opened(session), keys))
+    }
+
+    /// Logs in with a passkey. With end-to-end encryption, the answer has the envelope, and the PRF output opens it.
+    pub async fn login(&mut self, passkeys: &impl Passkeys, e2ee: bool) -> Result<LoggedIn, Error> {
+        let options: RequestOptions = self.public("POST", &self.account("/login/start"), Body::Json(json!({}))).await?;
+        let input = self.prf_input();
+        let used = passkeys.get(&options, e2ee.then_some(input.as_slice())).await?;
+        let body = json!({ "ceremony": options.ceremony, "credential": used.credential });
+        let session: Session = self.public("POST", &self.account("/login/finish"), Body::Json(body)).await?;
+        let secret = match &session.envelope {
+            Some(envelope) => {
+                let prf = self.prf_of(passkeys, &used.credential.id, used.prf).await?;
+                let user = (self.label)(session.user);
+                let kid = e2ee::passkey_kid(&used.credential.id);
+                Some(e2ee::open(&prf, self.context(&user, &kid, Method::Prf), envelope).map_err(|_| Error::Key)?)
+            }
+            None => None,
+        };
+        Ok(LoggedIn { session: self.opened(session), secret })
+    }
+
+    /// Uses the passkey again, for an action that needs a fresh login.
+    pub async fn step_up(&mut self, passkeys: &impl Passkeys, action: &str) -> Result<(), Error> {
+        let path = self.account("/step-up/start");
+        let options: RequestOptions = parse(&self.call("POST", &path, Some(&json!({ "action": action }))).await?)?;
+        let used = passkeys.get(&options, None).await?;
+        let body = json!({ "action": action, "ceremony": options.ceremony, "credential": used.credential });
+        let path = self.account("/step-up/finish");
+        self.call("POST", &path, Some(&body)).await.map(|_| ())
+    }
+
+    /// Adds a passkey. With end-to-end encryption, pass the secret: the new passkey gets its envelope.
+    pub async fn add_passkey(
+        &mut self,
+        passkeys: &impl Passkeys,
+        user_name: &str,
+        display_name: &str,
+        secret: Option<&Secret>,
+    ) -> Result<(), Error> {
+        let path = self.account("/passkeys/start");
+        let names = json!({ "user_name": user_name, "display_name": display_name });
+        let options: CreationOptions = parse(&self.call("POST", &path, Some(&names)).await?)?;
+        let input = self.prf_input();
+        let made = passkeys.create(&options, secret.is_some().then_some(input.as_slice())).await?;
+        let mut body = json!({ "ceremony": options.ceremony, "credential": made.credential });
+        if let Some(secret) = secret {
+            let prf = self.prf_of(passkeys, &made.credential.id, made.prf).await?;
+            let user = (self.label)(options.user_id);
+            let kid = e2ee::passkey_kid(&made.credential.id);
+            let mut draws = self.draws.clone();
+            let envelope =
+                e2ee::seal(&mut draws, &prf, self.context(&user, &kid, Method::Prf), secret).map_err(|_| Error::Key)?;
+            put(&mut body, "envelope", json!(envelope));
+        }
+        let path = self.account("/passkeys");
+        self.call("POST", &path, Some(&body)).await.map(|_| ())
+    }
+
+    pub async fn remove_passkey(&mut self, credential: &[u8]) -> Result<(), Error> {
+        let path = self.account(&format!("/passkeys/{}", b64(credential)));
+        self.call("DELETE", &path, None).await.map(|_| ())
+    }
+
+    /// Replaces the recovery key. With end-to-end encryption, pass the user and the secret. Needs a fresh login.
+    pub async fn new_recovery_key(&mut self, sealed_for: Option<(UserId, &Secret)>) -> Result<RecoveryKey, Error> {
+        let mut draws = self.draws.clone();
+        let recovery = RecoveryKey::generate(&mut draws);
+        let mut body = json!({ "verifier": verifier(&self.namespace, &recovery)? });
+        if let Some((user, secret)) = sealed_for {
+            let user = (self.label)(user);
+            let context = self.context(&user, RECOVERY_KID, Method::Recovery);
+            put(
+                &mut body,
+                "envelope",
+                json!(e2ee::seal(&mut draws, recovery.as_bytes(), context, secret).map_err(|_| Error::Key)?),
+            );
+        }
+        let path = self.account("/recovery/key");
+        self.call("PUT", &path, Some(&body)).await?;
+        Ok(recovery)
+    }
+
+    /// Recovers an account with its recovery key and a new passkey. With end-to-end encryption, the recovery key
+    /// opens the identity secret, and the new passkey gets its envelope.
+    pub async fn recover(
+        &mut self,
+        passkeys: &impl Passkeys,
+        identifier: &str,
+        display_name: &str,
+        key: &RecoveryKey,
+    ) -> Result<LoggedIn, Error> {
+        let start = json!({ "identifier": identifier, "display_name": display_name });
+        let got: KeyOptions = self.public("POST", &self.account("/recovery/key/start"), Body::Json(start)).await?;
+        let user = (self.label)(got.options.user_id);
+        let secret = match &got.envelope {
+            Some(envelope) => {
+                let context = self.context(&user, RECOVERY_KID, Method::Recovery);
+                Some(e2ee::open(key.as_bytes(), context, envelope).map_err(|_| Error::Key)?)
+            }
+            None => None,
+        };
+        let input = self.prf_input();
+        let made = passkeys.create(&got.options, secret.is_some().then_some(input.as_slice())).await?;
+        let signer = auth_chad_recovery::recovery_signer(&self.namespace, key.as_bytes()).map_err(|_| Error::Key)?;
+        let message =
+            auth_chad_recovery::recovery_message(&self.namespace, &got.options.challenge, got.options.user_id);
+        let mut body = json!({ "ceremony": got.options.ceremony, "credential": made.credential, "signature": b64(&signer.sign(&message)) });
+        if let Some(secret) = &secret {
+            let prf = self.prf_of(passkeys, &made.credential.id, made.prf).await?;
+            let kid = e2ee::passkey_kid(&made.credential.id);
+            let mut draws = self.draws.clone();
+            put(
+                &mut body,
+                "envelope",
+                json!(
+                    e2ee::seal(&mut draws, &prf, self.context(&user, &kid, Method::Prf), secret)
+                        .map_err(|_| Error::Key)?
+                ),
+            );
+        }
+        let session: Session = self.public("POST", &self.account("/recovery/key/finish"), Body::Json(body)).await?;
+        Ok(LoggedIn { session: self.opened(session), secret })
+    }
+
+    pub async fn logout(&mut self) -> Result<(), Error> {
+        let path = self.account("/session");
+        self.call("DELETE", &path, None).await?;
+        self.token = None;
+        Ok(())
+    }
+
+    /// Asks to log in as a device. Show `user_code`, the link and the fingerprint of this client's key.
+    pub async fn request_device(&mut self, name: &str, scope: &str, data: &str) -> Result<DeviceCode, Error> {
+        let body = Body::Form(form(&[("device_name", name), ("scope", scope), ("data", data)]));
+        self.public("POST", "/oauth/device_authorization", body).await
+    }
+
+    /// Asks once whether the person approved. Wait `interval` seconds between calls.
+    pub async fn poll(&mut self, waiting: &DeviceCode) -> Result<Poll, Error> {
+        let body = Body::Form(form(&[("grant_type", DEVICE_CODE), ("device_code", &waiting.device_code)]));
+        let res = self.attempt("POST", "/oauth/token", None, &body).await?;
+        if res.status == 200 {
+            let got: TokenAnswer = parse(&res)?;
+            self.set_device(waiting.device_id);
+            self.set_token(got.access_token, got.expires_in);
+            return Ok(Poll::Approved);
+        }
+        match code(&res).as_str() {
+            "authorization_pending" => Ok(Poll::Pending),
+            "slow_down" => Ok(Poll::SlowDown),
+            _ => Err(refused(&res)),
+        }
+    }
+}
+
+/// The public key of a recovery key's signer, as the server stores it.
+fn verifier(namespace: &str, key: &RecoveryKey) -> Result<String, Error> {
+    let signer = auth_chad_recovery::recovery_signer(namespace, key.as_bytes()).map_err(|_| Error::Key)?;
+    let x = signer.public().jwk().x.ok_or(Error::Key)?;
+    unb64_array::<32>(&x).map(|raw| b64(&raw)).map_err(|_| Error::Key)
+}
+
+fn put(body: &mut Value, key: &str, value: Value) {
+    if let Some(map) = body.as_object_mut() {
+        map.insert(key.into(), value);
+    }
+}
+
+enum Body<'a> {
+    None,
+    Json(Value),
+    Form(Vec<u8>),
+    Raw { headers: &'a [(&'static str, String)], json: Option<&'a [u8]> },
+}

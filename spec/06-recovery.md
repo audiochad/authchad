@@ -17,11 +17,15 @@ methods; policy can only remove some.
 - Other passkeys stay. For 72 hours† a recovered account cannot remove passkeys that are older than the recovery,
   change its recovery methods or its addresses. A person who lost the mailbox but has a passkey can therefore take the
   account back.
-- A login with an older passkey in this time can undo the recovery: it removes the new passkey and ends its sessions.
+- A login with an older passkey in this time can undo the recovery. One commit removes what was added since the recovery:
+  passkeys and their sessions, devices and their tokens, external identities and a recovery key. It also removes every
+  connected-app grant, authorization code and API key. What the caller did to application data, or to other accounts,
+  belongs to the application: the audit log shows it.
 
 ## Email
 
-1. A request gives the same answer for known and unknown addresses.
+1. A request gives the same answer, after the same time, for known and unknown addresses.
+   A message that cannot be sent is tried five times and then removed: it has a secret.
 2. The account waits 24 hours†. Notices go out at the start. Any logged-in session can cancel.
 3. After the wait, a single-use link allows one passkey registration.
 

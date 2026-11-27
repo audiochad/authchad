@@ -1,0 +1,17 @@
+[package]
+name = "auth-chad-signup"
+description = "Open, invite-only and external signup"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+auth-chad-core.workspace = true
+auth-chad-passkey.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

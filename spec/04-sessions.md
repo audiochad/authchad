@@ -5,7 +5,9 @@
 For JavaScript clients, native apps and CLIs. The client makes a key pair for the session and proves it with DPoP
 (RFC 9449).
 
-- The server requires a nonce in each proof, and accepts each `jti` once in the proof's window.
+- When the policy requires key-bound sessions, a login without a proof is refused with `invalid_dpop_proof`.
+- The server requires a nonce in each proof, and accepts each `jti` once in the proof's window, in all its processes
+  ([10](10-storage.md#shared-state)).
 - `htm`, `htu`, `iat`, `nonce` and, with a token, `ath` are checked. The key's thumbprint (RFC 7638) is in the token
   record.
 - The access token is opaque: 256 random bits. The server stores its hash.
@@ -36,10 +38,23 @@ link**: one path, one method, one subject, at most 10 minutes†, MAC with a pur
 
 ## Ending
 
-Logout ends one session. "Log out everywhere" ends all sessions, tokens and connected-app grants of the user, and can
+Logout ends one session, and the sessions in tenants that it is the root session of ([14](14-tenants.md)). "Log out everywhere" ends all sessions, tokens, connected-app grants and API keys of the user, and can
 keep device keys. Both are commits: after them, no token works.
 
 ## Refused
 
 Tokens in URLs, tokens in `localStorage` without encryption, sessions without an absolute limit, and "remember me" that
 skips the passkey.
+
+## View as another user
+
+A person can see the application as another user, for example for support. The application decides who may.
+
+- It needs a fresh login, and is a session of the user with the person (`actor`) and the person's session (`parent`).
+- It is valid only with the parent session, for one hour†, and not longer than the parent. It opens no other view.
+- It is not a proof of the user: there is no time of a proof, so nothing that needs a fresh login accepts it. Functions that
+  change an account, a session or a credential, or make a link or a grant, refuse it.
+- A read-only view allows safe methods only.
+- With cookies, it has its own cookie beside the person's cookie. If it is there and not valid, the request is refused, and
+  not treated as the person's own.
+- Both users have an event that names the other. The user sees it in the list of sessions, and can end it.

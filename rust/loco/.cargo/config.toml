@@ -1,0 +1,3 @@
+# For tests and the example only. A real application has its own.
+[env]
+AUTH_CHAD_MASTER = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE"

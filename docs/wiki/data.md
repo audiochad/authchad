@@ -1,0 +1,134 @@
+# Data
+
+> **Summary:** the tables that auth-chad keeps, the types that carry a request through the code, and how a row becomes a write.\
+> **Key terms:** row, table, version, Stored, Write, Decision, Authenticated, Ctx, hash at rest, prefix, feature.\
+> **Related:** [Flows](flows.md) · [Interfaces](interfaces.md) · [spec 10](../../spec/10-storage.md)
+
+auth-chad stores its data in ordinary tables in your database, prefixed with `auth_`. Each row has a **version** that
+increases with every change, and every write names the version it expects. Tokens, invites and codes are stored as
+**hashes**, and keys are stored as **public keys**. A copy of the database is therefore not enough to log in.
+
+```mermaid
+erDiagram
+    users ||--o{ passkeys : has
+    users ||--o{ sessions : has
+    users ||--o{ devices : approved
+    users ||--o| recovery_keys : has
+    users ||--o{ envelopes : "e2ee only"
+    sessions ||--o{ tokens : issues
+    devices ||--o{ tokens : issues
+    tenants ||--o{ memberships : has
+    users ||--o{ memberships : has
+    users ||--o{ events : "audit"
+```
+
+## The tables
+
+### People and their credentials
+
+| Table | One row is | Notes |
+|---|---|---|
+| `users` | A user | ID (16 bytes), optional handle or address, `disabled`, recovery hold. Names and profiles belong in your tables |
+| `passkeys` | A passkey | Public key (COSE), sign counter, last use |
+| `recovery_keys` | A recovery key | Only the public verifier derived from the key |
+| `identities` | An account at another provider | Proof of identity; it cannot log in |
+| `envelopes` | An encrypted copy of the e2ee secret | One per passkey (PRF) and one for the recovery key |
+
+### Lasting logins
+
+| Table | One row is | Notes |
+|---|---|---|
+| `sessions` | A login | Tenant, kind (`browser`, `cookie`, `native`), key thumbprint, last passkey use, expiry |
+| `tokens` | An access, cookie, refresh or connected-app token | Stored as a hash. A used refresh token stays, so reuse is detected |
+| `devices` | An approved CLI, app or machine | Public key, kind (`user` or `machine`), scope, your `data` |
+| `device_requests` | A device waiting for approval | User code (hash), address, state |
+| `api_keys` | An API key | Hash, scopes, expiry (at most 90 days) |
+
+### Other companies' apps
+
+| Table | One row is | Notes |
+|---|---|---|
+| `clients` | A connected app | Redirect URIs, keys |
+| `grants` | A user's consent to an app | Scope, audience, the key it is bound to |
+| `codes` | An authorization code, a pushed request, or a code to enter a tenant | Hash, single use |
+
+### Account recovery
+
+| Table | One row is | Notes |
+|---|---|---|
+| `recoveries` | A pending recovery (email or owners) | Hash, ready time, expiry |
+| `invites` | An invite | Hash, optional identifier, your `data` |
+
+### Bookkeeping
+
+| Table | One row is | Notes |
+|---|---|---|
+| `events` | An audit event | Time, user, device, action, target, address. No secrets or names |
+| `outbox` | Work after a commit, such as a mail | Retried until it succeeds, at most five times |
+| `used` | A single-use mark | The hash of a used challenge or proof |
+| `limits` | One counted call for a rate limit | Expires after one minute |
+| `leases` | The process that currently owns a piece of work | Prevents two processes from sending the same mail |
+| `features` | An optional group of tables that this database has | `tenants`, `places` |
+
+### Optional features
+
+| Table | Feature | One row is |
+|---|---|---|
+| `tenants` | `tenants` | An organization or customer, with its tag for a host or path |
+| `memberships` | `tenants` | A user who may enter a tenant, plus your own columns |
+| `places` | `places` | The location of a tenant's or user's data |
+
+Run `auth-chad schema sqlite --with tenants` to print the SQL.
+
+## The types that carry a request
+
+| Type | Holds | Created by |
+|---|---|---|
+| `Ctx` | The current time, the tenant, the config and keys, the caller's address and device | The adapter, once per request |
+| `Stored<T>` | A row and its version | The store, on a read |
+| `Write` | A change with its condition | A flow, or your code |
+| `Decision<T>` | `out` and `writes` | A flow |
+| `Authenticated` | Who, tenant, level, binding, session, device, last passkey use, scopes | The library only |
+| `Refused` | A refusal code, sent as `{"error": "<code>"}` | Extractors and routes |
+
+```rust
+use auth_chad::core::rows::Session;
+use auth_chad::core::row::Field;
+use auth_chad::core::StoreError;
+use auth_chad::{Reader, UserId};
+
+async fn count_sessions<R: Reader>(db: &R, user: UserId) -> Result<usize, StoreError> {
+    let rows = db.find_by::<Session>("user", user.store()).await?;
+    Ok(rows.len()) // each item is a Stored<Session>: the row and its version
+}
+```
+
+## From a row to a write
+
+A read returns `Stored<T>`. Each write that depends on that read names its version.
+
+| Write | Condition | Use |
+|---|---|---|
+| `Write::insert(row)` | No row with this key or unique value exists | New rows |
+| `stored.replace(row)` | The row is still at this version | Changes |
+| `stored.delete()` | The row is still at this version | Removals |
+| `stored.require()` | The row is still at this version; nothing changes | A decision depends on the row |
+| `stored.touch()` | Like `replace` with the same row | Two commits that depend on the row cannot both succeed |
+| `Write::delete_where::<T>(column, value)` | None | Clean-up, such as ending all sessions of a user |
+
+## Rules for rows
+
+- Each table is declared once, with the `table!` macro in `rust/formats/core/src/rows.rs`. The SQL for SQLite and
+  PostgreSQL is generated from that declaration.
+- User, tenant, session and device IDs are 16 bytes. Your application maps its own IDs to them.
+- Every tenant-scoped read takes the tenant as an argument. There is no form without it.
+- The prefix (`auth_` by default) is set when the store opens. The SQL text is built once.
+- Optional tables exist only when the database was migrated with their feature. `check_tables` refuses to start a
+  server that needs a feature that the database lacks.
+- Your own data about people (name, picture, role names) lives in your tables, with the user ID as a plain value.
+
+## Where the details are
+
+- Exact columns and indexes: [spec 10](../../spec/10-storage.md) and `schema/`.
+- Shared state (marks, limits, leases): [spec 10, shared state](../../spec/10-storage.md#shared-state).
+- Your own tables in the same commit: [own-tables recipe](../recipes/own-tables.md).

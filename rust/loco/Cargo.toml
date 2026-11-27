@@ -1,0 +1,42 @@
+[workspace]
+resolver = "3"
+members = ["adapter", "example"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+repository = "https://github.com/audiochad/auth-chad"
+publish = false
+
+[workspace.dependencies]
+auth-chad = { path = "../auth-chad", default-features = false }
+auth-chad-axum = { path = "../adapters/axum" }
+auth-chad-core = { path = "../formats/core" }
+auth-chad-sea-orm = { path = "../adapters/sea-orm" }
+auth-chad-testing = { path = "../testing" }
+auth-chad-loco = { path = "adapter" }
+async-trait = "0.1"
+axum = { version = "0.8", default-features = false }
+base64 = "0.23"
+loco-rs = { version = "1.1", default-features = false, features = ["with-db"] }
+sea-orm = { version = "2", default-features = false, features = ["macros", "runtime-tokio-rustls", "with-uuid"] }
+sea-orm-migration = { version = "2", default-features = false, features = ["runtime-tokio-rustls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "time"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
