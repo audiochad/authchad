@@ -4,7 +4,8 @@
 > **Key terms:** flow, decision, write, commit, Authenticated, tenant, realm, policy, DPoP, ceremony, envelope.\
 > **Related:** [Data](data.md) · [Flows](flows.md) · [Interfaces](interfaces.md) · [spec 01](../../spec/01-model.md)
 
-Every account change in auth-chad follows the same pattern. A pure function, called a **flow**, reads the database and
+In these pages, **the library** means an implementation of the spec inside your application; the Rust crates are the
+first one. Every account change follows the same pattern: a pure function, called a **flow**, reads the database and
 returns a **decision**: the result plus the list of rows to write. The application commits those rows in one
 transaction, and only then is the result real. Every request carries a key proof, and the library alone turns a valid
 proof into an `Authenticated` value that handlers can use. Configuration can make the rules stricter and has no
@@ -88,6 +89,7 @@ with a fake clock and fake random bytes.
 
 | Term | Meaning | In the code |
 |---|---|---|
+| **Library** | An implementation of the spec that an application includes in its own code. On these pages it means any implementation; the Rust crates are the first | `auth-chad` crate |
 | **Realm** | One set of users, one passkey domain (RP ID), one login origin | `Config` |
 | **Tenant** | An organization or customer inside a realm. Each session belongs to one tenant. Without tenants, everything is in the root tenant | `Tenant`, `Tenant::ROOT` |
 | **Membership** | Permission for a user to enter a tenant, with your own columns such as a role | `Membership`, `Member` |
