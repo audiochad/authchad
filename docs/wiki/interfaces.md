@@ -176,7 +176,7 @@ impl Draws for Counting {
 | Trait | Methods | Recipe |
 |---|---|---|
 | `Placement` | `choose` a place for a new tenant or user; `provision` and `remove` its data (safe to repeat) | [directory](../recipes/directory.md) |
-| `Mailer` | `send(mail) -> bool`; `false` tries again later | [recovery](../recipes/recovery.md) |
+| `Mailer` | `send(mail) -> bool`; `false` tries again later. `Mail::App` is an entry that the application queued (`queue`) | [recovery](../recipes/recovery.md) |
 | `Columns` | Your columns of the memberships table, declared with `member_columns!` | [tenants](../recipes/tenants.md) |
 
 ## The client: Http and Passkeys

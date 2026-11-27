@@ -197,9 +197,6 @@ async fn signup_start<A: Service>(
     Json(body): Json<SignupStart>,
 ) -> Result<Json<CreationOptions>> {
     let p = auth.auth();
-    if !p.hooks.valid_names(body.identifier.as_deref(), &body.display_name) {
-        return Err(Refused(Code::InvalidRequest));
-    }
     // Creating the user uses the identity up: it can belong to one user only.
     let who = if body.external { Some(crate::external::checked(&p, &headers, "signup")?.0) } else { None };
     let permission = match (&who, body.invite.as_deref()) {
@@ -211,6 +208,10 @@ async fn signup_start<A: Service>(
     let user_name = body.identifier.as_deref().unwrap_or(&body.display_name);
     let names = Names { user_name, display_name: &body.display_name };
     let ctx = p.ctx(signup_tenant(&p, body.tenant.as_deref()).await?, ip.as_deref());
+    let named = signup::identifier(&ctx, p.store, permission, body.identifier.as_deref()).await?;
+    if !p.hooks.valid_names(named.as_deref(), &body.display_name) {
+        return Err(Refused(Code::InvalidRequest));
+    }
     let identifier = body.identifier.as_deref();
     Ok(Json(signup::start(&ctx, p.store, &mut p.draws(), permission, identifier, names).await?))
 }

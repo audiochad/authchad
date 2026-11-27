@@ -30,6 +30,8 @@ impl Hooks<SqliteStore> for App {
             Mail::Link { to, token } => false,
             // "Someone asked for a new passkey. It works at … . Cancel it here."
             Mail::Notice { to, ready_at } => false,
+            // An entry that you queued with `auth_chad_recovery::queue`, of your own kind.
+            Mail::App { kind, to, data } => false,
         }
     }
 }

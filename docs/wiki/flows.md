@@ -88,6 +88,8 @@ sequenceDiagram
 - A ceremony takes two requests. Its state travels in a sealed token, and the challenge is marked as used at the end,
   so each ceremony works once.
 - Your `commit_signup` hook adds your own rows (a profile, a first project) to the same commit, or refuses the signup.
+- An invite can name the identifier of the new account, for example an address that the inviter vouches for. The
+  signup then gets that identifier: it can leave it out, and a different one is refused.
 
 ## Login and fresh login
 
@@ -141,7 +143,8 @@ sessions, devices, connected-app grants and API keys.
 `work(&auth)` runs every few seconds, in the web process or in a separate worker process. It:
 
 - removes expired rows (limits, single-use marks, sessions, codes);
-- sends mail from the outbox and retries failures;
+- sends mail from the outbox and retries failures: the library's own mail, and the entries that your application
+  queues with `queue` in the commit of its change, which reach `Hooks::send` as `Mail::App`;
 - runs place work (`provision`, `remove`).
 
 Each piece of work holds a **lease** in the database, so two processes never run it at the same time.
