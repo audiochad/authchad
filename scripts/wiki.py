@@ -37,6 +37,7 @@ language = "en"
 src = "."
 
 [output.html]
+site-url = "/"
 default-theme = "light"
 preferred-dark-theme = "coal"
 additional-css = ["{THEME}/tokens.css", "{THEME}/wiki.css"]
@@ -58,6 +59,11 @@ PAPER = {
 SHAPES = ".node rect, .node polygon, .node path, .node circle, rect.actor, .note, .labelBox, .er.entityBox, .er.attributeBoxOdd, .er.attributeBoxEven"
 
 
+REDIRECT = (
+    '<!doctype html><meta charset="utf-8"><title>Redirecting</title>'
+    '<meta http-equiv="refresh" content="0; url=docs/wiki/index.html">'
+    '<a href="docs/wiki/index.html">docs/wiki/index.html</a>\n'
+)
 LINK = re.compile(r"\]\(([^)#\s]+)(#[^)\s]*)?\)")
 FENCE = re.compile(r"^```mermaid\n(.*?)^```\n", re.S | re.M)
 
@@ -139,6 +145,8 @@ def stage_page(path, rendered, pages, chrome):
             return m.group(0)
         resolved = os.path.normpath(os.path.join(os.path.dirname(str(rel)), target))
         if resolved in pages:
+            if os.path.basename(target) == "README.md":
+                return f"]({target[:-len('README.md')]}index.md{anchor})"
             return m.group(0)
         return f"]({REPO}/{resolved}{anchor})"
 
@@ -164,6 +172,7 @@ def build(open_it):
             stage_page(path, rendered, pages, chrome)
     shutil.rmtree(SITE, ignore_errors=True)
     subprocess.run(["mdbook", "build", str(STAGE), "-d", str(SITE)], check=True)
+    (SITE / "index.html").write_text(REDIRECT)
     print(f"{SITE / 'index.html'} ({len(rendered)} pictures)")
     if open_it:
         webbrowser.open((SITE / "index.html").as_uri())
