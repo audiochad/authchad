@@ -66,7 +66,8 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
         async move { Ok(store.commit(writes).await?) }
     }
 
-    /// Are these names good for a signup or a new passkey? For example a pattern for handles.
+    /// Are these names good for a signup or a new passkey? For example a pattern for handles. At a signup, `identifier`
+    /// is the one that the invite names, if it names one.
     fn valid_names(&self, _identifier: Option<&str>, _display_name: &str) -> bool {
         true
     }

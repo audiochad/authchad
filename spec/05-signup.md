@@ -31,6 +31,7 @@ method if given, write the event, add the application's own rows.
 - An invite gives no rights by itself. The application can attach its own data to it.
 - An invite can fix the identifier of the new user. A signup with that invite gets this identifier: it MAY leave the
   identifier out, and a different identifier is refused (`forbidden`). The passkey's user name is then the identifier.
+  The application's name check at signup sees the invite's identifier, so it can refuse an invite without one.
 
 ## Verifying an email address
 

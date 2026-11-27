@@ -116,6 +116,21 @@ fn text_ok(text: &str, max: usize) -> bool {
     !text.trim().is_empty() && text.len() <= max && !text.chars().any(char::is_control)
 }
 
+/// The identifier of a signup: the one that its invite names, else the given one. For a check of the application before
+/// [`start`].
+pub async fn identifier(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    permission: Permission<'_>,
+    given: Option<&str>,
+) -> Result<Option<String>, Error> {
+    let fixed = match permission {
+        Permission::Invite(token) => invite(ctx, reader, token_hash(token)).await?.row.identifier,
+        _ => None,
+    };
+    Ok(fixed.or_else(|| given.map(Into::into)))
+}
+
 /// Starts a signup. `identifier` is unique in the realm, if the application uses one. An invite for an identifier gives
 /// it: the signup can leave it out, and the passkey's user name is that identifier.
 pub async fn start(

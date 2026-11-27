@@ -207,6 +207,11 @@ fn an_invite_for_an_identifier_gives_it_to_the_signup() {
         let mut draws = w.draws();
         let invite = done(&w, signup::create_invite(&w.ctx(), &mut draws, None, Some("carol@example.com"), "")).await;
         let permission = Permission::Invite(&invite.token);
+        let named = signup::identifier(&w.ctx(), &w.store, permission, Some("other")).await.unwrap();
+        assert_eq!(named.as_deref(), Some("carol@example.com"), "the invite's identifier");
+        let plain = done(&w, signup::create_invite(&w.ctx(), &mut draws, None, None, "")).await;
+        let given = signup::identifier(&w.ctx(), &w.store, Permission::Invite(&plain.token), None).await.unwrap();
+        assert_eq!(given, None, "an invite without an identifier");
         let options = signup::start(&w.ctx(), &w.store, &mut draws, permission, None, NAMES).await.unwrap();
         assert_eq!(
             (options.user_name.as_str(), options.display_name.as_str()),
