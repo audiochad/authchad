@@ -16,6 +16,8 @@
 //! | `rs256-sign` | RS256 ID tokens |
 //! | `oidc` | Identity proof from another provider |
 //! | `e2ee` | Identity keys that the server cannot read |
+//! | `mail` | Branded mail from templates, for the outbox |
+//! | `smtp` | `mail`, and an SMTP sender with TLS |
 //! | `sqlite`, `postgres`, `sea-orm` | Storage |
 //! | `axum` | HTTP API, extractors, browser code |
 #![no_std]
@@ -40,6 +42,8 @@ pub use auth_chad_device as device;
 pub use auth_chad_dpop as dpop;
 #[cfg(feature = "e2ee")]
 pub use auth_chad_e2ee as e2ee;
+#[cfg(feature = "mail")]
+pub use auth_chad_mail as mail;
 #[cfg(feature = "oidc")]
 pub use auth_chad_oidc as oidc;
 #[cfg(feature = "passkey")]

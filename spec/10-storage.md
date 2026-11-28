@@ -15,7 +15,9 @@ The outbox holds work for after a commit: one entry has a kind, a recipient, dat
 queues its own kinds (`recovery_link`, `recovery_notice`). An application can queue entries of its own kinds in the
 commit of its change; the sender gives them to the application unchanged. An entry is sent at least once: a sender
 holds a lease of one minute on it, a failed entry waits a minute, and after five attempts it is removed. A sent entry
-is removed, so its data can be a secret.
+is removed, so its data can be a secret. A sender SHOULD end a send before the lease ends (the SMTP sender of the
+library stops after 40 seconds); a send that takes longer can happen twice. Mail to a mail server uses TLS: implicit
+TLS or STARTTLS that must succeed, never plaintext.
 
 ## Table prefix
 

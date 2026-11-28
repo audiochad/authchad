@@ -14,6 +14,11 @@ auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.1.0", fe
   for limits that count an email address. `Auth::with_client_ip_header` takes the client address from one header of the
   proxy; behind proxies or with that header, an unauthenticated request without an address is refused with
   `client_ip_missing` instead of sharing one limit.
+- `auth-chad-mail` (feature `mail`): messages from templates with a plain-text and an HTML part, filled by an escaping
+  placeholder function, with a neutral `Layout` and `Brand` that an application replaces with its own. Feature `smtp`:
+  an SMTP `Transport` with implicit TLS or STARTTLS only, a send timeout below the outbox lease (`Bounded`), and the
+  login from `username_file` and `password_file`. `auth_chad_core::email` checks email addresses (ASCII only) and gives
+  their lookup key.
 
 ## 0.1.0 (2026-11-28)
 

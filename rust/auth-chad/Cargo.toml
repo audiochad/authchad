@@ -26,6 +26,8 @@ client = ["dep:auth-chad-client"]
 sqlite = ["dep:auth-chad-sqlite"]
 postgres = ["dep:auth-chad-postgres"]
 sea-orm = ["dep:auth-chad-sea-orm"]
+mail = ["dep:auth-chad-mail"]
+smtp = ["mail", "auth-chad-mail/smtp"]
 axum = ["signup", "session", "tenant", "place", "device", "provider", "recovery", "oidc", "api-key", "dep:auth-chad-axum"]
 
 [dependencies]
@@ -37,6 +39,7 @@ auth-chad-device = { workspace = true, optional = true }
 auth-chad-dpop = { workspace = true, optional = true }
 auth-chad-e2ee = { workspace = true, optional = true }
 auth-chad-keys.workspace = true
+auth-chad-mail = { workspace = true, optional = true }
 auth-chad-oidc = { workspace = true, optional = true }
 auth-chad-passkey = { workspace = true, optional = true }
 auth-chad-place = { workspace = true, optional = true }

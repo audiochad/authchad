@@ -20,6 +20,7 @@ copy the code, and adapt the names. The table lists the `auth-chad` crate featur
 | Other apps as clients (OAuth, MCP) | [connected-apps](../recipes/connected-apps.md) | `axum` |
 | An API key for a program that can only send a header (not recommended) | [api-keys](../recipes/api-keys.md) | `axum` |
 | A way back into an account | [recovery](../recipes/recovery.md) | `axum` |
+| Mail from the outbox, branded, over SMTP | [mail](../recipes/mail.md) | `axum`, `smtp` |
 | "Sign in with…", company login | [external-login](../recipes/external-login.md) | `axum` |
 | Organizations with members (tenants) | [tenants](../recipes/tenants.md) | `axum` |
 | Data of each tenant or user in its own database | [directory](../recipes/directory.md) | `axum`, `postgres` |

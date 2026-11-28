@@ -46,7 +46,7 @@ pub fn queue(ctx: &Ctx<'_>, draws: &mut impl Draws, kind: &str, to: &str, data: 
 }
 
 /// How long a sender holds an entry, and how long a failed entry waits.
-const MAIL_LEASE_SECS: u64 = 60;
+pub const MAIL_LEASE_SECS: u64 = 60;
 const MAX_ATTEMPTS: u32 = 5;
 
 /// A message that the application sends. It chooses the words.
