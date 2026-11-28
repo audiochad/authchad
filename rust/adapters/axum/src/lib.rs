@@ -688,7 +688,16 @@ impl<A: Service> Mailer for Sender<'_, A> {
 /// Sends the mails that wait. [`work`] calls it.
 pub async fn deliver<A: Service>(auth: &A) -> Result<u32, Error> {
     let p = auth.auth();
-    auth_chad_recovery::deliver(p.store, &Sender::<A>(p.hooks), p.now).await
+    auth_chad_recovery::deliver(p.store, &Sender::<A>(p.hooks), &Now(auth)).await
+}
+
+/// The clock of a running [`Auth`], read again for each use.
+struct Now<'a, A: Service>(&'a A);
+
+impl<A: Service> Clock for Now<'_, A> {
+    fn now(&self) -> UnixTime {
+        self.0.auth().now
+    }
 }
 
 /// Most prune batches in one call of [`work`]. The next call continues.

@@ -333,19 +333,19 @@ fn the_outbox_is_sent_once_and_never_keeps_a_secret() {
         let post = Post { fail: true.into(), sent: 0.into() };
         request(&w, &p).await.unwrap();
         for left in [2, 2, 2, 2, 0] {
-            assert_eq!(recovery::deliver(&w.store, &post, w.ctx().now).await.unwrap(), 0);
+            assert_eq!(recovery::deliver(&w.store, &post, &w.clock).await.unwrap(), 0);
             assert_eq!(w.store.count("outbox"), left);
-            assert_eq!(recovery::deliver(&w.store, &post, w.ctx().now).await.unwrap(), 0, "the lease holds");
+            assert_eq!(recovery::deliver(&w.store, &post, &w.clock).await.unwrap(), 0, "the lease holds");
             w.clock.advance(60);
         }
         let who = p.who(&w).await.unwrap();
         attempt(&w, recovery::cancel(&w.ctx(), &mut w.draws(), &who)).await.unwrap();
         request(&w, &p).await.unwrap();
-        recovery::deliver(&w.store, &post, w.ctx().now).await.unwrap();
+        recovery::deliver(&w.store, &post, &w.clock).await.unwrap();
         post.fail.store(false, std::sync::atomic::Ordering::Relaxed);
         w.clock.advance(60);
-        assert_eq!(recovery::deliver(&w.store, &post, w.ctx().now).await.unwrap(), 2);
-        assert_eq!((recovery::deliver(&w.store, &post, w.ctx().now).await.unwrap(), w.store.count("outbox")), (0, 0));
+        assert_eq!(recovery::deliver(&w.store, &post, &w.clock).await.unwrap(), 2);
+        assert_eq!((recovery::deliver(&w.store, &post, &w.clock).await.unwrap(), w.store.count("outbox")), (0, 0));
         assert_eq!(post.sent.load(std::sync::atomic::Ordering::Relaxed), 2);
         let status = recovery::status(&w.ctx(), &w.store, &who).await.unwrap();
         assert!(status.ready_at.is_some() && status.hold_until.is_none() && !status.has_key);
@@ -370,10 +370,45 @@ fn the_application_queues_its_own_mail() {
         let entry = recovery::queue(&w.ctx(), &mut w.draws(), "welcome", "jane@example.com", "{}".into());
         w.store.commit([entry].into()).await.unwrap();
         let post = Kept(std::sync::Mutex::new(Vec::new()));
-        assert_eq!(recovery::deliver(&w.store, &post, w.ctx().now).await.unwrap(), 1);
+        assert_eq!(recovery::deliver(&w.store, &post, &w.clock).await.unwrap(), 1);
         assert_eq!(
             (w.store.count("outbox"), post.0.lock().unwrap().as_slice()),
             (0, &["welcome jane@example.com {}".to_owned()][..])
         );
+    });
+}
+
+/// A slow mail server: each send takes 40 seconds, within a lease, but two sends take longer than one lease. While it
+/// sends the second entry, another sender runs.
+struct Slow<'a> {
+    w: &'a World,
+    calls: std::sync::atomic::AtomicU32,
+    again: std::sync::atomic::AtomicU32,
+}
+
+impl recovery::Mailer for Slow<'_> {
+    fn send(&self, _: recovery::Mail<'_>) -> impl Future<Output = bool> + Send {
+        self.w.clock.advance(40);
+        if self.calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 1 {
+            let other = Kept(std::sync::Mutex::new(Vec::new()));
+            let sent = block_on(recovery::deliver(&self.w.store, &other, &self.w.clock)).unwrap();
+            self.again.store(sent, std::sync::atomic::Ordering::Relaxed);
+        }
+        std::future::ready(true)
+    }
+}
+
+#[test]
+fn a_slow_send_does_not_let_another_sender_take_the_next_entry() {
+    block_on(async {
+        let w = World::default();
+        for to in ["a@example.com", "b@example.com"] {
+            let entry = recovery::queue(&w.ctx(), &mut w.draws(), "welcome", to, "{}".into());
+            w.store.commit([entry].into()).await.unwrap();
+        }
+        let slow = Slow { w: &w, calls: 0.into(), again: 0.into() };
+        assert_eq!(recovery::deliver(&w.store, &slow, &w.clock).await.unwrap(), 2);
+        assert_eq!(slow.again.load(std::sync::atomic::Ordering::Relaxed), 0, "the lease of the second entry holds");
+        assert_eq!(w.store.count("outbox"), 0);
     });
 }

@@ -54,7 +54,7 @@ fn a_place_is_ready_after_its_data_is_there() {
         assert_eq!((calls[0].1, calls[0].2.as_str()), (ACME, r#"{"db":"a"}"#));
         let p = place::at(&w.store, ACME).await.unwrap();
         assert_eq!((p.state, p.generation), (PlaceState::Active, 1));
-        assert_eq!(auth_chad_recovery::deliver(&w.store, &NoMail, w.ctx().now).await.unwrap(), 0, "no mail");
+        assert_eq!(auth_chad_recovery::deliver(&w.store, &NoMail, &w.clock).await.unwrap(), 0, "no mail");
     });
 }
 

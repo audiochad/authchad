@@ -144,7 +144,8 @@ sessions, devices, connected-app grants and API keys.
 
 - removes expired rows (limits, single-use marks, sessions, codes);
 - sends mail from the outbox and retries failures: the library's own mail, and the entries that your application
-  queues with `queue` in the commit of its change, which reach `Hooks::send` as `Mail::App`;
+  queues with `queue` in the commit of its change, which reach `Hooks::send` as `Mail::App`. `auth-chad-mail` renders
+  a message from templates and sends it over SMTP (feature `smtp`), with a timeout below the lease;
 - runs place work (`provision`, `remove`).
 
 Each piece of work holds a **lease** in the database, so two processes never run it at the same time.

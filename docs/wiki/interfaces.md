@@ -1,7 +1,7 @@
 # Interfaces
 
 > **Summary:** the traits and types where your code meets authchad: what you implement, what you call, and what you put in a handler's signature.\
-> **Key terms:** trait, generic, Store, Reader, Clock, Draws, Hooks, Refusal, By, extractor, Placement, Mailer, Http, Passkeys.\
+> **Key terms:** trait, generic, Store, Reader, Clock, Draws, Hooks, Refusal, By, extractor, Placement, Mailer, Transport, Http, Passkeys.\
 > **Related:** [Map](map.md) · [Data](data.md) · [Recipes](recipes.md)
 
 authchad performs no I/O of its own. It receives storage, time, random bytes and your application's rules through a
@@ -38,6 +38,7 @@ flowchart LR
 | `Clock`, `Draws` | Nothing, except in tests | System time and system random bytes |
 | `Placement` | Implement it only with the `places` feature | `NoPlaces` |
 | `Mailer` | Implement it only without the `axum` adapter | `Hooks::send` in axum |
+| `Transport` | Nothing with SMTP; implement it for another mail service | `smtp::Smtp` (feature `smtp`) |
 | `Columns` | Declare with `member_columns!` for your membership columns | `()` |
 | `Http`, `Passkeys` | Implement them only in a client on a new platform | `browser::Fetch`, `browser::Passkey` |
 | `Service` | Nothing: `Auth` implements it | — |
@@ -171,13 +172,14 @@ impl Draws for Counting {
 
 `Auth::new(...).with_sources(clock, draws)` puts them in.
 
-## Placement, Mailer, Columns
+## Placement, Mailer, Columns, Transport
 
 | Trait | Methods | Recipe |
 |---|---|---|
 | `Placement` | `choose` a place for a new tenant or user; `provision` and `remove` its data (safe to repeat) | [directory](../recipes/directory.md) |
 | `Mailer` | `send(mail) -> bool`; `false` tries again later. `Mail::App` is an entry that the application queued (`queue`) | [recovery](../recipes/recovery.md) |
 | `Columns` | Your columns of the memberships table, declared with `member_columns!` | [tenants](../recipes/tenants.md) |
+| `Transport` | `send(message)` of a rendered `Message`; `smtp::Smtp` sends over SMTP, `smtp::Bounded` ends a send before the outbox lease | [mail](../recipes/mail.md) |
 
 ## The client: Http and Passkeys
 

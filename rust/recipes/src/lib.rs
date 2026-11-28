@@ -17,6 +17,8 @@ pub mod external_login {}
 pub mod invites {}
 #[doc = include_str!("../../../docs/recipes/load-balancer.md")]
 pub mod load_balancer {}
+#[doc = include_str!("../../../docs/recipes/mail.md")]
+pub mod mail {}
 #[doc = include_str!("../../../docs/recipes/own-tables.md")]
 pub mod own_tables {}
 #[doc = include_str!("../../../docs/recipes/protect-a-route.md")]

@@ -73,6 +73,7 @@ flowchart TB
 | `auth-chad-postgres` | adapter | Store on PostgreSQL |
 | `auth-chad-sea-orm` | adapter | Store on the application's SeaORM connection |
 | `auth-chad-axum` | adapter | The HTTP API, extractors, hooks, the worker, the browser script |
+| `auth-chad-mail` | adapter | Branded mail from templates (plain text and HTML); an SMTP sender with TLS (feature `smtp`) |
 | `auth-chad` | facade | Re-exports the crates by feature. Applications depend on this crate |
 | `auth-chad-client` | client | The account API from a CLI, or from wasm in a browser (feature `browser`) |
 | `auth-chad-cli` | tool | The `auth-chad` command: schema, features, memberships, after-restore, doctor, docs |
@@ -105,6 +106,7 @@ auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.1.0", fe
 | `sqlite`, `postgres`, `sea-orm` | A store |
 | `axum` | The HTTP API, with every flow it needs |
 | `client` | The Rust client |
+| `mail`, `smtp` | Mail from templates; with `smtp`, a sender for the outbox |
 | `rs256-sign` | RS256 ID tokens for the provider |
 
 ## Where to make a change
