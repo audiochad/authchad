@@ -5,10 +5,10 @@ version (0.x) may change the API. The spec has its own draft number and profile 
 a git tag `vX.Y.Z`. Depend on a tag:
 
 ```toml
-auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.1.0", features = ["axum", "sqlite"] }
+auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.2.0", features = ["axum", "sqlite"] }
 ```
 
-## Unreleased
+## 0.2.0 (2026-11-28)
 
 - **Changed default for every application:** `Policy::recovery_key_required` is on by default (it combines with `or`).
   `signup::finish` takes the verifier of a recovery key and refuses a signup without one (`recovery_key_required`), so

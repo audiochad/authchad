@@ -3,7 +3,7 @@ resolver = "3"
 members = ["formats/*", "flows/*", "adapters/sqlite", "adapters/postgres", "adapters/sea-orm", "adapters/axum", "adapters/mail", "auth-chad", "cli", "client", "testing", "flow-tests", "recipes", "examples/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
