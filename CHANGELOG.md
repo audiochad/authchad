@@ -19,6 +19,8 @@ auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.1.0", fe
   an SMTP `Transport` with implicit TLS or STARTTLS only, a send timeout below the outbox lease (`Bounded`), and the
   login from `username_file` and `password_file`. `auth_chad_core::email` checks email addresses (ASCII only) and gives
   their lookup key.
+- `recovery::deliver` takes a clock and reads it for each entry, so a slow send no longer gives the next entry an
+  expired lease that another sender can take.
 
 ## 0.1.0 (2026-11-28)
 

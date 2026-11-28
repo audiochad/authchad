@@ -15,8 +15,8 @@ use auth_chad_core::rows::{
     RecoveryMethod, Session, Token, User,
 };
 use auth_chad_core::{
-    Authenticated, Code, CommitError, Ctx, Decision, Draws, Error, Fresh, Proved, Reader, Store, Stored, UnixTime,
-    UserId, Write, shared, token_hash,
+    Authenticated, Clock, Code, CommitError, Ctx, Decision, Draws, Error, Fresh, Proved, Reader, Store, Stored,
+    UnixTime, UserId, Write, shared, token_hash,
 };
 use auth_chad_keys::{PublicKey, SigningKey};
 use auth_chad_passkey::{CreationOptions, Names, NewCredential, check_new, creation_options};
@@ -74,13 +74,14 @@ fn read(row: &Outbox) -> Option<Mail<'_>> {
 }
 
 /// Sends what is in the outbox. An entry that fails is sent again after a minute, five times at most, and then removed:
-/// it can have a secret. Any number of senders can run at once: each entry has a lease of a minute. A send that takes
-/// longer can happen twice.
-pub async fn deliver<S: Store>(store: &S, mailer: &impl Mailer, now: UnixTime) -> Result<u32, Error> {
+/// it can have a secret. Any number of senders can run at once: each entry has a lease of a minute from the time it is
+/// claimed, so the clock is read for each entry. A send that takes longer can happen twice.
+pub async fn deliver<S: Store>(store: &S, mailer: &impl Mailer, clock: &impl Clock) -> Result<u32, Error> {
     let mut sent = 0;
     for attempts in (0..MAX_ATTEMPTS).rev() {
         for entry in store.find_by::<Outbox>("attempts", attempts.store()).await? {
             let Some(mail) = read(&entry.row) else { continue };
+            let now = clock.now();
             let name = format!("outbox.{}", b64(&entry.row.id));
             let Some(lease) = shared::lease(store, &name, now, now.plus(MAIL_LEASE_SECS)).await? else { continue };
             let claimed = Outbox { attempts: attempts + 1, ..entry.row.clone() };
