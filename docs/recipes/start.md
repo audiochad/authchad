@@ -2,7 +2,7 @@
 
 ```toml
 [dependencies]
-auth-chad = { git = "https://github.com/audiochad/auth-chad", rev = "<commit>", features = ["axum", "sqlite"] }
+auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.1.0", features = ["axum", "sqlite"] }
 ```
 
 ```rust,no_run

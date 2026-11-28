@@ -47,3 +47,7 @@ cargo nextest run --workspace --all-features     # PostgreSQL tests run if AUTH_
 cargo build -p example-minimal && node examples/minimal/e2e/run.mjs
 cd loco && cargo clippy --workspace --all-targets -- -D warnings && cargo test
 ```
+
+## Releases
+
+Add a line to `CHANGELOG.md` for each change that a user of the crates or the spec notices. A release bumps the workspace version, moves the lines under a new heading with the date, and tags `vX.Y.Z` on main.
