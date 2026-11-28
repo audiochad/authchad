@@ -3,6 +3,8 @@
 Read [docs/wiki/INDEX.md](docs/wiki/INDEX.md) first, then the wiki page and the part of `spec/` that you change. The
 spec is the contract: change it in the same commit as the behavior.
 
+Product name: authchad (no dash); the CLI binary is `auth-chad`.
+
 ## The wiki
 
 - A change to a concept, a table, a flow, an interface (trait, hook, extractor) or a crate updates the wiki page in

@@ -1,4 +1,4 @@
-//! What a user may do is the application's decision. These extractors start from what auth-chad proved.
+//! What a user may do is the application's decision. These extractors start from what authchad proved.
 //!
 //! They reject with a response, not with a Loco error: that would lose the `WWW-Authenticate` header, and log each
 //! visitor as an error.

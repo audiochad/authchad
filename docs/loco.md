@@ -1,4 +1,4 @@
-# auth-chad in a Loco application
+# authchad in a Loco application
 
 It works with Loco 1.1 to 1.3 and SeaORM 2, on SQLite and PostgreSQL. A whole application, with tests, is in
 [`rust/loco/example`](../rust/loco/example).
@@ -56,7 +56,7 @@ settings:
 
 The environment variable `AUTH_CHAD_MASTER` has the master key: 32 random bytes, base64url without padding. It is not in the
 YAML file, because `cargo loco doctor --config` prints the configuration. The server does not start without it. Tasks of
-auth-chad need it too; `db migrate` and other commands do not.
+authchad need it too; `db migrate` and other commands do not.
 
 ## Why it is like this
 
@@ -67,8 +67,8 @@ auth-chad need it too; `db migrate` and other commands do not.
 - **The middleware is innermost.** It runs after Loco knows the remote IP, and not for static files. Your middleware that
   reads the caller goes to index 0.
 - **Extractors read the request, not the state.** Loco's state is always `AppContext`, a type of Loco.
-- **`users.pid` is the auth-chad user ID.** Both are 16 bytes. Your integer keys stay.
-- **An organization is data of the application.** Use one auth-chad tenant (the root) and memberships in your tables, as
+- **`users.pid` is the authchad user ID.** Both are 16 bytes. Your integer keys stay.
+- **An organization is data of the application.** Use one authchad tenant (the root) and memberships in your tables, as
   `OrgContext` does. A separate tenant is for separate logins.
 - **Reject with a response, not with a Loco error**, in extractors. A Loco error loses `WWW-Authenticate` and is logged as
   an error for each visitor. `auth_chad_loco::refused` is for handlers.
@@ -95,7 +95,7 @@ scheduler:
 ```
 
 Start the scheduler in the process that should do the work: `cargo loco start --scheduler`, or a worker process. Behind
-a load balancer, set Loco's trusted proxies (`remote_ip` middleware): auth-chad uses the address that Loco gives.
+a load balancer, set Loco's trusted proxies (`remote_ip` middleware): authchad uses the address that Loco gives.
 
 ## Gaps
 

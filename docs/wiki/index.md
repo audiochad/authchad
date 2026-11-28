@@ -1,16 +1,16 @@
-# auth-chad
+# authchad
 
-> **Summary:** what auth-chad is, what it is for, what it is not for, and where to start.\
+> **Summary:** what authchad is, what it is for, what it is not for, and where to start.\
 > **Key terms:** passkey, device key, first-party, connected app, authentication, authorization.\
 > **Related:** [Concepts](concepts.md) · [Map](map.md) · [Recipes](recipes.md)
 
-auth-chad is a specification of authentication patterns, with guidance on when and how to use each one. The patterns
+authchad is a specification of authentication patterns, with guidance on when and how to use each one. The patterns
 cover passkey login, sessions, device login, connected apps and account recovery. The authentication code runs inside
 your application and stores its data in your database. The Rust crates are the first implementation; implementations
 for other languages will follow the same spec. People sign in with **passkeys**, programs with **device keys** that a
 person approves once, and other companies' apps with short, scoped OAuth tokens after the user consents.
 
-auth-chad establishes who made a request and how recently they proved it. Your application decides what that person
+authchad establishes who made a request and how recently they proved it. Your application decides what that person
 may do.
 
 ```mermaid
@@ -18,12 +18,12 @@ flowchart LR
     P[Person with a passkey] --> A
     M[Program with a device key] --> A
     O[Another company's app, with consent] --> A
-    A[Your application<br/>with auth-chad inside] --> D[(Your database:<br/>users and your data)]
+    A[Your application<br/>with authchad inside] --> D[(Your database:<br/>users and your data)]
 ```
 
 ## What it is for
 
-| You want | auth-chad gives |
+| You want | authchad gives |
 |---|---|
 | Accounts with passkeys | Signup, login, more passkeys, logout, and a fresh passkey check before a risky action |
 | Only invited people | Invite-only signup, with your own data on the invite |
@@ -40,9 +40,9 @@ flowchart LR
 |---|---|
 | Password logins, SMS codes, authenticator-app codes | They can be phished or copied. A password can be checked once, to move an old account to a passkey |
 | Login links sent by email | Whoever controls the mailbox controls the account |
-| "Log in with another company" as the only proof | That company would control the account. auth-chad accepts it as extra proof of identity only |
+| "Log in with another company" as the only proof | That company would control the account. authchad accepts it as extra proof of identity only |
 | Roles, permissions, sharing rules | These are authorization. Your application decides them with its own data |
-| A hosted login service | auth-chad runs inside your program, on your database |
+| A hosted login service | authchad runs inside your program, on your database |
 | SAML, old OAuth grants, a choice of algorithms | Each adds attack surface or allows downgrade attacks. There is one strict profile |
 | Servers in many regions that cannot reach the users' database | Unsupported; see [Scaling](scaling.md) |
 
@@ -51,8 +51,8 @@ flowchart LR
 | You are | Read |
 |---|---|
 | New to the project | [Concepts](concepts.md): the model and the vocabulary |
-| Adding auth-chad to an application | [Recipes](recipes.md), starting with `start` |
-| Changing auth-chad | [Map](map.md), [Data](data.md), [Flows](flows.md), [Interfaces](interfaces.md), then the [spec](../../spec/README.md) |
+| Adding authchad to an application | [Recipes](recipes.md), starting with `start` |
+| Changing authchad | [Map](map.md), [Data](data.md), [Flows](flows.md), [Interfaces](interfaces.md), then the [spec](../../spec/README.md) |
 | A coding agent | [INDEX.md](INDEX.md), then one recipe or page |
 | Reviewing the security | [Threats](../../THREATS.md) and the [spec](../../spec/README.md) |
 | Planning hosting | [Scaling](scaling.md) |

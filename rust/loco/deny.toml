@@ -20,7 +20,7 @@ allow-wildcard-paths = true
 unknown-registry = "deny"
 unknown-git = "deny"
 
-# Loco itself depends on it. auth-chad does not.
+# Loco itself depends on it. authchad does not.
 [[licenses.exceptions]]
 crate = "colored"
 allow = ["MPL-2.0"]

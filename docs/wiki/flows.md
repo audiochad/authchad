@@ -1,10 +1,10 @@
 # Flows
 
-> **Summary:** how data moves through auth-chad: the check on every request, the decide-then-commit loop, and the main journeys (signup, login, device login, recovery, connected apps).\
+> **Summary:** how data moves through authchad: the check on every request, the decide-then-commit loop, and the main journeys (signup, login, device login, recovery, connected apps).\
 > **Key terms:** request check, decide, commit, ceremony, DPoP, fresh login, device code, envelope, hold, outbox, worker.\
 > **Related:** [Data](data.md) · [Concepts](concepts.md) · [spec 02](../../spec/02-flows.md)
 
-Every request passes the same check. The auth-chad layer reads the cookie or the signed token, looks up the session in
+Every request passes the same check. The authchad layer reads the cookie or the signed token, looks up the session in
 the database, and either creates an `Authenticated` value or rejects the request; then your handler runs. A request
 that changes an account calls a **flow**, which decides the change. The change and its audit event are stored in one
 transaction. Work that must follow the change, such as a mail, waits in the **outbox** until the **worker** runs it.
@@ -14,7 +14,7 @@ transaction. Work that must follow the change, such as a mail, waits in the **ou
 ```mermaid
 sequenceDiagram
     participant C as Client
-    participant L as auth-chad layer
+    participant L as authchad layer
     participant DB as Users' database
     participant H as Your handler
     C->>L: request + cookie, or token + DPoP proof

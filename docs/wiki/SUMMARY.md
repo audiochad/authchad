@@ -1,6 +1,6 @@
 # Summary
 
-[auth-chad](docs/wiki/index.md)
+[authchad](docs/wiki/index.md)
 
 # Understand
 

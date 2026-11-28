@@ -1,4 +1,4 @@
-# auth-chad
+# authchad
 
 > Authentication parts for Rust applications: passkeys, sessions, signup, recovery, devices, OAuth provider, OIDC,
 > end-to-end encryption. No passwords. The application owns its database.

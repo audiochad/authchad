@@ -1,6 +1,6 @@
 # 001 Authentication only, keys only, one strict profile
 
-> **Summary:** why auth-chad logs people in with keys only, leaves authorization to the application, and has no weaker settings.\
+> **Summary:** why authchad logs people in with keys only, leaves authorization to the application, and has no weaker settings.\
 > **Key terms:** passkey, device key, profile, policy, refused, not now.\
 > **Related:** [Concepts](../wiki/concepts.md) · [Threats](../../THREATS.md)
 

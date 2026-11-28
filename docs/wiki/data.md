@@ -1,10 +1,10 @@
 # Data
 
-> **Summary:** the tables that auth-chad keeps, the types that carry a request through the code, and how a row becomes a write.\
+> **Summary:** the tables that authchad keeps, the types that carry a request through the code, and how a row becomes a write.\
 > **Key terms:** row, table, version, Stored, Write, Decision, Authenticated, Ctx, hash at rest, prefix, feature.\
 > **Related:** [Flows](flows.md) · [Interfaces](interfaces.md) · [spec 10](../../spec/10-storage.md)
 
-auth-chad stores its data in ordinary tables in your database, prefixed with `auth_`. Each row has a **version** that
+authchad stores its data in ordinary tables in your database, prefixed with `auth_`. Each row has a **version** that
 increases with every change, and every write names the version it expects. Tokens, invites and codes are stored as
 **hashes**, and keys are stored as **public keys**. A copy of the database is therefore not enough to log in.
 

@@ -1,4 +1,4 @@
-# auth-chad
+# authchad
 
 A specification of authentication patterns (passkey login, sessions, device login, connected apps and account
 recovery), with guidance on when and how to use each one. The authentication code runs inside your application and
@@ -7,7 +7,7 @@ the same spec.
 
 **Status: before a first release.** The Rust crates work and are tested. No external security review has happened yet.
 
-**Start here: [the wiki](docs/wiki/index.md).** It covers what auth-chad is for and not for, the concepts, the
+**Start here: [the wiki](docs/wiki/index.md).** It covers what authchad is for and not for, the concepts, the
 crates, the data, the flows and the interfaces, with code on each page.
 
 | You want | Go to |

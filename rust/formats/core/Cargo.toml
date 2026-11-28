@@ -1,6 +1,6 @@
 [package]
 name = "auth-chad-core"
-description = "Types, storage model, policies and proofs shared by every auth-chad crate"
+description = "Types, storage model, policies and proofs shared by every authchad crate"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

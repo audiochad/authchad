@@ -1,6 +1,6 @@
 [package]
 name = "auth-chad-loco"
-description = "auth-chad in a Loco application"
+description = "authchad in a Loco application"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

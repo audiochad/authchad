@@ -25,7 +25,7 @@ PICTURES = TARGET / "wiki-pictures"
 REPO = "https://github.com/audiochad/auth-chad/blob/main"
 MERMAID_CLI = "@mermaid-js/mermaid-cli@12.2.0"
 STAGED = ["docs", "spec", "THREATS.md"]
-TITLE = "auth-chad"
+TITLE = "authchad"
 
 THEME = "docs/wiki/theme"
 DESIGNCHAD = ROOT.parent / "designchad"
