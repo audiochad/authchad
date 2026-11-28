@@ -1,10 +1,10 @@
 # Scaling
 
-> **Summary:** how an application with auth-chad grows from one process and one database to many processes and many databases, without changing its handlers.\
+> **Summary:** how an application with authchad grows from one process and one database to many processes and many databases, without changing its handlers.\
 > **Key terms:** step, users' database, directory, place, load balancer, with_proxies, worker, lease, shared state.\
 > **Related:** [Flows](flows.md) · [load-balancer recipe](../recipes/load-balancer.md) · [directory recipe](../recipes/directory.md) · [spec 15](../../spec/15-places.md)
 
-An application with auth-chad scales in three steps: one process with one database, many processes with one
+An application with authchad scales in three steps: one process with one database, many processes with one
 database, and many processes with data spread over several database servers. Every request checks its session in the
 **users' database** before your code runs, so processes share no state and need no trust between them. Moving to the
 next step changes configuration and hosting; handlers stay the same. Most applications stay at step 1.
@@ -166,7 +166,7 @@ TLS can end at the load balancer or at the process. Sticky sessions are not need
 
 ## Capacity of one process
 
-This estimate uses published SQLite measurements; auth-chad has no benchmark of its own yet. On a 5-dollar machine, one published test reached
+This estimate uses published SQLite measurements; authchad has no benchmark of its own yet. On a 5-dollar machine, one published test reached
 about 300,000 reads and 28,000 write transactions a second. One million people a day, with 100 requests each, is about
 23,000 reads and 6,100 writes a second at peak: well inside one process.
 

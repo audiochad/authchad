@@ -11,7 +11,7 @@ use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
 use crate::accounts::pid;
 use crate::models::audit;
 
-/// Records every change: who, what, and the answer. It is inside of auth-chad's layer, so the caller is known.
+/// Records every change: who, what, and the answer. It is inside of authchad's layer, so the caller is known.
 pub struct Audit {
     pub db: DatabaseConnection,
 }

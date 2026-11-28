@@ -54,6 +54,6 @@ let back = client.login(&Passkey, true).await?;   // back.secret: the identity s
   `If-Match`, and takes a body that is already JSON.
 - **Data from the secret in the signup:** make the secret first and pass it in `Signup::secret`, for example to send
   public keys that come from it in `app`.
-- **Errors:** `Error::StepUp` means: call `step_up` and try again. `Error::Refused` carries the server's code.
+- **Errors:** `Error::StepUp` means: call `step_up` and try again. `Error::Refused` carries the status, the server's code and its `message`, if the answer has one. Show the message as plain text.
 - **The text of a user in envelopes** is the user ID. An application with envelopes from before can set its own with
   `with_label`.

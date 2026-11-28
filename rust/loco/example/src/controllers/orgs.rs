@@ -1,4 +1,4 @@
-//! Both kinds of checks in one handler: who may (the application), and how sure we are (auth-chad).
+//! Both kinds of checks in one handler: who may (the application), and how sure we are (authchad).
 
 use auth_chad::axum::FreshLogin;
 use axum::Json;

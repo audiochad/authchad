@@ -1,6 +1,6 @@
 [package]
 name = "auth-chad-sea-orm"
-description = "SeaORM storage for auth-chad"
+description = "SeaORM storage for authchad"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

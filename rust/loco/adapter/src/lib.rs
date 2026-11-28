@@ -1,4 +1,4 @@
-//! auth-chad in a [Loco](https://loco.rs) application. `rust/loco/example` is a whole one.
+//! authchad in a [Loco](https://loco.rs) application. `rust/loco/example` is a whole one.
 //!
 //! | Loco hook | Call |
 //! |---|---|
@@ -62,7 +62,7 @@ fn default_master() -> String {
 }
 
 fn message(e: impl core::fmt::Display) -> Error {
-    Error::Message(format!("auth-chad: {e}"))
+    Error::Message(format!("authchad: {e}"))
 }
 
 impl Settings {
@@ -161,7 +161,7 @@ impl<A: Service<Store = SeaOrmStore>> Initializer for Tables<A> {
     async fn check(&self, ctx: &AppContext) -> Result<Option<Check>> {
         let found = check::<A>(ctx).await.err();
         let status = if found.is_none() { CheckStatus::Ok } else { CheckStatus::NotOk };
-        Ok(Some(Check { status, message: "auth-chad tables".into(), description: found.map(|e| e.to_string()) }))
+        Ok(Some(Check { status, message: "authchad tables".into(), description: found.map(|e| e.to_string()) }))
     }
 }
 
@@ -201,7 +201,7 @@ impl<A: Service> MiddlewareLayer for Authenticate<A> {
     }
 }
 
-/// Gives Loco's remote IP to auth-chad. Otherwise everybody behind a proxy has one address.
+/// Gives Loco's remote IP to authchad. Otherwise everybody behind a proxy has one address.
 async fn client_ip(req: Request, next: Next) -> Response {
     let (mut parts, body) = req.into_parts();
     let found: Option<IpAddr> = match RemoteIP::from_request_parts(&mut parts, &()).await {

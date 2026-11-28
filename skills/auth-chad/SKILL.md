@@ -1,13 +1,13 @@
 ---
 name: auth-chad
-description: Add authentication to a Rust application with the auth-chad library - passkey signup and login, sessions, invites, sensitive actions, CLI or device login, API access for other apps (OAuth, MCP), account recovery, sign-in with another provider, multi-tenant login, or end-to-end encryption keys. Use when an application that has auth-chad, or that should get it, needs any of these.
+description: Add authentication to a Rust application with the authchad library - passkey signup and login, sessions, invites, sensitive actions, CLI or device login, API access for other apps (OAuth, MCP), account recovery, sign-in with another provider, multi-tenant login, or end-to-end encryption keys. Use when an application that has authchad, or that should get it, needs any of these.
 ---
 
-# auth-chad
+# authchad
 
 ## Before you write code
 
-1. Find the recipe in the table. Read only that page: `docs/recipes/<page>.md` in the auth-chad repository, or
+1. Find the recipe in the table. Read only that page: `docs/recipes/<page>.md` in the `auth-chad` repository, or
    `auth-chad docs <page>` (for example `auth-chad docs start`) from the CLI of the pinned version.
 2. For the mental model, read `concepts` (ideas and glossary) and `interfaces` (hooks, extractors, traits) the same way.
    `auth-chad docs` lists every page.

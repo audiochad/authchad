@@ -1,10 +1,10 @@
 # Interfaces
 
-> **Summary:** the traits and types where your code meets auth-chad: what you implement, what you call, and what you put in a handler's signature.\
+> **Summary:** the traits and types where your code meets authchad: what you implement, what you call, and what you put in a handler's signature.\
 > **Key terms:** trait, generic, Store, Reader, Clock, Draws, Hooks, Refusal, By, extractor, Placement, Mailer, Http, Passkeys.\
 > **Related:** [Map](map.md) · [Data](data.md) · [Recipes](recipes.md)
 
-auth-chad performs no I/O of its own. It receives storage, time, random bytes and your application's rules through a
+authchad performs no I/O of its own. It receives storage, time, random bytes and your application's rules through a
 few Rust traits, passed as generic parameters. Most applications implement one trait, **`Hooks`**, and override only
 the methods they need, since every method has a safe default. Handlers state the proof they require by naming an
 **extractor** in their signature.
@@ -16,7 +16,7 @@ flowchart LR
         R[Handlers: name an extractor]
         P[Placement: where data lives]
     end
-    subgraph lib [auth-chad]
+    subgraph lib [authchad]
         A[Auth]
     end
     S[(Store: SQLite, PostgreSQL, SeaORM)]

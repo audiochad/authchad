@@ -32,8 +32,10 @@ pub enum Error {
     Network,
     #[error("the server's answer has an unexpected shape")]
     Malformed,
+    /// `message` is the server's text for a person, if its answer has one. It is the server's words: show it as plain
+    /// text.
     #[error("the server refused: {code} ({status})")]
-    Refused { status: u16, code: String },
+    Refused { status: u16, code: String, message: Option<String> },
     #[error("use the passkey again first")]
     StepUp,
     #[error("the session ended: log in again")]
@@ -174,6 +176,8 @@ struct TokenAnswer {
 #[derive(Deserialize)]
 struct ErrorBody {
     error: String,
+    #[serde(default)]
+    message: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -213,7 +217,9 @@ fn code(res: &Response) -> String {
 }
 
 fn refused(res: &Response) -> Error {
-    Error::Refused { status: res.status, code: code(res) }
+    let (code, message) =
+        serde_json::from_slice::<ErrorBody>(&res.body).map_or_else(|_| (String::new(), None), |e| (e.error, e.message));
+    Error::Refused { status: res.status, code, message }
 }
 
 fn parse<T: DeserializeOwned>(res: &Response) -> Result<T, Error> {
@@ -671,4 +677,27 @@ enum Body<'a> {
     Json(Value),
     Form(Vec<u8>),
     Raw { headers: &'a [(&'static str, String)], json: Option<&'a [u8]> },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn answer(status: u16, body: &str) -> Response {
+        Response { status, body: body.as_bytes().to_vec(), ..Response::default() }
+    }
+
+    #[test]
+    fn a_refusal_keeps_the_code_and_the_message() {
+        let told = refused(&answer(403, r#"{"error":"frozen","message":"Changes resume at noon."}"#));
+        assert_eq!(
+            told,
+            Error::Refused { status: 403, code: "frozen".into(), message: Some("Changes resume at noon.".into()) }
+        );
+        assert_eq!(told.code(), Some("frozen"));
+        let plain = refused(&answer(409, r#"{"error":"conflict"}"#));
+        assert_eq!(plain, Error::Refused { status: 409, code: "conflict".into(), message: None });
+        let garbage = refused(&answer(502, "<html>"));
+        assert_eq!(garbage, Error::Refused { status: 502, code: String::new(), message: None });
+    }
 }

@@ -1,4 +1,4 @@
-//! The application's side of its accounts: one row in `users` for each auth-chad user.
+//! The application's side of its accounts: one row in `users` for each authchad user.
 
 use auth_chad::axum::{Hooks, Mail, Refusal, ViewMode};
 use auth_chad::core::CommitError;
@@ -20,7 +20,7 @@ use crate::models::{memberships, orgs, users};
 
 pub type AppAuth = LocoAuth<Accounts>;
 
-/// Loco's `users.pid` is the auth-chad user ID.
+/// Loco's `users.pid` is the authchad user ID.
 pub const fn pid(user: UserId) -> Uuid {
     Uuid::from_bytes(user.0)
 }

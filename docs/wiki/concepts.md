@@ -1,6 +1,6 @@
 # Concepts
 
-> **Summary:** the model behind auth-chad in seven ideas, and the vocabulary that the code and the spec use.\
+> **Summary:** the model behind authchad in seven ideas, and the vocabulary that the code and the spec use.\
 > **Key terms:** flow, decision, write, commit, Authenticated, tenant, realm, policy, DPoP, ceremony, envelope.\
 > **Related:** [Data](data.md) · [Flows](flows.md) · [Interfaces](interfaces.md) · [spec 01](../../spec/01-model.md)
 

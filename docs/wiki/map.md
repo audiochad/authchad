@@ -45,7 +45,7 @@ flowchart TB
 | `docs/wiki/` | This wiki |
 | `docs/recipes/` | One page per task. Their Rust code compiles |
 | `docs/decisions/` | Decisions and their reasons |
-| `skills/` | Instructions for coding agents that add auth-chad to an application |
+| `skills/` | Instructions for coding agents that add authchad to an application |
 | `rust/` | The Rust workspace |
 | `rust/loco/` | A separate workspace: the Loco adapter and an example |
 
@@ -81,7 +81,7 @@ flowchart TB
 | `auth-chad-recipes` | test | Compiles the Rust code in the recipes and in this wiki |
 | `example-minimal` | example | A whole application with passkeys |
 | `auth-chad-loco` | adapter | Loco integration (in `rust/loco/`) |
-| `example-loco` | example | A Loco application with auth-chad (in `rust/loco/`) |
+| `example-loco` | example | A Loco application with authchad (in `rust/loco/`) |
 
 ## Dependency rules
 

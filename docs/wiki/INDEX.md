@@ -1,9 +1,9 @@
-# auth-chad wiki index
+# authchad wiki index
 
 For coding agents and search. One line for each page: what it answers, and its key terms. Read the page you need, not
 all of them. Exact rules are in `spec/`; task code is in `docs/recipes/`.
 
-- [index.md](index.md): what auth-chad is, what it is for and not for, where to start. Terms: passkey, device key, authentication, authorization, status.
+- [index.md](index.md): what authchad is, what it is for and not for, where to start. Terms: passkey, device key, authentication, authorization, status.
 - [concepts.md](concepts.md): the mental model in seven ideas, and the glossary. Terms: flow, decision, write, commit, Authenticated, tenant, realm, policy, DPoP, ceremony, envelope, hold.
 - [map.md](map.md): repository and crate layout, dependency rules, where to change things, code rules, tests. Terms: formats, flows, adapters, crate, feature, no_std.
 - [data.md](data.md): every table, the request types, rows and versions, writes and their conditions. Terms: row, version, Stored, Write, Decision, Ctx, hash at rest, prefix.
