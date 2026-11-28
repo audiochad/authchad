@@ -654,6 +654,8 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         match code(&res).as_str() {
             "authorization_pending" => Ok(Poll::Pending),
             "slow_down" => Ok(Poll::SlowDown),
+            // A rate limit means slow down (RFC 8628 §3.5): the approving browser often shares the address.
+            _ if res.status == 429 => Ok(Poll::SlowDown),
             _ => Err(refused(&res)),
         }
     }

@@ -94,10 +94,26 @@ impl Passkeys for Soft {
 }
 
 fn server(store: &MemStore, clock: &FakeClock) -> Router {
+    server_with_limit(store, clock, None)
+}
+
+fn server_with_limit(store: &MemStore, clock: &FakeClock, per_minute: Option<u32>) -> Router {
     let config = Config::new(NAMESPACE, ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap();
     let auth = Auth::new(config, &[1; 32], store.clone()).unwrap().with_sources(clock.clone(), SeqDraws::default());
-    let auth = Arc::new(auth.with_e2ee().with_limit(None));
+    let auth = Arc::new(auth.with_e2ee().with_limit(per_minute));
     auth.router::<()>().merge(auth.oauth_router())
+}
+
+#[tokio::test]
+async fn a_rate_limit_while_waiting_for_approval_means_slow_down() {
+    let (store, clock) = (MemStore::default(), FakeClock::default());
+    let router = server_with_limit(&store, &clock, Some(2));
+    let mut laptop = client(&router, &clock, 5);
+    let waiting = laptop.request_device("laptop", "user", "").await.unwrap();
+    for _ in 0..6 {
+        clock.advance(waiting.interval.max(1));
+        assert!(matches!(laptop.poll(&waiting).await, Ok(Poll::Pending | Poll::SlowDown)));
+    }
 }
 
 fn client(router: &Router, clock: &FakeClock, seed: u8) -> Client<Local, FakeClock, SeqDraws> {
