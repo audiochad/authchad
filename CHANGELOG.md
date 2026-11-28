@@ -1,0 +1,26 @@
+# Changelog
+
+authchad follows [semantic versioning](https://semver.org) for the Rust crates, with the usual rule before 1.0: a minor
+version (0.x) may change the API. The spec has its own draft number and profile (see `spec/README.md`). Each release is
+a git tag `vX.Y.Z`. Depend on a tag:
+
+```toml
+auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.1.0", features = ["axum", "sqlite"] }
+```
+
+## 0.1.0 (2026-11-28)
+
+The first tagged release. No external security review has happened yet; values marked † in the spec need one.
+
+- Passkey signup and login, sessions bound to a key (DPoP) or a secure cookie, and fresh-login checks for risky actions.
+- Invite-only signup; an invite can name the identifier that the new account gets.
+- Device login (RFC 8628) for CLIs, apps and machines, approved in the browser. The client slows down on a rate limit
+  while it waits.
+- Account recovery with a recovery key, by tenant owners, or by email (email and owners are refused with end-to-end
+  encryption), with a hold that lets the owner undo a recovery.
+- End-to-end encryption support: envelopes of an identity secret for each passkey (PRF) and the recovery key.
+- An OAuth provider for connected apps (pushed authorization requests, consent, short scoped tokens), and outside
+  identities as extra proof of identity.
+- API keys (off by default), tenants and memberships, places.
+- An outbox with leases and retries; applications can queue their own mail.
+- Storage on SQLite and PostgreSQL, with an axum adapter, a Sea-ORM adapter and a Loco adapter.
