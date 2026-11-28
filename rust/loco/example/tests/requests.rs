@@ -6,7 +6,7 @@ use auth_chad::keys::SigningKey;
 use auth_chad_testing::{SeqDraws, SoftAuthenticator};
 use axum::http::StatusCode;
 use example_loco::app::App;
-use example_loco::models::{audit, memberships, notes, users};
+use example_loco::models::{audit, memberships, notes, orgs, users};
 use loco_rs::app::AppContext;
 use loco_rs::testing::prelude::*;
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, Set};
@@ -75,6 +75,41 @@ impl Site {
     async fn org(&self, cookie: &str) -> i64 {
         self.call("GET", "/api/orgs", cookie, Value::Null).await.body[0].as_i64().unwrap()
     }
+
+    /// Proves `address` for the account of `cookie` with the mailed code, and answers the last call.
+    async fn prove(&self, ctx: &AppContext, cookie: &str, address: &str) -> Answer {
+        let start = self.call("POST", "/auth/me/identifier/start", cookie, json!({ "address": address })).await;
+        assert_eq!(start.status, StatusCode::OK, "{}", start.body);
+        let body = json!({ "state": start.body["state"], "code": mailed_code(ctx).await });
+        self.call("POST", "/auth/me/identifier", cookie, body).await
+    }
+}
+
+/// Runs `auth_work`, which sends the mails that wait through Loco's mailer, and reads the code of the last one.
+async fn mailed_code(ctx: &AppContext) -> String {
+    let mut tasks = loco_rs::task::Tasks::default();
+    <App as loco_rs::app::Hooks>::register_tasks(&mut tasks);
+    tasks.run(ctx, "auth_work", &loco_rs::task::Vars::default()).await.unwrap();
+    let messages = ctx.mailer.as_ref().unwrap().deliveries().messages;
+    let last = messages.last().unwrap();
+    let at = last.find("Your code is ").unwrap() + "Your code is ".len();
+    last.get(at..at + 6).unwrap().to_owned()
+}
+
+/// Makes the last passkey use of every session older than 15 minutes.
+async fn stale(ctx: &AppContext) {
+    let sql = "UPDATE auth_sessions SET proved_at = proved_at - 1000";
+    sea_orm::ConnectionTrait::execute_unprepared(&ctx.db, sql).await.unwrap();
+}
+
+async fn auth_users(ctx: &AppContext) -> usize {
+    let backend = sea_orm::ConnectionTrait::get_database_backend(&ctx.db);
+    let rows = sea_orm::Statement::from_string(backend, "SELECT 1 FROM auth_users");
+    sea_orm::ConnectionTrait::query_all_raw(&ctx.db, rows).await.unwrap().len()
+}
+
+async fn email_of(ctx: &AppContext, name: &str) -> Option<String> {
+    users::Entity::find().filter(users::Column::Name.eq(name)).one(&ctx.db).await.unwrap().unwrap().email
 }
 
 #[test]
@@ -352,5 +387,95 @@ fn support_sees_the_application_as_a_user() {
         assert_eq!((refused.status, &refused.body["error"]), (StatusCode::FORBIDDEN, &json!("not_while_viewing")));
         assert_eq!(s.call("DELETE", "/auth/view", &both, Value::Null).await.status, StatusCode::NO_CONTENT);
         assert_eq!(s.call("GET", "/secret", &admin, Value::Null).await.body, "hello Admin");
+    });
+}
+
+#[test]
+fn a_mailed_code_changes_the_identifier_and_the_users_row() {
+    with_app(|s, ctx| async move {
+        let jane = s.join(1, "Jane", None).await.cookie.unwrap();
+        let bob = s.join(2, "Bob", None).await.cookie.unwrap();
+        let start = s.call("POST", "/auth/me/identifier/start", &jane, json!({ "address": "jane@example.com" })).await;
+        let code = mailed_code(&ctx).await;
+        let wrong = if code == "000000" { "000001" } else { "000000" };
+        let body = json!({ "state": start.body["state"], "code": wrong });
+        let bad = s.call("POST", "/auth/me/identifier", &jane, body).await;
+        assert_eq!((bad.status, &bad.body["error"]), (StatusCode::BAD_REQUEST, &json!("wrong_code")));
+        assert_eq!(email_of(&ctx, "Jane").await, None);
+
+        let done = s.prove(&ctx, &bob, "Bob@Example.com").await;
+        assert_eq!(
+            (done.status, &done.body["identifier"]),
+            (StatusCode::OK, &json!("bob@example.com")),
+            "{}",
+            done.body
+        );
+        assert_eq!(email_of(&ctx, "Bob").await.as_deref(), Some("bob@example.com"));
+        let export = s.call("GET", "/auth/me/export", &bob, Value::Null).await;
+        assert_eq!(export.body["identifier"], "bob@example.com", "authchad's identifier");
+
+        stale(&ctx).await;
+        let start = s.call("POST", "/auth/me/identifier/start", &bob, json!({ "address": "b@example.com" })).await;
+        assert_eq!((start.status, &start.body["error"]), (StatusCode::UNAUTHORIZED, &json!("step_up_required")));
+    });
+}
+
+#[test]
+fn deleting_an_account_removes_the_rows_of_both_in_one_commit() {
+    with_app(|s, ctx| async move {
+        let jane = s.join(1, "Jane", None).await.cookie.unwrap();
+        let bob = s.join(2, "Bob", None).await.cookie.unwrap();
+        let org = s.org(&jane).await;
+        s.call("POST", &format!("/api/orgs/{org}/notes"), &jane, json!({ "title": "plan" })).await;
+        s.prove(&ctx, &jane, "jane@example.com").await;
+        let wrong = s.call("POST", "/auth/me/delete", &jane, json!({ "confirm": "bob@example.com" })).await;
+        assert_eq!((wrong.status, &wrong.body["error"]), (StatusCode::BAD_REQUEST, &json!("unconfirmed")));
+        let done = s.call("POST", "/auth/me/delete", &jane, json!({ "confirm": " Jane@Example.com " })).await;
+        assert_eq!(done.status, StatusCode::NO_CONTENT, "{}", done.body);
+        assert_eq!((auth_users(&ctx).await, users::Entity::find().count(&ctx.db).await.unwrap()), (1, 1));
+        assert_eq!(notes::Entity::find().count(&ctx.db).await.unwrap(), 0);
+        assert_eq!(orgs::Entity::find().count(&ctx.db).await.unwrap(), 1, "Bob's organization stays");
+        assert_eq!(memberships::Entity::find().count(&ctx.db).await.unwrap(), 1);
+        assert_eq!(s.call("GET", "/secret", &jane, Value::Null).await.status, StatusCode::UNAUTHORIZED);
+
+        stale(&ctx).await;
+        let refused = s.call("POST", "/auth/me/delete", &bob, json!({ "confirm": "delete" })).await;
+        assert_eq!((refused.status, &refused.body["error"]), (StatusCode::UNAUTHORIZED, &json!("step_up_required")));
+        assert_eq!((auth_users(&ctx).await, users::Entity::find().count(&ctx.db).await.unwrap()), (1, 1));
+    });
+}
+
+#[test]
+fn a_failed_delete_in_the_hook_keeps_every_row() {
+    with_app(|s, ctx| async move {
+        let jane = s.join(1, "Jane", None).await.cookie.unwrap();
+        sea_orm::ConnectionTrait::execute_unprepared(&ctx.db, "DROP TABLE notes").await.unwrap();
+        let failed = s.call("POST", "/auth/me/delete", &jane, json!({ "confirm": "delete" })).await;
+        assert_eq!(failed.status, StatusCode::SERVICE_UNAVAILABLE, "{}", failed.body);
+        assert_eq!((auth_users(&ctx).await, users::Entity::find().count(&ctx.db).await.unwrap()), (1, 1));
+        assert_eq!(memberships::Entity::find().count(&ctx.db).await.unwrap(), 1);
+        assert_eq!(s.call("GET", "/secret", &jane, Value::Null).await.body, "hello Jane");
+    });
+}
+
+#[test]
+fn an_export_has_authchads_part_and_the_applications_part() {
+    with_app(|s, ctx| async move {
+        let jane = s.join(1, "Jane", None).await.cookie.unwrap();
+        let org = s.org(&jane).await;
+        s.call("POST", &format!("/api/orgs/{org}/notes"), &jane, json!({ "title": "plan" })).await;
+        s.prove(&ctx, &jane, "jane@example.com").await;
+        let got = s.call("GET", "/auth/me/export", &jane, Value::Null).await;
+        assert_eq!(got.status, StatusCode::OK, "{}", got.body);
+        assert_eq!(got.body["identifier"], "jane@example.com");
+        assert_eq!(got.body["app"], json!({ "name": "Jane", "email": "jane@example.com", "notes": ["plan"] }));
+        assert_eq!(got.body["passkeys"].as_array().unwrap().len(), 1);
+        assert!(got.body["events"].as_array().is_some_and(|e| !e.is_empty()));
+        let text = got.body.to_string();
+        let token = jane.split_once('=').unwrap().1;
+        for secret in ["public_key", "envelope", "verifier", "hash", token] {
+            assert!(!text.contains(secret), "{secret} in {text}");
+        }
+        assert_eq!(s.call("GET", "/auth/me/export", "", Value::Null).await.status, StatusCode::UNAUTHORIZED);
     });
 }

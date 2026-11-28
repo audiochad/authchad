@@ -8,6 +8,13 @@ a git tag `vX.Y.Z`. Depend on a tag:
 auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.2.0", features = ["axum", "sqlite"] }
 ```
 
+## Unreleased
+
+- The Loco example (`rust/loco/example`) shows and tests email identity, account deletion and account export: the code
+  mail goes through Loco's mailer, `commit_identifier` writes `users.email`, `commit_delete` deletes the user's rows in
+  the same transaction, and `export_data` adds the user's notes. Its `verified_address` compares the lookup key of the
+  address.
+
 ## 0.2.0 (2026-11-28)
 
 - **Changed default for every application:** `Policy::recovery_key_required` is on by default (it combines with `or`).
