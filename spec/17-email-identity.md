@@ -74,10 +74,15 @@ signup itself is the usual signup with an invite and a passkey ([05](05-signup.m
 |---|---|
 | Codes for one client address in an hour | 5 |
 | Codes for the whole server in an hour | 100 |
-| Codes for the addresses of one domain in an hour | 20 |
+| Codes for the addresses of one domain in an hour | 100 |
 | Blocked domains, allowed domains | none |
 
 Each hourly limit is between 1 and 10 000, and each list holds at most 1 000 domains.
+
+The limits trade abuse against blocking. A few clients can use up the limits of others: three IPv6 /64 networks reach
+the daily cap of one address (30), and as many /64 networks as `per_hour` allows can use the hour of the whole server
+or of one domain. The block ends with the window, and an invite still works. An application with many signups from one
+domain raises `per_domain_per_hour` and `per_hour`, or puts a bot check in front.
 
 ## Mail
 

@@ -336,7 +336,7 @@ impl Default for OpenSignup {
         Self {
             per_ip_per_hour: 5,
             per_hour: 100,
-            per_domain_per_hour: 20,
+            per_domain_per_hour: 100,
             blocked_domains: Vec::new(),
             allowed_domains: Vec::new(),
         }
