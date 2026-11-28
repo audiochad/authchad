@@ -117,10 +117,19 @@ pub struct LoggedIn {
     pub secret: Option<Secret>,
 }
 
-/// After a signup with end-to-end encryption: the identity secret, and the recovery key to show once.
+/// After a signup: the recovery key to show once, and with end-to-end encryption the identity secret.
 pub struct Keys {
-    pub secret: Secret,
+    pub secret: Option<Secret>,
     pub recovery: RecoveryKey,
+}
+
+#[derive(Deserialize)]
+struct SignupStarted {
+    #[serde(flatten)]
+    options: CreationOptions,
+    /// The policy needs a recovery key in the signup.
+    #[serde(default)]
+    recovery_key: bool,
 }
 
 /// What a signup asks for.
@@ -463,7 +472,7 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
     }
 
     /// Creates an account with a new passkey. With `e2ee`, it makes the identity secret and a recovery key, and seals
-    /// both envelopes.
+    /// both envelopes. Without, it makes a recovery key when the server's policy needs one.
     pub async fn signup(
         &mut self,
         passkeys: &impl Passkeys,
@@ -471,7 +480,8 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         e2ee: bool,
     ) -> Result<(Session, Option<Keys>), Error> {
         let start = json!({ "invite": ask.invite, "identifier": ask.identifier, "display_name": ask.display_name });
-        let options: CreationOptions = self.public("POST", &self.account("/signup/start"), Body::Json(start)).await?;
+        let started: SignupStarted = self.public("POST", &self.account("/signup/start"), Body::Json(start)).await?;
+        let options = started.options;
         let input = self.prf_input();
         let made = passkeys.create(&options, e2ee.then_some(input.as_slice())).await?;
         let mut body = json!({ "ceremony": options.ceremony, "credential": made.credential, "app": ask.app });
@@ -500,7 +510,11 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
                     "recovery_verifier": verifier,
                 }),
             );
-            keys = Some(Keys { secret, recovery });
+            keys = Some(Keys { secret: Some(secret), recovery });
+        } else if started.recovery_key {
+            let recovery = RecoveryKey::generate(&mut self.draws.clone());
+            put(&mut body, "recovery_verifier", json!(verifier(&self.namespace, &recovery)?));
+            keys = Some(Keys { secret: None, recovery });
         }
         let session: Session = self.public("POST", &self.account("/signup/finish"), Body::Json(body)).await?;
         Ok((self.opened(session), keys))

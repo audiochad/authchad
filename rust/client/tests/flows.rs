@@ -133,24 +133,25 @@ async fn an_encrypted_account_signs_up_logs_in_adds_a_passkey_recovers_and_appro
     let ask = Signup { identifier: Some("jane"), display_name: "Jane", ..Signup::default() };
     let (session, made) = jane.signup(&keys, ask, true).await.unwrap();
     let made = made.unwrap();
+    let secret = made.secret.clone().unwrap();
     assert!(jane.token().is_some());
 
     let mut again = client(&router, &clock, 2);
     let back = again.login(&keys, true).await.unwrap();
     assert_eq!(back.session.user, session.user);
-    assert_eq!(*back.secret.unwrap(), *made.secret, "the envelope opens with the passkey");
+    assert_eq!(*back.secret.unwrap(), *secret, "the envelope opens with the passkey");
 
-    jane.add_passkey(&keys, "jane", "Jane", Some(&made.secret)).await.unwrap();
+    jane.add_passkey(&keys, "jane", "Jane", Some(&secret)).await.unwrap();
     *keys.use_seed.lock().unwrap() = Some(2);
     let second = client(&router, &clock, 3).login(&keys, true).await.unwrap();
-    assert_eq!(*second.secret.unwrap(), *made.secret, "the new passkey (no PRF at creation) opens it too");
+    assert_eq!(*second.secret.unwrap(), *secret, "the new passkey (no PRF at creation) opens it too");
 
     let mut lost = client(&router, &clock, 4);
     let wrong = auth_chad_e2ee::RecoveryKey::from_bytes([7; 32]);
     assert_eq!(lost.recover(&keys, "jane", "Jane", &wrong).await.err(), Some(Error::Key), "a wrong key opens nothing");
     let recovered = lost.recover(&keys, "jane", "Jane", &made.recovery).await.unwrap();
     assert_eq!(recovered.session.user, session.user);
-    assert_eq!(*recovered.secret.unwrap(), *made.secret);
+    assert_eq!(*recovered.secret.unwrap(), *secret);
     assert_eq!(jane.get::<serde_json::Value>("/sessions").await.err(), Some(Error::LoggedOut), "recovery ended it");
 
     let mut laptop = client(&router, &clock, 5);
@@ -179,7 +180,7 @@ async fn a_signup_seals_the_secret_it_is_given_and_a_call_sends_more_headers() {
     let ask = Signup { display_name: "Kim", secret: Some(&mine), ..Signup::default() };
     assert!(!format!("{ask:?}").contains("9, 9"), "no secret in Debug");
     let (_, made) = kim.signup(&keys, ask, true).await.unwrap();
-    assert_eq!(*made.unwrap().secret, [9; 64]);
+    assert_eq!(*made.unwrap().secret.unwrap(), [9; 64]);
     let back = client(&router, &clock, 2).login(&keys, true).await.unwrap();
     assert_eq!(*back.secret.unwrap(), [9; 64], "the server keeps the envelope of that secret");
     let headers = [("if-match", "\"x\"".to_owned())];
@@ -198,8 +199,15 @@ async fn the_client_follows_the_mount_path() {
     let router: Router = auth.router();
     let keys = Soft::default();
     let mut c = client(&router, &clock, 1).mounted_at("/v1/auth");
-    let (_, none) = c.signup(&keys, Signup { display_name: "Kim", ..Signup::default() }, false).await.unwrap();
-    assert!(none.is_none());
+    let ask = Signup { identifier: Some("kim"), display_name: "Kim", ..Signup::default() };
+    let (session, made) = c.signup(&keys, ask, false).await.unwrap();
+    let made = made.unwrap();
+    assert!(made.secret.is_none(), "without e2ee, the policy's recovery key alone");
+    let mut lost = client(&router, &clock, 2).mounted_at("/v1/auth");
+    let recovered = lost.recover(&keys, "kim", "Kim", &made.recovery).await.unwrap();
+    assert_eq!((recovered.session.user, recovered.secret.is_none()), (session.user, true));
+    let mut c = client(&router, &clock, 3).mounted_at("/v1/auth");
+    c.login(&keys, false).await.unwrap();
     let rows: serde_json::Value = c.get("/sessions").await.unwrap();
-    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows.as_array().unwrap().len(), 2, "the recovered session and this one");
 }

@@ -58,6 +58,8 @@ codes! {
     WrongCode => "wrong_code",
     /// Too many codes for this address or account today. Try again tomorrow.
     TooManyCodes => "too_many_codes",
+    /// The policy needs a recovery key in the signup.
+    RecoveryKeyRequired => "recovery_key_required",
     /// The typed confirmation is not the account's identifier.
     Unconfirmed => "unconfirmed",
     /// The domain of this address cannot sign up here.

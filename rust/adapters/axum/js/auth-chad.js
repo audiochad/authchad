@@ -60,10 +60,16 @@ async function get(o) {
   return { ceremony: o.ceremony, credential };
 }
 
-// Creates an account. Call it from a click.
+// Creates an account. Call it from a click. When the policy needs a recovery key, the answer has `recovery_key`: its
+// text, which the server never sees. Show it once.
 export async function signup({ displayName, identifier, invite, external }) {
   const options = await call("POST", "signup/start", { display_name: displayName, identifier, invite, external });
-  return call("POST", "signup/finish", await create(options));
+  const body = await create(options);
+  if (!options.recovery_key) return call("POST", "signup/finish", body);
+  const key = crypto.getRandomValues(new Uint8Array(32));
+  const verifier = (await crypto.subtle.exportKey("jwk", await signer(options.namespace, key))).x;
+  const session = await call("POST", "signup/finish", { ...body, recovery_verifier: verifier });
+  return { ...session, recovery_key: await keyText(key) };
 }
 
 // Logs in. Call it from a click.
@@ -163,8 +169,10 @@ export async function newRecoveryKey() {
   const key = crypto.getRandomValues(new Uint8Array(32));
   const verifier = (await crypto.subtle.exportKey("jwk", await signer(namespace, key))).x;
   await call("PUT", "recovery/key", { verifier });
-  return (digits(key) + digits(await checksum(key))).match(/.{4}/g).join("-");
+  return keyText(key);
 }
+
+const keyText = async (key) => (digits(key) + digits(await checksum(key))).match(/.{4}/g).join("-");
 
 // Makes a new passkey with the recovery key. Call it from a click.
 export async function recoverWithKey({ identifier, displayName, key }) {

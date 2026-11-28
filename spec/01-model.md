@@ -70,6 +70,7 @@ A policy is a set of requirements. Policies from the profile, instance, tenant a
 | External identity required: list of providers | Both lists must be satisfied |
 | Signup modes, recovery methods | Intersection |
 | Binding required | Or |
+| Recovery key required at signup (default on) | Or |
 
 Combination MUST be associative, commutative and idempotent. An empty signup set means that nobody can sign up.
 

@@ -5,11 +5,17 @@ version (0.x) may change the API. The spec has its own draft number and profile 
 a git tag `vX.Y.Z`. Depend on a tag:
 
 ```toml
-auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.1.0", features = ["axum", "sqlite"] }
+auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.2.0", features = ["axum", "sqlite"] }
 ```
 
-## Unreleased
+## 0.2.0 (2026-11-28)
 
+- **Changed default for every application:** `Policy::recovery_key_required` is on by default (it combines with `or`).
+  `signup::finish` takes the verifier of a recovery key and refuses a signup without one (`recovery_key_required`), so
+  `signup/finish` must carry it: `recovery_verifier`, or in `e2ee` the recovery envelope and verifier. The answer of
+  `signup/start` has `recovery_key` and `namespace`; the browser script's `signup()` and the Rust client make the key
+  and return it to show once. Turn the policy off only with another way back into an account. With the policy off, an
+  `e2ee` signup may leave out the recovery envelope.
 - Rate limits count an IPv6 client by its /64 prefix (`shared::ip_bucket`), and `shared::address_bucket` folds a `+tag`
   for limits that count an email address. `Auth::with_client_ip_header` takes the client address from one header of the
   proxy; behind proxies or with that header, an unauthenticated request without an address is refused with

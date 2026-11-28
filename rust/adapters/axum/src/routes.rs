@@ -197,7 +197,7 @@ async fn signup_start<A: Service>(
     Public(ip): Public,
     headers: HeaderMap,
     Json(body): Json<SignupStart>,
-) -> Result<Json<CreationOptions>> {
+) -> Result<Json<SignupOptions>> {
     let p = auth.auth();
     // Creating the user uses the identity up: it can belong to one user only.
     let who = if body.external { Some(crate::external::checked(&p, &headers, "signup")?.0) } else { None };
@@ -221,7 +221,20 @@ async fn signup_start<A: Service>(
         return Err(Refused(Code::InvalidRequest));
     }
     let identifier = body.identifier.as_deref();
-    Ok(Json(signup::start(&ctx, p.store, &mut p.draws(), permission, identifier, names).await?))
+    let options = signup::start(&ctx, p.store, &mut p.draws(), permission, identifier, names).await?;
+    let recovery_key = p.config.policy.recovery_key_required;
+    Ok(Json(SignupOptions { options, recovery_key, namespace: p.config.namespace.as_ref().into() }))
+}
+
+/// The options of a new passkey, and whether the signup must carry a recovery key.
+#[derive(Serialize)]
+struct SignupOptions {
+    #[serde(flatten)]
+    options: CreationOptions,
+    /// The policy needs a recovery key: send its verifier with the signup, and show the key once.
+    recovery_key: bool,
+    /// The namespace that the recovery key's signer is derived with.
+    namespace: String,
 }
 
 #[derive(Deserialize)]
@@ -239,6 +252,9 @@ struct SignupFinish {
     /// With end-to-end encryption.
     #[serde(default)]
     e2ee: Option<SignupKeys>,
+    /// The public key of the recovery key's signer, without end-to-end encryption.
+    #[serde(default, with = "auth_chad_core::encoding::serde_b64::option_array")]
+    recovery_verifier: Option<[u8; 32]>,
     /// The application's own data, for [`Hooks::commit_signup`].
     #[serde(default)]
     app: serde_json::Value,
@@ -258,7 +274,12 @@ async fn signup_finish<A: Service>(
     let ctx = p.ctx(tenant, ip.as_deref());
     let root = p.ctx(Tenant::ROOT, ip.as_deref());
     let mut draws = p.draws();
-    let made = signup::finish(&ctx, p.store, &mut draws, &body.ceremony, &body.credential).await?;
+    let verifier = match (&body.e2ee, body.recovery_verifier) {
+        (Some(keys), None) => keys.recovery_verifier,
+        (None, verifier) => verifier,
+        (Some(_), Some(_)) => return Err(Code::InvalidRequest.into()),
+    };
+    let made = signup::finish(&ctx, p.store, &mut draws, &body.ceremony, &body.credential, verifier).await?;
     let session = session::open(&root, p.store, &mut draws, &made.out.proved, bind).await?;
     let mut writes = made.writes;
     writes.extend(session.writes);

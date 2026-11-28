@@ -190,6 +190,11 @@ impl Draws for SeqDraws {
     }
 }
 
+/// The default policy without the recovery key at signup, so that a test makes one only when it tests it.
+fn lax() -> auth_chad_core::policy::Policy {
+    auth_chad_core::policy::Policy { recovery_key_required: false, ..auth_chad_core::policy::Policy::default() }
+}
+
 /// One realm in memory.
 #[derive(Debug)]
 pub struct World {
@@ -208,7 +213,7 @@ impl Default for World {
             clock: FakeClock::default(),
             draws: SeqDraws::default(),
             ticks: AtomicU64::new(0),
-            config: Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap(),
+            config: Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap().with_policy(lax()),
             keys: Keys::new(&[7; 32], "test/v1").unwrap(),
         }
     }

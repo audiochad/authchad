@@ -72,6 +72,28 @@ pub mod serde_b64 {
             super::super::unb64_array(&text).map_err(|_| D::Error::custom("base64url"))
         }
     }
+
+    /// An optional fixed-size value: absent or `null` is `None`.
+    pub mod option_array {
+        use super::{Cow, Deserialize, Deserializer, Serializer, String};
+        use serde::de::Error as _;
+
+        pub fn serialize<S: Serializer, const N: usize>(v: &Option<[u8; N]>, s: S) -> Result<S::Ok, S::Error> {
+            match v {
+                Some(v) => {
+                    let mut out = String::new();
+                    super::super::b64_into(v, &mut out);
+                    s.serialize_some(&out)
+                }
+                None => s.serialize_none(),
+            }
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>, const N: usize>(d: D) -> Result<Option<[u8; N]>, D::Error> {
+            let text: Option<Cow<'de, str>> = Deserialize::deserialize(d)?;
+            text.map(|t| super::super::unb64_array(&t).map_err(|_| D::Error::custom("base64url"))).transpose()
+        }
+    }
 }
 
 #[cfg(test)]

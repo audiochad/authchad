@@ -210,7 +210,15 @@ fn external_signup() {
             Permission::External { issuer: who.issuer(), subject: who.subject(), email: who.verified_email() };
         let options = signup::start(&w.ctx(), &w.store, &mut draws, permission, None, NAMES).await.unwrap();
         let credential = new_credential(&World::passkey(1), &options);
-        let made = signup::finish(&w.ctx(), &w.store, &mut draws, &options.ceremony, &credential).await;
+        let made = signup::finish(
+            &w.ctx(),
+            &w.store,
+            &mut draws,
+            &options.ceremony,
+            &credential,
+            auth_chad_flow_tests::RECOVERY,
+        )
+        .await;
         let made = attempt(&w, made).await.unwrap();
         assert_eq!(oidc::linked_user(&w.store, &who).await, Ok(Some(made.user.id)));
     });

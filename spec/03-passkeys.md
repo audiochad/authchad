@@ -18,6 +18,11 @@ WebAuthn Level 3, with the following policy.
 - A credential ID is unique in the realm, at most 1023 bytes.
 - The WebAuthn user handle is the user ID. It is not personal data.
 
+## Registration and the recovery key
+
+A signup's first passkey comes with a recovery key while the policy requires one ([06](06-recovery.md#recovery-key)).
+A passkey added later needs none.
+
 ## Login
 
 - Discoverable credentials only. The login page asks for no identifier.
