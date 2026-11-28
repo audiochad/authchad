@@ -29,6 +29,11 @@ auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.1.0", fe
   `shared::mark` and `shared::counted` count events in a rolling window. Both steps need a fresh login (`Fresh`,
   `FreshLogin`), the old address gets `Mail::Changed`, and with email identity a signup takes an identifier only from an
   invite that names it.
+- Open signup with an emailed code (`Auth::with_open_signup`, `OpenSignup`): a proved address gets a 30-minute invite
+  for itself, then the usual invite signup with a passkey. An address with an account gets the same answer, the same
+  limit marks and a mail that says so. Blocked and allowed domains, limits per client, per server and per domain.
+  Routes `signup/code/start` and `signup/code`, the hook `open_invite_data`, the code `domain_refused`. The default
+  `per_domain_per_hour` is 100; the spec states how a few clients can use up the limits of others.
 
 ## 0.1.0 (2026-11-28)
 

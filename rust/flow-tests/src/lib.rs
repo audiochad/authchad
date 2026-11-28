@@ -66,10 +66,18 @@ impl Person {
     }
 
     pub async fn join_in(w: &World, ctx: &Ctx<'_>, seed: u8, name: &str) -> Self {
+        let invite = done(w, signup::create_invite(ctx, &mut w.draws(), None, None, "")).await;
+        Self::join_at(w, ctx, seed, Permission::Invite(&invite.token), Some(name)).await
+    }
+
+    /// Signs up with this permission and opens a key-bound session.
+    pub async fn join_with(w: &World, seed: u8, permission: Permission<'_>, name: Option<&str>) -> Self {
+        Self::join_at(w, &w.ctx(), seed, permission, name).await
+    }
+
+    async fn join_at(w: &World, ctx: &Ctx<'_>, seed: u8, permission: Permission<'_>, name: Option<&str>) -> Self {
         let mut draws = w.draws();
-        let invite = done(w, signup::create_invite(ctx, &mut draws, None, None, "")).await;
-        let permission = Permission::Invite(&invite.token);
-        let options = signup::start(ctx, &w.store, &mut draws, permission, Some(name), NAMES).await.unwrap();
+        let options = signup::start(ctx, &w.store, &mut draws, permission, name, NAMES).await.unwrap();
         let soft = World::passkey(seed);
         let credential = new_credential(&soft, &options);
         let created = signup::finish(ctx, &w.store, &mut draws, &options.ceremony, &credential).await.unwrap();

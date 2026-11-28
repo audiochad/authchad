@@ -36,6 +36,7 @@ use auth_chad_provider::Provider;
 use auth_chad_recovery::Mailer;
 use auth_chad_signup::Created;
 
+pub use auth_chad_email::OpenSignup;
 pub use auth_chad_place::Done;
 pub use auth_chad_recovery::Mail;
 pub use error::{Refusal, Refused, RefusedApp, status};
@@ -193,6 +194,11 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
         async move { Ok(store.commit(writes).await?) }
     }
 
+    /// The data of the invite that a proved address gets in an open signup ([`Auth::with_open_signup`]).
+    fn open_invite_data(&self, _address: &auth_chad_core::email::Address) -> String {
+        String::new()
+    }
+
     /// Commits a recovery. Add a notice to every address of the user.
     fn commit_recovery(
         &self,
@@ -241,7 +247,9 @@ pub enum ViewMode {
 
 /// The settings of email identity ([`Auth::with_email_identity`]).
 #[derive(Clone, Default, Debug)]
-pub struct EmailIdentity {}
+pub struct EmailIdentity {
+    pub(crate) signup: Option<auth_chad_email::OpenSignup>,
+}
 
 /// Every default.
 #[derive(Clone, Copy, Default, Debug)]
@@ -542,6 +550,17 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
     pub fn with_email_identity(mut self) -> Self {
         self.email = Some(EmailIdentity::default());
         self
+    }
+
+    /// Open signup with a mailed code, with email identity: `signup/code/start` mails a code, and `signup/code` answers
+    /// the token of a short invite for the proved address, for the usual signup with a passkey. Refused when the
+    /// settings are not [`OpenSignup::valid`](auth_chad_email::OpenSignup::valid).
+    pub fn with_open_signup(mut self, settings: auth_chad_email::OpenSignup) -> Result<Self, Error> {
+        if !settings.valid() {
+            return Err(Error(auth_chad_core::Code::InvalidRequest));
+        }
+        self.email = Some(EmailIdentity { signup: Some(settings) });
+        Ok(self)
     }
 
     /// Keeps client addresses out of every stored row: audit events, device requests and the last address of an API

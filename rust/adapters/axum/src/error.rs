@@ -38,9 +38,13 @@ pub const fn status(code: Code) -> StatusCode {
         Code::Unauthenticated | Code::StepUp | Code::DpopProof | Code::DpopNonce | Code::InvalidClient => {
             StatusCode::UNAUTHORIZED
         }
-        Code::Forbidden | Code::SignupClosed | Code::OnHold | Code::Viewing | Code::ViewEnded | Code::AccessDenied => {
-            StatusCode::FORBIDDEN
-        }
+        Code::Forbidden
+        | Code::SignupClosed
+        | Code::DomainRefused
+        | Code::OnHold
+        | Code::Viewing
+        | Code::ViewEnded
+        | Code::AccessDenied => StatusCode::FORBIDDEN,
         Code::NotFound => StatusCode::NOT_FOUND,
         Code::Conflict | Code::Taken | Code::LastPasskey => StatusCode::CONFLICT,
         Code::RateLimited | Code::TooManyCodes => StatusCode::TOO_MANY_REQUESTS,
