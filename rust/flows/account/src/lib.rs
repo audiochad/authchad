@@ -1,4 +1,4 @@
-//! The account as a whole: deleting it, and exporting what the library knows about it.
+//! The account as a whole: deleting it, exporting what the library knows about it, and disabling it.
 //!
 //! These flows touch only the library's rows. The application adds its own writes to the same commit, or refuses.
 #![no_std]
@@ -15,7 +15,9 @@ use auth_chad_core::rows::{
 };
 use auth_chad_core::schema::Feature;
 use auth_chad_core::store::{Query, missing};
-use auth_chad_core::{Code, Ctx, Decision, DeviceId, Draws, Error, Fresh, Reader, Stored, UnixTime, UserId, Write};
+use auth_chad_core::{
+    Code, Ctx, Decision, DeviceId, Draws, Error, Fresh, Reader, Stored, Tenant, UnixTime, UserId, Write,
+};
 use serde::Serialize;
 
 /// How recent the passkey use of a deletion must be, in seconds.
@@ -184,6 +186,95 @@ pub async fn export(reader: &impl Reader, user: UserId) -> Result<Export, Error>
             .collect(),
         events,
     })
+}
+
+/// What disabling or enabling an account does, or did.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Access {
+    /// False when the account is in that state already: nothing changes.
+    pub changed: bool,
+    /// The user devices that a disable revokes.
+    pub devices: Vec<Stored<Device>>,
+    /// The live machines that the user approved. A disable revokes them only when asked.
+    pub machines: Vec<Stored<Device>>,
+    /// Whether the machines are revoked too.
+    pub revoke_machines: bool,
+    /// The open invites that the user made. A disable deletes them.
+    pub invites: usize,
+}
+
+async fn live(
+    reader: &impl Reader,
+    tenant: Tenant,
+    user: UserId,
+    kind: DeviceKind,
+) -> Result<Vec<Stored<Device>>, Error> {
+    let all = reader.find_by::<Device>("user", user.store()).await?;
+    Ok(all.into_iter().filter(|d| d.row.kind == kind && !d.row.revoked && d.row.tenant == tenant).collect())
+}
+
+/// Disables or enables `user`. The application decides who may, and refuses the last of its administrators itself.
+/// A disable ends every session, token, connected-app grant and API key, revokes the user devices (and, with
+/// `revoke_machines`, the machines that the user approved), and deletes the user's invites, in one commit. An enable
+/// revokes nothing back. Without committing, the decision is a dry run: `out` says what it would do. After the commit,
+/// run [`leftovers`]: a device that was approved between the reads and the commit escapes this pass.
+pub async fn set_access(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    user: UserId,
+    disable: bool,
+    revoke_machines: bool,
+) -> Result<Decision<Access>, Error> {
+    let account = reader.get::<User>(&[user.store()]).await?.ok_or(Code::NotFound)?;
+    let changed = account.row.disabled != disable;
+    let cuts = disable && changed;
+    let revoke_machines = revoke_machines && disable;
+    let mut access = Access { changed, devices: Vec::new(), machines: Vec::new(), revoke_machines, invites: 0 };
+    if !changed {
+        return Ok(Decision { out: access, writes: Vec::new() });
+    }
+    let mut writes = auth_chad_session::set_disabled(ctx, reader, draws, user, disable).await?.writes;
+    if cuts {
+        access.devices = live(reader, ctx.tenant, user, DeviceKind::User).await?;
+        access.machines = live(reader, ctx.tenant, user, DeviceKind::Machine).await?;
+        let invites = reader.find_by::<Invite>("creator", Some(user).store()).await?;
+        access.invites = invites.iter().filter(|i| i.row.expires > ctx.now).count();
+        let ended = access.machines.iter().filter(|_| revoke_machines);
+        for device in access.devices.iter().chain(ended) {
+            writes.extend(auth_chad_device::revoke(ctx, reader, draws, user, device.row.id).await?.writes);
+        }
+        writes.push(Write::delete_where::<Invite>("creator", Some(user).store()));
+    }
+    Ok(Decision { out: access, writes })
+}
+
+/// The second pass of a disable, after its commit: revokes the user devices of the disabled user that are still live
+/// (and, with `revoke_machines`, the machines that the user approved). After the first commit every approval by the
+/// user fails its check of `disabled`, so this pass finds every device that escaped. No writes when there is none.
+pub async fn leftovers(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    user: UserId,
+    revoke_machines: bool,
+) -> Result<Decision<Vec<Stored<Device>>>, Error> {
+    let account = reader.get::<User>(&[user.store()]).await?.ok_or(Code::NotFound)?;
+    if !account.row.disabled {
+        return Ok(Decision { out: Vec::new(), writes: Vec::new() });
+    }
+    let mut found = live(reader, ctx.tenant, user, DeviceKind::User).await?;
+    if revoke_machines {
+        found.extend(live(reader, ctx.tenant, user, DeviceKind::Machine).await?);
+    }
+    let mut writes = Vec::new();
+    for device in &found {
+        writes.extend(auth_chad_device::revoke(ctx, reader, draws, user, device.row.id).await?.writes);
+    }
+    if !writes.is_empty() {
+        writes.push(account.require());
+    }
+    Ok(Decision { out: found, writes })
 }
 
 #[cfg(test)]

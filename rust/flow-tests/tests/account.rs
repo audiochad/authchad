@@ -121,3 +121,69 @@ fn a_deletion_removes_the_users_own_place_with_its_work() {
         assert_eq!(place.row.state, auth_chad_core::rows::PlaceState::Removing, "the worker removes its data");
     });
 }
+
+mod access {
+    use auth_chad_account::{leftovers, set_access};
+    use auth_chad_core::row::Field;
+    use auth_chad_core::rows::{Device, DeviceKind, User};
+    use auth_chad_core::{Code, DeviceId, Reader as _, Store as _, UserId, Write};
+    use auth_chad_flow_tests::{World, actions, block_on, code};
+
+    use super::{device, furnished};
+
+    async fn revoked(w: &World, id: u8) -> bool {
+        w.store.get::<Device>(&[DeviceId([id; 16]).store()]).await.unwrap().unwrap().row.revoked
+    }
+
+    async fn disabled(w: &World, user: UserId) -> bool {
+        w.store.get::<User>(&[user.store()]).await.unwrap().unwrap().row.disabled
+    }
+
+    #[test]
+    fn a_disable_ends_sessions_revokes_user_devices_and_deletes_invites() {
+        block_on(async {
+            let w = World::default();
+            let jane = furnished(&w, 1, "jane", true).await;
+            let dry = set_access(&w.ctx(), &w.store, &mut w.draws(), jane.id, true, false).await.unwrap();
+            assert!(dry.out.changed && !dry.out.revoke_machines);
+            assert_eq!((dry.out.devices.len(), dry.out.machines.len(), dry.out.invites), (1, 1, 1));
+            assert!(!disabled(&w, jane.id).await, "nothing without the commit: a dry run");
+            w.store.commit(dry.writes).await.unwrap();
+            assert!(disabled(&w, jane.id).await && revoked(&w, 1).await && !revoked(&w, 101).await);
+            assert_eq!(w.store.count("invites"), 0);
+            assert_eq!(w.store.count("envelopes"), 2, "the envelopes are the application's to drop");
+            assert_eq!(code(jane.who(&w).await), Some(Code::Unauthenticated));
+            assert_eq!(actions(&w.store, jane.id).await.iter().filter(|a| *a == "device_revoke").count(), 1);
+            let again = set_access(&w.ctx(), &w.store, &mut w.draws(), jane.id, true, true).await.unwrap();
+            assert!(!again.out.changed && again.writes.is_empty(), "already disabled");
+            let back = set_access(&w.ctx(), &w.store, &mut w.draws(), jane.id, false, true).await.unwrap();
+            assert!(back.out.changed && !back.out.revoke_machines && back.out.devices.is_empty());
+            w.store.commit(back.writes).await.unwrap();
+            assert!(!disabled(&w, jane.id).await && revoked(&w, 1).await, "an enable revokes nothing back");
+            assert_eq!(
+                code(set_access(&w.ctx(), &w.store, &mut w.draws(), UserId([9; 16]), true, false).await),
+                Some(Code::NotFound)
+            );
+        });
+    }
+
+    #[test]
+    fn machines_go_only_when_asked_and_a_second_pass_finds_a_late_device() {
+        block_on(async {
+            let w = World::default();
+            let jane = furnished(&w, 1, "jane", false).await;
+            let made = set_access(&w.ctx(), &w.store, &mut w.draws(), jane.id, true, true).await.unwrap();
+            assert!(made.out.revoke_machines);
+            w.store.commit(made.writes).await.unwrap();
+            assert!(revoked(&w, 1).await && revoked(&w, 101).await);
+            let none = leftovers(&w.ctx(), &w.store, &mut w.draws(), jane.id, true).await.unwrap();
+            assert!(none.out.is_empty() && none.writes.is_empty());
+            w.store.commit(vec![Write::insert(device(&w, 7, jane.id, DeviceKind::User))]).await.unwrap();
+            w.store.commit(vec![Write::insert(device(&w, 107, jane.id, DeviceKind::Machine))]).await.unwrap();
+            let late = leftovers(&w.ctx(), &w.store, &mut w.draws(), jane.id, false).await.unwrap();
+            assert_eq!(late.out.len(), 1);
+            w.store.commit(late.writes).await.unwrap();
+            assert!(revoked(&w, 7).await && !revoked(&w, 107).await);
+        });
+    }
+}

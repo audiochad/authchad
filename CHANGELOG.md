@@ -40,6 +40,9 @@ auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.1.0", fe
   `commit_delete` for the application's writes or refusal; `Auth::with_account_export` (off by default, first-party and
   in person) turns on `me/export`, with the application's part from `export_data`. A deletion sends the user's own
   place to `removing`. The code `unconfirmed`.
+- Disabling an account (`account::set_access`, `account::leftovers`): a disable also revokes the user devices (and
+  the machines the user approved, if asked) and deletes the user's invites in one commit; a dry run is the decision
+  without its commit; a second pass after the commit revokes a device approved in between.
 
 ## 0.1.0 (2026-11-28)
 
