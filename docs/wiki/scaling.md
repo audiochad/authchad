@@ -97,7 +97,7 @@ Requests get `503 not_ready` until `provision` answers `true`, and `503 moving` 
 |---|---|
 | Every process reaches the users' database, and in step 3 every data server | Each request is checked there |
 | The load balancer passes the `Host` header | Host tenants and key proofs name that host |
-| The load balancer adds the client address to `X-Forwarded-For`, and the program knows the number of proxies (`with_proxies(n)`) | Rate limits count each client; a client cannot write its own entry |
+| The load balancer adds the client address to `X-Forwarded-For`, and the program knows the number of proxies (`with_proxies(n)`), or the proxy sets one header (`with_client_ip_header`) | Rate limits count each client (IPv6 by its /64); a client cannot write its own entry; a request without the entry is refused (`client_ip_missing`) |
 | The processes are reachable only through the load balancer | Otherwise a client can write `X-Forwarded-For` itself |
 
 TLS can end at the load balancer or at the process. Sticky sessions are not needed.

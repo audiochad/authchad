@@ -23,6 +23,11 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+async fn error_of(res: axum::response::Response) -> String {
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice::<Value>(&bytes).unwrap()["error"].as_str().unwrap_or_default().into()
+}
+
 const MCP: &str = "https://api.example.com/mcp";
 const DOC: &str = "https://app.example.org/client.json";
 
@@ -1285,6 +1290,60 @@ async fn the_client_address_comes_from_the_outer_proxy() {
     assert_eq!(start("192.0.2.2:4711").await, StatusCode::TOO_MANY_REQUESTS, "a port is not another client");
     assert!(start("[2001:db8::1]:443").await.is_success());
     assert_eq!(start("2001:db8::1").await, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn limits_count_an_ipv6_client_by_its_64_prefix_and_need_a_configured_address() {
+    let config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap();
+    let auth = Auth::new(config, &[1; 32], MemStore::default()).unwrap().with_limit(Some(1));
+    let auth = Arc::new(auth.with_client_ip_header("x-real-ip").unwrap());
+    let router: Router = auth.router();
+    let start = |values: &[&str]| {
+        let mut req = Request::post("/auth/login/start")
+            .header("origin", ORIGIN)
+            .header("sec-fetch-site", "same-origin")
+            .header("content-type", "application/json");
+        for v in values {
+            req = req.header("x-real-ip", *v);
+        }
+        let router = router.clone();
+        let req = req.body(Body::from("{}")).unwrap();
+        async move {
+            let res = router.oneshot(req).await.unwrap();
+            let status = res.status();
+            (status, if status.is_success() { String::new() } else { error_of(res).await })
+        }
+    };
+    assert!(start(&["2001:db8:1:2::1"]).await.0.is_success());
+    assert_eq!(start(&["2001:db8:1:2:ffff::9"]).await.0, StatusCode::TOO_MANY_REQUESTS, "one /64");
+    assert!(start(&["2001:db8:1:3::1"]).await.0.is_success(), "another /64");
+    assert!(start(&["192.0.2.1"]).await.0.is_success());
+    assert_eq!(start(&["192.0.2.1"]).await.0, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(start(&[]).await, (StatusCode::BAD_REQUEST, "client_ip_missing".into()), "no shared bucket");
+    assert_eq!(start(&["198.51.100.1, 192.0.2.7"]).await.1, "client_ip_missing", "a list is not trusted");
+    assert_eq!(start(&["198.51.100.1", "192.0.2.7"]).await.1, "client_ip_missing");
+    assert!(
+        Auth::new(Config::new("t/v1", ISSUER, RP_ID, "E", &[ORIGIN]).unwrap(), &[1; 32], MemStore::default())
+            .unwrap()
+            .with_client_ip_header("bad header")
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn behind_proxies_a_request_without_their_entry_is_refused() {
+    let config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap();
+    let auth = Arc::new(Auth::new(config, &[1; 32], MemStore::default()).unwrap().with_limit(Some(5)).with_proxies(1));
+    let router: Router = auth.router();
+    let req = Request::post("/auth/login/start")
+        .header("origin", ORIGIN)
+        .header("sec-fetch-site", "same-origin")
+        .header("content-type", "application/json")
+        .body(Body::from("{}"))
+        .unwrap();
+    let res = router.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(error_of(res).await, "client_ip_missing");
 }
 
 #[tokio::test]

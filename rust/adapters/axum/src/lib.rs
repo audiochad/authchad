@@ -39,7 +39,7 @@ pub use auth_chad_place::Done;
 pub use auth_chad_recovery::Mail;
 pub use error::{Refusal, Refused, RefusedApp, status};
 pub use external::External;
-pub use extract::{ApiKey, Caller, ConnectedApp, FirstParty, FreshLogin, InPerson, authenticate};
+pub use extract::{ApiKey, Caller, ConnectedApp, FirstParty, FreshLogin, InPerson, authenticate, header_ip};
 pub use place::{At, NoPlaces, PlaceBy, Placement, run_places};
 pub use tenant::{Here, Member, Tenancy};
 
@@ -285,6 +285,7 @@ pub struct Auth<S, H = NoHooks, C = SystemClock, D = OsDraws, M = (), P = NoPlac
     pub(crate) paths: Paths,
     pub(crate) limit: Option<u32>,
     pub(crate) proxies: u8,
+    pub(crate) ip_header: Option<axum::http::HeaderName>,
     pub(crate) e2ee: bool,
     pub(crate) addresses: bool,
     pub(crate) web_origins: Vec<Box<str>>,
@@ -327,6 +328,7 @@ impl<S: Store> Auth<S> {
             paths,
             limit: Some(120),
             proxies: 0,
+            ip_header: None,
             e2ee: false,
             addresses: true,
             web_origins: Vec::new(),
@@ -353,6 +355,7 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             paths: self.paths,
             limit: self.limit,
             proxies: self.proxies,
+            ip_header: self.ip_header,
             e2ee: self.e2ee,
             addresses: self.addresses,
             web_origins: self.web_origins,
@@ -378,6 +381,7 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             paths: self.paths,
             limit: self.limit,
             proxies: self.proxies,
+            ip_header: self.ip_header,
             e2ee: self.e2ee,
             addresses: self.addresses,
             web_origins: self.web_origins,
@@ -403,6 +407,7 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             paths: self.paths,
             limit: self.limit,
             proxies: self.proxies,
+            ip_header: self.ip_header,
             e2ee: self.e2ee,
             addresses: self.addresses,
             web_origins: self.web_origins,
@@ -429,6 +434,7 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             paths: self.paths,
             limit: self.limit,
             proxies: self.proxies,
+            ip_header: self.ip_header,
             e2ee: self.e2ee,
             addresses: self.addresses,
             web_origins: self.web_origins,
@@ -533,6 +539,15 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
         self
     }
 
+    /// A header that a proxy sets to the client address, for example `x-real-ip`, instead of `X-Forwarded-For`. The
+    /// header must have exactly one value, and the server must be reachable only through that proxy. An unauthenticated
+    /// request without it is refused with `client_ip_missing`, so that clients never share the limit of one key.
+    pub fn with_client_ip_header(mut self, name: &str) -> Result<Self, Error> {
+        let name = axum::http::HeaderName::try_from(name).map_err(|_| Error(auth_chad_core::Code::InvalidRequest))?;
+        self.ip_header = Some(name);
+        Ok(self)
+    }
+
     pub const fn store(&self) -> &S {
         &self.store
     }
@@ -601,6 +616,7 @@ pub struct Parts<'a, T: Service + ?Sized> {
     pub placement: &'a T::Placement,
     pub(crate) limit: Option<u32>,
     pub(crate) proxies: u8,
+    pub(crate) ip_header: Option<&'a axum::http::HeaderName>,
     pub(crate) e2ee: bool,
     pub(crate) addresses: bool,
     pub(crate) web_origins: &'a [Box<str>],
@@ -651,6 +667,7 @@ where
             placement: &self.placement,
             limit: self.limit,
             proxies: self.proxies,
+            ip_header: self.ip_header.as_ref(),
             e2ee: self.e2ee,
             addresses: self.addresses,
             web_origins: &self.web_origins,
