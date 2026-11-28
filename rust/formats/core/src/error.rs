@@ -54,6 +54,8 @@ codes! {
     /// Another provider's answer was refused.
     External => "external_identity_refused",
     RateLimited => "rate_limited",
+    /// The server takes the client address from a header or from proxies, and the request has none.
+    ClientIpMissing => "client_ip_missing",
     /// The data of this tenant or user is not ready yet. Try again soon.
     NotReady => "not_ready",
     /// The data of this tenant or user moves now. Try again soon.

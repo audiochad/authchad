@@ -83,9 +83,15 @@ process:
   stops does not hold it for ever. Work that takes longer than its lease can run twice.
 
 The client address that limits count is the address of the connection. Behind `n` proxies it is the `n`-th entry from the
-end of `X-Forwarded-For`, without a port: each proxy adds one, so a client cannot choose it. An entry that is not an
-address gives no address. The server must be reachable only through
-these proxies.
+end of `X-Forwarded-For`, without a port: each proxy adds one, so a client cannot choose it. An application MAY name one
+header that its proxy sets to the client address instead; the header MUST have exactly one value, and a list is never
+trusted. The server must be reachable only through these proxies. An entry that is not an address gives no address.
+Behind proxies or with a header, an unauthenticated request without an address is refused with `client_ip_missing`:
+otherwise every such request would count against one shared key.
+
+A limit counts an IPv4 address as it is and an IPv6 address by its /64 prefix, because one host often has a whole /64.
+A limit that counts an email address counts it without a `+tag` in the local part (`jane+1@example.com` counts as
+`jane@example.com`). This folding is for limits only: an identifier keeps the address as written.
 
 ## Retention
 

@@ -8,6 +8,13 @@ a git tag `vX.Y.Z`. Depend on a tag:
 auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.1.0", features = ["axum", "sqlite"] }
 ```
 
+## Unreleased
+
+- Rate limits count an IPv6 client by its /64 prefix (`shared::ip_bucket`), and `shared::address_bucket` folds a `+tag`
+  for limits that count an email address. `Auth::with_client_ip_header` takes the client address from one header of the
+  proxy; behind proxies or with that header, an unauthenticated request without an address is refused with
+  `client_ip_missing` instead of sharing one limit.
+
 ## 0.1.0 (2026-11-28)
 
 The first tagged release. No external security review has happened yet; values marked † in the spec need one.

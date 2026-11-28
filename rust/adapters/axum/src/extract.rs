@@ -9,7 +9,7 @@ use auth_chad_dpop::{Proof, Target};
 use auth_chad_session as session;
 use axum::extract::{ConnectInfo, FromRequestParts, OptionalFromRequestParts, Request, State};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, HeaderValue, Method, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, header};
 use axum::middleware::Next;
 use axum::response::Response;
 
@@ -54,15 +54,29 @@ pub(crate) fn single<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'
     }
 }
 
-/// The client address: from the application, from `X-Forwarded-For` behind `proxies` proxies, or of the connection.
-pub(crate) fn client_ip(parts: &Parts, proxies: u8) -> Option<String> {
+/// The client address: from the application, from the configured header, from `X-Forwarded-For` behind `proxies`
+/// proxies, or of the connection. Behind proxies or with a header, a request without the entry has no address.
+pub(crate) fn client_ip(parts: &Parts, proxies: u8, header: Option<&HeaderName>) -> Option<String> {
     let socket = || parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip());
-    let found = match (parts.extensions.get::<IpAddr>(), forwarded(&parts.headers, proxies)) {
+    let found = match (parts.extensions.get::<IpAddr>(), header) {
         (Some(known), _) => Some(*known),
-        (None, Forwarded::Entry(entry)) => entry,
-        (None, Forwarded::Absent) => socket(),
+        (None, Some(name)) => header_ip(&parts.headers, name),
+        (None, None) => match forwarded(&parts.headers, proxies) {
+            Forwarded::Entry(entry) => entry,
+            Forwarded::Absent if proxies > 0 => None,
+            Forwarded::Absent => socket(),
+        },
     };
-    found.map(|ip| ip.to_string())
+    found.map(|ip| ip.to_canonical().to_string())
+}
+
+/// The client address in a header that a proxy sets: exactly one value, one address. A list is never trusted.
+pub fn header_ip(headers: &HeaderMap, name: &HeaderName) -> Option<IpAddr> {
+    let mut values = headers.get_all(name).iter();
+    match (values.next(), values.next()) {
+        (Some(v), None) => v.to_str().ok().and_then(|v| v.trim().parse().ok()),
+        _ => None,
+    }
 }
 
 enum Forwarded {
@@ -225,7 +239,7 @@ impl Caller {
 async fn caller<A: Service>(auth: &A, parts: &Parts, here: Result<&Here, Refused>) -> Caller {
     let p = auth.auth();
     let tenant = here.map_or(Tenant::ROOT, |h| h.tenant);
-    let ip = client_ip(parts, p.proxies);
+    let ip = client_ip(parts, p.proxies, p.ip_header);
     let ctx = p.ctx(tenant, ip.as_deref());
     let mut found = Caller {
         who: Err(Refused(Code::Unauthenticated)),
@@ -483,14 +497,17 @@ impl<A: Service> FromRequestParts<Arc<A>> for Public {
     type Rejection = Refused;
 
     fn from_request_parts(parts: &mut Parts, state: &Arc<A>) -> impl Future<Output = Result<Self, Refused>> + Send {
-        let ip = client_ip(parts, state.auth().proxies);
+        let p = state.auth();
+        let ip = client_ip(parts, p.proxies, p.ip_header);
+        let missing = ip.is_none() && (p.proxies > 0 || p.ip_header.is_some());
         let auth = Arc::clone(state);
         async move {
             let p = auth.auth();
             let allowed = match p.limit {
                 None => true,
+                Some(_) if missing => return Err(Refused(Code::ClientIpMissing)),
                 Some(n) => {
-                    let key = format!("ip.{}", ip.as_deref().unwrap_or("-"));
+                    let key = format!("ip.{}", shared::ip_bucket(ip.as_deref()));
                     shared::allow(p.store, &mut p.draws(), &key, p.now, n).await?
                 }
             };
