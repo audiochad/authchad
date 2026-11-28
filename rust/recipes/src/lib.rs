@@ -11,6 +11,8 @@ pub mod devices {}
 pub mod directory {}
 #[doc = include_str!("../../../docs/recipes/e2ee.md")]
 pub mod e2ee {}
+#[doc = include_str!("../../../docs/recipes/email-identity.md")]
+pub mod email_identity {}
 #[doc = include_str!("../../../docs/recipes/external-login.md")]
 pub mod external_login {}
 #[doc = include_str!("../../../docs/recipes/invites.md")]

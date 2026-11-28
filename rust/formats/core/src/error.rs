@@ -54,6 +54,10 @@ codes! {
     /// Another provider's answer was refused.
     External => "external_identity_refused",
     RateLimited => "rate_limited",
+    /// The code is not the mailed one. The code's state is used up: ask for a new code.
+    WrongCode => "wrong_code",
+    /// Too many codes for this address or account today. Try again tomorrow.
+    TooManyCodes => "too_many_codes",
     /// The server takes the client address from a header or from proxies, and the request has none.
     ClientIpMissing => "client_ip_missing",
     /// The data of this tenant or user is not ready yet. Try again soon.

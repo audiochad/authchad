@@ -523,6 +523,11 @@ pub(crate) struct Seen {
 }
 
 impl Seen {
+    /// The client address, also when rows keep none: for limits.
+    pub(crate) fn ip(&self) -> Option<&str> {
+        self.ip.as_deref()
+    }
+
     pub(crate) fn ctx<'a, A: Service + ?Sized>(&'a self, p: &'a crate::Parts<'_, A>, tenant: Tenant) -> Ctx<'a> {
         Ctx { device: self.device, ..p.ctx(tenant, self.ip.as_deref()) }
     }

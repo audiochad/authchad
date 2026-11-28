@@ -86,6 +86,7 @@ dependencies = [
  "auth-chad-device",
  "auth-chad-dpop",
  "auth-chad-e2ee",
+ "auth-chad-email",
  "auth-chad-keys",
  "auth-chad-mail",
  "auth-chad-oidc",
@@ -118,6 +119,7 @@ dependencies = [
  "auth-chad-device",
  "auth-chad-dpop",
  "auth-chad-e2ee",
+ "auth-chad-email",
  "auth-chad-jose",
  "auth-chad-keys",
  "auth-chad-oidc",
@@ -230,6 +232,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "auth-chad-email"
+version = "0.1.0"
+dependencies = [
+ "auth-chad-core",
+ "auth-chad-recovery",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "auth-chad-flow-tests"
 version = "0.1.0"
 dependencies = [
@@ -237,6 +249,7 @@ dependencies = [
  "auth-chad-core",
  "auth-chad-device",
  "auth-chad-dpop",
+ "auth-chad-email",
  "auth-chad-jose",
  "auth-chad-keys",
  "auth-chad-oidc",
