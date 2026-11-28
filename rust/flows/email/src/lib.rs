@@ -19,7 +19,7 @@ use auth_chad_core::encoding::{b64, b64_into, unb64, unb64_array};
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::{Used, User};
 use auth_chad_core::shared::{address_bucket, counted, ip_bucket, mark};
-use auth_chad_core::{Authenticated, Code, Ctx, Decision, Draws, Error, Keys, Reader, Stored, UnixTime, UserId, Write};
+use auth_chad_core::{Code, Ctx, Decision, Draws, Error, Fresh, Keys, Reader, Stored, UnixTime, UserId, Write};
 use serde::{Deserialize, Serialize};
 
 /// How long a mailed code works.
@@ -40,6 +40,7 @@ const LABEL: &[u8] = b"email code";
 /// Kinds of the outbox entries of [`Outbox`]. `EMAIL_CODE` has a secret: the entry is removed when it is sent.
 pub const EMAIL_CODE: &str = auth_chad_recovery::EMAIL_CODE;
 pub const EMAIL_KNOWN: &str = auth_chad_recovery::EMAIL_KNOWN;
+pub const EMAIL_CHANGED: &str = auth_chad_recovery::EMAIL_CHANGED;
 
 /// What a code proves.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -67,6 +68,9 @@ pub enum Mailing<'a> {
     /// The address has an account: no code. For [`Purpose::Signup`], say how to log in; for [`Purpose::Identifier`],
     /// say that the address belongs to an account.
     Known,
+    /// To the old address of an account: the account now has the address `new`, shortened (`j…@example.org`).
+    /// Without a link: the person reacts on the account page or with the recovery key.
+    Changed { new: &'a str },
 }
 
 /// Makes the outbox entry of a code mail, for the commit of the flow.
@@ -91,6 +95,7 @@ impl Mails for Outbox {
         let (kind, data) = match mail {
             Mailing::Code { code, minutes } => (EMAIL_CODE, format!("{} {code} {minutes}", purpose.name())),
             Mailing::Known => (EMAIL_KNOWN, purpose.name().into()),
+            Mailing::Changed { new } => (EMAIL_CHANGED, new.into()),
         };
         auth_chad_recovery::queue(ctx, draws, kind, &to.display, data)
     }
@@ -201,19 +206,31 @@ fn wrong_mark(address: &Address, client: Option<&str>, now: UnixTime, draws: &mu
     mark(&key, now, DAY, draws)
 }
 
+/// The longest age of the passkey use that changing the identifier needs, in seconds: as for adding a passkey.
+pub const CHANGE_FRESH: u64 = 900;
+
+/// The address for a notice, shortened: the first character of the local part and the domain, `j…@example.org`.
+pub fn shortened(address: &Address) -> String {
+    let (local, domain) = address.display.rsplit_once('@').unwrap_or(("", ""));
+    let first = local.chars().next().map_or_else(String::new, Into::into);
+    format!("{first}\u{2026}@{domain}")
+}
+
 /// Mails a code to a new address of the caller, or a mail without a code if an account has the address. Both answer a
-/// state of the same form, which [`change_finish`] takes back. `client` is the client address for the limits, also when
-/// the application stores no addresses.
-pub async fn change_start(
+/// state of the same form, which [`change_finish`] takes back. It needs a recent passkey use: a stolen session alone
+/// must not move the account to another mailbox. `client` is the client address for the limits, also when the
+/// application stores no addresses.
+pub async fn change_start<const S: u64>(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
     draws: &mut impl Draws,
     mails: &impl Mails,
-    who: &Authenticated,
+    fresh: Fresh<S>,
     client: Option<&str>,
     address: &str,
 ) -> Result<Decision<String>, Error> {
-    let user = who.in_person()?;
+    const { assert!(S <= CHANGE_FRESH) };
+    let user = fresh.user();
     let address = email::parse(address).ok_or(Code::InvalidRequest)?;
     let mine = format!("codes.{}", b64(&user.0));
     let minute = format!("email_code.{}", b64(&user.0));
@@ -242,19 +259,23 @@ pub async fn change_start(
     Ok(Decision { out: token, writes })
 }
 
-/// Takes the mailed code back. Right: the account's identifier becomes the address's lookup key, and `out` is the
-/// address as written. Wrong, or the address has another account by now: the state is used up and the wrong code
-/// counts. Commit the writes in both cases.
-pub async fn change_finish(
+/// Takes the mailed code back, with a recent passkey use. Right: the account's identifier becomes the address's lookup
+/// key, `out` is the address as written, and the old address, if the identifier was one, gets a notice without a
+/// link. Wrong, or the address has another account by now: the state is used up and the wrong code counts. Commit the
+/// writes in both cases.
+#[allow(clippy::too_many_arguments)]
+pub async fn change_finish<const S: u64>(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
     draws: &mut impl Draws,
-    who: &Authenticated,
+    mails: &impl Mails,
+    fresh: Fresh<S>,
     client: Option<&str>,
     state: &str,
     code: &str,
 ) -> Result<Decision<Checked<Address>>, Error> {
-    let user = who.in_person()?;
+    const { assert!(S <= CHANGE_FRESH) };
+    let user = fresh.user();
     let state = open(ctx, Purpose::Identifier, state)?;
     if state.user != Some(user) {
         return Err(Code::Forbidden.into());
@@ -271,8 +292,13 @@ pub async fn change_finish(
         let writes = Vec::from([Write::insert(used), wrong_mark(&address, client, ctx.now, draws)]);
         return Ok(Decision { out: Checked::Wrong, writes });
     }
+    let old = stored.row.identifier.as_deref().and_then(email::parse).filter(|old| old.key != address.key);
     let row = User { identifier: Some(address.key.clone()), ..stored.row.clone() };
     let event = ctx.event(draws, Some(user), "email_change");
-    let writes = Vec::from([Write::insert(used), stored.replace(row), Write::insert(event)]);
+    let mut writes = Vec::from([Write::insert(used), stored.replace(row), Write::insert(event)]);
+    if let Some(old) = old {
+        let new = shortened(&address);
+        writes.push(mails.queue(ctx, draws, Purpose::Identifier, &old, Mailing::Changed { new: &new }));
+    }
     Ok(Decision { out: Checked::Right(address), writes })
 }

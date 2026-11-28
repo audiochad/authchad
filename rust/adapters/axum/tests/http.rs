@@ -153,6 +153,7 @@ impl Hooks<MemStore> for App {
             Mail::App { kind, to, data } => format!("{kind} {to} {data}"),
             Mail::Code { to, purpose, code, minutes } => format!("code {purpose} {to} {code} {minutes}"),
             Mail::Known { to, purpose } => format!("known {purpose} {to}"),
+            Mail::Changed { to, new } => format!("changed {to} {new}"),
         };
         self.mails.lock().unwrap().push(text);
         true

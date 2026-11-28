@@ -31,6 +31,8 @@ pub const RECOVERED: &str = "recovered";
 pub const EMAIL_CODE: &str = "email_code";
 /// A mail without a code to an address that has an account: `data` is `<purpose>`.
 pub const EMAIL_KNOWN: &str = "email_known";
+/// A notice to the old address of an account whose address changed: `data` is the new address, shortened.
+pub const EMAIL_CHANGED: &str = "email_changed";
 
 async fn active(reader: &impl Reader, user: UserId) -> Result<Stored<User>, Error> {
     reader.get::<User>(&[user.store()]).await?.filter(|u| !u.row.disabled).ok_or_else(|| Code::Forbidden.into())
@@ -65,6 +67,8 @@ pub enum Mail<'a> {
     /// `to` has an account, so the mail for `purpose` has no code: for `signup` it says how to log in, for
     /// `identifier` that the address belongs to an account.
     Known { to: &'a str, purpose: &'a str },
+    /// The account of `to` now has another address, shortened in `new` (for example `j…@example.org`). No link.
+    Changed { to: &'a str, new: &'a str },
     /// An entry that the application queued with [`queue`], of its own kind.
     App { kind: &'a str, to: &'a str, data: &'a str },
 }
@@ -84,6 +88,7 @@ fn read(row: &Outbox) -> Option<Mail<'_>> {
             Some(Mail::Code { to: &row.to, purpose, code, minutes })
         }
         EMAIL_KNOWN => Some(Mail::Known { to: &row.to, purpose: &row.data }),
+        EMAIL_CHANGED => Some(Mail::Changed { to: &row.to, new: &row.data }),
         kind => Some(Mail::App { kind, to: &row.to, data: &row.data }),
     }
 }

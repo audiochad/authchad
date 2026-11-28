@@ -23,6 +23,7 @@ impl Hooks<MemStore> for App {
         let text = match mail {
             Mail::Code { to, purpose, code, minutes } => format!("code {purpose} {to} {code} {minutes}"),
             Mail::Known { to, purpose } => format!("known {purpose} {to}"),
+            Mail::Changed { to, new } => format!("changed {to} {new}"),
             Mail::Link { to, .. } | Mail::Notice { to, .. } | Mail::App { to, .. } => format!("other {to}"),
         };
         self.mails.lock().unwrap().push(text);
@@ -96,6 +97,7 @@ struct Person {
 
 async fn join(s: &Site, seed: u8, identifier: &str) -> Person {
     let soft = World::passkey(seed);
+    let identifier = Some(identifier).filter(|i| !i.is_empty());
     let body = json!({ "display_name": "Jane", "identifier": identifier });
     let options = s.call("POST", "/auth/signup/start", "", body).await;
     assert_eq!(options.status, StatusCode::OK, "{}", options.body);
@@ -121,11 +123,22 @@ fn last_code(mails: &[String]) -> String {
     mails.iter().rev().find(|m| m.starts_with("code ")).unwrap().split(' ').nth(3).unwrap().into()
 }
 
+/// Proves `address` for the account of `cookie` with the mailed code, and answers the last call.
+async fn prove(s: &Site, cookie: &str, address: &str) -> Answer {
+    let start = s.call("POST", "/auth/me/identifier/start", cookie, json!({ "address": address })).await;
+    let code = last_code(&s.mails().await);
+    s.call("POST", "/auth/me/identifier", cookie, json!({ "state": start.body["state"], "code": code })).await
+}
+
 #[tokio::test]
-async fn a_mailed_code_changes_the_identifier() {
+async fn a_mailed_code_changes_the_identifier_and_tells_the_old_address() {
     let s = site(false, true);
-    let jane = join(&s, 1, "jane@example.com").await;
-    join(&s, 2, "bob@example.com").await;
+    let jane = join(&s, 1, "").await;
+    let bob = join(&s, 2, "").await;
+    assert_eq!(prove(&s, &jane.cookie, "jane@example.com").await.body["identifier"], "jane@example.com");
+    assert!(!s.mails().await.iter().any(|m| m.starts_with("changed")), "no old address, no notice");
+    prove(&s, &bob.cookie, "bob@example.com").await;
+    s.clock.advance(60);
     let start = s.call("POST", "/auth/me/identifier/start", &jane.cookie, json!({ "address": "Jane.New@Example.com" }));
     let start = start.await;
     assert_eq!((start.status, &start.body["minutes"]), (StatusCode::OK, &json!(10)));
@@ -139,16 +152,38 @@ async fn a_mailed_code_changes_the_identifier() {
     let used = s.call("POST", "/auth/me/identifier", &jane.cookie, json!({ "state": state, "code": code })).await;
     assert_eq!(used.body["error"], "ceremony_invalid", "a wrong code uses the state up");
 
-    let start = s.call("POST", "/auth/me/identifier/start", &jane.cookie, json!({ "address": "Jane.New@Example.com" }));
-    let state = start.await.body["state"].clone();
-    let code = last_code(&s.mails().await);
-    let done = s.call("POST", "/auth/me/identifier", &jane.cookie, json!({ "state": state, "code": code })).await;
+    let done = prove(&s, &jane.cookie, "Jane.New@Example.com").await;
     assert_eq!((done.status, &done.body["identifier"]), (StatusCode::OK, &json!("jane.new@example.com")));
+    let notice = "changed jane@example.com J\u{2026}@example.com";
+    assert_eq!(s.mails().await.last().unwrap(), notice, "the old address hears of it");
     s.clock.advance(60);
     let taken = s.call("POST", "/auth/me/identifier/start", &jane.cookie, json!({ "address": "BOB@example.com" }));
     assert_eq!(taken.await.status, StatusCode::OK, "the same answer for a taken address");
     assert_eq!(s.mails().await.last().unwrap(), "known identifier BOB@example.com");
     assert_eq!(s.store.count("users"), 2);
+}
+
+#[tokio::test]
+async fn a_stale_session_cannot_change_the_identifier() {
+    let s = site(false, true);
+    let jane = join(&s, 1, "").await;
+    s.clock.advance(16 * 60);
+    let body = json!({ "address": "eve@example.com" });
+    let start = s.call("POST", "/auth/me/identifier/start", &jane.cookie, body).await;
+    assert_eq!((start.status, &start.body["error"]), (StatusCode::UNAUTHORIZED, &json!("step_up_required")));
+    let finish = s.call("POST", "/auth/me/identifier", &jane.cookie, json!({ "state": "x.y", "code": "123456" })).await;
+    assert_eq!(finish.body["error"], "step_up_required");
+}
+
+#[tokio::test]
+async fn with_email_identity_a_signup_takes_no_identifier_of_its_own() {
+    let s = site(false, true);
+    let given = json!({ "display_name": "Eve", "identifier": "Alice@Example.com" });
+    let refused = s.call("POST", "/auth/signup/start", "", given).await;
+    assert_eq!((refused.status, &refused.body["error"]), (StatusCode::BAD_REQUEST, &json!("invalid_request")));
+    join(&s, 1, "").await;
+    let plain = site(false, false);
+    join(&plain, 1, "alice").await;
 }
 
 #[tokio::test]
@@ -158,10 +193,6 @@ async fn the_identifier_routes_need_email_identity_and_work_with_e2ee() {
     let start = off.call("POST", "/auth/me/identifier/start", &jane.cookie, json!({ "address": "j@example.com" }));
     assert_eq!(start.await.status, StatusCode::NOT_FOUND);
     let e2ee = site(true, true);
-    let jane = join(&e2ee, 1, "jane@example.com").await;
-    let start = e2ee.call("POST", "/auth/me/identifier/start", &jane.cookie, json!({ "address": "j@example.com" }));
-    let state = start.await.body["state"].clone();
-    let code = last_code(&e2ee.mails().await);
-    let done = e2ee.call("POST", "/auth/me/identifier", &jane.cookie, json!({ "state": state, "code": code })).await;
-    assert_eq!(done.body["identifier"], "j@example.com");
+    let jane = join(&e2ee, 1, "").await;
+    assert_eq!(prove(&e2ee, &jane.cookie, "j@example.com").await.body["identifier"], "j@example.com");
 }

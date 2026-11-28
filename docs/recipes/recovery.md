@@ -33,7 +33,7 @@ impl Hooks<SqliteStore> for App {
             // An entry that you queued with `auth_chad_recovery::queue`, of your own kind.
             Mail::App { kind, to, data } => false,
             // Emailed codes: see the email-identity recipe.
-            Mail::Code { .. } | Mail::Known { .. } => false,
+            Mail::Code { .. } | Mail::Known { .. } | Mail::Changed { .. } => false,
         }
     }
 }

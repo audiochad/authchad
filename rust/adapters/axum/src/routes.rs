@@ -208,6 +208,12 @@ async fn signup_start<A: Service>(
     let user_name = body.identifier.as_deref().unwrap_or(&body.display_name);
     let names = Names { user_name, display_name: &body.display_name };
     let ctx = p.ctx(signup_tenant(&p, body.tenant.as_deref()).await?, ip.as_deref());
+    if p.email.is_some()
+        && body.identifier.is_some()
+        && signup::identifier(&ctx, p.store, permission, None).await?.is_none()
+    {
+        return Err(Refused(Code::InvalidRequest));
+    }
     let named = signup::identifier(&ctx, p.store, permission, body.identifier.as_deref()).await?;
     if !p.hooks.valid_names(named.as_deref(), &body.display_name) {
         return Err(Refused(Code::InvalidRequest));

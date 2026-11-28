@@ -26,7 +26,9 @@ auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.1.0", fe
   the address and a challenge by a MAC. Daily caps per account and per address, a block after five wrong codes per
   address and client, ASCII-only addresses. Routes `me/identifier/start` and `me/identifier`, the hook
   `commit_identifier`, the codes `wrong_code` and `too_many_codes`, and the mails `Mail::Code` and `Mail::Known`.
-  `shared::mark` and `shared::counted` count events in a rolling window.
+  `shared::mark` and `shared::counted` count events in a rolling window. Both steps need a fresh login (`Fresh`,
+  `FreshLogin`), the old address gets `Mail::Changed`, and with email identity a signup takes an identifier only from an
+  invite that names it.
 
 ## 0.1.0 (2026-11-28)
 

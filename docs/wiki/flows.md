@@ -96,6 +96,8 @@ sequenceDiagram
 With `with_email_identity`, the identifier is an email address. A person changes it in two steps:
 `me/identifier/start` mails a six-digit code and answers a sealed state; `me/identifier` takes the state and the code.
 
+- Both steps need a passkey use in the last 15 minutes, and the old address gets a notice without a link.
+- With email identity, a signup takes an identifier only from an invite that names it.
 - A code works once, for 10 minutes. A wrong code uses its state up, so a guess costs a new mail.
 - An address that another account has gets the same answer and a mail without a code. Every code for it is wrong.
 - Limits count codes per account, per address and per address and client; five wrong codes block that client for the

@@ -7,7 +7,8 @@ use axum::routing::post;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
-use crate::extract::{InPerson, Seen};
+use crate::extract::{FreshLogin, InPerson, Seen};
+use crate::routes::SENSITIVE;
 use crate::{Hooks, Refusal, Refused, Service};
 
 type St<A> = State<Arc<A>>;
@@ -31,6 +32,7 @@ struct Started {
 async fn start<A: Service>(
     seen: Seen,
     who: InPerson,
+    fresh: FreshLogin<SENSITIVE>,
     State(auth): St<A>,
     Json(b): Json<StartBody>,
 ) -> Result<Json<Started>> {
@@ -39,7 +41,7 @@ async fn start<A: Service>(
         return Err(Refused(Code::NotFound));
     }
     let ctx = seen.ctx(&p, who.0.tenant());
-    let made = email::change_start(&ctx, p.store, &mut p.draws(), &Outbox, &who.0, seen.ip(), &b.address).await?;
+    let made = email::change_start(&ctx, p.store, &mut p.draws(), &Outbox, fresh.0, seen.ip(), &b.address).await?;
     p.store.commit(made.writes).await?;
     Ok(Json(Started { state: made.out, minutes: CODE_MINUTES }))
 }
@@ -58,6 +60,7 @@ struct Changed {
 async fn finish<A: Service>(
     seen: Seen,
     who: InPerson,
+    fresh: FreshLogin<SENSITIVE>,
     State(auth): St<A>,
     Json(b): Json<FinishBody>,
 ) -> core::result::Result<Json<Changed>, Refusal> {
@@ -66,7 +69,8 @@ async fn finish<A: Service>(
         return Err(Code::NotFound.into());
     }
     let ctx = seen.ctx(&p, who.0.tenant());
-    let done = email::change_finish(&ctx, p.store, &mut p.draws(), &who.0, seen.ip(), &b.state, &b.code).await?;
+    let done =
+        email::change_finish(&ctx, p.store, &mut p.draws(), &Outbox, fresh.0, seen.ip(), &b.state, &b.code).await?;
     match done.out {
         Checked::Wrong => {
             p.store.commit(done.writes).await?;

@@ -31,6 +31,8 @@ impl Hooks<SqliteStore> for App {
             Mail::Code { to, purpose, code, minutes } => false,
             // The address has an account: no code. Say how to log in, or that the address is taken.
             Mail::Known { to, purpose } => false,
+            // The account of `to` now has the address `new` (shortened). No link: "Not you? Use your recovery key."
+            Mail::Changed { to, new } => false,
             _ => false,
         }
     }
@@ -46,6 +48,9 @@ fn routes(auth: Auth<SqliteStore, App>) -> Arc<Auth<SqliteStore, App>> {
 | `POST me/identifier/start` | `{"address": "jane@example.com"}` | `{"state", "minutes"}`, the same for a taken address |
 | `POST me/identifier` | `{"state", "code"}` | `{"identifier"}`, or `wrong_code`: ask for a new code |
 
+- Both routes need a passkey use in the last 15 minutes: ask for `step-up` first, or the answer is `step_up_required`.
+- The old address gets `Mail::Changed`, so the owner learns of a change they did not make.
+- With email identity, a signup takes its identifier only from an invite that names it; one of its own is refused.
 - Addresses are ASCII only; the identifier is the address in lower case. Keep the address as written for mail.
 - Limits answer `rate_limited` (two codes a minute) or `too_many_codes` (daily caps, or five wrong codes).
 - Without the axum adapter, call `auth_chad::email::change_start` and `change_finish` and commit their writes, also

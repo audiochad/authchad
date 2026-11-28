@@ -12,6 +12,9 @@ address is a contact and a lookup key: it never logs anyone in and never recover
   hyphen-edged label, at most 254 bytes, no space, control or quoting character.
 - The address as written keeps its local part, with the domain in lower case. The **lookup key** is the whole address
   in ASCII lower case. The identifier of the account is the lookup key; uniqueness and lookups use it.
+- An identifier is set only from a proved address: an emailed code, or an invite that names it. A signup that gives an
+  identifier of its own, without an invite that names one, is refused (`invalid_request`). A signup without an
+  identifier makes an account without one, which can prove an address later.
 
 ## Codes
 
@@ -41,12 +44,17 @@ A refused request writes nothing.
 
 ## A new identifier
 
+Both steps need a fresh login of at most 15 minutes ([04](04-sessions.md#fresh-login)), the same as adding a passkey:
+a stolen session alone must not move the account to another mailbox, where email recovery could then take it.
+
 1. A person in person (not a machine, not a view) asks for a code to a new address. The library queues a mail with the
    code, or a mail without a code if an account has the address, writes the event `email_code`, and counts it.
 2. The person sends the state and the code. The state must name this account. A right code, for an address that no
    other account has, replaces the account's identifier with the lookup key and writes the event `email_change`; the
-   application can add its own rows to the same commit. Otherwise the answer is `wrong_code`, the state is used up, and
-   the wrong code counts.
+   application can add its own rows to the same commit. If the old identifier was an address, the same commit queues a
+   notice to it: the account now has another address, shortened to its first character and its domain
+   (`j…@example.org`). The notice has no link. Otherwise the answer is `wrong_code`, the state is used up, and the wrong
+   code counts.
 
-The library's mail kinds are `email_code` (data `<purpose> <code> <minutes>`, a secret) and `email_known` (data
-`<purpose>`), with the purpose `identifier`.
+The library's mail kinds are `email_code` (data `<purpose> <code> <minutes>`, a secret), `email_known` (data
+`<purpose>`), with the purpose `identifier`, and `email_changed` (data: the new address, shortened).
