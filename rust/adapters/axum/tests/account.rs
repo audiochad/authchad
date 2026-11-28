@@ -41,6 +41,10 @@ struct Site {
 }
 
 fn site(e2ee: bool, email: bool) -> Site {
+    site_with(e2ee, email, None)
+}
+
+fn site_with(e2ee: bool, email: bool, open: Option<auth_chad_axum::OpenSignup>) -> Site {
     let config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap();
     let (clock, store, app) = (FakeClock::default(), MemStore::default(), App::default());
     let auth = Auth::new(config, &[1; 32], store.clone())
@@ -49,7 +53,11 @@ fn site(e2ee: bool, email: bool) -> Site {
         .with_sources(clock.clone(), SeqDraws::default())
         .with_limit(None);
     let auth = if e2ee { auth.with_e2ee() } else { auth };
-    let auth = Arc::new(if email { auth.with_email_identity() } else { auth });
+    let auth = if email { auth.with_email_identity() } else { auth };
+    let auth = Arc::new(match open {
+        Some(settings) => auth.with_open_signup(settings).unwrap(),
+        None => auth,
+    });
     let router = auth.router();
     Site { router, auth, clock, app, store, e2ee }
 }
@@ -96,9 +104,12 @@ struct Person {
 }
 
 async fn join(s: &Site, seed: u8, identifier: &str) -> Person {
-    let soft = World::passkey(seed);
     let identifier = Some(identifier).filter(|i| !i.is_empty());
-    let body = json!({ "display_name": "Jane", "identifier": identifier });
+    join_with(s, seed, json!({ "display_name": "Jane", "identifier": identifier })).await
+}
+
+async fn join_with(s: &Site, seed: u8, body: Value) -> Person {
+    let soft = World::passkey(seed);
     let options = s.call("POST", "/auth/signup/start", "", body).await;
     assert_eq!(options.status, StatusCode::OK, "{}", options.body);
     let mut finish = created(&soft, &options.body);
@@ -195,4 +206,45 @@ async fn the_identifier_routes_need_email_identity_and_work_with_e2ee() {
     let e2ee = site(true, true);
     let jane = join(&e2ee, 1, "").await;
     assert_eq!(prove(&e2ee, &jane.cookie, "j@example.com").await.body["identifier"], "j@example.com");
+}
+
+#[tokio::test]
+async fn open_signup_proves_an_address_and_ends_in_an_invite_signup() {
+    for e2ee in [false, true] {
+        let s = site_with(e2ee, true, Some(auth_chad_axum::OpenSignup::default()));
+        let bob = join(&s, 2, "").await;
+        prove(&s, &bob.cookie, "bob@example.com").await;
+        let start = s.call("POST", "/auth/signup/code/start", "", json!({ "address": "Jane@Example.com" })).await;
+        assert_eq!((start.status, &start.body["minutes"]), (StatusCode::OK, &json!(10)), "{}", start.body);
+        let code = last_code(&s.mails().await);
+        let body = json!({ "state": start.body["state"], "code": code });
+        let invited = s.call("POST", "/auth/signup/code", "", body.clone()).await;
+        assert_eq!((invited.status, &invited.body["minutes"]), (StatusCode::OK, &json!(30)), "{}", invited.body);
+        assert_eq!(s.call("POST", "/auth/signup/code", "", body).await.body["error"], "ceremony_invalid");
+        let invite = invited.body["invite"].as_str().unwrap();
+        let other = json!({ "display_name": "Jane", "invite": invite, "identifier": "eve@example.com" });
+        assert_eq!(s.call("POST", "/auth/signup/start", "", other).await.status, StatusCode::FORBIDDEN);
+        join_with(&s, 3, json!({ "display_name": "Jane", "invite": invite })).await;
+        assert_eq!(s.store.count("users"), 2);
+
+        let known = s.call("POST", "/auth/signup/code/start", "", json!({ "address": "BOB@example.com" })).await;
+        assert_eq!(known.status, StatusCode::OK, "the same answer for an address with an account");
+        assert_eq!(s.mails().await.last().unwrap(), "known signup BOB@example.com");
+        let wrong = s.call("POST", "/auth/signup/code", "", json!({ "state": known.body["state"], "code": "123456" }));
+        assert_eq!(wrong.await.body["error"], "wrong_code");
+    }
+}
+
+#[tokio::test]
+async fn open_signup_is_off_by_default_and_checks_its_settings() {
+    let s = site(false, true);
+    let start = s.call("POST", "/auth/signup/code/start", "", json!({ "address": "jane@example.com" })).await;
+    assert_eq!((start.status, &start.body["error"]), (StatusCode::FORBIDDEN, &json!("signup_closed")));
+    let list = vec!["example.org".to_owned()];
+    let s = site_with(false, true, Some(auth_chad_axum::OpenSignup { blocked_domains: list, ..Default::default() }));
+    let refused = s.call("POST", "/auth/signup/code/start", "", json!({ "address": "jane@example.org" })).await;
+    assert_eq!((refused.status, &refused.body["error"]), (StatusCode::FORBIDDEN, &json!("domain_refused")));
+    let config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap();
+    let bad = auth_chad_axum::OpenSignup { per_hour: 0, ..Default::default() };
+    assert!(Auth::new(config, &[1; 32], MemStore::default()).unwrap().with_open_signup(bad).is_err());
 }

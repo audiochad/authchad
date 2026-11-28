@@ -1,13 +1,14 @@
 use std::sync::Arc;
 
+use auth_chad_core::Tenant;
 use auth_chad_core::{Code, Store as _};
-use auth_chad_email::{self as email, CODE_MINUTES, Checked, Outbox};
+use auth_chad_email::{self as email, CODE_MINUTES, Checked, Outbox, SIGNUP_INVITE_MINUTES};
 use axum::extract::State;
 use axum::routing::post;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
-use crate::extract::{FreshLogin, InPerson, Seen};
+use crate::extract::{FreshLogin, InPerson, Public, Seen};
 use crate::routes::SENSITIVE;
 use crate::{Hooks, Refusal, Refused, Service};
 
@@ -15,7 +16,11 @@ type St<A> = State<Arc<A>>;
 type Result<T> = core::result::Result<T, Refused>;
 
 pub(crate) fn routes<A: Service>(router: Router<Arc<A>>) -> Router<Arc<A>> {
-    router.route("/me/identifier/start", post(start::<A>)).route("/me/identifier", post(finish::<A>))
+    router
+        .route("/me/identifier/start", post(start::<A>))
+        .route("/me/identifier", post(finish::<A>))
+        .route("/signup/code/start", post(signup_start::<A>))
+        .route("/signup/code", post(signup_finish::<A>))
 }
 
 #[derive(Deserialize)]
@@ -81,5 +86,34 @@ async fn finish<A: Service>(
             p.hooks.commit_identifier(p.store, user, &address, done.writes).await?;
             Ok(Json(Changed { identifier: address.key }))
         }
+    }
+}
+
+async fn signup_start<A: Service>(ip: Public, State(auth): St<A>, Json(b): Json<StartBody>) -> Result<Json<Started>> {
+    let p = auth.auth();
+    let settings = p.email.and_then(|e| e.signup.as_ref()).ok_or(Code::SignupClosed)?;
+    let ctx = p.ctx(Tenant::ROOT, ip.0.as_deref());
+    let made =
+        email::signup_start(&ctx, p.store, &mut p.draws(), &Outbox, settings, ip.0.as_deref(), &b.address).await?;
+    p.store.commit(made.writes).await?;
+    Ok(Json(Started { state: made.out, minutes: CODE_MINUTES }))
+}
+
+#[derive(Serialize)]
+struct Invited {
+    invite: String,
+    minutes: u64,
+}
+
+async fn signup_finish<A: Service>(ip: Public, State(auth): St<A>, Json(b): Json<FinishBody>) -> Result<Json<Invited>> {
+    let p = auth.auth();
+    p.email.and_then(|e| e.signup.as_ref()).ok_or(Code::SignupClosed)?;
+    let ctx = p.ctx(Tenant::ROOT, ip.0.as_deref());
+    let data = |a: &auth_chad_core::email::Address| p.hooks.open_invite_data(a);
+    let done = email::signup_finish(&ctx, p.store, &mut p.draws(), ip.0.as_deref(), &b.state, &b.code, data).await?;
+    p.store.commit(done.writes).await?;
+    match done.out {
+        Checked::Wrong => Err(Refused(Code::WrongCode)),
+        Checked::Right(invite) => Ok(Json(Invited { invite, minutes: SIGNUP_INVITE_MINUTES })),
     }
 }

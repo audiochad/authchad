@@ -5,6 +5,9 @@
 //! it up. Limits count codes per account, per address (a `+tag` counts as the address) and per address and client, and
 //! wrong codes per address and client. An address that another account has gets the same answer and a mail without a
 //! code, so the answer tells nobody whether the address has an account.
+//!
+//! Open signup works the same way: a proved address gets a short invite for itself, and the person signs up with it
+//! and a passkey as with any invite.
 #![no_std]
 
 extern crate alloc;
@@ -17,9 +20,11 @@ use auth_chad_core::crypto::{equal, sha256};
 use auth_chad_core::email::{self, Address};
 use auth_chad_core::encoding::{b64, b64_into, unb64, unb64_array};
 use auth_chad_core::row::Field;
-use auth_chad_core::rows::{Used, User};
+use auth_chad_core::rows::{Invite, Used, User};
 use auth_chad_core::shared::{address_bucket, counted, ip_bucket, mark};
-use auth_chad_core::{Code, Ctx, Decision, Draws, Error, Fresh, Keys, Reader, Stored, UnixTime, UserId, Write};
+use auth_chad_core::{
+    Code, Ctx, Decision, Draws, Error, Fresh, Keys, Reader, Stored, UnixTime, UserId, Write, token_hash,
+};
 use serde::{Deserialize, Serialize};
 
 /// How long a mailed code works.
@@ -301,4 +306,200 @@ pub async fn change_finish<const S: u64>(
         writes.push(mails.queue(ctx, draws, Purpose::Identifier, &old, Mailing::Changed { new: &new }));
     }
     Ok(Decision { out: Checked::Right(address), writes })
+}
+
+/// How long the invite of a proved address works: the time to choose a name and create a passkey.
+pub const SIGNUP_INVITE_MINUTES: u64 = 30;
+/// The highest limit per hour of [`OpenSignup`].
+pub const MAX_PER_HOUR: u32 = 10_000;
+/// The most domains in each list of [`OpenSignup`].
+pub const MAX_DOMAINS: usize = 1_000;
+const HOUR: u64 = 60 * 60;
+
+/// Who may sign up with a mailed code, and how often.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct OpenSignup {
+    /// Signup codes for one client in an hour.
+    pub per_ip_per_hour: u32,
+    /// Signup codes for the whole server in an hour.
+    pub per_hour: u32,
+    /// Signup codes for the addresses of one domain in an hour.
+    pub per_domain_per_hour: u32,
+    /// Lower-case domains whose addresses cannot sign up.
+    pub blocked_domains: Vec<String>,
+    /// If not empty, the only lower-case domains whose addresses can sign up.
+    pub allowed_domains: Vec<String>,
+}
+
+impl Default for OpenSignup {
+    fn default() -> Self {
+        Self {
+            per_ip_per_hour: 5,
+            per_hour: 100,
+            per_domain_per_hour: 20,
+            blocked_domains: Vec::new(),
+            allowed_domains: Vec::new(),
+        }
+    }
+}
+
+/// A domain of a list: lower-case ASCII, a dot, no empty or hyphen-edged label, at most 253 bytes.
+pub fn valid_domain(domain: &str) -> bool {
+    let labels_ok = domain.split('.').all(|l| {
+        !l.is_empty()
+            && l.len() <= 63
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    });
+    domain.len() <= 253 && domain.contains('.') && labels_ok
+}
+
+impl OpenSignup {
+    /// May an address of this lower-case domain sign up? A blocked domain never; with an allow list, only its domains.
+    pub fn allows(&self, domain: &str) -> bool {
+        let listed = |list: &[String]| list.iter().any(|d| d == domain);
+        !listed(&self.blocked_domains) && (self.allowed_domains.is_empty() || listed(&self.allowed_domains))
+    }
+
+    /// Limits within 1 and [`MAX_PER_HOUR`], at most [`MAX_DOMAINS`] valid domains in each list.
+    pub fn valid(&self) -> bool {
+        let limits = [self.per_ip_per_hour, self.per_hour, self.per_domain_per_hour];
+        let lists = [&self.blocked_domains, &self.allowed_domains];
+        limits.iter().all(|n| (1..=MAX_PER_HOUR).contains(n))
+            && lists.iter().all(|l| l.len() <= MAX_DOMAINS && l.iter().all(|d| valid_domain(d)))
+    }
+}
+
+fn wide(n: u32) -> usize {
+    usize::try_from(n).unwrap_or(usize::MAX)
+}
+
+/// Mails a signup code to `address`, or, if an account has it, a mail that says so. Both answer a state of the same
+/// form, and both write the same marks, so the answer tells nobody whether the address has an account. `client` is the
+/// client address for the limits.
+pub async fn signup_start(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    mails: &impl Mails,
+    settings: &OpenSignup,
+    client: Option<&str>,
+    address: &str,
+) -> Result<Decision<String>, Error> {
+    let by_ip = format!("signup_ip.{}", ip_bucket(client));
+    let (per_ip, all) = (wide(settings.per_ip_per_hour), wide(settings.per_hour));
+    if counted(reader, &by_ip, ctx.now, per_ip).await? >= per_ip
+        || counted(reader, "signup", ctx.now, all).await? >= all
+    {
+        return Err(Code::RateLimited.into());
+    }
+    let address = email::parse(address).ok_or(Code::InvalidRequest)?;
+    if !settings.allows(address.domain()) {
+        return Err(Code::DomainRefused.into());
+    }
+    let by_domain = format!("signup_domain.{}", address.domain());
+    let per_domain = wide(settings.per_domain_per_hour);
+    if counted(reader, &by_domain, ctx.now, per_domain).await? >= per_domain {
+        return Err(Code::RateLimited.into());
+    }
+    let marks = address_allowed(reader, draws, &address, client, ctx.now).await?;
+    let state = State {
+        user: None,
+        address: address.display.clone(),
+        challenge: draws.bytes("signup_code"),
+        expires: ctx.now.plus(CODE_MINUTES * 60).0,
+    };
+    let token = seal(ctx.keys, Purpose::Signup, &state)?;
+    let code = code_of(ctx.keys, Purpose::Signup, &state, &address.key)?;
+    let mailing = if by_key(reader, &address.key).await?.is_some() {
+        Mailing::Known
+    } else {
+        Mailing::Code { code: &code, minutes: CODE_MINUTES }
+    };
+    let mut writes = Vec::from([
+        mails.queue(ctx, draws, Purpose::Signup, &address, mailing),
+        mark(&by_ip, ctx.now, HOUR, draws),
+        mark("signup", ctx.now, HOUR, draws),
+        mark(&by_domain, ctx.now, HOUR, draws),
+    ]);
+    writes.extend(marks);
+    Ok(Decision { out: token, writes })
+}
+
+/// Takes the signup code back. Right: `out` is the token of an invite for the proved address, valid for
+/// [`SIGNUP_INVITE_MINUTES`], whose identifier is the address's key and whose data is `data(address)`. Sign up with it
+/// as with any invite. Wrong, or the address has an account: the state is used up and the wrong code counts. An address
+/// that has an account has no right code. Commit the writes in both cases.
+pub async fn signup_finish(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    client: Option<&str>,
+    state: &str,
+    code: &str,
+    data: impl FnOnce(&Address) -> String,
+) -> Result<Decision<Checked<String>>, Error> {
+    let state = open(ctx, Purpose::Signup, state)?;
+    let used = used_mark(&state.challenge, state.expires);
+    if reader.get::<Used>(&[used.hash.store()]).await?.is_some() {
+        return Err(Code::Ceremony.into());
+    }
+    let address = email::parse(&state.address).ok_or(Code::InvalidRequest)?;
+    let right = same(code.trim(), &code_of(ctx.keys, Purpose::Signup, &state, &address.key)?);
+    if !right || by_key(reader, &address.key).await?.is_some() {
+        let writes = Vec::from([Write::insert(used), wrong_mark(&address, client, ctx.now, draws)]);
+        return Ok(Decision { out: Checked::Wrong, writes });
+    }
+    let invite = draws.token("invite");
+    let minutes = (SIGNUP_INVITE_MINUTES * 60).min(ctx.config.limits.invite);
+    let row = Invite {
+        hash: token_hash(&invite),
+        tenant: ctx.tenant,
+        creator: None,
+        identifier: Some(address.key.clone()),
+        data: data(&address),
+        created: ctx.now,
+        expires: ctx.now.plus(minutes),
+    };
+    Ok(Decision { out: Checked::Right(invite), writes: Vec::from([Write::insert(used), Write::insert(row)]) })
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::string::ToString;
+
+    use super::*;
+
+    fn settings(blocked: &[&str], allowed: &[&str]) -> OpenSignup {
+        let list = |l: &[&str]| l.iter().map(ToString::to_string).collect();
+        OpenSignup { blocked_domains: list(blocked), allowed_domains: list(allowed), ..OpenSignup::default() }
+    }
+
+    #[test]
+    fn domains_are_strict() {
+        for good in ["example.com", "mail.example.co", "xn--bcher-kva.example", "a-b.example"] {
+            assert!(valid_domain(good), "{good}");
+        }
+        for bad in ["", "example", "Example.com", ".example.com", "example..com", "-a.example", "a-.example", "a b.com"]
+        {
+            assert!(!valid_domain(bad), "{bad}");
+        }
+        assert!(!valid_domain(&format!("{}.com", "a".repeat(64))));
+        assert!(OpenSignup::default().valid());
+        assert!(!settings(&["Example.com"], &[]).valid());
+        assert!(!OpenSignup { per_hour: 0, ..OpenSignup::default() }.valid());
+        assert!(!OpenSignup { per_hour: MAX_PER_HOUR + 1, ..OpenSignup::default() }.valid());
+    }
+
+    #[test]
+    fn a_blocked_domain_never_and_an_allow_list_only_its_domains() {
+        assert!(settings(&[], &[]).allows("example.com"));
+        assert!(!settings(&["example.com"], &[]).allows("example.com"));
+        assert!(settings(&["example.com"], &[]).allows("sub.example.com"), "exact domains only");
+        let company = settings(&["old.example.com"], &["example.com", "old.example.com"]);
+        assert!(company.allows("example.com"));
+        assert!(!company.allows("example.org"));
+        assert!(!company.allows("old.example.com"), "a blocked domain wins");
+    }
 }

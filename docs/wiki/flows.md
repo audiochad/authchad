@@ -104,6 +104,16 @@ With `with_email_identity`, the identifier is an email address. A person changes
   address for a day. A `+tag` counts as the address.
 - Your `commit_identifier` hook adds your own rows (the address in a profile) to the commit.
 
+## Open signup with a code
+
+`with_open_signup(settings)` lets anyone sign up who proves an address: `signup/code/start` mails a code, and
+`signup/code` answers the token of an invite for that address, valid for 30 minutes. The person then signs up with the
+invite and a passkey, as with any invite.
+
+- An address that has an account gets the same answer, the same limit marks, and a mail that says it has an account.
+- Blocked and allowed domains, and limits per client, per server and per domain for each hour.
+- `Hooks::open_invite_data` gives the invite your data, for example a mark that it came from an open signup.
+
 ## Login and fresh login
 
 1. `login/start` returns a challenge, and the person uses a passkey.

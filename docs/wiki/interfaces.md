@@ -82,7 +82,7 @@ impl Hooks<SqliteStore> for Rules {
 |---|---|---|
 | Signup | `commit_signup`, `valid_names`, `invite_data`, `may_invite` | Who may join, your first rows |
 | Devices | `may_request_device`, `may_approve`, `device_kind`, `commit_approve`, `commit_revoke` | Which devices, who approves, your rows |
-| Email identity | `commit_identifier` | Your rows for a new address |
+| Email identity | `commit_identifier`, `open_invite_data` | Your rows for a new address |
 | Recovery | `commit_recovery`, `commit_undo`, `may_recover`, `verified_address`, `find_account` | Notices, your clean-up |
 | Tenants | `may_create_tenant`, `may_manage` | Who runs a tenant |
 | Others | `may_view`, `may_create_key`, `send`, `exchange`, `provider_keys` | Support access, API keys, mail, external login |

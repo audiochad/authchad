@@ -56,5 +56,31 @@ a stolen session alone must not move the account to another mailbox, where email
    (`j…@example.org`). The notice has no link. Otherwise the answer is `wrong_code`, the state is used up, and the wrong
    code counts.
 
+## Open signup with a code
+
+An application with email identity MAY let anyone sign up who proves an address. The proof gives an invite, and the
+signup itself is the usual signup with an invite and a passkey ([05](05-signup.md#invites)).
+
+1. A client asks for a code to an address. Limits per client address, for the whole server and per domain come first,
+   each for an hour, then the limits of codes above. A domain in the blocked list, or outside a non-empty allowed list,
+   is refused with `domain_refused`; lists hold exact lower-case domains, and a blocked domain wins. The library
+   queues a mail with the code, or, if an account has the address, a mail that says so and has no code. Both answers
+   are a state of the same form, and both write the same limit marks.
+2. The client sends the state and the code. A right code, for an address that has no account, gives the token of an
+   invite for the address's lookup key, valid for 30 minutes†, without a creator, with the application's data. A wrong
+   code, or an address that has an account by now, is `wrong_code`: the state is used up and the wrong code counts.
+
+| Setting | Default † |
+|---|---|
+| Codes for one client address in an hour | 5 |
+| Codes for the whole server in an hour | 100 |
+| Codes for the addresses of one domain in an hour | 20 |
+| Blocked domains, allowed domains | none |
+
+Each hourly limit is between 1 and 10 000, and each list holds at most 1 000 domains.
+
+## Mail
+
 The library's mail kinds are `email_code` (data `<purpose> <code> <minutes>`, a secret), `email_known` (data
-`<purpose>`), with the purpose `identifier`, and `email_changed` (data: the new address, shortened).
+`<purpose>`), with the purpose `identifier` or `signup`, and `email_changed` (data: the new address, shortened). An
+application MAY queue its own kinds instead.

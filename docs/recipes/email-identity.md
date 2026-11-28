@@ -53,5 +53,8 @@ fn routes(auth: Auth<SqliteStore, App>) -> Arc<Auth<SqliteStore, App>> {
 - With email identity, a signup takes its identifier only from an invite that names it; one of its own is refused.
 - Addresses are ASCII only; the identifier is the address in lower case. Keep the address as written for mail.
 - Limits answer `rate_limited` (two codes a minute) or `too_many_codes` (daily caps, or five wrong codes).
-- Without the axum adapter, call `auth_chad::email::change_start` and `change_finish` and commit their writes, also
-  for a wrong code.
+- `with_open_signup(OpenSignup { .. })` turns on open signup: `POST signup/code/start` with `{"address"}`, then
+  `POST signup/code` with `{"state", "code"}` answers `{"invite", "minutes"}`. Sign up with that invite and a passkey.
+  `domain_refused` answers an address of a blocked domain, or one outside the allowed list.
+- Without the axum adapter, call `auth_chad::email::change_start` and `change_finish` (or `signup_start` and
+  `signup_finish`) and commit their writes, also for a wrong code.
