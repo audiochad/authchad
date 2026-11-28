@@ -23,15 +23,17 @@ rs256-sign = ["provider", "auth-chad-keys/rs256-sign"]
 oidc = ["dep:auth-chad-oidc"]
 e2ee = ["passkey", "dep:auth-chad-e2ee"]
 email = ["recovery", "dep:auth-chad-email"]
+account = ["dep:auth-chad-account"]
 client = ["dep:auth-chad-client"]
 sqlite = ["dep:auth-chad-sqlite"]
 postgres = ["dep:auth-chad-postgres"]
 sea-orm = ["dep:auth-chad-sea-orm"]
 mail = ["dep:auth-chad-mail"]
 smtp = ["mail", "auth-chad-mail/smtp"]
-axum = ["signup", "session", "tenant", "place", "device", "provider", "recovery", "oidc", "api-key", "email", "dep:auth-chad-axum"]
+axum = ["signup", "session", "tenant", "place", "device", "provider", "recovery", "oidc", "api-key", "email", "account", "dep:auth-chad-axum"]
 
 [dependencies]
+auth-chad-account = { workspace = true, optional = true }
 auth-chad-api-key = { workspace = true, optional = true }
 auth-chad-axum = { workspace = true, optional = true }
 auth-chad-client = { workspace = true, optional = true }

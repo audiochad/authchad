@@ -5,6 +5,8 @@ pub mod api_keys {}
 pub mod client {}
 #[doc = include_str!("../../../docs/recipes/connected-apps.md")]
 pub mod connected_apps {}
+#[doc = include_str!("../../../docs/recipes/delete-account.md")]
+pub mod delete_account {}
 #[doc = include_str!("../../../docs/recipes/devices.md")]
 pub mod devices {}
 #[doc = include_str!("../../../docs/recipes/directory.md")]

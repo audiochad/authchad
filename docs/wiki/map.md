@@ -68,6 +68,7 @@ flowchart TB
 | `auth-chad-api-key` | flow | API keys (optional, discouraged) |
 | `auth-chad-oidc` | flow | Identity proof from another provider |
 | `auth-chad-provider` | flow | OAuth for first-party and connected apps |
+| `auth-chad-account` | flow | The account as a whole: deletion, export |
 | `auth-chad-email` | flow | Email identity: a new identifier with an emailed code, open signup with an emailed code |
 | `auth-chad-e2ee` | flow | End-to-end encryption: identity secrets, envelopes, recovery |
 | `auth-chad-sqlite` | adapter | Store on SQLite |

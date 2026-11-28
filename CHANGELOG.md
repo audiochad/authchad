@@ -34,6 +34,11 @@ auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.1.0", fe
   limit marks and a mail that says so. Blocked and allowed domains, limits per client, per server and per domain.
   Routes `signup/code/start` and `signup/code`, the hook `open_invite_data`, the code `domain_refused`. The default
   `per_domain_per_hour` is 100; the spec states how a few clients can use up the limits of others.
+- Account deletion and export (`auth-chad-account`): `account::delete` removes the library's rows of an account in one
+  commit after a fresh passkey and the typed identifier (envelopes and the recovery key only where they exist);
+  `account::export` gives its data without keys. `Auth::with_account_deletion` turns on `me/delete`, with the hook
+  `commit_delete` for the application's writes or refusal; `me/export` adds the application's part from `export_data`.
+  The code `unconfirmed`.
 
 ## 0.1.0 (2026-11-28)
 

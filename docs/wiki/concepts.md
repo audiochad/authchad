@@ -115,6 +115,7 @@ with a fake clock and fake random bytes.
 | **Recovery key** | A long random key that the person stores, used to regain access | `RecoveryKey` |
 | **Email identity** | An optional mode where the identifier is an email address, with an ASCII lower-case lookup key | `with_email_identity`, `core::email` |
 | **Emailed code** | Six digits that prove an address once, for 10 minutes; a wrong code uses its state up | `email` flow, `wrong_code` |
+| **Account deletion** | One commit that removes the library's rows of an account and the application's rows, after a fresh login and the typed identifier | `account::delete`, `commit_delete` |
 | **Hold** | A period after a recovery when old passkeys cannot be removed, so the owner can undo a theft | `hold_until` |
 | **Profile** | The fixed set of algorithms and limits of a release | `AC1` in the spec |
 | **†** | A proposed value that needs a security review | spec |

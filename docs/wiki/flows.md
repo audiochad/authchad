@@ -114,6 +114,14 @@ invite and a passkey, as with any invite.
 - Blocked and allowed domains, and limits per client, per server and per domain for each hour.
 - `Hooks::open_invite_data` gives the invite your data, for example a mark that it came from an open signup.
 
+## Deleting and exporting an account
+
+With `with_account_deletion`, `me/delete` deletes the caller's account after a passkey use in the last 15 minutes and
+the identifier typed (`{"confirm", "app"}`). One commit deletes the library's rows (sessions, tokens, user devices,
+passkeys, envelopes and the recovery key where they exist, grants, API keys, open invites, events) and your rows from
+`commit_delete`, which can also refuse. Machines that the user approved stay. `me/export` answers the library's data of
+the account (identifier, devices, passkey metadata, own events) and your part from `export_data`.
+
 ## Login and fresh login
 
 1. `login/start` returns a challenge, and the person uses a passkey.

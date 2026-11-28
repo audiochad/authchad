@@ -18,6 +18,7 @@ auth-chad-jose = { path = "formats/jose" }
 auth-chad-dpop = { path = "formats/dpop" }
 auth-chad-passkey = { path = "flows/passkey" }
 auth-chad-email = { path = "flows/email" }
+auth-chad-account = { path = "flows/account" }
 auth-chad-session = { path = "flows/session" }
 auth-chad-signup = { path = "flows/signup" }
 auth-chad-tenant = { path = "flows/tenant" }
