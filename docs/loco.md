@@ -7,6 +7,9 @@ It works with Loco 1.1 to 1.3 and SeaORM 2, on SQLite and PostgreSQL. A whole ap
 |---|---|
 | The wiring | [`src/app.rs`](../rust/loco/example/src/app.rs) |
 | Users rows in the signup transaction | [`src/accounts.rs`](../rust/loco/example/src/accounts.rs) |
+| Email identity: the mailed code goes through Loco's mailer, and `commit_identifier` writes `users.email` | [`src/accounts.rs`](../rust/loco/example/src/accounts.rs), [email-identity](recipes/email-identity.md) |
+| Account deletion: `commit_delete` removes the user's rows in the same transaction | [`src/accounts.rs`](../rust/loco/example/src/accounts.rs), [delete-account](recipes/delete-account.md) |
+| Account export: `export_data` adds the user's notes | [`src/accounts.rs`](../rust/loco/example/src/accounts.rs) |
 | The migration | [`src/migration.rs`](../rust/loco/example/src/migration.rs): `auth_chad::sea_orm::create(conn, &prefix, &[])`, with features such as `Feature::Tenants` if you use them; a later migration adds one with `upgrade` |
 | Extractors for the user's row and the organization | [`src/extractors/mod.rs`](../rust/loco/example/src/extractors/mod.rs) |
 | Middleware that knows the caller, and who views (audit) | [`src/middleware/mod.rs`](../rust/loco/example/src/middleware/mod.rs) |
@@ -80,6 +83,25 @@ Remove `auth:` from the configuration, the `auth` feature of `loco-rs` if you ne
 `auth::JWT`: replace it with `CurrentUser` or your own extractor.
 
 Exclude the tables from `cargo loco db entities`: add them to `ignore-tables` in `[package.metadata.db.entity]`.
+
+## Email identity, deletion and export
+
+The example turns on `with_email_identity`, `with_account_deletion` and `with_account_export` in `accounts::build`.
+
+- **Email identity.** `me/identifier/start` queues a code mail in authchad's outbox. The task `auth_work` gives it to
+  `Hooks::send`, which sends it with Loco's mailer. `me/identifier` calls `commit_identifier`: it applies authchad's
+  writes and sets `users.email` to the lookup key of the address, in one transaction. `verified_address` reads that
+  column, so a recovery by email finds the account.
+- **Deletion.** `me/delete` needs a passkey use in the last 15 minutes and the typed identifier (`delete` without one).
+  `commit_delete` applies authchad's writes with `auth_chad::sea_orm::apply`, then deletes the user's memberships and
+  `users` row. An organization with no other member goes with its notes. An error in the hook rolls back all of it.
+- **Export.** `me/export` answers authchad's data of the account and, as `app`, the name, the address and the titles of
+  the user's notes from `export_data`.
+
+The tests read the code from Loco's stub mailer after they run `auth_work`. They make a session stale with an update
+of `auth_sessions.proved_at`.
+
+Open signup with a mailed code (`with_open_signup`) is off: the example keeps open signup with a passkey only.
 
 ## Worker
 
