@@ -9,6 +9,7 @@
 
 mod api_key;
 mod e2ee;
+mod email;
 mod error;
 mod external;
 mod extract;
@@ -180,6 +181,18 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
         async move { Ok(store.commit(writes).await?) }
     }
 
+    /// Commits a new identifier from a mailed code ([`Auth::with_email_identity`]). `address` is the address as
+    /// written; the identifier is its lower-case key. Add your own rows, for example the address in a profile.
+    fn commit_identifier(
+        &self,
+        store: &S,
+        _user: UserId,
+        _address: &auth_chad_core::email::Address,
+        writes: Writes,
+    ) -> impl Future<Output = Result<(), Refusal>> + Send {
+        async move { Ok(store.commit(writes).await?) }
+    }
+
     /// Commits a recovery. Add a notice to every address of the user.
     fn commit_recovery(
         &self,
@@ -225,6 +238,10 @@ pub enum ViewMode {
     /// What the user may do, without account changes and without anything that needs a recent passkey.
     Write,
 }
+
+/// The settings of email identity ([`Auth::with_email_identity`]).
+#[derive(Clone, Default, Debug)]
+pub struct EmailIdentity {}
 
 /// Every default.
 #[derive(Clone, Copy, Default, Debug)]
@@ -287,6 +304,7 @@ pub struct Auth<S, H = NoHooks, C = SystemClock, D = OsDraws, M = (), P = NoPlac
     pub(crate) proxies: u8,
     pub(crate) ip_header: Option<axum::http::HeaderName>,
     pub(crate) e2ee: bool,
+    pub(crate) email: Option<EmailIdentity>,
     pub(crate) addresses: bool,
     pub(crate) web_origins: Vec<Box<str>>,
     pub(crate) secure: bool,
@@ -330,6 +348,7 @@ impl<S: Store> Auth<S> {
             proxies: 0,
             ip_header: None,
             e2ee: false,
+            email: None,
             addresses: true,
             web_origins: Vec::new(),
             secure,
@@ -357,6 +376,7 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             proxies: self.proxies,
             ip_header: self.ip_header,
             e2ee: self.e2ee,
+            email: self.email,
             addresses: self.addresses,
             web_origins: self.web_origins,
             secure: self.secure,
@@ -383,6 +403,7 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             proxies: self.proxies,
             ip_header: self.ip_header,
             e2ee: self.e2ee,
+            email: self.email,
             addresses: self.addresses,
             web_origins: self.web_origins,
             secure: self.secure,
@@ -409,6 +430,7 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             proxies: self.proxies,
             ip_header: self.ip_header,
             e2ee: self.e2ee,
+            email: self.email,
             addresses: self.addresses,
             web_origins: self.web_origins,
             secure: self.secure,
@@ -436,6 +458,7 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             proxies: self.proxies,
             ip_header: self.ip_header,
             e2ee: self.e2ee,
+            email: self.email,
             addresses: self.addresses,
             web_origins: self.web_origins,
             secure: self.secure,
@@ -510,6 +533,14 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
     #[must_use]
     pub const fn with_e2ee(mut self) -> Self {
         self.e2ee = true;
+        self
+    }
+
+    /// Email identity: the identifier of an account is an email address. A person changes it with a mailed code
+    /// (`me/identifier/start`, then `me/identifier`). The mails are queued as `Mail::Code` and `Mail::Known`.
+    #[must_use]
+    pub fn with_email_identity(mut self) -> Self {
+        self.email = Some(EmailIdentity::default());
         self
     }
 
@@ -618,6 +649,7 @@ pub struct Parts<'a, T: Service + ?Sized> {
     pub(crate) proxies: u8,
     pub(crate) ip_header: Option<&'a axum::http::HeaderName>,
     pub(crate) e2ee: bool,
+    pub(crate) email: Option<&'a EmailIdentity>,
     pub(crate) addresses: bool,
     pub(crate) web_origins: &'a [Box<str>],
     pub(crate) secure: bool,
@@ -669,6 +701,7 @@ where
             proxies: self.proxies,
             ip_header: self.ip_header.as_ref(),
             e2ee: self.e2ee,
+            email: self.email.as_ref(),
             addresses: self.addresses,
             web_origins: &self.web_origins,
             secure: self.secure,

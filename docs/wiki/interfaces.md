@@ -38,6 +38,7 @@ flowchart LR
 | `Clock`, `Draws` | Nothing, except in tests | System time and system random bytes |
 | `Placement` | Implement it only with the `places` feature | `NoPlaces` |
 | `Mailer` | Implement it only without the `axum` adapter | `Hooks::send` in axum |
+| `Mails` | Nothing with the axum adapter; implement it to queue code mails of your own kinds | `email::Outbox` |
 | `Transport` | Nothing with SMTP; implement it for another mail service | `smtp::Smtp` (feature `smtp`) |
 | `Columns` | Declare with `member_columns!` for your membership columns | `()` |
 | `Http`, `Passkeys` | Implement them only in a client on a new platform | `browser::Fetch`, `browser::Passkey` |
@@ -81,6 +82,7 @@ impl Hooks<SqliteStore> for Rules {
 |---|---|---|
 | Signup | `commit_signup`, `valid_names`, `invite_data`, `may_invite` | Who may join, your first rows |
 | Devices | `may_request_device`, `may_approve`, `device_kind`, `commit_approve`, `commit_revoke` | Which devices, who approves, your rows |
+| Email identity | `commit_identifier` | Your rows for a new address |
 | Recovery | `commit_recovery`, `commit_undo`, `may_recover`, `verified_address`, `find_account` | Notices, your clean-up |
 | Tenants | `may_create_tenant`, `may_manage` | Who runs a tenant |
 | Others | `may_view`, `may_create_key`, `send`, `exchange`, `provider_keys` | Support access, API keys, mail, external login |
@@ -179,6 +181,7 @@ impl Draws for Counting {
 | `Placement` | `choose` a place for a new tenant or user; `provision` and `remove` its data (safe to repeat) | [directory](../recipes/directory.md) |
 | `Mailer` | `send(mail) -> bool`; `false` tries again later. `Mail::App` is an entry that the application queued (`queue`) | [recovery](../recipes/recovery.md) |
 | `Columns` | Your columns of the memberships table, declared with `member_columns!` | [tenants](../recipes/tenants.md) |
+| `Mails` | `queue(ctx, draws, purpose, to, mail)`: the outbox entry of a code mail (`Mailing::Code` or `Mailing::Known`) | [email-identity](../recipes/email-identity.md) |
 | `Transport` | `send(message)` of a rendered `Message`; `smtp::Smtp` sends over SMTP, `smtp::Bounded` ends a send before the outbox lease | [mail](../recipes/mail.md) |
 
 ## The client: Http and Passkeys

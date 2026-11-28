@@ -32,6 +32,8 @@ impl Hooks<SqliteStore> for App {
             Mail::Notice { to, ready_at } => false,
             // An entry that you queued with `auth_chad_recovery::queue`, of your own kind.
             Mail::App { kind, to, data } => false,
+            // Emailed codes: see the email-identity recipe.
+            Mail::Code { .. } | Mail::Known { .. } => false,
         }
     }
 }

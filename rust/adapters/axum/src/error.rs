@@ -43,7 +43,7 @@ pub const fn status(code: Code) -> StatusCode {
         }
         Code::NotFound => StatusCode::NOT_FOUND,
         Code::Conflict | Code::Taken | Code::LastPasskey => StatusCode::CONFLICT,
-        Code::RateLimited => StatusCode::TOO_MANY_REQUESTS,
+        Code::RateLimited | Code::TooManyCodes => StatusCode::TOO_MANY_REQUESTS,
         Code::Backend | Code::NotReady | Code::Moving => StatusCode::SERVICE_UNAVAILABLE,
         _ => StatusCode::BAD_REQUEST,
     }

@@ -27,6 +27,10 @@ use serde::{Deserialize, Serialize};
 pub const RECOVERY_LINK: &str = "recovery_link";
 pub const RECOVERY_NOTICE: &str = "recovery_notice";
 pub const RECOVERED: &str = "recovered";
+/// An emailed code: `data` is `<purpose> <code> <minutes>`, and a secret.
+pub const EMAIL_CODE: &str = "email_code";
+/// A mail without a code to an address that has an account: `data` is `<purpose>`.
+pub const EMAIL_KNOWN: &str = "email_known";
 
 async fn active(reader: &impl Reader, user: UserId) -> Result<Stored<User>, Error> {
     reader.get::<User>(&[user.store()]).await?.filter(|u| !u.row.disabled).ok_or_else(|| Code::Forbidden.into())
@@ -56,6 +60,11 @@ pub enum Mail<'a> {
     Link { to: &'a str, token: &'a str },
     /// Someone asked for a recovery. The owner can cancel it until then.
     Notice { to: &'a str, ready_at: UnixTime },
+    /// A code that proves `to`, for `purpose` (`identifier` or `signup`). `code` is a secret.
+    Code { to: &'a str, purpose: &'a str, code: &'a str, minutes: u64 },
+    /// `to` has an account, so the mail for `purpose` has no code: for `signup` it says how to log in, for
+    /// `identifier` that the address belongs to an account.
+    Known { to: &'a str, purpose: &'a str },
     /// An entry that the application queued with [`queue`], of its own kind.
     App { kind: &'a str, to: &'a str, data: &'a str },
 }
@@ -69,6 +78,12 @@ fn read(row: &Outbox) -> Option<Mail<'_>> {
     match row.kind.as_str() {
         RECOVERY_LINK => Some(Mail::Link { to: &row.to, token: &row.data }),
         RECOVERY_NOTICE => Some(Mail::Notice { to: &row.to, ready_at: UnixTime(row.data.parse().ok()?) }),
+        EMAIL_CODE => {
+            let mut parts = row.data.splitn(3, ' ');
+            let (purpose, code, minutes) = (parts.next()?, parts.next()?, parts.next()?.parse().ok()?);
+            Some(Mail::Code { to: &row.to, purpose, code, minutes })
+        }
+        EMAIL_KNOWN => Some(Mail::Known { to: &row.to, purpose: &row.data }),
         kind => Some(Mail::App { kind, to: &row.to, data: &row.data }),
     }
 }

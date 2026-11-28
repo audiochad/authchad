@@ -68,6 +68,7 @@ flowchart TB
 | `auth-chad-api-key` | flow | API keys (optional, discouraged) |
 | `auth-chad-oidc` | flow | Identity proof from another provider |
 | `auth-chad-provider` | flow | OAuth for first-party and connected apps |
+| `auth-chad-email` | flow | Email identity: a new identifier with an emailed code, open signup with an emailed code |
 | `auth-chad-e2ee` | flow | End-to-end encryption: identity secrets, envelopes, recovery |
 | `auth-chad-sqlite` | adapter | Store on SQLite |
 | `auth-chad-postgres` | adapter | Store on PostgreSQL |
@@ -88,7 +89,7 @@ flowchart TB
 
 1. `formats` depend on `formats` only. `flows` depend on `formats`. Adapters depend on both.
 2. A flow depends on no other flow, with these exceptions: `signup` and `recovery` use `passkey`; `recovery` and
-   `tenant` use `session` to end sessions. Shared types are in `core`.
+   `tenant` use `session` to end sessions; `email` uses `recovery` to queue mail. Shared types are in `core`.
 3. `formats` and `flows` are `no_std` with `alloc`: no async runtime, clock, randomness or environment.
 4. Only adapters name a database, a web framework or an async runtime.
 5. No crate knows an application's domain.
@@ -102,7 +103,7 @@ auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.1.0", fe
 | Feature | Adds |
 |---|---|
 | `passkey`, `session`, `signup` | The default |
-| `tenant`, `place`, `recovery`, `device`, `provider`, `oidc`, `api-key`, `e2ee` | One flow each |
+| `tenant`, `place`, `recovery`, `device`, `provider`, `oidc`, `api-key`, `e2ee`, `email` | One flow each |
 | `sqlite`, `postgres`, `sea-orm` | A store |
 | `axum` | The HTTP API, with every flow it needs |
 | `client` | The Rust client |

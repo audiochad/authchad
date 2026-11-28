@@ -21,6 +21,12 @@ auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.1.0", fe
   their lookup key.
 - `recovery::deliver` takes a clock and reads it for each entry, so a slow send no longer gives the next entry an
   expired lease that another sender can take.
+- Email identity (`auth-chad-email`, `Auth::with_email_identity`): a person changes the identifier to a new address
+  with an emailed six-digit code: single use, 10 minutes, a wrong code uses the state up, the code bound to the account,
+  the address and a challenge by a MAC. Daily caps per account and per address, a block after five wrong codes per
+  address and client, ASCII-only addresses. Routes `me/identifier/start` and `me/identifier`, the hook
+  `commit_identifier`, the codes `wrong_code` and `too_many_codes`, and the mails `Mail::Code` and `Mail::Known`.
+  `shared::mark` and `shared::counted` count events in a rolling window.
 
 ## 0.1.0 (2026-11-28)
 

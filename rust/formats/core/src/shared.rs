@@ -8,7 +8,7 @@ use crate::crypto::sha256;
 use crate::row::{Field as _, Row as _};
 use crate::rows::{Lease, Limit, Used};
 use crate::store::Query;
-use crate::{Code, CommitError, Draws, Error, Store, UnixTime, Write};
+use crate::{Code, CommitError, Draws, Error, Reader, Store, UnixTime, Write};
 
 /// A checked value that is good only once. [`Once::first_use`] records its mark and gives the value.
 #[must_use = "the value is good only after first_use"]
@@ -78,6 +78,30 @@ pub async fn lease(store: &impl Store, name: &str, now: UnixTime, expires: UnixT
         Some(s) if s.row.expires <= now => Some(s.replace(row)),
         Some(_) => None,
     })
+}
+
+fn window_hash(key: &str) -> [u8; 32] {
+    sha256(format!("day.{key}").as_bytes())
+}
+
+/// One counted event for `key`, for `seconds`. [`counted`] sees it until then. Commit it with the change that it counts.
+pub fn mark(key: &str, now: UnixTime, seconds: u64, draws: &mut impl Draws) -> Write {
+    Write::insert(Limit { hash: window_hash(key), id: draws.bytes("mark"), expires: now.plus(seconds) })
+}
+
+/// The events of `key` that [`mark`] counted and that have not expired. A rolling window: each event counts for its own
+/// time. Expired rows that the worker has not pruned yet are read too, so the read takes up to `max` + 1000 rows.
+pub async fn counted(reader: &impl Reader, key: &str, now: UnixTime, max: usize) -> Result<usize, Error> {
+    let query = Query {
+        table: Limit::TABLE,
+        column: "hash",
+        value: window_hash(key).store(),
+        descending: false,
+        after: None,
+        limit: u32::try_from(max.saturating_add(1000)).unwrap_or(u32::MAX),
+    };
+    let rows = reader.find::<Limit>(query).await?;
+    Ok(rows.iter().filter(|r| r.row.expires > now).count())
 }
 
 /// The limit key of a client address: an IPv4 address as it is, the /64 prefix of an IPv6 address (one host often has a

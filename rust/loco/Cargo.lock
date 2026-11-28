@@ -378,6 +378,7 @@ dependencies = [
  "auth-chad-core",
  "auth-chad-device",
  "auth-chad-dpop",
+ "auth-chad-email",
  "auth-chad-keys",
  "auth-chad-oidc",
  "auth-chad-passkey",
@@ -407,6 +408,7 @@ dependencies = [
  "auth-chad-device",
  "auth-chad-dpop",
  "auth-chad-e2ee",
+ "auth-chad-email",
  "auth-chad-jose",
  "auth-chad-oidc",
  "auth-chad-passkey",
@@ -467,6 +469,16 @@ dependencies = [
  "sha2 0.11.1",
  "thiserror 2.0.21",
  "zeroize",
+]
+
+[[package]]
+name = "auth-chad-email"
+version = "0.1.0"
+dependencies = [
+ "auth-chad-core",
+ "auth-chad-recovery",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

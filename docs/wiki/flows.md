@@ -91,6 +91,17 @@ sequenceDiagram
 - An invite can name the identifier of the new account, for example an address that the inviter vouches for. The
   signup then gets that identifier: it can leave it out, and a different one is refused.
 
+## Email identity: a new address with a code
+
+With `with_email_identity`, the identifier is an email address. A person changes it in two steps:
+`me/identifier/start` mails a six-digit code and answers a sealed state; `me/identifier` takes the state and the code.
+
+- A code works once, for 10 minutes. A wrong code uses its state up, so a guess costs a new mail.
+- An address that another account has gets the same answer and a mail without a code. Every code for it is wrong.
+- Limits count codes per account, per address and per address and client; five wrong codes block that client for the
+  address for a day. A `+tag` counts as the address.
+- Your `commit_identifier` hook adds your own rows (the address in a profile) to the commit.
+
 ## Login and fresh login
 
 1. `login/start` returns a challenge, and the person uses a passkey.
