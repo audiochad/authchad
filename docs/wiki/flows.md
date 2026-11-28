@@ -123,6 +123,13 @@ passkeys, envelopes and the recovery key where they exist, grants, API keys, ope
 With `with_account_export`, `me/export` answers the library's data of
 the account (identifier, devices, passkey metadata, own events) and your part from `export_data`.
 
+## Disabling an account
+
+`account::set_access(ctx, store, draws, user, disable, revoke_machines)` decides a disable or an enable. A disable ends
+sessions, tokens, grants and API keys, revokes the user devices (and the machines the user approved, if asked) and
+deletes the user's invites. Add your own writes, commit, then run `account::leftovers` for a device approved in between.
+Not committing is a dry run. Your application decides who may call it: authchad knows no administrators.
+
 ## Login and fresh login
 
 1. `login/start` returns a challenge, and the person uses a passkey.

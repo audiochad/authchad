@@ -1,6 +1,6 @@
 # 18 The account as a whole
 
-The library deletes and exports its own data of an account. The application deletes and exports its own data in the
+The library deletes, exports and disables accounts, with its own data. The application deletes and exports its own data in the
 same step, and decides about roles such as administrators, which the library does not know.
 
 ## Deletion
@@ -27,3 +27,20 @@ Optional, and off unless the application turns it on. A person in person, with a
 library knows about their account: the identifier, the creation time, devices (name,
 kind, creation, revoked), passkeys (creation, last use, whether they sync) and the account's own events, newest first,
 at most 10 000. It has no key, hash, envelope or token. The application adds its own part.
+
+## Disabling
+
+The application decides who may disable or enable an account, for example an administrator or the operator of the
+server, and refuses to disable its last enabled administrator itself.
+
+- A disable sets the account's state to `disabled` and, in the same commit, ends every session, token, connected-app
+  grant and API key, revokes the user devices of the account and their tokens, and deletes the open invites that the
+  user made. It writes the events `disable` and `device_revoke`. The application adds its own writes.
+- The machines that the user approved are revoked only when the application asks for it.
+- An enable sets the state to `active` and revokes nothing back. A change to the state the account already has writes
+  nothing.
+- A device that is approved between the reads of a disable and its commit escapes it. After that commit every approval
+  by the user fails, so a **second pass** after the commit revokes the user devices that are still live (and the
+  machines, if asked).
+- A dry run is the same decision without the commit: it says how many devices, machines and invites the disable would
+  touch.

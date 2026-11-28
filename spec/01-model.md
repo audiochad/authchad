@@ -22,8 +22,8 @@ A user has an ID (16 bytes, random by default; an application maps its own IDs t
 and credentials. Names, addresses and profile data belong to the application. An identifier such as a handle or an
 email address is optional, and unique in the realm if used.
 
-Disabling a user ends sessions, tokens and device keys in the same commit. Deleting a user and exporting its data are in
-[18](18-account.md).
+Disabling a user ends sessions, tokens and device keys in the same commit. Deleting a user, exporting its data and the
+second pass of a disable are in [18](18-account.md).
 
 ## Entering a tenant
 

@@ -10,7 +10,9 @@ publish.workspace = true
 
 [dependencies]
 auth-chad-core.workspace = true
+auth-chad-device.workspace = true
 auth-chad-place.workspace = true
+auth-chad-session.workspace = true
 serde.workspace = true
 
 [lints]
