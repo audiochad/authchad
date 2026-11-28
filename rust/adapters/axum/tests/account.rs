@@ -19,6 +19,25 @@ struct App {
 }
 
 impl Hooks<MemStore> for App {
+    async fn commit_delete(
+        &self,
+        store: &MemStore,
+        _: auth_chad_axum::By<'_>,
+        deleted: &auth_chad_account::Deleted,
+        app: &Value,
+        writes: Vec<auth_chad_core::Write>,
+    ) -> Result<(), auth_chad_axum::Refusal> {
+        if app["refuse"] == true {
+            return Err(auth_chad_axum::Refusal::App(StatusCode::CONFLICT, "only_owner"));
+        }
+        assert_eq!(deleted.machines.len(), 0);
+        Ok(auth_chad_core::Store::commit(store, writes).await?)
+    }
+
+    async fn export_data(&self, _: &MemStore, _: auth_chad_core::UserId) -> Value {
+        json!({ "projects": ["one"] })
+    }
+
     async fn send(&self, mail: Mail<'_>) -> bool {
         let text = match mail {
             Mail::Code { to, purpose, code, minutes } => format!("code {purpose} {to} {code} {minutes}"),
@@ -45,6 +64,10 @@ fn site(e2ee: bool, email: bool) -> Site {
 }
 
 fn site_with(e2ee: bool, email: bool, open: Option<auth_chad_axum::OpenSignup>) -> Site {
+    site_full(e2ee, email, open, false)
+}
+
+fn site_full(e2ee: bool, email: bool, open: Option<auth_chad_axum::OpenSignup>, deletion: bool) -> Site {
     let config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap();
     let (clock, store, app) = (FakeClock::default(), MemStore::default(), App::default());
     let auth = Auth::new(config, &[1; 32], store.clone())
@@ -54,6 +77,7 @@ fn site_with(e2ee: bool, email: bool, open: Option<auth_chad_axum::OpenSignup>) 
         .with_limit(None);
     let auth = if e2ee { auth.with_e2ee() } else { auth };
     let auth = if email { auth.with_email_identity() } else { auth };
+    let auth = if deletion { auth.with_account_deletion().with_account_export() } else { auth };
     let auth = Arc::new(match open {
         Some(settings) => auth.with_open_signup(settings).unwrap(),
         None => auth,
@@ -247,4 +271,47 @@ async fn open_signup_is_off_by_default_and_checks_its_settings() {
     let config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap();
     let bad = auth_chad_axum::OpenSignup { per_hour: 0, ..Default::default() };
     assert!(Auth::new(config, &[1; 32], MemStore::default()).unwrap().with_open_signup(bad).is_err());
+}
+
+#[tokio::test]
+async fn a_person_deletes_their_account_with_a_fresh_passkey_and_the_typed_identifier() {
+    for e2ee in [false, true] {
+        let s = site_full(e2ee, false, None, true);
+        let jane = join(&s, 1, "jane").await;
+        let bob = join(&s, 2, "bob").await;
+        let envelopes = s.store.count("envelopes");
+        let wrong = s.call("POST", "/auth/me/delete", &jane.cookie, json!({ "confirm": "bob" })).await;
+        assert_eq!((wrong.status, &wrong.body["error"]), (StatusCode::BAD_REQUEST, &json!("unconfirmed")));
+        let refused =
+            s.call("POST", "/auth/me/delete", &jane.cookie, json!({ "confirm": "JANE", "app": { "refuse": true } }));
+        let refused = refused.await;
+        assert_eq!((refused.status, &refused.body["error"]), (StatusCode::CONFLICT, &json!("only_owner")));
+        assert_eq!(s.store.count("users"), 2, "a refusal deletes nothing");
+        let done = s.call("POST", "/auth/me/delete", &jane.cookie, json!({ "confirm": " Jane " })).await;
+        assert_eq!(done.status, StatusCode::NO_CONTENT, "{}", done.body);
+        assert_eq!(s.store.count("users"), 1);
+        assert_eq!(s.store.count("envelopes"), if e2ee { envelopes / 2 } else { 0 });
+        assert_eq!(s.call("GET", "/auth/session", &jane.cookie, json!(null)).await.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(s.call("GET", "/auth/session", &bob.cookie, json!(null)).await.status, StatusCode::OK);
+        s.clock.advance(16 * 60);
+        let stale = s.call("POST", "/auth/me/delete", &bob.cookie, json!({ "confirm": "bob" })).await;
+        assert_eq!(stale.body["error"], "step_up_required");
+    }
+}
+
+#[tokio::test]
+async fn deletion_and_export_are_off_by_default_and_an_export_has_both_parts() {
+    let off = site(false, false);
+    let jane = join(&off, 1, "jane").await;
+    let no = off.call("POST", "/auth/me/delete", &jane.cookie, json!({ "confirm": "jane" })).await;
+    assert_eq!(no.status, StatusCode::NOT_FOUND);
+    assert_eq!(off.call("GET", "/auth/me/export", &jane.cookie, json!(null)).await.status, StatusCode::NOT_FOUND);
+    let s = site_full(false, false, None, true);
+    let jane = join(&s, 1, "jane").await;
+    let got = s.call("GET", "/auth/me/export", &jane.cookie, json!(null)).await;
+    assert_eq!(got.status, StatusCode::OK, "{}", got.body);
+    assert_eq!((&got.body["identifier"], &got.body["app"]), (&json!("jane"), &json!({ "projects": ["one"] })));
+    assert_eq!(got.body["passkeys"].as_array().unwrap().len(), 1);
+    assert!(got.body["passkeys"][0].get("public_key").is_none() && got.body.get("envelopes").is_none());
+    assert!(got.body["events"].as_array().is_some_and(|e| !e.is_empty()));
 }

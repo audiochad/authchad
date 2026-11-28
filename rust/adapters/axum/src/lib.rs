@@ -7,6 +7,7 @@
 //!
 //! `examples/minimal` is a whole application.
 
+mod account;
 mod api_key;
 mod e2ee;
 mod email;
@@ -194,6 +195,25 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
         async move { Ok(store.commit(writes).await?) }
     }
 
+    /// Commits the deletion of the caller's account. Add the writes that delete your own rows of the account, or refuse,
+    /// for example while the user is the last admin or the only owner of something. `app` is the request's own `app`
+    /// field, `null` without one. `deleted` names the user devices that go and the machines that stay.
+    fn commit_delete(
+        &self,
+        store: &S,
+        _by: By<'_>,
+        _deleted: &auth_chad_account::Deleted,
+        _app: &serde_json::Value,
+        writes: Writes,
+    ) -> impl Future<Output = Result<(), Refusal>> + Send {
+        async move { Ok(store.commit(writes).await?) }
+    }
+
+    /// Your part of the caller's data export (`me/export`), as the field `app`. `null` by default.
+    fn export_data(&self, _store: &S, _user: UserId) -> impl Future<Output = serde_json::Value> + Send {
+        core::future::ready(serde_json::Value::Null)
+    }
+
     /// The data of the invite that a proved address gets in an open signup ([`Auth::with_open_signup`]).
     fn open_invite_data(&self, _address: &auth_chad_core::email::Address) -> String {
         String::new()
@@ -249,6 +269,22 @@ pub enum ViewMode {
 #[derive(Clone, Default, Debug)]
 pub struct EmailIdentity {
     pub(crate) signup: Option<auth_chad_email::OpenSignup>,
+}
+
+/// Whether a person can delete their own account with the account API ([`Auth::with_account_deletion`]).
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Deletion {
+    #[default]
+    Off,
+    On,
+}
+
+/// Whether a person can download the data of their own account ([`Auth::with_account_export`]).
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Export {
+    #[default]
+    Off,
+    On,
 }
 
 /// Every default.
@@ -313,6 +349,8 @@ pub struct Auth<S, H = NoHooks, C = SystemClock, D = OsDraws, M = (), P = NoPlac
     pub(crate) ip_header: Option<axum::http::HeaderName>,
     pub(crate) e2ee: bool,
     pub(crate) email: Option<EmailIdentity>,
+    pub(crate) deletion: Deletion,
+    pub(crate) export: Export,
     pub(crate) addresses: bool,
     pub(crate) web_origins: Vec<Box<str>>,
     pub(crate) secure: bool,
@@ -357,6 +395,8 @@ impl<S: Store> Auth<S> {
             ip_header: None,
             e2ee: false,
             email: None,
+            deletion: Deletion::Off,
+            export: Export::Off,
             addresses: true,
             web_origins: Vec::new(),
             secure,
@@ -385,6 +425,8 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             ip_header: self.ip_header,
             e2ee: self.e2ee,
             email: self.email,
+            deletion: self.deletion,
+            export: self.export,
             addresses: self.addresses,
             web_origins: self.web_origins,
             secure: self.secure,
@@ -412,6 +454,8 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             ip_header: self.ip_header,
             e2ee: self.e2ee,
             email: self.email,
+            deletion: self.deletion,
+            export: self.export,
             addresses: self.addresses,
             web_origins: self.web_origins,
             secure: self.secure,
@@ -439,6 +483,8 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             ip_header: self.ip_header,
             e2ee: self.e2ee,
             email: self.email,
+            deletion: self.deletion,
+            export: self.export,
             addresses: self.addresses,
             web_origins: self.web_origins,
             secure: self.secure,
@@ -467,6 +513,8 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             ip_header: self.ip_header,
             e2ee: self.e2ee,
             email: self.email,
+            deletion: self.deletion,
+            export: self.export,
             addresses: self.addresses,
             web_origins: self.web_origins,
             secure: self.secure,
@@ -561,6 +609,23 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
         }
         self.email = Some(EmailIdentity { signup: Some(settings) });
         Ok(self)
+    }
+
+    /// A person can delete their own account (`me/delete`) after a passkey use in the last 15 minutes, with the
+    /// identifier typed. Implement [`Hooks::commit_delete`] to delete your own rows of the account in the same commit,
+    /// or to refuse. Off by default.
+    #[must_use]
+    pub const fn with_account_deletion(mut self) -> Self {
+        self.deletion = Deletion::On;
+        self
+    }
+
+    /// A person in person, with a first-party client, can download what the library knows about their account
+    /// (`me/export`), with your part from [`Hooks::export_data`]. Off by default.
+    #[must_use]
+    pub const fn with_account_export(mut self) -> Self {
+        self.export = Export::On;
+        self
     }
 
     /// Keeps client addresses out of every stored row: audit events, device requests and the last address of an API
@@ -669,6 +734,8 @@ pub struct Parts<'a, T: Service + ?Sized> {
     pub(crate) ip_header: Option<&'a axum::http::HeaderName>,
     pub(crate) e2ee: bool,
     pub(crate) email: Option<&'a EmailIdentity>,
+    pub(crate) deletion: Deletion,
+    pub(crate) export: Export,
     pub(crate) addresses: bool,
     pub(crate) web_origins: &'a [Box<str>],
     pub(crate) secure: bool,
@@ -721,6 +788,8 @@ where
             ip_header: self.ip_header.as_ref(),
             e2ee: self.e2ee,
             email: self.email.as_ref(),
+            deletion: self.deletion,
+            export: self.export,
             addresses: self.addresses,
             web_origins: &self.web_origins,
             secure: self.secure,

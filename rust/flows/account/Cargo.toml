@@ -1,0 +1,17 @@
+[package]
+name = "auth-chad-account"
+description = "Account deletion, data export, and disabling an account"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+auth-chad-core.workspace = true
+auth-chad-place.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

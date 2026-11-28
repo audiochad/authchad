@@ -90,7 +90,9 @@ async fn web_cors<A: Service>(
 
 fn account_routes<A: Service>(router: Router<Arc<A>>) -> Router<Arc<A>> {
     let router = crate::recover::routes(crate::oauth::account_routes(router));
-    crate::email::routes(crate::tenant::routes(crate::external::routes(crate::api_key::routes(router))))
+    crate::account::routes(crate::email::routes(crate::tenant::routes(crate::external::routes(
+        crate::api_key::routes(router),
+    ))))
 }
 
 pub(crate) async fn nonce<A: Service>(
@@ -341,7 +343,7 @@ async fn renew<A: Service>(State(auth): St<A>, req: axum::extract::Request) -> R
     }))
 }
 
-fn forget<A: Service>(p: &Parts<'_, A>, here: &Here) -> Response {
+pub(crate) fn forget<A: Service>(p: &Parts<'_, A>, here: &Here) -> Response {
     let mut res = forget_view(p);
     let name = cookie_for(p.tenancy, cookie_name(p.secure), here);
     if let Some(value) = named_cookie(&name, p.secure, "", 0, "Strict") {

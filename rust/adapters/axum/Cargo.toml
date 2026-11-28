@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+auth-chad-account.workspace = true
 auth-chad-api-key.workspace = true
 auth-chad-core = { workspace = true, features = ["std"] }
 auth-chad-device.workspace = true

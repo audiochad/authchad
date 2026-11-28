@@ -1,0 +1,29 @@
+# 18 The account as a whole
+
+The library deletes and exports its own data of an account. The application deletes and exports its own data in the
+same step, and decides about roles such as administrators, which the library does not know.
+
+## Deletion
+
+A person deletes their own account. It is optional for an application, and off unless it turns it on.
+
+- It needs a fresh login of at most 15 minutes ([04](04-sessions.md#fresh-login)), by the user in person, and the
+  account's identifier as the person typed it (case and spaces around it do not matter). An account without an
+  identifier types `delete`. Another text is refused with `unconfirmed`.
+- One commit deletes the library's rows of the account: sessions, tokens, user devices and their tokens, passkeys,
+  envelopes ([12](12-e2ee.md)) and the recovery key where they exist, recoveries, grants and codes of connected apps,
+  API keys, outside identities, the open invites that the user made, memberships ([14](14-tenants.md)), the user's
+  events and the user. The user's own place ([15](15-places.md)) goes to `removing` in the same commit, with the work
+  that removes its data, as any removal of a place. It writes one event `account_delete` for the user, without an address or device.
+- Machines that the user approved act as themselves ([07](07-devices.md#kinds)) and stay. The commit requires their
+  versions, so a change to one in between refuses it. The application revokes them if they must go.
+- The application adds its own writes to the commit, or refuses the deletion with its own code, for example while
+  the user is the last enabled administrator or the only owner of something. A refusal deletes nothing.
+- The identifier is free afterwards.
+
+## Export
+
+Optional, and off unless the application turns it on. A person in person, with a first-party client, gets what the
+library knows about their account: the identifier, the creation time, devices (name,
+kind, creation, revoked), passkeys (creation, last use, whether they sync) and the account's own events, newest first,
+at most 10 000. It has no key, hash, envelope or token. The application adds its own part.

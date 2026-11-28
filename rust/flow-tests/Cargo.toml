@@ -18,6 +18,7 @@ auth-chad-signup.workspace = true
 auth-chad-testing.workspace = true
 
 [dev-dependencies]
+auth-chad-account.workspace = true
 auth-chad-api-key.workspace = true
 auth-chad-device.workspace = true
 auth-chad-email.workspace = true

@@ -58,6 +58,8 @@ codes! {
     WrongCode => "wrong_code",
     /// Too many codes for this address or account today. Try again tomorrow.
     TooManyCodes => "too_many_codes",
+    /// The typed confirmation is not the account's identifier.
+    Unconfirmed => "unconfirmed",
     /// The domain of this address cannot sign up here.
     DomainRefused => "domain_refused",
     /// The server takes the client address from a header or from proxies, and the request has none.

@@ -16,6 +16,7 @@
 //! | `rs256-sign` | RS256 ID tokens |
 //! | `oidc` | Identity proof from another provider |
 //! | `e2ee` | Identity keys that the server cannot read |
+//! | `account` | Deleting and exporting an account, disabling it |
 //! | `email` | Email addresses as identifiers, emailed codes |
 //! | `mail` | Branded mail from templates, for the outbox |
 //! | `smtp` | `mail`, and an SMTP sender with TLS |
@@ -31,6 +32,8 @@ pub use auth_chad_core::{
 };
 pub use auth_chad_keys as keys;
 
+#[cfg(feature = "account")]
+pub use auth_chad_account as account;
 #[cfg(feature = "api-key")]
 pub use auth_chad_api_key as api_key;
 #[cfg(feature = "axum")]
