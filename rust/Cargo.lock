@@ -415,6 +415,7 @@ name = "auth-chad-signup"
 version = "0.1.0"
 dependencies = [
  "auth-chad-core",
+ "auth-chad-keys",
  "auth-chad-passkey",
  "serde",
 ]

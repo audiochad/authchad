@@ -9,6 +9,12 @@ use auth_chad_session::{self as session, Bind, Opened};
 use auth_chad_signup::{self as signup, Permission};
 pub use auth_chad_testing::{ISSUER, SoftAuthenticator, World, block_on};
 
+/// The verifier of a recovery key, which the default policy needs at signup: an Ed25519 public key.
+pub const RECOVERY: Option<[u8; 32]> = Some([
+    0x3d, 0x40, 0x17, 0xc3, 0xe8, 0x43, 0x89, 0x5a, 0x92, 0xb7, 0x0a, 0xa7, 0x4d, 0x1b, 0x7e, 0xbc, 0x9c, 0x98, 0x2c,
+    0xcf, 0x2e, 0xc4, 0x96, 0x8c, 0xc0, 0xcd, 0x55, 0xf1, 0x2a, 0xf4, 0x66, 0x0c,
+]);
+
 pub const NAMES: Names<'static> = Names { user_name: "jane", display_name: "Jane Doe" };
 
 pub fn code<T>(result: Result<T, Error>) -> Option<Code> {
@@ -80,7 +86,9 @@ impl Person {
         let options = signup::start(ctx, &w.store, &mut draws, permission, name, NAMES).await.unwrap();
         let soft = World::passkey(seed);
         let credential = new_credential(&soft, &options);
-        let created = signup::finish(ctx, &w.store, &mut draws, &options.ceremony, &credential).await.unwrap();
+        let recovery = RECOVERY.filter(|_| ctx.config.policy.recovery_key_required);
+        let created =
+            signup::finish(ctx, &w.store, &mut draws, &options.ceremony, &credential, recovery).await.unwrap();
         let key = SigningKey::ed25519(&[seed; 32]);
         let bind = Bind::Key { jkt: key.public().thumbprint(), native: false };
         let opened = session::open(ctx, &w.store, &mut draws, &created.out.proved, bind).await.unwrap();

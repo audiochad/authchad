@@ -274,23 +274,18 @@ async fn signup_finish<A: Service>(
     let ctx = p.ctx(tenant, ip.as_deref());
     let root = p.ctx(Tenant::ROOT, ip.as_deref());
     let mut draws = p.draws();
-    let made = signup::finish(&ctx, p.store, &mut draws, &body.ceremony, &body.credential).await?;
+    let verifier = match (&body.e2ee, body.recovery_verifier) {
+        (Some(keys), None) => keys.recovery_verifier,
+        (None, verifier) => verifier,
+        (Some(_), Some(_)) => return Err(Code::InvalidRequest.into()),
+    };
+    let made = signup::finish(&ctx, p.store, &mut draws, &body.ceremony, &body.credential, verifier).await?;
     let session = session::open(&root, p.store, &mut draws, &made.out.proved, bind).await?;
     let mut writes = made.writes;
     writes.extend(session.writes);
     writes.extend(new_place(&p, &root, PlaceBy::User, made.out.user.id.0).await?);
-    let verifier = match (&body.e2ee, body.recovery_verifier) {
-        (Some(keys), None) => {
-            writes.extend(e2ee::signup(&root, made.out.user.id, &body.credential.id, keys)?);
-            keys.recovery_verifier
-        }
-        (None, verifier) => verifier,
-        (Some(_), Some(_)) => return Err(Code::InvalidRequest.into()),
-    };
-    match verifier {
-        Some(verifier) => writes.push(auth_chad_recovery::first_key(&root, made.out.user.id, verifier)?),
-        None if p.config.policy.recovery_key_required => return Err(Code::RecoveryKeyRequired.into()),
-        None => {}
+    if let Some(keys) = &body.e2ee {
+        writes.extend(e2ee::signup(&root, made.out.user.id, &body.credential.id, keys)?);
     }
     p.hooks.commit_signup(p.store, &made.out, &body.app, writes).await?;
     Ok(opened(&p, made.out.user.id, session.out, bind, None))

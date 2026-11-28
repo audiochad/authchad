@@ -23,7 +23,8 @@ invite is cancelled while a signup runs, that signup is refused.
 
 One commit: consume the permission, insert the user, insert the passkey, insert external identities, insert the recovery
 key (required while the policy `recovery_key_required` is on, [06](06-recovery.md#recovery-key)), write the event, add
-the application's own rows. The answer to the start of a signup says whether the recovery key is required.
+the application's own rows. The answer to the start of a signup says whether the recovery key is required. The step
+that creates the user checks the policy itself, so no route or adapter can skip it.
 
 ## Invites
 

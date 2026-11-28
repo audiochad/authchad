@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 use auth_chad_core::ceremony;
 use auth_chad_core::row::{Field, Row};
-use auth_chad_core::rows::{ExternalIdentity, Invite, MemberState, Membership, User};
+use auth_chad_core::rows::{ExternalIdentity, Invite, MemberState, Membership, RecoveryKey, User};
 use auth_chad_core::store::Query;
 use auth_chad_core::{
     Code, Ctx, Decision, Draws, Error, Proved, Reader, SignupMode, Stored, Tenant, UnixTime, UserId, Write, token_hash,
@@ -211,7 +211,9 @@ pub struct Created {
     pub invite: Option<Invite>,
 }
 
-/// Creates the user. Add a session, a recovery method and the application's own rows to the same commit. In a tenant,
+/// Creates the user. `recovery` is the verifier of the recovery key: required while the policy
+/// `recovery_key_required` is on (`recovery_key_required` otherwise), and stored in the same commit. Add a session and
+/// the application's own rows to the same commit. In a tenant,
 /// only an invite of that tenant gives the permission, and the user becomes its member.
 pub async fn finish(
     ctx: &Ctx<'_>,
@@ -219,11 +221,15 @@ pub async fn finish(
     draws: &mut impl Draws,
     ceremony: &str,
     credential: &NewCredential,
+    recovery: Option<[u8; 32]>,
 ) -> Result<Decision<Created>, Error> {
     let state = ceremony::finish::<Data>(ctx, "signup", ceremony)?;
     let data = state.data;
     if !ctx.config.policy.allows(data.mode) {
         return Err(Code::SignupClosed.into());
+    }
+    if recovery.is_none() && ctx.config.policy.recovery_key_required {
+        return Err(Code::RecoveryKeyRequired.into());
     }
     let passkey = check_new(ctx, &state.challenge, credential, data.user)?;
     let user = User {
@@ -263,6 +269,10 @@ pub async fn finish(
         proved = proved.with_membership(ctx.tenant);
     }
     writes.push(Write::insert(passkey));
+    if let Some(verifier) = recovery {
+        auth_chad_keys::PublicKey::ed25519(&verifier).map_err(|_| Code::InvalidRequest)?;
+        writes.push(Write::insert(RecoveryKey { user: user.id, verifier, created: ctx.now }));
+    }
     writes.push(Write::insert(ctx.event(draws, Some(user.id), "signup")));
     Ok(Decision { out: Created { user, display_name: data.display_name, proved, invite: used }, writes })
 }
