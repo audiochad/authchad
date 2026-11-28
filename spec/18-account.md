@@ -13,7 +13,8 @@ A person deletes their own account. It is optional for an application, and off u
 - One commit deletes the library's rows of the account: sessions, tokens, user devices and their tokens, passkeys,
   envelopes ([12](12-e2ee.md)) and the recovery key where they exist, recoveries, grants and codes of connected apps,
   API keys, outside identities, the open invites that the user made, memberships ([14](14-tenants.md)), the user's
-  events and the user. It writes one event `account_delete` for the user, without an address or device.
+  events and the user. The user's own place ([15](15-places.md)) goes to `removing` in the same commit, with the work
+  that removes its data, as any removal of a place. It writes one event `account_delete` for the user, without an address or device.
 - Machines that the user approved act as themselves ([07](07-devices.md#kinds)) and stay. The commit requires their
   versions, so a change to one in between refuses it. The application revokes them if they must go.
 - The application adds its own writes to the commit, or refuses the deletion with its own code, for example while
@@ -22,6 +23,7 @@ A person deletes their own account. It is optional for an application, and off u
 
 ## Export
 
-A person in person gets what the library knows about their account: the identifier, the creation time, devices (name,
+Optional, and off unless the application turns it on. A person in person, with a first-party client, gets what the
+library knows about their account: the identifier, the creation time, devices (name,
 kind, creation, revoked), passkeys (creation, last use, whether they sync) and the account's own events, newest first,
 at most 10 000. It has no key, hash, envelope or token. The application adds its own part.

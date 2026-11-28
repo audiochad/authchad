@@ -77,7 +77,7 @@ fn site_full(e2ee: bool, email: bool, open: Option<auth_chad_axum::OpenSignup>, 
         .with_limit(None);
     let auth = if e2ee { auth.with_e2ee() } else { auth };
     let auth = if email { auth.with_email_identity() } else { auth };
-    let auth = if deletion { auth.with_account_deletion() } else { auth };
+    let auth = if deletion { auth.with_account_deletion().with_account_export() } else { auth };
     let auth = Arc::new(match open {
         Some(settings) => auth.with_open_signup(settings).unwrap(),
         None => auth,
@@ -300,11 +300,14 @@ async fn a_person_deletes_their_account_with_a_fresh_passkey_and_the_typed_ident
 }
 
 #[tokio::test]
-async fn deletion_is_off_by_default_and_an_export_has_both_parts() {
-    let s = site(false, false);
+async fn deletion_and_export_are_off_by_default_and_an_export_has_both_parts() {
+    let off = site(false, false);
+    let jane = join(&off, 1, "jane").await;
+    let no = off.call("POST", "/auth/me/delete", &jane.cookie, json!({ "confirm": "jane" })).await;
+    assert_eq!(no.status, StatusCode::NOT_FOUND);
+    assert_eq!(off.call("GET", "/auth/me/export", &jane.cookie, json!(null)).await.status, StatusCode::NOT_FOUND);
+    let s = site_full(false, false, None, true);
     let jane = join(&s, 1, "jane").await;
-    let off = s.call("POST", "/auth/me/delete", &jane.cookie, json!({ "confirm": "jane" })).await;
-    assert_eq!(off.status, StatusCode::NOT_FOUND);
     let got = s.call("GET", "/auth/me/export", &jane.cookie, json!(null)).await;
     assert_eq!(got.status, StatusCode::OK, "{}", got.body);
     assert_eq!((&got.body["identifier"], &got.body["app"]), (&json!("jane"), &json!({ "projects": ["one"] })));

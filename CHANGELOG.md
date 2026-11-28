@@ -37,8 +37,9 @@ auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.1.0", fe
 - Account deletion and export (`auth-chad-account`): `account::delete` removes the library's rows of an account in one
   commit after a fresh passkey and the typed identifier (envelopes and the recovery key only where they exist);
   `account::export` gives its data without keys. `Auth::with_account_deletion` turns on `me/delete`, with the hook
-  `commit_delete` for the application's writes or refusal; `me/export` adds the application's part from `export_data`.
-  The code `unconfirmed`.
+  `commit_delete` for the application's writes or refusal; `Auth::with_account_export` (off by default, first-party and
+  in person) turns on `me/export`, with the application's part from `export_data`. A deletion sends the user's own
+  place to `removing`. The code `unconfirmed`.
 
 ## 0.1.0 (2026-11-28)
 

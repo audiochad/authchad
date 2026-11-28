@@ -119,7 +119,8 @@ invite and a passkey, as with any invite.
 With `with_account_deletion`, `me/delete` deletes the caller's account after a passkey use in the last 15 minutes and
 the identifier typed (`{"confirm", "app"}`). One commit deletes the library's rows (sessions, tokens, user devices,
 passkeys, envelopes and the recovery key where they exist, grants, API keys, open invites, events) and your rows from
-`commit_delete`, which can also refuse. Machines that the user approved stay. `me/export` answers the library's data of
+`commit_delete`, which can also refuse. Machines that the user approved stay; the user's own place goes to `removing`.
+With `with_account_export`, `me/export` answers the library's data of
 the account (identifier, devices, passkey metadata, own events) and your part from `export_data`.
 
 ## Login and fresh login

@@ -279,6 +279,14 @@ pub enum Deletion {
     On,
 }
 
+/// Whether a person can download the data of their own account ([`Auth::with_account_export`]).
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Export {
+    #[default]
+    Off,
+    On,
+}
+
 /// Every default.
 #[derive(Clone, Copy, Default, Debug)]
 pub struct NoHooks;
@@ -342,6 +350,7 @@ pub struct Auth<S, H = NoHooks, C = SystemClock, D = OsDraws, M = (), P = NoPlac
     pub(crate) e2ee: bool,
     pub(crate) email: Option<EmailIdentity>,
     pub(crate) deletion: Deletion,
+    pub(crate) export: Export,
     pub(crate) addresses: bool,
     pub(crate) web_origins: Vec<Box<str>>,
     pub(crate) secure: bool,
@@ -387,6 +396,7 @@ impl<S: Store> Auth<S> {
             e2ee: false,
             email: None,
             deletion: Deletion::Off,
+            export: Export::Off,
             addresses: true,
             web_origins: Vec::new(),
             secure,
@@ -416,6 +426,7 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             e2ee: self.e2ee,
             email: self.email,
             deletion: self.deletion,
+            export: self.export,
             addresses: self.addresses,
             web_origins: self.web_origins,
             secure: self.secure,
@@ -444,6 +455,7 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             e2ee: self.e2ee,
             email: self.email,
             deletion: self.deletion,
+            export: self.export,
             addresses: self.addresses,
             web_origins: self.web_origins,
             secure: self.secure,
@@ -472,6 +484,7 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             e2ee: self.e2ee,
             email: self.email,
             deletion: self.deletion,
+            export: self.export,
             addresses: self.addresses,
             web_origins: self.web_origins,
             secure: self.secure,
@@ -501,6 +514,7 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             e2ee: self.e2ee,
             email: self.email,
             deletion: self.deletion,
+            export: self.export,
             addresses: self.addresses,
             web_origins: self.web_origins,
             secure: self.secure,
@@ -603,6 +617,14 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
     #[must_use]
     pub const fn with_account_deletion(mut self) -> Self {
         self.deletion = Deletion::On;
+        self
+    }
+
+    /// A person in person, with a first-party client, can download what the library knows about their account
+    /// (`me/export`), with your part from [`Hooks::export_data`]. Off by default.
+    #[must_use]
+    pub const fn with_account_export(mut self) -> Self {
+        self.export = Export::On;
         self
     }
 
@@ -713,6 +735,7 @@ pub struct Parts<'a, T: Service + ?Sized> {
     pub(crate) e2ee: bool,
     pub(crate) email: Option<&'a EmailIdentity>,
     pub(crate) deletion: Deletion,
+    pub(crate) export: Export,
     pub(crate) addresses: bool,
     pub(crate) web_origins: &'a [Box<str>],
     pub(crate) secure: bool,
@@ -766,6 +789,7 @@ where
             e2ee: self.e2ee,
             email: self.email.as_ref(),
             deletion: self.deletion,
+            export: self.export,
             addresses: self.addresses,
             web_origins: &self.web_origins,
             secure: self.secure,

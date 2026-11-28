@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 
 use auth_chad_core::row::{Field, Row};
 use auth_chad_core::rows::{
-    ApiKey, AuthCode, Device, DeviceKind, Envelope, Event, ExternalIdentity, Grant, Invite, Membership, Passkey,
+    ApiKey, AuthCode, Device, DeviceKind, Envelope, Event, ExternalIdentity, Grant, Invite, Membership, Passkey, Place,
     Recovery, RecoveryKey, Session, Token, User,
 };
 use auth_chad_core::schema::Feature;
@@ -49,8 +49,9 @@ pub fn confirmed(identifier: Option<&str>, confirm: &str) -> bool {
 
 /// Deletes the library's rows of the account of `fresh`, in one commit: sessions, tokens, user devices, passkeys,
 /// envelopes, the recovery key and recoveries, grants and codes of connected apps, API keys, outside identities, the
-/// invites that the user made and are still open, memberships, the user's events, and the user. One event
-/// `account_delete` stays, without the user's other data. `confirm` is the identifier as the person typed it.
+/// invites that the user made and are still open, memberships, the user's events, and the user. The user's own place
+/// ([`auth_chad_place`]) goes to `removing`, with the work that removes its data. One event `account_delete` stays,
+/// without the user's other data. `confirm` is the identifier as the person typed it.
 pub async fn delete<const S: u64>(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
@@ -86,6 +87,9 @@ pub async fn delete<const S: u64>(
     ]);
     if missing(reader, &[Feature::Tenants]).await?.is_none() {
         writes.push(Write::delete_where::<Membership>("user", id.store()));
+    }
+    if missing(reader, &[Feature::Places]).await?.is_none() && reader.get::<Place>(&[id.0.store()]).await?.is_some() {
+        writes.extend(auth_chad_place::remove(ctx, reader, draws, id.0).await?.writes);
     }
     if let Some(key) = reader.get::<RecoveryKey>(&[id.store()]).await? {
         writes.push(key.delete());

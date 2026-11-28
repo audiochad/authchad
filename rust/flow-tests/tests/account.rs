@@ -106,3 +106,18 @@ fn an_export_has_the_profile_devices_passkeys_and_own_events_without_keys() {
         assert_eq!(code(export(&w.store, UserId([9; 16])).await), Some(Code::NotFound));
     });
 }
+
+#[test]
+fn a_deletion_removes_the_users_own_place_with_its_work() {
+    block_on(async {
+        let w = World::default();
+        let jane = furnished(&w, 1, "jane", false).await;
+        let made = auth_chad_place::create(&w.ctx(), &mut w.draws(), jane.id.0, "\"disk-1\"").unwrap();
+        w.store.commit(made).await.unwrap();
+        let fresh = jane.fresh(&w).await;
+        let deleted = delete(&w.ctx(), &w.store, &mut w.draws(), fresh, "jane").await.unwrap();
+        w.store.commit(deleted.writes).await.unwrap();
+        let place = w.store.get::<auth_chad_core::rows::Place>(&[jane.id.0.store()]).await.unwrap().unwrap();
+        assert_eq!(place.row.state, auth_chad_core::rows::PlaceState::Removing, "the worker removes its data");
+    });
+}

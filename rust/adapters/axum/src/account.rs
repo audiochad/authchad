@@ -8,10 +8,10 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
-use crate::extract::{FreshLogin, InPerson, Seen};
+use crate::extract::{FirstParty, FreshLogin, InPerson, Seen};
 use crate::routes::forget;
 use crate::tenant::Here;
-use crate::{By, Deletion, Hooks, Refusal, Refused, Service};
+use crate::{By, Deletion, Export as Exports, Hooks, Refusal, Refused, Service};
 
 type St<A> = State<Arc<A>>;
 
@@ -52,8 +52,11 @@ struct ExportBody {
     app: serde_json::Value,
 }
 
-async fn export<A: Service>(who: InPerson, State(auth): St<A>) -> Result<Json<ExportBody>, Refused> {
+async fn export<A: Service>(_: FirstParty, who: InPerson, State(auth): St<A>) -> Result<Json<ExportBody>, Refused> {
     let p = auth.auth();
+    if p.export == Exports::Off {
+        return Err(Refused(Code::NotFound));
+    }
     let user = who.0.in_person()?;
     let library = account::export(p.store, user).await?;
     Ok(Json(ExportBody { library, app: p.hooks.export_data(p.store, user).await }))

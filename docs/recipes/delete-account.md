@@ -36,7 +36,7 @@ impl Hooks<SqliteStore> for App {
 }
 
 fn routes(auth: Auth<SqliteStore, App>) -> Arc<Auth<SqliteStore, App>> {
-    Arc::new(auth.with_account_deletion())
+    Arc::new(auth.with_account_deletion().with_account_export())
 }
 ```
 
@@ -46,5 +46,7 @@ fn routes(auth: Auth<SqliteStore, App>) -> Arc<Auth<SqliteStore, App>> {
 | `GET me/export` | — | The identifier, devices, passkeys (no keys), own events, and `app` |
 
 - Ask for the passkey again (`step-up`) right before the deletion: it needs a use in the last 15 minutes.
+- Both routes are off by default: `with_account_deletion` and `with_account_export` turn them on.
+- The user's own place goes to `removing`, and the worker removes its data.
 - Machines that the user approved stay. Revoke them in `commit_delete` if they must go.
 - Without the axum adapter, call `auth_chad::account::delete` and `export`.

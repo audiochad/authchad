@@ -108,6 +108,7 @@ name = "auth-chad-account"
 version = "0.1.0"
 dependencies = [
  "auth-chad-core",
+ "auth-chad-place",
  "serde",
 ]
 
