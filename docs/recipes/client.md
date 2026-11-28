@@ -41,12 +41,14 @@ use auth_chad_client::browser::{Fetch, Passkey, WebClock, WebDraws};
 
 let mut client = Client::new(Fetch, WebClock, WebDraws, "https://api.example.com", "myapp/v1", key);
 let (_session, keys) = client.signup(&Passkey, Signup { display_name: "Jane", ..Signup::default() }, true).await?;
-let keys = keys.expect("with e2ee");      // show keys.recovery.display() once; keep keys.secret in memory only
+let keys = keys.expect("a recovery key"); // show keys.recovery.display() once; keep keys.secret in memory only
 let back = client.login(&Passkey, true).await?;   // back.secret: the identity secret, opened with the passkey
 ```
 
 - **Where the API is:** `mounted_at` follows the server's `Auth::mounted_at`; the default is `/auth`.
 - **The page on another host:** see [start](start.md): `Config` origins and `with_web_origins`.
+- **Recovery key:** while the server's policy needs one (the default), `signup` makes a recovery key and returns it in
+  `Keys::recovery`; show it once. `Keys::secret` is there only with end-to-end encryption.
 - **End-to-end encryption:** `signup(.., true)` makes the identity secret and a recovery key. `login`, `recover`,
   `add_passkey(.., Some(&secret))` and `new_recovery_key` keep the envelopes. A passkey that gives no PRF output at
   creation is asked once more.

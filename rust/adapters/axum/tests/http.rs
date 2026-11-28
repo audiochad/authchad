@@ -206,7 +206,8 @@ fn site_full(
     keys: Option<ApiKeys>,
     e2ee: bool,
 ) -> Site {
-    let config = edit(Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap());
+    let mut config = edit(Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap());
+    config.policy.recovery_key_required = false;
     let (clock, draws) = (FakeClock::default(), SeqDraws::default());
     let scope = |name: &str, write| Scope { name: name.into(), description: name.into(), connected: true, write };
     let provider = Provider {
@@ -1515,7 +1516,8 @@ async fn pages_on_listed_origins_get_cors_and_others_do_not() {
 
 #[tokio::test]
 async fn without_addresses_events_have_none() {
-    let config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap();
+    let mut config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap();
+    config.policy.recovery_key_required = false;
     let store = MemStore::default();
     let auth = Arc::new(Auth::new(config, &[1; 32], store.clone()).unwrap().without_addresses());
     let router: Router = auth.router();

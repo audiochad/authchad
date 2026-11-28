@@ -105,7 +105,8 @@ fn app_routes() -> Router {
 }
 
 fn site(tenancy: Tenancy, by: Option<PlaceBy>) -> Site {
-    let config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap();
+    let mut config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap();
+    config.policy.recovery_key_required = false;
     let (clock, draws) = (FakeClock::default(), SeqDraws::default());
     let auth = Auth::new(config, &[1; 32], MemStore::default())
         .unwrap()

@@ -28,6 +28,7 @@ fn auth(master: &[u8; 32]) -> Result<Arc<Auth<SqliteStore>>, Box<dyn std::error:
   optional features: add them with `&[Feature::Tenants]` when you use them, and call `auth.check_tables()` at start.
 - **Routes:** `Router::new()….with_state(auth.clone()).merge(auth.router())`. The API is below `/auth`.
 - **Page:** `import { signup, login, logout, session, stepUp } from "/auth/auth-chad.js"`. Call them from a click.
+  `signup()` answers `recovery_key` while the policy needs one (the default): show it to the person once.
 - **Behind a proxy:** `with_proxies(n)` ([load-balancer](load-balancer.md)).
 - **A web app on another host** (for example `app.example.com` calling `api.example.com`): list its origin in
   `Config` origins (for passkeys) and in `with_web_origins` (for CORS). Its calls carry no cookies, so it logs in with

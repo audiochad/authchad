@@ -14,11 +14,12 @@ use crate::Refused;
 pub(crate) struct SignupKeys {
     /// The identity key, sealed with the new passkey's PRF output.
     envelope: Envelope,
-    /// The identity key, sealed with the recovery key.
-    recovery_envelope: Envelope,
+    /// The identity key, sealed with the recovery key. With the verifier, or neither.
+    #[serde(default)]
+    recovery_envelope: Option<Envelope>,
     /// The public key of the recovery key's signer.
-    #[serde(with = "auth_chad_core::encoding::serde_b64::array")]
-    recovery_verifier: [u8; 32],
+    #[serde(default, with = "auth_chad_core::encoding::serde_b64::option_array")]
+    pub(crate) recovery_verifier: Option<[u8; 32]>,
 }
 
 /// The fields for end-to-end encryption are there exactly when the mode is on.
@@ -26,12 +27,15 @@ pub(crate) fn expect<T>(on: bool, given: Option<&T>) -> Result<(), Refused> {
     if on == given.is_some() { Ok(()) } else { Err(Refused(Code::InvalidRequest)) }
 }
 
-pub(crate) fn signup(ctx: &Ctx<'_>, user: UserId, credential: &[u8], keys: &SignupKeys) -> Result<[Write; 3], Error> {
-    Ok([
-        e2ee::attach_passkey(ctx, user, credential, &keys.envelope),
-        e2ee::attach_recovery(ctx, user, &keys.recovery_envelope),
-        auth_chad_recovery::first_key(ctx, user, keys.recovery_verifier)?,
-    ])
+/// The envelopes of a signup. The recovery key's row comes with the signup's verifier.
+pub(crate) fn signup(ctx: &Ctx<'_>, user: UserId, credential: &[u8], keys: &SignupKeys) -> Result<Vec<Write>, Error> {
+    let mut writes = Vec::from([e2ee::attach_passkey(ctx, user, credential, &keys.envelope)]);
+    match (&keys.recovery_envelope, keys.recovery_verifier) {
+        (Some(envelope), Some(_)) => writes.push(e2ee::attach_recovery(ctx, user, envelope)),
+        (None, None) => {}
+        _ => return Err(Code::InvalidRequest.into()),
+    }
+    Ok(writes)
 }
 
 /// The envelope of the passkey that was used. A passkey from before the mode has none.

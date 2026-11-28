@@ -35,3 +35,9 @@ A tenant with stricter rules can require a longer wait or an owner's approval in
 
 A user signs a server challenge with a key from the recovery key, or opens an envelope with it (`e2ee`). The server
 never sees the recovery key. It can be replaced after a fresh login.
+
+The policy `recovery_key_required` is on by default. Then a signup is complete only with the verifier of a recovery key
+in its commit, and a signup without one is refused with `recovery_key_required`. The client makes the key, sends only
+the verifier (with `e2ee` also the identity key sealed with it, [12](12-e2ee.md)), and shows the key to the person
+once. Without `e2ee`, the recovery key is a recovery method like the others; with `e2ee`, it is also the only way back to
+the identity key. An application turns the policy off only where it has another way back.

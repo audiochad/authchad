@@ -88,6 +88,9 @@ sequenceDiagram
 - A ceremony takes two requests. Its state travels in a sealed token, and the challenge is marked as used at the end,
   so each ceremony works once.
 - Your `commit_signup` hook adds your own rows (a profile, a first project) to the same commit, or refuses the signup.
+- By default the policy requires a recovery key at signup: the client makes it, sends its verifier with
+  `signup/finish`, and shows the key once (`signup()` in the browser script answers `recovery_key`). Without it, the
+  answer is `recovery_key_required`. Turn `Policy::recovery_key_required` off only with another way back.
 - An invite can name the identifier of the new account, for example an address that the inviter vouches for. The
   signup then gets that identifier: it can leave it out, and a different one is refused.
 

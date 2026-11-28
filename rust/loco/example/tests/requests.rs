@@ -14,6 +14,13 @@ use serde_json::{Value, json};
 
 const ORIGIN: &str = "http://localhost:5150";
 
+/// The verifier of a recovery key, which the default policy needs in a signup.
+fn verifier(options: &Value) -> Value {
+    let namespace = options["namespace"].as_str().unwrap();
+    let key = auth_chad::recovery::recovery_signer(namespace, &[5; 32]).unwrap();
+    serde_json::to_value(key.public().jwk()).unwrap()["x"].clone()
+}
+
 fn with_app<F, Fut>(test: F)
 where
     F: FnOnce(Site, AppContext) -> Fut,
@@ -60,7 +67,8 @@ impl Site {
         assert_eq!(options.status, StatusCode::OK, "{}", options.body);
         let made = soft.create(&unb64_array::<32>(options.body["challenge"].as_str().unwrap()).unwrap());
         let body = json!({ "ceremony": options.body["ceremony"], "credential": { "id": b64(&soft.credential_id),
-            "client_data_json": b64(&made.client_data_json), "attestation_object": b64(&made.attestation_object) } });
+            "client_data_json": b64(&made.client_data_json), "attestation_object": b64(&made.attestation_object) },
+            "recovery_verifier": verifier(&options.body) });
         self.call("POST", "/auth/signup/finish", "", body).await
     }
 
@@ -201,7 +209,8 @@ fn a_key_session_works_on_loco_routes() {
         let options = s.call("POST", "/auth/signup/start", "", json!({ "display_name": "Jane" })).await.body;
         let made = soft.create(&unb64_array::<32>(options["challenge"].as_str().unwrap()).unwrap());
         let body = json!({ "ceremony": options["ceremony"], "credential": { "id": b64(&soft.credential_id),
-            "client_data_json": b64(&made.client_data_json), "attestation_object": b64(&made.attestation_object) } });
+            "client_data_json": b64(&made.client_data_json), "attestation_object": b64(&made.attestation_object) },
+            "recovery_verifier": verifier(&options) });
         let req = s.server.post("/auth/signup/finish").add_header("dpop", proof("POST", "/auth/signup/finish", None));
         let done: Value = req.json(&body).await.json();
         let token = done["access_token"].as_str().unwrap();

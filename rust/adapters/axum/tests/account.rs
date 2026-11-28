@@ -68,7 +68,18 @@ fn site_with(e2ee: bool, email: bool, open: Option<auth_chad_axum::OpenSignup>) 
 }
 
 fn site_full(e2ee: bool, email: bool, open: Option<auth_chad_axum::OpenSignup>, deletion: bool) -> Site {
-    let config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap();
+    let mut config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap();
+    config.policy.recovery_key_required = true;
+    site_of(config, e2ee, email, open, deletion)
+}
+
+fn site_policy(e2ee: bool, key: bool) -> Site {
+    let mut config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap();
+    config.policy.recovery_key_required = key;
+    site_of(config, e2ee, false, None, false)
+}
+
+fn site_of(config: Config, e2ee: bool, email: bool, open: Option<auth_chad_axum::OpenSignup>, deletion: bool) -> Site {
     let (clock, store, app) = (FakeClock::default(), MemStore::default(), App::default());
     let auth = Auth::new(config, &[1; 32], store.clone())
         .unwrap()
@@ -137,9 +148,11 @@ async fn join_with(s: &Site, seed: u8, body: Value) -> Person {
     let options = s.call("POST", "/auth/signup/start", "", body).await;
     assert_eq!(options.status, StatusCode::OK, "{}", options.body);
     let mut finish = created(&soft, &options.body);
+    if !s.e2ee {
+        finish["recovery_verifier"] = verifier(seed);
+    }
     if s.e2ee {
-        let key = auth_chad_recovery::recovery_signer("test/v1", &[seed; 32]).unwrap();
-        let verifier = serde_json::to_value(key.public().jwk()).unwrap()["x"].clone();
+        let verifier = verifier(seed);
         let seal = |unlock: u8, kid: &str, method| {
             let context = auth_chad_e2ee::Context { namespace: "test/v1", user: "u", kid, method };
             let sealed = auth_chad_e2ee::seal(&mut SeqDraws::default(), &[unlock; 32], context, &[9; 64]).unwrap();
@@ -152,6 +165,11 @@ async fn join_with(s: &Site, seed: u8, body: Value) -> Person {
     let done = s.call("POST", "/auth/signup/finish", "", finish).await;
     assert_eq!(done.status, StatusCode::OK, "{}", done.body);
     Person { cookie: done.cookie.unwrap() }
+}
+
+fn verifier(seed: u8) -> Value {
+    let key = auth_chad_recovery::recovery_signer("test/v1", &[seed; 32]).unwrap();
+    serde_json::to_value(key.public().jwk()).unwrap()["x"].clone()
 }
 
 fn last_code(mails: &[String]) -> String {
@@ -314,4 +332,53 @@ async fn deletion_and_export_are_off_by_default_and_an_export_has_both_parts() {
     assert_eq!(got.body["passkeys"].as_array().unwrap().len(), 1);
     assert!(got.body["passkeys"][0].get("public_key").is_none() && got.body.get("envelopes").is_none());
     assert!(got.body["events"].as_array().is_some_and(|e| !e.is_empty()));
+}
+
+fn sealed(unlock: u8, kid: &str, method: auth_chad_e2ee::Method) -> Value {
+    let context = auth_chad_e2ee::Context { namespace: "test/v1", user: "u", kid, method };
+    serde_json::to_value(auth_chad_e2ee::seal(&mut SeqDraws::default(), &[unlock; 32], context, &[9; 64]).unwrap())
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_policy_needs_a_recovery_key_in_the_signup_with_and_without_e2ee() {
+    for (e2ee, required) in [(false, true), (false, false), (true, true), (true, false)] {
+        let s = site_policy(e2ee, required);
+        let soft = World::passkey(1);
+        let start =
+            || s.call("POST", "/auth/signup/start", "", json!({ "display_name": "Jane", "identifier": "jane" }));
+        let options = start().await;
+        assert_eq!(options.body["recovery_key"], json!(required));
+        assert_eq!(options.body["namespace"], "test/v1");
+        let mut bare = created(&soft, &options.body);
+        if e2ee {
+            bare["e2ee"] = json!({ "envelope": sealed(1, "a", auth_chad_e2ee::Method::Prf) });
+        }
+        let plain = s.call("POST", "/auth/signup/finish", "", bare).await;
+        if required {
+            assert_eq!(
+                (plain.status, &plain.body["error"]),
+                (StatusCode::BAD_REQUEST, &json!("recovery_key_required"))
+            );
+            assert_eq!(s.store.count("users"), 0, "e2ee {e2ee}");
+            let mut full = created(&soft, &start().await.body);
+            if e2ee {
+                let recovery = sealed(2, "recovery", auth_chad_e2ee::Method::Recovery);
+                let envelope = sealed(1, "a", auth_chad_e2ee::Method::Prf);
+                full["e2ee"] =
+                    json!({ "envelope": envelope, "recovery_envelope": recovery, "recovery_verifier": verifier(5) });
+                let mut both = full.clone();
+                both["recovery_verifier"] = verifier(5);
+                assert_eq!(s.call("POST", "/auth/signup/finish", "", both).await.body["error"], "invalid_request");
+            } else {
+                full["recovery_verifier"] = verifier(5);
+            }
+            let done = s.call("POST", "/auth/signup/finish", "", full).await;
+            assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+            assert_eq!(s.store.count("recovery_keys"), 1);
+        } else {
+            assert_eq!(plain.status, StatusCode::OK, "{}", plain.body);
+            assert_eq!((s.store.count("users"), s.store.count("recovery_keys")), (1, 0));
+        }
+    }
 }
