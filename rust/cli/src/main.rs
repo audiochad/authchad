@@ -1,14 +1,16 @@
 mod docs;
-mod doctor;
 mod members;
+mod new;
 
 use std::io::Write as _;
 use std::process::ExitCode;
 
 use auth_chad_core::Prefix;
 use auth_chad_core::schema::Feature;
+use auth_chad_doctor as doctor;
 
 const USAGE: &str = "usage:
+  auth-chad new <dir> [--postgres]
   auth-chad schema sqlite [--prefix auth_] [--with tenants,places]
   auth-chad schema postgres [--prefix auth_] [--schema public] [--with tenants,places]
   auth-chad feature sqlite|postgres tenants|places [--prefix auth_] [--schema public]
@@ -76,6 +78,12 @@ fn run(args: &[String]) -> Result<(String, bool), String> {
             let ok = checks.iter().all(|c| c.ok);
             let json = args.iter().any(|a| a == "--json");
             Ok((if json { doctor::json(&checks) } else { doctor::text(&checks) }, ok))
+        }
+        ["new", ..] => {
+            let mut dirs = words.iter().skip(1).filter(|w| !w.starts_with("--"));
+            let (Some(dir), None) = (dirs.next(), dirs.next()) else { return Err(USAGE.into()) };
+            let postgres = words.contains(&"--postgres");
+            Ok((new::write(std::path::Path::new(dir), postgres)?, true))
         }
         ["docs"] => Ok((docs::list(), true)),
         ["docs", "--open"] => Ok((docs::open()?, true)),

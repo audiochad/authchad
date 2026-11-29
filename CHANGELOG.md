@@ -38,6 +38,15 @@ auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.2.0", fe
 - `recovery::link_finish` checks that the recovery's user is the ceremony's user (`ceremony_invalid` otherwise).
 - Spec 00 lists the three derived server keys (`/ceremony`, `/dpop-nonce`, `/link`) and drops the cookie key, which
   never existed. Spec 03 states that removing a passkey keeps the session that removes it.
+- `auth-chad new <dir> [--postgres]` writes a minimal axum application: `Cargo.toml` on the current tag, `src/main.rs`
+  with a `migrate` step and the master key from `AUTH_CHAD_MASTER`, a page with signup and login, a `.gitignore` and a
+  README. It refuses a directory that is not empty and never replaces a file.
+- The skill `skills/auth-chad-setup` walks a coding agent through adding authchad to a new or existing axum or Loco
+  application.
+- The Loco adapter registers operator tasks with `tasks::register`: `auth_chad:invite`, `auth_chad:users`,
+  `auth_chad:disable`, `auth_chad:enable` and `auth_chad:doctor`, next to `auth_work`. `Settings::signup_page`
+  (default `/signup`) is the page of invite links.
+- The checks of `auth-chad doctor` are in the crate `auth-chad-doctor`, which the CLI and the Loco adapter use.
 - The Loco example (`rust/loco/example`) shows and tests email identity, account deletion and account export: the code
   mail goes through Loco's mailer, `commit_identifier` writes `users.email`, `commit_delete` deletes the user's rows in
   the same transaction, and `export_data` adds the user's notes. Its `verified_address` compares the lookup key of the

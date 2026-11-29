@@ -7,7 +7,16 @@
 //! | `initializers` | [`Tables`] |
 //! | `before_routes` | [`routes`] |
 //! | `middlewares` | [`middlewares`] |
-//! | `register_tasks` | [`Work`] |
+//! | `register_tasks` | [`tasks::register`]: `auth_work` and the operator tasks below |
+//!
+//! | Task | Does |
+//! |---|---|
+//! | `auth_work` | Prunes, sends the mails that wait, runs the work of places ([`Work`]) |
+//! | `auth_chad:invite email:<address> [mail:true]` | An invite for one account with that identifier: prints the link, or queues it for `Hooks::send` |
+//! | `auth_chad:users` | Every account: ID, identifier, creation time, state. No credentials |
+//! | `auth_chad:disable email:<address> [dry_run:true] [machines:true]` | Ends every session, revokes the devices, deletes the user's invites |
+//! | `auth_chad:enable email:<address>` | Lets the account log in again |
+//! | `auth_chad:doctor [site:<url>] [api:<url>]` | The checks of `auth-chad doctor` |
 
 use std::marker::PhantomData;
 use std::net::{IpAddr, SocketAddr};
@@ -32,6 +41,8 @@ use loco_rs::task::{Task, TaskInfo, Vars};
 use loco_rs::{Error, Result};
 use serde::Deserialize;
 
+pub mod tasks;
+
 pub use auth_chad_axum as axum_adapter;
 pub use auth_chad_sea_orm as sea_orm_adapter;
 
@@ -51,6 +62,13 @@ pub struct Settings {
     /// The environment variable that has the master key: 32 random bytes, base64url without padding.
     #[serde(default = "default_master")]
     pub master_env: String,
+    /// The path of the signup page on the first origin, for invite links. It reads `?invite=`.
+    #[serde(default = "default_signup_page")]
+    pub signup_page: String,
+}
+
+fn default_signup_page() -> String {
+    "/signup".into()
 }
 
 fn default_prefix() -> String {

@@ -213,6 +213,10 @@ impl Hooks<SeaOrmStore> for Accounts {
                 let text = format!("A passkey was {change} your account. If you did not do this, use your recovery key.");
                 (to, "Your passkeys changed", text)
             }
+            Mail::App { kind: auth_chad_loco::tasks::INVITE_MAIL, to, data } => {
+                let link = format!("http://localhost:5150/signup?invite={data}");
+                (to, "You are invited", format!("Make your account with a passkey: {link}"))
+            }
             Mail::App { .. } => return false,
         };
         let email = Email { to: to.into(), subject: subject.into(), html: text.clone(), text, ..Default::default() };

@@ -1,5 +1,7 @@
 # Start
 
+A new application: `auth-chad new <dir>` (add `--postgres` for PostgreSQL) writes this setup as a whole axum application.
+
 ```toml
 [dependencies]
 auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.2.0", features = ["axum", "sqlite"] }

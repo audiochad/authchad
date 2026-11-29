@@ -158,10 +158,9 @@ name = "auth-chad-cli"
 version = "0.2.0"
 dependencies = [
  "auth-chad-core",
+ "auth-chad-doctor",
  "auth-chad-postgres",
  "auth-chad-sqlite",
- "serde_json",
- "ureq",
 ]
 
 [[package]]
@@ -216,6 +215,14 @@ dependencies = [
  "auth-chad-dpop",
  "auth-chad-keys",
  "serde",
+]
+
+[[package]]
+name = "auth-chad-doctor"
+version = "0.2.0"
+dependencies = [
+ "serde_json",
+ "ureq",
 ]
 
 [[package]]

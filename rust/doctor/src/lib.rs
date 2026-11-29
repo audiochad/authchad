@@ -1,3 +1,5 @@
+//! Checks a deployment from the outside: the page, the account API below `/auth`, HTTPS, headers and the clock.
+
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
