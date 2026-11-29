@@ -5,6 +5,8 @@
 # Understand
 
 - [Concepts](docs/wiki/concepts.md)
+- [How passkeys work](docs/wiki/passkeys.md)
+- [Keys](docs/wiki/keys.md)
 - [Map](docs/wiki/map.md)
 - [Data](docs/wiki/data.md)
 - [Flows](docs/wiki/flows.md)

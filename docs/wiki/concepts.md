@@ -18,6 +18,9 @@ setting that weakens them.
 A person proves a **passkey**. A program proves a **device key**. A browser session or an app signs every request with
 its **session key** (DPoP). A copied database row, log line or token cannot log anyone in.
 
+[How passkeys work](passkeys.md) explains passkeys for every reader. [Keys](keys.md) lists every key and secret, who
+holds it and what the server stores.
+
 ### 2. A flow decides, the application commits
 
 Each step (signup, login, device approval) is a flow: a function that reads, applies the rules and returns a decision.
@@ -94,6 +97,11 @@ with a fake clock and fake random bytes.
 | **Tenant** | An organization or customer inside a realm. Each session belongs to one tenant. Without tenants, everything is in the root tenant | `Tenant`, `Tenant::ROOT` |
 | **Membership** | Permission for a user to enter a tenant, with your own columns such as a role | `Membership`, `Member` |
 | **Passkey** | A key on a person's device, checked with WebAuthn | `Passkey` row, `passkey` flow |
+| **User verification** | The device checks the person (face, fingerprint, PIN) before it signs. authchad requires it | `require_user_verification` |
+| **Synced passkey** | A passkey that a password manager copies to the person's other devices. The backup eligible (BE) flag marks it | `backup_eligible`, `Policy::device_bound_passkeys` |
+| **Cross-device login** | Login on a computer with a passkey on a phone, through a QR code and a Bluetooth proximity check | browser and platform |
+| **Session key** | The key pair that a client makes for one session and signs DPoP proofs with. The server stores its thumbprint | `jkt` |
+| **Master key** | The server's 32-byte secret, outside the database. The ceremony, nonce and link keys are derived from it | `Keys::new` |
 | **Device key** | A key that a CLI, app or machine holds. A user device acts as its user; a machine acts as itself | `Device`, `Subject::Machine` |
 | **Session** | A lasting login: a cookie for page loads, or a key-bound token | `Session` |
 | **DPoP** | Demonstration of Proof of Possession: the client signs each request with the session's key, so a stolen token is useless alone | `dpop` crate |
@@ -111,8 +119,10 @@ with a fake clock and fake random bytes.
 | **Event** | An audit row for each change to an account | `Event` |
 | **Outbox** | Work that runs after a commit, such as sending mail, at least once | `Outbox`, `work` |
 | **Place** | The location of a tenant's or user's data when it is outside the users' database | `Place`, `Placement` |
+| **PRF output** | A secret that a passkey gives the client during a prompt (WebAuthn PRF extension). With `e2ee` only, it opens the passkey's envelope | `e2ee::prf_input` |
 | **Envelope** | An encrypted copy of an end-to-end encryption secret that one passkey (PRF) or the recovery key opens | `Envelope` |
 | **Recovery key** | A long random key that the person stores, used to regain access. By default every signup makes one (`Policy::recovery_key_required`) | `RecoveryKey` |
+| **Verifier** | The Ed25519 public key that the client derives from the recovery key. The server stores only this | `RecoveryKey.verifier`, `recovery_signer` |
 | **Email identity** | An optional mode where the identifier is an email address, with an ASCII lower-case lookup key | `with_email_identity`, `core::email` |
 | **Emailed code** | Six digits that prove an address once, for 10 minutes; a wrong code uses its state up | `email` flow, `wrong_code` |
 | **Account deletion** | One commit that removes the library's rows of an account and the application's rows, after a fresh login and the typed identifier | `account::delete`, `commit_delete` |
