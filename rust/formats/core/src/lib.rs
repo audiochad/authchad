@@ -17,6 +17,7 @@ pub mod __private {
     pub use alloc::vec::Vec;
 }
 pub mod member;
+pub mod outbox;
 pub mod policy;
 pub mod proof;
 pub mod row;

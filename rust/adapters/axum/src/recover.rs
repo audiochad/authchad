@@ -13,10 +13,10 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
 use crate::e2ee;
+use crate::e2ee::Envelope;
 use crate::extract::{FreshLogin, InPerson, MaybeProof, Public, Seen};
 use crate::routes::{Finish, SENSITIVE, opened, page};
 use crate::{By, Hooks, Parts, Refusal, Refused, Service, deliver};
-use auth_chad_e2ee::Envelope;
 
 type St<A> = State<Arc<A>>;
 type Result<T> = core::result::Result<T, Refused>;
@@ -219,7 +219,7 @@ async fn key_finish<A: Service>(
     let mut done =
         recovery::key_finish(&ctx, p.store, &mut p.draws(), &b.ceremony, &b.signature, &b.credential).await?;
     if let Some(envelope) = &b.envelope {
-        done.writes.push(auth_chad_e2ee::attach_passkey(&ctx, done.out.user(), &b.credential.id, envelope));
+        done.writes.push(e2ee::passkey(&ctx, done.out.user(), &b.credential.id, envelope)?);
     }
     finish(&p, ip.as_deref(), bind, done).await
 }

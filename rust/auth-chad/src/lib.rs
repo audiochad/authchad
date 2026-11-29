@@ -15,7 +15,7 @@
 //! | `provider` | `OAuth` for first-party and connected apps |
 //! | `rs256-sign` | RS256 ID tokens |
 //! | `oidc` | Identity proof from another provider |
-//! | `e2ee` | Identity keys that the server cannot read |
+//! | `e2ee` | Identity keys that the server cannot read. With `axum`: `with_e2ee`. With `client`: the identity key flows and sealing it to a user device (HPKE) |
 //! | `account` | Deleting and exporting an account, disabling it |
 //! | `email` | Email addresses as identifiers, emailed codes |
 //! | `mail` | Branded mail from templates, for the outbox |

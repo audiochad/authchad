@@ -208,6 +208,11 @@ impl Hooks<SeaOrmStore> for Accounts {
                 "Your address changed",
                 format!("Your account now uses {new}. If you did not do this, log in or use your recovery key."),
             ),
+            Mail::Passkey { to, added } => {
+                let change = if added { "added to" } else { "removed from" };
+                let text = format!("A passkey was {change} your account. If you did not do this, use your recovery key.");
+                (to, "Your passkeys changed", text)
+            }
             Mail::App { .. } => return false,
         };
         let email = Email { to: to.into(), subject: subject.into(), html: text.clone(), text, ..Default::default() };

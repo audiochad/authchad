@@ -1,5 +1,6 @@
 //! A client of the account API, for a CLI and for wasm in a browser. It sends requests through [`Http`], proves its key
-//! with `DPoP` on each request, renews its token, and with end-to-end encryption seals and opens the identity key.
+//! with `DPoP` on each request, and renews its token. With the `e2ee` feature it seals and opens the identity key, also
+//! for a user device.
 
 #[cfg(feature = "browser")]
 pub mod browser;
@@ -11,6 +12,8 @@ use auth_chad_core::encoding::{b64, unb64_array};
 use auth_chad_core::{Clock, DeviceId, Draws, SessionId, UnixTime, UserId};
 use auth_chad_dpop::{Target, assertion, prove};
 use auth_chad_e2ee::{self as e2ee, Context, Envelope, Method, RECOVERY_KID, RecoveryKey, SECRET_LEN};
+#[cfg(feature = "e2ee")]
+pub use auth_chad_e2ee::{DeviceEnvelope, DeviceKey};
 use auth_chad_keys::SigningKey;
 pub use auth_chad_passkey::{Assertion, CreationOptions, NewCredential, RequestOptions};
 use serde::Deserialize;
@@ -22,6 +25,8 @@ const JWT_BEARER: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 const DEVICE_CODE: &str = "urn:ietf:params:oauth:grant-type:device_code";
 /// A token is renewed when it ends within this many seconds.
 const RENEW_MARGIN: u64 = 30;
+/// The identity key flows need the `e2ee` feature.
+const E2EE: bool = cfg!(feature = "e2ee");
 
 pub type Prf = Zeroizing<[u8; 32]>;
 pub type Secret = Zeroizing<[u8; SECRET_LEN]>;
@@ -46,6 +51,8 @@ pub enum Error {
     NoPrf,
     #[error("the key does not open")]
     Key,
+    #[error("end-to-end encryption is not built in: the `e2ee` feature is off")]
+    Unsupported,
 }
 
 impl Error {
@@ -180,6 +187,32 @@ pub enum Poll {
 struct TokenAnswer {
     access_token: String,
     expires_in: u64,
+    #[cfg(feature = "e2ee")]
+    #[serde(default)]
+    user: Option<UserId>,
+    #[cfg(feature = "e2ee")]
+    #[serde(default)]
+    envelope: Option<DeviceEnvelope>,
+}
+
+/// A device request, as the approving person sees it. `fingerprint` comes from the keys here, so that a server cannot
+/// show the fingerprint of other keys. The person compares it with the one that the device shows.
+#[derive(Clone, Debug, Deserialize)]
+pub struct WaitingDevice {
+    pub device: DeviceId,
+    pub name: String,
+    /// The device's key, as a canonical JWK.
+    pub public_key: String,
+    /// The device's X25519 key, if it sent one for the identity key.
+    #[serde(default, with = "auth_chad_core::encoding::serde_b64::option_array")]
+    pub enc_key: Option<[u8; 32]>,
+    pub scope: String,
+    pub data: String,
+    #[serde(default)]
+    pub ip: Option<String>,
+    pub created: UnixTime,
+    #[serde(skip)]
+    pub fingerprint: String,
 }
 
 #[derive(Deserialize)]
@@ -215,6 +248,8 @@ pub struct Client<H, C, D> {
     nonce: Option<String>,
     device: Option<DeviceId>,
     label: fn(UserId) -> String,
+    #[cfg(feature = "e2ee")]
+    sealed: Option<(UserId, DeviceEnvelope)>,
 }
 
 fn label(user: UserId) -> String {
@@ -235,6 +270,16 @@ fn parse<T: DeserializeOwned>(res: &Response) -> Result<T, Error> {
     serde_json::from_slice(&res.body).map_err(|_| Error::Malformed)
 }
 
+fn escape(text: &str, out: &mut String) {
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+}
+
 /// `application/x-www-form-urlencoded`.
 fn form(pairs: &[(&str, &str)]) -> Vec<u8> {
     let mut out = String::new();
@@ -244,13 +289,7 @@ fn form(pairs: &[(&str, &str)]) -> Vec<u8> {
         }
         out.push_str(k);
         out.push('=');
-        for b in v.bytes() {
-            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
-                out.push(char::from(b));
-            } else {
-                let _ = write!(out, "%{b:02X}");
-            }
-        }
+        escape(v, &mut out);
     }
     out.into_bytes()
 }
@@ -271,6 +310,8 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
             nonce: None,
             device: None,
             label,
+            #[cfg(feature = "e2ee")]
+            sealed: None,
         }
     }
 
@@ -379,6 +420,7 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
                 .map_err(|_| Error::Key)?;
             let body = Body::Form(form(&[("grant_type", JWT_BEARER), ("assertion", &signed)]));
             let got: TokenAnswer = self.public("POST", "/oauth/token", body).await?;
+            self.keep_sealed(&got);
             self.set_token(got.access_token, got.expires_in);
             return Ok(());
         }
@@ -479,6 +521,9 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         ask: Signup<'_>,
         e2ee: bool,
     ) -> Result<(Session, Option<Keys>), Error> {
+        if e2ee && !E2EE {
+            return Err(Error::Unsupported);
+        }
         let start = json!({ "invite": ask.invite, "identifier": ask.identifier, "display_name": ask.display_name });
         let started: SignupStarted = self.public("POST", &self.account("/signup/start"), Body::Json(start)).await?;
         let options = started.options;
@@ -522,6 +567,9 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
 
     /// Logs in with a passkey. With end-to-end encryption, the answer has the envelope, and the PRF output opens it.
     pub async fn login(&mut self, passkeys: &impl Passkeys, e2ee: bool) -> Result<LoggedIn, Error> {
+        if e2ee && !E2EE {
+            return Err(Error::Unsupported);
+        }
         let options: RequestOptions = self.public("POST", &self.account("/login/start"), Body::Json(json!({}))).await?;
         let input = self.prf_input();
         let used = passkeys.get(&options, e2ee.then_some(input.as_slice())).await?;
@@ -557,6 +605,9 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         display_name: &str,
         secret: Option<&Secret>,
     ) -> Result<(), Error> {
+        if secret.is_some() && !E2EE {
+            return Err(Error::Unsupported);
+        }
         let path = self.account("/passkeys/start");
         let names = json!({ "user_name": user_name, "display_name": display_name });
         let options: CreationOptions = parse(&self.call("POST", &path, Some(&names)).await?)?;
@@ -583,6 +634,9 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
 
     /// Replaces the recovery key. With end-to-end encryption, pass the user and the secret. Needs a fresh login.
     pub async fn new_recovery_key(&mut self, sealed_for: Option<(UserId, &Secret)>) -> Result<RecoveryKey, Error> {
+        if sealed_for.is_some() && !E2EE {
+            return Err(Error::Unsupported);
+        }
         let mut draws = self.draws.clone();
         let recovery = RecoveryKey::generate(&mut draws);
         let mut body = json!({ "verifier": verifier(&self.namespace, &recovery)? });
@@ -613,6 +667,7 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         let got: KeyOptions = self.public("POST", &self.account("/recovery/key/start"), Body::Json(start)).await?;
         let user = (self.label)(got.options.user_id);
         let secret = match &got.envelope {
+            Some(_) if !E2EE => return Err(Error::Unsupported),
             Some(envelope) => {
                 let context = self.context(&user, RECOVERY_KID, Method::Recovery);
                 Some(e2ee::open(key.as_bytes(), context, envelope).map_err(|_| Error::Key)?)
@@ -655,12 +710,97 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         self.public("POST", "/oauth/device_authorization", body).await
     }
 
+    /// [`Client::request_device`] for a device that holds the identity key: the approval seals it to `key`. Show the
+    /// fingerprint of both keys ([`auth_chad_device::fingerprint_of`]).
+    #[cfg(feature = "e2ee")]
+    pub async fn request_device_sealed(
+        &mut self,
+        name: &str,
+        scope: &str,
+        data: &str,
+        key: &DeviceKey,
+    ) -> Result<DeviceCode, Error> {
+        let public = b64(&key.public().map_err(|_| Error::Key)?);
+        let pairs = [("device_name", name), ("scope", scope), ("data", data), ("enc_key", public.as_str())];
+        self.public("POST", "/oauth/device_authorization", Body::Form(form(&pairs))).await
+    }
+
+    fn device_path(&self, user_code: &str, action: &str) -> String {
+        let mut path = self.account("/device/");
+        escape(user_code, &mut path);
+        path.push_str(action);
+        path
+    }
+
+    /// A device request by the code that the person typed, with the fingerprint of its keys.
+    pub async fn waiting_device(&mut self, user_code: &str) -> Result<WaitingDevice, Error> {
+        let path = self.device_path(user_code, "");
+        let mut waiting: WaitingDevice = parse(&self.call("GET", &path, None).await?)?;
+        let key = auth_chad_keys::from_canonical(&waiting.public_key).map_err(|_| Error::Malformed)?;
+        waiting.fingerprint = auth_chad_device::fingerprint_of(&key, waiting.enc_key.as_ref());
+        Ok(waiting)
+    }
+
+    /// Approves a device. `app` is the application's own data. Needs a fresh login.
+    pub async fn approve_device(&mut self, user_code: &str, machine: bool, app: &Value) -> Result<(), Error> {
+        let path = self.device_path(user_code, "/approve");
+        self.call("POST", &path, Some(&json!({ "machine": machine, "app": app }))).await.map(|_| ())
+    }
+
+    /// Approves a user device that sent an encryption key, and seals the identity secret to that key. Call it after the
+    /// person compared the fingerprint of `waiting`. Needs a fresh login.
+    #[cfg(feature = "e2ee")]
+    pub async fn approve_user_device(
+        &mut self,
+        user_code: &str,
+        waiting: &WaitingDevice,
+        user: UserId,
+        secret: &Secret,
+        app: &Value,
+    ) -> Result<(), Error> {
+        let recipient = waiting.enc_key.ok_or(Error::Key)?;
+        let label = (self.label)(user);
+        let context = e2ee::DeviceContext { namespace: &self.namespace, user: &label, device: waiting.device };
+        let mut draws = self.draws.clone();
+        let envelope = e2ee::seal_to_device(&mut draws, &recipient, context, secret).map_err(|_| Error::Key)?;
+        let path = self.device_path(user_code, "/approve");
+        let body = json!({ "machine": false, "app": app, "envelope": envelope });
+        self.call("POST", &path, Some(&body)).await.map(|_| ())
+    }
+
+    /// The identity secret of an approved user device: the envelope from the last token answer, opened with `key`.
+    /// `None` if the device has no envelope. Without an envelope at hand, it gets a new token first.
+    #[cfg(feature = "e2ee")]
+    pub async fn device_secret(&mut self, key: &DeviceKey) -> Result<Option<Secret>, Error> {
+        let Some(device) = self.device else { return Ok(None) };
+        if self.sealed.is_none() {
+            self.renew().await?;
+        }
+        let Some((user, envelope)) = self.sealed else { return Ok(None) };
+        let label = (self.label)(user);
+        let context = e2ee::DeviceContext { namespace: &self.namespace, user: &label, device };
+        e2ee::open_on_device(key.as_bytes(), context, &envelope).map(Some).map_err(|_| Error::Key)
+    }
+
+    #[cfg(feature = "e2ee")]
+    const fn keep_sealed(&mut self, got: &TokenAnswer) {
+        self.sealed = match (got.user, got.envelope) {
+            (Some(user), Some(envelope)) => Some((user, envelope)),
+            _ => None,
+        };
+    }
+
+    #[cfg(not(feature = "e2ee"))]
+    #[allow(clippy::unused_self)]
+    const fn keep_sealed(&self, _: &TokenAnswer) {}
+
     /// Asks once whether the person approved. Wait `interval` seconds between calls.
     pub async fn poll(&mut self, waiting: &DeviceCode) -> Result<Poll, Error> {
         let body = Body::Form(form(&[("grant_type", DEVICE_CODE), ("device_code", &waiting.device_code)]));
         let res = self.attempt("POST", "/oauth/token", None, &body).await?;
         if res.status == 200 {
             let got: TokenAnswer = parse(&res)?;
+            self.keep_sealed(&got);
             self.set_device(waiting.device_id);
             self.set_token(got.access_token, got.expires_in);
             return Ok(Poll::Approved);

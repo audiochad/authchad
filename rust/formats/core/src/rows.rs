@@ -153,6 +153,8 @@ table! {
         expires: UnixTime,
         state: RequestState,
         last_poll: Option<UnixTime>,
+        /// With end-to-end encryption: the device's X25519 public key, for the envelope of the identity key.
+        enc_key: Option<[u8; 32]>,
     }
 }
 
@@ -270,6 +272,13 @@ table! {
         method: String,
         envelope: Vec<u8>,
         created: UnixTime,
+    }
+}
+
+impl Envelope {
+    /// The key ID of the envelope that an approval sealed to a user device.
+    pub fn device_kid(device: DeviceId) -> String {
+        alloc::format!("device:{device}")
     }
 }
 

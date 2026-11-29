@@ -43,6 +43,7 @@ impl Hooks<MemStore> for App {
             Mail::Code { to, purpose, code, minutes } => format!("code {purpose} {to} {code} {minutes}"),
             Mail::Known { to, purpose } => format!("known {purpose} {to}"),
             Mail::Changed { to, new } => format!("changed {to} {new}"),
+            Mail::Passkey { to, added } => format!("passkey {to} {added}"),
             Mail::Link { to, .. } | Mail::Notice { to, .. } | Mail::App { to, .. } => format!("other {to}"),
         };
         self.mails.lock().unwrap().push(text);
@@ -86,7 +87,9 @@ fn site_of(config: Config, e2ee: bool, email: bool, open: Option<auth_chad_axum:
         .with_hooks(app.clone())
         .with_sources(clock.clone(), SeqDraws::default())
         .with_limit(None);
+    #[cfg(feature = "e2ee")]
     let auth = if e2ee { auth.with_e2ee() } else { auth };
+    let e2ee = e2ee && cfg!(feature = "e2ee");
     let auth = if email { auth.with_email_identity() } else { auth };
     let auth = if deletion { auth.with_account_deletion().with_account_export() } else { auth };
     let auth = Arc::new(match open {
@@ -217,6 +220,28 @@ async fn a_mailed_code_changes_the_identifier_and_tells_the_old_address() {
 }
 
 #[tokio::test]
+async fn a_passkey_change_sends_a_notice_to_the_identifier_with_email_identity() {
+    for email in [true, false] {
+        let s = site(false, email);
+        let jane = join(&s, 1, if email { "" } else { "jane" }).await;
+        if email {
+            prove(&s, &jane.cookie, "jane@example.com").await;
+        }
+        let names = json!({ "user_name": "jane", "display_name": "Jane" });
+        let options = s.call("POST", "/auth/passkeys/start", &jane.cookie, names).await;
+        let second = World::passkey(2);
+        let added = s.call("POST", "/auth/passkeys", &jane.cookie, created(&second, &options.body)).await;
+        assert_eq!(added.status, StatusCode::CREATED);
+        let path = format!("/auth/passkeys/{}", b64(&second.credential_id));
+        assert_eq!(s.call("DELETE", &path, &jane.cookie, Value::Null).await.status, StatusCode::NO_CONTENT);
+        let notices: Vec<String> = s.mails().await.into_iter().filter(|m| m.starts_with("passkey ")).collect();
+        let expected: &[&str] =
+            if email { &["passkey jane@example.com true", "passkey jane@example.com false"] } else { &[] };
+        assert_eq!(notices, expected, "without an address, no notice");
+    }
+}
+
+#[tokio::test]
 async fn a_stale_session_cannot_change_the_identifier() {
     let s = site(false, true);
     let jane = join(&s, 1, "").await;
@@ -342,7 +367,8 @@ fn sealed(unlock: u8, kid: &str, method: auth_chad_e2ee::Method) -> Value {
 
 #[tokio::test]
 async fn the_policy_needs_a_recovery_key_in_the_signup_with_and_without_e2ee() {
-    for (e2ee, required) in [(false, true), (false, false), (true, true), (true, false)] {
+    let modes = [(false, true), (false, false), (true, true), (true, false)];
+    for (e2ee, required) in modes.into_iter().filter(|(e2ee, _)| cfg!(feature = "e2ee") || !e2ee) {
         let s = site_policy(e2ee, required);
         let soft = World::passkey(1);
         let start =

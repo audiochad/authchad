@@ -4,8 +4,11 @@ CLIs and machines use RFC 8628, with a key from the first request.
 
 ## Request
 
-The device makes its keys and sends the public key, a name and a requested scope with a DPoP proof. The answer has a
-device code, a user code and the verification address. The **fingerprint** of the device key is shown on the device.
+The device makes its keys and sends the public key, a name and a requested scope with a DPoP proof. With end-to-end
+encryption ([12](12-e2ee.md#user-devices)) a device that needs the identity key also sends an X25519 public key. A
+request with one when the mode is off is refused. The answer has a device code, a user code and the verification
+address. The **fingerprint** of the device keys is shown on the device: 80 bits of the SHA-256 of the canonical JWK,
+followed by the X25519 key if the device sent one.
 
 ## Approval
 
@@ -17,12 +20,16 @@ device code, a user code and the verification address. The **fingerprint** of th
 - Denying is one click, and ends the request.
 - The application decides which scopes a device may ask for, who may see, approve and deny a request, and the kind of
   the approved device. It can add its own writes to the commits of an approval and a revocation.
+- With end-to-end encryption, the approval of a user device that sent an X25519 key carries the identity key sealed to
+  it, and stores it in the approval's commit. A machine never gets one.
 
 ## Tokens
 
 - A device gets access tokens by signing an assertion (RFC 7523) with its key. There is no refresh token and no shared
   secret.
-- The device key is the only credential. Revoking it ends its tokens in the same commit.
+- The device key is the only credential. Revoking it ends its tokens and deletes its envelope of the identity key in
+  the same commit.
+- The token answer of a user device names the user, and with end-to-end encryption has the device's envelope.
 
 ## Kinds
 

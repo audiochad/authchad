@@ -12,6 +12,7 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
+use crate::e2ee::Envelope;
 use crate::e2ee::{self, SignupKeys};
 use crate::extract::{
     Caller, FirstParty, FreshLogin, InPerson, MaybeProof, Public, Seen, add_nonce, authenticate, cookie_name,
@@ -20,7 +21,6 @@ use crate::extract::{
 use crate::place::{PlaceBy, new_place};
 use crate::tenant::{Here, cookie_for, signup_tenant};
 use crate::{Hooks, Parts, Refusal, Refused, Service, ViewMode};
-use auth_chad_e2ee::Envelope;
 
 type St<A> = State<Arc<A>>;
 type Result<T> = core::result::Result<T, Refused>;
@@ -275,7 +275,7 @@ async fn signup_finish<A: Service>(
     let root = p.ctx(Tenant::ROOT, ip.as_deref());
     let mut draws = p.draws();
     let verifier = match (&body.e2ee, body.recovery_verifier) {
-        (Some(keys), None) => keys.recovery_verifier,
+        (Some(keys), None) => keys.recovery_verifier(),
         (None, verifier) => verifier,
         (Some(_), Some(_)) => return Err(Code::InvalidRequest.into()),
     };
@@ -597,9 +597,12 @@ async fn add_finish<A: Service>(
     e2ee::expect(p.e2ee, b.envelope.as_ref())?;
     let ctx = seen.ctx(&p, Tenant::ROOT);
     let user = fresh.0.user();
-    let mut done = passkey::add_finish(&ctx, p.store, &mut p.draws(), fresh.0, &b.ceremony, &b.credential).await?;
+    let notify = notice_address(&p, user).await?;
+    let mut draws = p.draws();
+    let mut done =
+        passkey::add_finish(&ctx, p.store, &mut draws, fresh.0, &b.ceremony, &b.credential, notify.as_deref()).await?;
     if let Some(envelope) = &b.envelope {
-        done.writes.push(auth_chad_e2ee::attach_passkey(&ctx, user, &b.credential.id, envelope));
+        done.writes.push(e2ee::passkey(&ctx, user, &b.credential.id, envelope)?);
     }
     p.store.commit(done.writes).await?;
     Ok(axum::http::StatusCode::CREATED)
@@ -614,10 +617,24 @@ async fn remove<A: Service>(
     let p = auth.auth();
     let id = unb64(&id).map_err(|_| Code::NotFound)?;
     let user = fresh.0.user();
-    let mut done = passkey::remove(&seen.ctx(&p, Tenant::ROOT), p.store, &mut p.draws(), fresh.0, &id).await?;
+    let notify = notice_address(&p, user).await?;
+    let ctx = seen.ctx(&p, Tenant::ROOT);
+    let mut done = passkey::remove(&ctx, p.store, &mut p.draws(), fresh.0, &id, notify.as_deref()).await?;
     done.writes.extend(e2ee::detach(p.store, user, &id).await?);
     p.store.commit(done.writes).await?;
     Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+/// The address that gets the notices of a user: the application's, or the identifier with email identity.
+pub(crate) async fn notice_address<A: Service>(p: &Parts<'_, A>, user: UserId) -> Result<Option<String>> {
+    if let Some(address) = p.hooks.notice_address(p.store, user).await {
+        return Ok(Some(address));
+    }
+    if p.email.is_none() {
+        return Ok(None);
+    }
+    let found = p.store.get::<auth_chad_core::rows::User>(&[auth_chad_core::row::Field::store(user)]).await?;
+    Ok(found.and_then(|u| u.row.identifier))
 }
 
 async fn inviter<A: Service>(auth: &A, who: &Authenticated) -> Result<UserId> {

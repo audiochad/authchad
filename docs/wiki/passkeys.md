@@ -109,9 +109,11 @@ A person can add passkeys for more devices or password managers. authchad has th
 - Adding or removing a passkey needs a **fresh login**: a passkey use in the last 15 minutes, on the first-party
   level.
 - At least one passkey stays. A request to remove the last one gets `last_passkey`.
-- Removing a passkey ends the sessions that it started, except the session that sends the request.
-- Each change writes an audit event (`passkey_add`, `passkey_remove`). Spec 03 asks for a notice to the person where
-  the application has a way to send one. The library queues no notice for these changes, so the application sends it.
+- Removing a passkey ends the sessions that it started, except the session that sends the request: that session has a
+  fresh login, so the person who removes the passkey keeps working.
+- Each change writes an audit event (`passkey_add`, `passkey_remove`) and queues a notice without a link
+  (`Mail::Passkey`) in the same commit. The notice goes to the address from `Hooks::notice_address`, or to the
+  identifier with email identity. Without an address, no notice is queued.
 - After a recovery, passkeys that are older than the recovery cannot be removed for 72 hours. See
   [Recovery](flows.md#recovery).
 
@@ -194,7 +196,8 @@ start request returns.
 - Login: the user handle equals the owner of the credential, and the user is not disabled.
 - **Signature counter:** if the stored or the new counter is non-zero, the new counter must be greater than the stored
   one. Many synced passkeys always send zero, and zero on both sides passes. A failed check refuses the login with
-  `passkey`. Spec 03 also asks for an event; the Rust crates do not write one for this refusal yet.
+  `passkey` and writes the event `passkey_counter`, with the credential ID. The event commits with the ceremony's
+  single-use mark, because the refused login commits nothing, so a replay of a used ceremony writes no event.
 - **Backup flags:** backup eligible (BE) means that the passkey can sync, and backup state (BS) means that it is synced
   now. BS without BE is refused. BE is stored at registration and must be the same at every login. With
   `device_bound_passkeys`, a passkey with BE is refused at registration and at login, so synced passkeys that already

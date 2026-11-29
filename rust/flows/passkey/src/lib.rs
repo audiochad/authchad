@@ -5,13 +5,15 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use auth_chad_core::ceremony::{self, Started};
+use auth_chad_core::ceremony::{self, Finished, Started};
+use auth_chad_core::outbox::{PASSKEY_CHANGED, queue};
 use auth_chad_core::row::Field;
-use auth_chad_core::rows::{Passkey, Session, Token, User};
+use auth_chad_core::rows::{Event, Passkey, Session, Token, User};
 use auth_chad_core::{
-    Authenticated, Code, Ctx, Decision, Draws, Error, Fresh, Proved, Reader, SessionId, Stored, UserId, Write,
+    Authenticated, Code, CommitError, Ctx, Decision, Draws, Error, Fresh, Proved, Reader, SessionId, Store, Stored,
+    UserId, Write,
 };
-use auth_chad_webauthn::{AssertionInput, RelyingParty, verify_assertion, verify_registration};
+use auth_chad_webauthn::{AssertionInput, RelyingParty, WebauthnError, verify_assertion, verify_registration};
 use serde::{Deserialize, Serialize};
 
 pub use auth_chad_webauthn::ALGORITHMS;
@@ -127,17 +129,36 @@ struct Checked {
     writes: [Write; 2],
 }
 
+/// Why an assertion was refused. A counter that went backwards writes an event even so.
+enum Refusal {
+    Refused(Error),
+    Counter { user: UserId, credential: Vec<u8> },
+}
+
+impl<E: Into<Error>> From<E> for Refusal {
+    fn from(e: E) -> Self {
+        Self::Refused(e.into())
+    }
+}
+
+/// The event of a signature counter that went backwards: a sign of a copied authenticator.
+fn counter_event(ctx: &Ctx<'_>, draws: &mut impl Draws, user: UserId, credential: &[u8]) -> Event {
+    let mut event = ctx.event(draws, Some(user), "passkey_counter");
+    event.target = Some(auth_chad_core::encoding::b64(credential));
+    event
+}
+
 async fn check(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
     challenge: &[u8; 32],
     assertion: &Assertion,
-) -> Result<Checked, Error> {
+) -> Result<Checked, Refusal> {
     let refused = Error(Code::Passkey);
     let passkey = reader.get::<Passkey>(&[assertion.id.clone().store()]).await?.ok_or(refused)?;
     let user = reader.get::<User>(&[passkey.row.user.store()]).await?.filter(|u| !u.row.disabled).ok_or(refused)?;
     if assertion.user_handle != passkey.row.user.0 {
-        return Err(refused);
+        return Err(refused.into());
     }
     let input = AssertionInput {
         client_data_json: &assertion.client_data_json,
@@ -145,31 +166,57 @@ async fn check(
         signature: &assertion.signature,
     };
     let row = &passkey.row;
-    let done = relying(ctx, |rp| verify_assertion(rp, challenge, &row.public_key, row.sign_count, input))
-        .map_err(|_| refused)?;
+    let done = match relying(ctx, |rp| verify_assertion(rp, challenge, &row.public_key, row.sign_count, input)) {
+        Ok(done) => done,
+        Err(WebauthnError::Counter) => return Err(Refusal::Counter { user: row.user, credential: row.id.clone() }),
+        Err(_) => return Err(refused.into()),
+    };
     let bound = ctx.config.policy.device_bound_passkeys;
     if done.backup_eligible != row.backup_eligible || (bound && row.backup_eligible) {
-        return Err(refused);
+        return Err(refused.into());
     }
     let proved = Proved::assert(user.row.id, row.id.clone(), ctx.now);
     let next = Passkey { sign_count: done.sign_count, last_used: Some(ctx.now), ..row.clone() };
     Ok(Checked { proved, writes: [user.require(), passkey.replace(next)] })
 }
 
+/// Checks an assertion of a ceremony. A refusal for a counter that went backwards commits its event with the ceremony's
+/// single-use mark, because the login that it refuses commits nothing. A replay of a used ceremony writes nothing.
+async fn checked(
+    ctx: &Ctx<'_>,
+    store: &impl Store,
+    draws: &mut impl Draws,
+    state: &Finished<impl Sized>,
+    assertion: &Assertion,
+) -> Result<Checked, Error> {
+    match check(ctx, store, &state.challenge, assertion).await {
+        Ok(done) => Ok(done),
+        Err(Refusal::Refused(e)) => Err(e),
+        Err(Refusal::Counter { user, credential }) => {
+            let event = Write::insert(counter_event(ctx, draws, user, &credential));
+            match store.commit([state.used.clone(), event].into()).await {
+                Ok(()) | Err(CommitError::Duplicate(_) | CommitError::Stale(_)) => Err(Code::Passkey.into()),
+                Err(CommitError::Backend) => Err(Code::Backend.into()),
+            }
+        }
+    }
+}
+
 pub fn login_start(ctx: &Ctx<'_>, draws: &mut impl Draws) -> Result<RequestOptions, Error> {
     ceremony::start(ctx, draws, "login", ()).map(|s| request_options(ctx, s))
 }
 
-/// Proves the user. Add a session to the same commit.
+/// Proves the user. Add a session to the same commit. A signature counter that went backwards is refused, and its event
+/// is committed at once.
 pub async fn login_finish(
     ctx: &Ctx<'_>,
-    reader: &impl Reader,
+    store: &impl Store,
     draws: &mut impl Draws,
     ceremony: &str,
     assertion: &Assertion,
 ) -> Result<Decision<Proved>, Error> {
     let state = ceremony::finish::<()>(ctx, "login", ceremony)?;
-    let checked = check(ctx, reader, &state.challenge, assertion).await?;
+    let checked = checked(ctx, store, draws, &state, assertion).await?;
     let event = ctx.event(draws, Some(checked.proved.user()), "login");
     let mut writes = Vec::from([state.used]);
     writes.extend(checked.writes);
@@ -200,10 +247,10 @@ pub fn step_up_challenge(ctx: &Ctx<'_>, ceremony: &str) -> Result<[u8; 32], Erro
     ceremony::finish::<StepUp>(ctx, "step_up", ceremony).map(|s| s.challenge)
 }
 
-/// Proves the same user again.
+/// Proves the same user again. A signature counter that went backwards is refused as in [`login_finish`].
 pub async fn step_up_finish(
     ctx: &Ctx<'_>,
-    reader: &impl Reader,
+    store: &impl Store,
     draws: &mut impl Draws,
     who: &Authenticated,
     action: &str,
@@ -215,7 +262,7 @@ pub async fn step_up_finish(
     if state.data.user != user || state.data.session != who.session() || state.data.action != action {
         return Err(Code::Ceremony.into());
     }
-    let checked = check(ctx, reader, &state.challenge, assertion).await?;
+    let checked = checked(ctx, store, draws, &state, assertion).await?;
     if checked.proved.user() != user {
         return Err(Code::Passkey.into());
     }
@@ -247,6 +294,12 @@ pub async fn add_start<const S: u64>(
     Ok(creation_options(ctx, started, user, names, &existing))
 }
 
+/// The address that gets a notice of a passkey change, if the application has one for the user.
+fn notice(ctx: &Ctx<'_>, draws: &mut impl Draws, to: Option<&str>, change: &str) -> Option<Write> {
+    to.map(|to| queue(ctx, draws, PASSKEY_CHANGED, to, change.into()))
+}
+
+/// Adds a passkey. `notify` is the user's address, if the application has one: it gets a notice.
 pub async fn add_finish<const S: u64>(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
@@ -254,6 +307,7 @@ pub async fn add_finish<const S: u64>(
     fresh: Fresh<S>,
     ceremony: &str,
     new: &NewCredential,
+    notify: Option<&str>,
 ) -> Result<Decision<()>, Error> {
     let state = ceremony::finish::<Add>(ctx, "add_passkey", ceremony)?;
     let user = fresh.user();
@@ -263,17 +317,21 @@ pub async fn add_finish<const S: u64>(
     let row = check_new(ctx, &state.challenge, new, user)?;
     let owner = reader.get::<User>(&[user.store()]).await?.filter(|u| !u.row.disabled).ok_or(Code::Forbidden)?;
     let event = ctx.event(draws, Some(user), "passkey_add");
-    let writes = [state.used, owner.require(), Write::insert(row), Write::insert(event)].into();
+    let mut writes = Vec::from([state.used, owner.require(), Write::insert(row), Write::insert(event)]);
+    writes.extend(notice(ctx, draws, notify, "added"));
     Ok(Decision { out: (), writes })
 }
 
-/// Removes a passkey, and the sessions that it started, except the caller's own.
+/// Removes a passkey, and the sessions that it started, except the caller's own: the caller proved the user a short time
+/// ago and removes the passkey from that session. `notify` is the user's address, if the application has one: it gets a
+/// notice.
 pub async fn remove<const S: u64>(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
     draws: &mut impl Draws,
     fresh: Fresh<S>,
     id: &[u8],
+    notify: Option<&str>,
 ) -> Result<Decision<()>, Error> {
     let user = fresh.user();
     let owner = reader.get::<User>(&[user.store()]).await?.ok_or(Code::NotFound)?;
@@ -294,5 +352,6 @@ pub async fn remove<const S: u64>(
         }
     }
     writes.push(Write::insert(ctx.event(draws, Some(user), "passkey_remove")));
+    writes.extend(notice(ctx, draws, notify, "removed"));
     Ok(Decision { out: (), writes })
 }

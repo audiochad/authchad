@@ -7,7 +7,7 @@ use auth_chad_flow_tests::*;
 use auth_chad_keys::SigningKey;
 use auth_chad_session as session;
 
-const ASK: Request<'static> = Request { name: "laptop", scope: "user", data: "{}" };
+const ASK: Request<'static> = Request { name: "laptop", scope: "user", data: "{}", enc_key: None };
 const TOKEN_URL: &str = "https://api.example.com/oauth/token";
 
 fn keys() -> [SigningKey; 2] {
@@ -154,4 +154,37 @@ fn requests_are_checked() {
         let got = device::request(&w.ctx(), &mut w.draws(), &proof, Request { name, ..ASK });
         assert_eq!(code(got), Some(Code::InvalidRequest), "{name}");
     }
+}
+
+#[test]
+fn an_encryption_key_is_in_the_fingerprint_and_revoking_deletes_the_envelope() {
+    use auth_chad_core::row::Field;
+    use auth_chad_core::rows::Envelope;
+    use auth_chad_core::{Reader, UserId};
+    use auth_chad_e2ee::{DeviceEnvelope, attach_device, device_envelope};
+    block_on(async {
+        let w = World::default();
+        let p = Person::join(&w, 1, "jane").await;
+        let key = SigningKey::ed25519(&[40; 32]);
+        let ask = Request { enc_key: Some([7; 32]), ..ASK };
+        let r = done(&w, device::request(&w.ctx(), &mut w.draws(), &proof(&w, &key, None), ask).unwrap()).await;
+        let waiting = device::find(&w.ctx(), &w.store, &r.user_code).await.unwrap();
+        assert_eq!(waiting.request().enc_key, Some([7; 32]));
+        assert_eq!(waiting.fingerprint(), device::fingerprint_of(&key.public(), Some(&[7; 32])));
+        assert_ne!(waiting.fingerprint(), device::fingerprint(&key.public()), "the person compares both keys");
+        assert_ne!(waiting.fingerprint(), device::fingerprint_of(&key.public(), Some(&[8; 32])));
+        let fresh = p.fresh(&w).await;
+        let yes = device::approve(&w.ctx(), &w.store, &mut w.draws(), fresh, &waiting, DeviceKind::User).await;
+        let envelope = DeviceEnvelope { enc: [1; 32], ciphertext: [2; 64], tag: [3; 16] };
+        let mut yes = yes.unwrap();
+        yes.writes.push(attach_device(&w.ctx(), p.id, r.device, &envelope));
+        done(&w, yes).await;
+        assert_eq!(device_envelope(&w.store, p.id, r.device).await, Ok(Some(envelope)), "in the approval's commit");
+        let gone = device::revoke(&w.ctx(), &w.store, &mut w.draws(), p.id, r.device).await;
+        attempt(&w, gone).await.unwrap();
+        assert_eq!(device_envelope(&w.store, p.id, r.device).await, Ok(None), "revoking deletes it");
+        let rows = w.store.find_by::<Envelope>("user", p.id.store()).await.unwrap();
+        assert!(rows.iter().all(|e| !e.row.kid.starts_with("device:")));
+        assert_eq!(device_envelope(&w.store, UserId([0; 16]), r.device).await, Ok(None));
+    });
 }

@@ -1,5 +1,5 @@
 CREATE TABLE "public"."auth_meta" ("version" BIGINT NOT NULL);
-INSERT INTO "public"."auth_meta" VALUES (6);
+INSERT INTO "public"."auth_meta" VALUES (7);
 
 CREATE TABLE "public"."auth_users" (
     "id" BYTEA NOT NULL,
@@ -142,6 +142,7 @@ CREATE TABLE "public"."auth_device_requests" (
     "expires" BIGINT NOT NULL,
     "state" TEXT NOT NULL,
     "last_poll" BIGINT,
+    "enc_key" BYTEA,
     "version" BIGINT NOT NULL,
     PRIMARY KEY ("hash")
 );

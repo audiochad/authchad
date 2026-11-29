@@ -115,7 +115,8 @@ async fn version_4_gets_the_core_tables_then_features_and_keeps_its_rows() {
     SqliteStore::create(&path, &prefix, 1, &[]).unwrap().commit(vec![Write::insert(user(1))]).await.unwrap();
     let conn = Connection::open(&path).unwrap();
     conn.execute_batch(
-        "DROP TABLE auth_limits; DROP TABLE auth_leases; DROP TABLE auth_features; UPDATE auth_meta SET version = 4;",
+        "DROP TABLE auth_limits; DROP TABLE auth_leases; DROP TABLE auth_features;
+         ALTER TABLE auth_device_requests DROP COLUMN enc_key; UPDATE auth_meta SET version = 4;",
     )
     .unwrap();
     drop(conn);
@@ -140,6 +141,42 @@ async fn version_4_gets_the_core_tables_then_features_and_keeps_its_rows() {
     conn.execute("UPDATE auth_meta SET version = 3", []).unwrap();
     drop(conn);
     assert!(matches!(SqliteStore::create(&path, &prefix, 1, &[]), Err(OpenError::Version(3))), "no migration from 3");
+}
+
+#[tokio::test]
+async fn version_6_gets_the_encryption_key_of_device_requests() {
+    use auth_chad_core::rows::{DeviceRequest, RequestState};
+    use auth_chad_core::{DeviceId, Tenant};
+    let dir = dir("upgrade6");
+    let path = dir.join("a.db");
+    let prefix = Prefix::default();
+    SqliteStore::create(&path, &prefix, 1, &[]).unwrap();
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch("ALTER TABLE auth_device_requests DROP COLUMN enc_key; UPDATE auth_meta SET version = 6;")
+        .unwrap();
+    drop(conn);
+    assert!(matches!(SqliteStore::open(&path, &prefix, 1), Err(OpenError::Version(6))));
+    let store = SqliteStore::create(&path, &prefix, 1, &[]).unwrap();
+    let request = DeviceRequest {
+        hash: [1; 32],
+        user_code: [2; 32],
+        tenant: Tenant::ROOT,
+        device: DeviceId([3; 16]),
+        name: "laptop".into(),
+        public_key: "{}".into(),
+        jkt: [4; 32],
+        scope: String::new(),
+        data: String::new(),
+        ip: None,
+        created: UnixTime(1),
+        expires: UnixTime(2),
+        state: RequestState::Pending,
+        last_poll: None,
+        enc_key: Some([5; 32]),
+    };
+    store.commit(vec![Write::insert(request.clone())]).await.unwrap();
+    let got = store.get::<DeviceRequest>(&[[1u8; 32].store()]).await.unwrap().unwrap();
+    assert_eq!(got.row, request);
 }
 
 #[tokio::test]

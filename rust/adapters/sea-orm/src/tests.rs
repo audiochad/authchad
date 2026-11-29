@@ -116,7 +116,7 @@ async fn upgrade_adds_the_core_tables_since_version_4_and_features_on_demand() {
     let store = sqlite().await.unwrap();
     let db = store.db();
     db.execute_unprepared(
-        "DROP TABLE auth_tenants; DROP TABLE auth_memberships; DROP TABLE auth_places; DROP TABLE auth_limits; DROP TABLE auth_leases; DROP TABLE auth_features; UPDATE auth_meta SET version = 4;",
+        "DROP TABLE auth_tenants; DROP TABLE auth_memberships; DROP TABLE auth_places; DROP TABLE auth_limits; DROP TABLE auth_leases; DROP TABLE auth_features; ALTER TABLE auth_device_requests DROP COLUMN enc_key; UPDATE auth_meta SET version = 4;",
     )
     .await
     .unwrap();

@@ -121,6 +121,8 @@ with a fake clock and fake random bytes.
 | **Place** | The location of a tenant's or user's data when it is outside the users' database | `Place`, `Placement` |
 | **PRF output** | A secret that a passkey gives the client during a prompt (WebAuthn PRF extension). With `e2ee` only, it opens the passkey's envelope | `e2ee::prf_input` |
 | **Envelope** | An encrypted copy of an end-to-end encryption secret that one passkey (PRF) or the recovery key opens | `Envelope` |
+| **Device envelope** | The end-to-end encryption secret sealed with HPKE to the X25519 key of one approved user device | `DeviceEnvelope`, `seal_to_device` |
+| **Device encryption key** | The X25519 key pair that a user device makes when it needs the identity secret. Its public key goes with the device request | `enc_key`, `DeviceKey` |
 | **Recovery key** | A long random key that the person stores, used to regain access. By default every signup makes one (`Policy::recovery_key_required`) | `RecoveryKey` |
 | **Verifier** | The Ed25519 public key that the client derives from the recovery key. The server stores only this | `RecoveryKey.verifier`, `recovery_signer` |
 | **Email identity** | An optional mode where the identifier is an email address, with an ASCII lower-case lookup key | `with_email_identity`, `core::email` |

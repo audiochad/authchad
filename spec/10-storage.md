@@ -55,6 +55,7 @@ from version 4 on.
 | Version | Adds |
 |---|---|
 | 6 | `limits`, `leases`, `features` |
+| 7 | The nullable column `device_requests.enc_key` ([12](12-e2ee.md#user-devices)) |
 
 Version 5 existed only before a release, and has no migration.
 

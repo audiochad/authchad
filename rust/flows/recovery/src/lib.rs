@@ -33,23 +33,15 @@ pub const EMAIL_CODE: &str = "email_code";
 pub const EMAIL_KNOWN: &str = "email_known";
 /// A notice to the old address of an account whose address changed: `data` is the new address, shortened.
 pub const EMAIL_CHANGED: &str = "email_changed";
+pub use auth_chad_core::outbox::PASSKEY_CHANGED;
 
 async fn active(reader: &impl Reader, user: UserId) -> Result<Stored<User>, Error> {
     reader.get::<User>(&[user.store()]).await?.filter(|u| !u.row.disabled).ok_or_else(|| Code::Forbidden.into())
 }
 
 /// An outbox entry, for the commit of the change that sends it. [`deliver`] gives an entry of a kind that the library does
-/// not know to the application as [`Mail::App`]. `data` can be a secret: the entry is removed when it is sent.
-pub fn queue(ctx: &Ctx<'_>, draws: &mut impl Draws, kind: &str, to: &str, data: String) -> Write {
-    Write::insert(Outbox {
-        id: auth_chad_core::id::sortable(ctx.now, ctx.millis, draws.bytes("outbox")),
-        kind: kind.into(),
-        to: to.into(),
-        data,
-        created: ctx.now,
-        attempts: 0,
-    })
-}
+/// not know to the application as [`Mail::App`].
+pub use auth_chad_core::outbox::queue;
 
 /// How long a sender holds an entry, and how long a failed entry waits.
 pub const MAIL_LEASE_SECS: u64 = 60;
@@ -69,6 +61,8 @@ pub enum Mail<'a> {
     Known { to: &'a str, purpose: &'a str },
     /// The account of `to` now has another address, shortened in `new` (for example `j…@example.org`). No link.
     Changed { to: &'a str, new: &'a str },
+    /// A passkey was added to the account of `to` (`added`), or removed from it. No link.
+    Passkey { to: &'a str, added: bool },
     /// An entry that the application queued with [`queue`], of its own kind.
     App { kind: &'a str, to: &'a str, data: &'a str },
 }
@@ -89,6 +83,7 @@ fn read(row: &Outbox) -> Option<Mail<'_>> {
         }
         EMAIL_KNOWN => Some(Mail::Known { to: &row.to, purpose: &row.data }),
         EMAIL_CHANGED => Some(Mail::Changed { to: &row.to, new: &row.data }),
+        PASSKEY_CHANGED => Some(Mail::Passkey { to: &row.to, added: row.data == "added" }),
         kind => Some(Mail::App { kind, to: &row.to, data: &row.data }),
     }
 }
@@ -266,6 +261,9 @@ pub async fn link_finish(
 ) -> Result<Decision<Proved>, Error> {
     let state = ceremony::finish::<Data>(ctx, "recovery_link", ceremony)?;
     let found = ready(ctx, reader, state.data.hash).await?;
+    if found.row.user != state.data.user {
+        return Err(Code::Ceremony.into());
+    }
     let done = complete(ctx, reader, draws, state.data.user, &state.challenge, credential).await?;
     Ok(done.and([state.used, found.delete(), Write::delete_where::<Recovery>("user", state.data.user.store())]))
 }

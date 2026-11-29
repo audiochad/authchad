@@ -23,7 +23,7 @@ fn signup_login_and_replay() {
         assert_eq!(code(attempt(&w, second).await), Some(Code::Conflict), "both were decided, one commits");
         let third = passkey::login_finish(&ctx, &w.store, &mut draws, &options.ceremony, &answer).await;
         assert!(attempt(&w, third).await.is_err());
-        assert_eq!(actions(&w.store, p.id).await, ["signup", "login"]);
+        assert_eq!(actions(&w.store, p.id).await, ["signup", "login"], "a replay of a used ceremony writes nothing");
     });
 }
 
@@ -39,6 +39,7 @@ fn login_refusals_look_the_same() {
         assert_eq!(code(other.login(&w, &p.soft, bind, 1).await), Some(Code::Passkey), "wrong user handle");
         assert!(p.login(&w, &p.soft, bind, 5).await.is_ok());
         assert_eq!(code(p.login(&w, &p.soft, bind, 5).await), Some(Code::Passkey), "counter");
+        assert_eq!(actions(&w.store, p.id).await, ["signup", "login", "passkey_counter"], "the refusal has an event");
         done(&w, session::set_disabled(&w.ctx(), &w.store, &mut w.draws(), p.id, true).await.unwrap()).await;
         assert_eq!(code(p.login(&w, &p.soft, bind, 6).await), Some(Code::Passkey), "disabled");
         assert_eq!(code(p.who(&w).await), Some(Code::Unauthenticated), "the session ended");
@@ -89,30 +90,49 @@ fn adding_and_removing() {
         let p = Person::join(&w, 1, "jane").await;
         let (ctx, mut draws) = (w.ctx(), w.draws());
         let fresh = p.fresh(&w).await;
-        let only = passkey::remove(&ctx, &w.store, &mut draws, fresh, &p.soft.credential_id).await;
+        let only = passkey::remove(&ctx, &w.store, &mut draws, fresh, &p.soft.credential_id, None).await;
         assert_eq!(code(only), Some(Code::LastPasskey));
         let second = World::passkey(2);
         let options = passkey::add_start(&ctx, &w.store, &mut draws, fresh, NAMES).await.unwrap();
         assert_eq!(options.exclude.len(), 1);
         let new = new_credential(&second, &options);
-        let added = passkey::add_finish(&w.ctx(), &w.store, &mut draws, fresh, &options.ceremony, &new).await;
+        let to = Some("jane@example.com");
+        let added = passkey::add_finish(&w.ctx(), &w.store, &mut draws, fresh, &options.ceremony, &new, to).await;
         attempt(&w, added).await.unwrap();
+        assert_eq!(outbox(&w).await, [("jane@example.com".into(), "added".into())], "a notice, in the same commit");
         let by_second = p.login(&w, &second, Bind::Cookie, 1).await.unwrap();
         assert!(session::authenticate_cookie(&ctx, &w.store, &by_second.token).await.is_ok());
 
         let bob = Person::join(&w, 3, "bob").await;
-        let theirs = passkey::remove(&ctx, &w.store, &mut draws, bob.fresh(&w).await, &second.credential_id).await;
+        let theirs =
+            passkey::remove(&ctx, &w.store, &mut draws, bob.fresh(&w).await, &second.credential_id, None).await;
         assert_eq!(code(theirs), Some(Code::NotFound));
 
-        let one = passkey::remove(&w.ctx(), &w.store, &mut draws, fresh, &second.credential_id).await;
-        let both = passkey::remove(&ctx, &w.store, &mut draws, fresh, &p.soft.credential_id).await;
+        let one = passkey::remove(&w.ctx(), &w.store, &mut draws, fresh, &second.credential_id, to).await;
+        let both = passkey::remove(&ctx, &w.store, &mut draws, fresh, &p.soft.credential_id, None).await;
         attempt(&w, one).await.unwrap();
+        assert_eq!(outbox(&w).await.last(), Some(&("jane@example.com".into(), "removed".into())));
+        assert_eq!(outbox(&w).await.len(), 2, "a notice for each change, none without an address");
         assert_eq!(code(attempt(&w, both).await), Some(Code::Conflict), "two removals cannot remove both passkeys");
         assert!(session::authenticate_cookie(&ctx, &w.store, &by_second.token).await.is_err(), "its session ended");
         assert!(p.who(&w).await.is_ok());
         assert_eq!(code(p.login(&w, &second, Bind::Cookie, 2).await), Some(Code::Passkey));
         assert_eq!(actions(&w.store, p.id).await, ["signup", "passkey_add", "login", "passkey_remove"]);
     });
+}
+
+async fn outbox(w: &World) -> Vec<(String, String)> {
+    use auth_chad_core::outbox::PASSKEY_CHANGED;
+    use auth_chad_core::row::Field;
+    let rows = auth_chad_core::Reader::find_by::<auth_chad_core::rows::Outbox>(
+        &w.store,
+        "kind",
+        String::from(PASSKEY_CHANGED).store(),
+    )
+    .await;
+    let mut rows = rows.unwrap();
+    rows.sort_by_key(|r| r.row.id);
+    rows.into_iter().map(|r| (r.row.to, r.row.data)).collect()
 }
 
 #[test]
@@ -147,6 +167,13 @@ fn freshness_is_needed_and_step_up_gives_it() {
         let theirs = assertion(&bob.soft, bob.id, &options.challenge, 1);
         let got = passkey::step_up_finish(&ctx, &w.store, &mut draws, &who, "delete", &options.ceremony, &theirs).await;
         assert_eq!(code(got), Some(Code::Passkey), "another user's passkey");
+
+        let options = passkey::step_up_start(&ctx, &mut draws, &who, "delete").unwrap();
+        let replayed = assertion(&p.soft, p.id, &options.challenge, 1);
+        let got =
+            passkey::step_up_finish(&ctx, &w.store, &mut draws, &who, "delete", &options.ceremony, &replayed).await;
+        assert_eq!(code(got), Some(Code::Passkey), "the counter did not grow");
+        assert!(actions(&w.store, p.id).await.iter().any(|a| a == "passkey_counter"), "the refusal has an event");
     });
 }
 

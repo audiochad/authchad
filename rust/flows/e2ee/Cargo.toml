@@ -8,9 +8,15 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# Sealing and opening the identity key for a user device (HPKE). Only a client needs it.
+hpke = ["dep:hpke", "dep:rand_core"]
+
 [dependencies]
 auth-chad-core.workspace = true
 chacha20poly1305.workspace = true
+hpke = { workspace = true, optional = true }
+rand_core = { workspace = true, optional = true }
 serde.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
@@ -19,6 +25,7 @@ zeroize.workspace = true
 [dev-dependencies]
 auth-chad-testing.workspace = true
 proptest.workspace = true
+serde_json = { workspace = true, features = ["std"] }
 
 [lints]
 workspace = true

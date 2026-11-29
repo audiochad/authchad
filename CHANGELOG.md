@@ -10,6 +10,34 @@ auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.2.0", fe
 
 ## Unreleased
 
+- **Sealing the identity key to a user device** (spec 12, "User devices"). A device request may carry an X25519 key
+  (`enc_key`, with `with_e2ee()` only); the fingerprint then covers both device keys (`device::fingerprint_of`). The
+  approval of a user device that sent one must carry the identity secret sealed to it with HPKE (RFC 9180, base mode,
+  DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20-Poly1305; `info` binds the namespace, the user and the device ID),
+  and stores it in the approval's commit in `envelopes` (key ID `device:<id>`, method `device`). A machine never gets
+  one. The token answer of a user device has `user` and, with e2ee, `envelope`. Revoking a device deletes its envelope
+  (`device::revoke`, `device::sealed`), and so does ending a member in a tenant (`session::end_in_tenant`); undoing a
+  recovery and replacing the identity key delete it as other envelopes.
+  `auth-chad-e2ee`: `DeviceEnvelope`, `DeviceContext`, `attach_device`, `device_envelope`, and with its new `hpke`
+  feature `DeviceKey`, `seal_to_device`, `open_on_device`. Vectors in `rust/flows/e2ee/tests/vectors/`.
+  `auth-chad-client` (feature `e2ee`): `request_device_sealed`, `approve_user_device`, `device_secret`; without the
+  feature: `waiting_device` (with a fingerprint computed from the keys) and `approve_device`.
+- **Schema version 7:** `device_requests.enc_key` (nullable). The migration step adds the column from versions 4 and 6.
+- **`e2ee` is a feature of `auth-chad-axum` and `auth-chad-client`.** `Auth::with_e2ee()` needs it, and the facade's
+  `axum` feature no longer pulls end-to-end encryption: enable `e2ee` too. Without it, a request that carries an
+  envelope or an encryption key is refused with `invalid_request`, and the client's identity key flows return
+  `Error::Unsupported`. HPKE is compiled only with the client's `e2ee` feature.
+- **Passkey change notices** (spec 03): adding or removing a passkey queues `Mail::Passkey` (outbox kind
+  `passkey_changed`, no link) in the same commit, to the address of the new hook `Hooks::notice_address`, or to the
+  identifier with email identity. `passkey::add_finish` and `passkey::remove` take the address (`Option<&str>`).
+  `auth_chad_core::outbox::queue` is the old `recovery::queue`, which stays as a re-export. Applications that match
+  `Mail` handle the new variant.
+- **A signature counter that went backwards writes an event** (`passkey_counter`, with the credential ID) in addition to
+  the refusal. It commits alone with the ceremony's single-use mark, so a replay of a used ceremony writes nothing.
+  `passkey::login_finish` and `step_up_finish` take a `Store` instead of a `Reader`.
+- `recovery::link_finish` checks that the recovery's user is the ceremony's user (`ceremony_invalid` otherwise).
+- Spec 00 lists the three derived server keys (`/ceremony`, `/dpop-nonce`, `/link`) and drops the cookie key, which
+  never existed. Spec 03 states that removing a passkey keeps the session that removes it.
 - The Loco example (`rust/loco/example`) shows and tests email identity, account deletion and account export: the code
   mail goes through Loco's mailer, `commit_identifier` writes `users.email`, `commit_delete` deletes the user's rows in
   the same transaction, and `export_data` adds the user's notes. Its `verified_address` compares the lookup key of the

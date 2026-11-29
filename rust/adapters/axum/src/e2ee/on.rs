@@ -1,13 +1,10 @@
-//! End-to-end encryption in the routes: the client seals the identity key, and the routes keep the envelopes in the
-//! commits that add, use and remove its passkeys.
+//! With the `e2ee` feature.
 
-use auth_chad_core::row::Field as _;
-use auth_chad_core::rows::Envelope as Row;
-use auth_chad_core::{Code, Ctx, Error, Keys, Reader, UserId, Write};
-use auth_chad_e2ee::{self as e2ee, Envelope, SECRET_LEN};
+use auth_chad_core::{Code, Ctx, DeviceId, Error, Keys, Reader, UserId, Write};
+use auth_chad_e2ee::{self as e2ee, SECRET_LEN};
 use serde::Deserialize;
 
-use crate::Refused;
+pub(crate) use auth_chad_e2ee::{DeviceEnvelope, Envelope};
 
 /// What a signup adds with end-to-end encryption.
 #[derive(Deserialize)]
@@ -19,12 +16,13 @@ pub(crate) struct SignupKeys {
     recovery_envelope: Option<Envelope>,
     /// The public key of the recovery key's signer.
     #[serde(default, with = "auth_chad_core::encoding::serde_b64::option_array")]
-    pub(crate) recovery_verifier: Option<[u8; 32]>,
+    recovery_verifier: Option<[u8; 32]>,
 }
 
-/// The fields for end-to-end encryption are there exactly when the mode is on.
-pub(crate) fn expect<T>(on: bool, given: Option<&T>) -> Result<(), Refused> {
-    if on == given.is_some() { Ok(()) } else { Err(Refused(Code::InvalidRequest)) }
+impl SignupKeys {
+    pub(crate) const fn recovery_verifier(&self) -> Option<[u8; 32]> {
+        self.recovery_verifier
+    }
 }
 
 /// The envelopes of a signup. The recovery key's row comes with the signup's verifier.
@@ -50,10 +48,25 @@ pub(crate) async fn of_passkey(
     }
 }
 
-/// The write that removes a passkey's envelope, if it has one.
-pub(crate) async fn detach(reader: &impl Reader, user: UserId, credential: &[u8]) -> Result<Option<Write>, Error> {
-    let key = [user.store(), e2ee::passkey_kid(credential).store()];
-    Ok(reader.get::<Row>(&key).await?.map(|s| s.delete()))
+/// The write that stores a new passkey's envelope.
+#[allow(clippy::unnecessary_wraps)]
+pub(crate) fn passkey(ctx: &Ctx<'_>, user: UserId, credential: &[u8], envelope: &Envelope) -> Result<Write, Error> {
+    Ok(e2ee::attach_passkey(ctx, user, credential, envelope))
+}
+
+/// The write that stores the envelope that the approval of a user device sealed to it.
+#[allow(clippy::unnecessary_wraps)]
+pub(crate) fn device(ctx: &Ctx<'_>, user: UserId, device: DeviceId, envelope: &DeviceEnvelope) -> Result<Write, Error> {
+    Ok(e2ee::attach_device(ctx, user, device, envelope))
+}
+
+/// The envelope that was sealed to a user device, if it has one.
+pub(crate) async fn of_device(
+    reader: &impl Reader,
+    user: UserId,
+    device: DeviceId,
+) -> Result<Option<DeviceEnvelope>, Error> {
+    e2ee::device_envelope(reader, user, device).await
 }
 
 /// The write that sets the recovery envelope.

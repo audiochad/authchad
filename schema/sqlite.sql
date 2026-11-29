@@ -1,5 +1,5 @@
 CREATE TABLE "auth_meta" ("version" INTEGER NOT NULL);
-INSERT INTO "auth_meta" VALUES (6);
+INSERT INTO "auth_meta" VALUES (7);
 
 CREATE TABLE "auth_users" (
     "id" BLOB NOT NULL,
@@ -142,6 +142,7 @@ CREATE TABLE "auth_device_requests" (
     "expires" INTEGER NOT NULL,
     "state" TEXT NOT NULL,
     "last_poll" INTEGER,
+    "enc_key" BLOB,
     "version" INTEGER NOT NULL,
     PRIMARY KEY ("hash")
 ) STRICT, WITHOUT ROWID;
