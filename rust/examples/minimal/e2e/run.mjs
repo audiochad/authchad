@@ -87,6 +87,7 @@ try {
       }
       await click("#key");
       await until("key", async () => /^([0-9A-Z]{4}-){13}[0-9A-Z]{4}$/.test(await evaluate("document.querySelector('#text').value")));
+      await until("idle", async () => !(await evaluate("document.body.dataset.busy")));
       await click("#logout");
       await shows("logged out");
       await click("#recover");

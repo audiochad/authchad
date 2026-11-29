@@ -21,7 +21,13 @@
   const out = (t) => ($("#out").textContent = t);
   const show = async () => out((await client.session()) ? await (await client.fetch("/secret")).text() : "logged out");
   const shown = (t) => (typeof t === "string" ? out(t) : show());
-  const on = (id, f) => $(id).addEventListener("click", () => f().then(shown, (e) => out(isAuthError(e) ? e.code : String(e))));
+  let busy = 0;
+  const done = () => (--busy || delete document.body.dataset.busy);
+  const on = (id, f) =>
+    $(id).addEventListener("click", () => {
+      document.body.dataset.busy = String(++busy);
+      f().then(shown, (e) => out(isAuthError(e) ? e.code : String(e))).finally(done);
+    });
   const ask = { displayName: "Jane Doe", identifier: "jane" };
 
   on("#signup", async () => {
