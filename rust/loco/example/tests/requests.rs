@@ -479,3 +479,78 @@ fn an_export_has_authchads_part_and_the_applications_part() {
         assert_eq!(s.call("GET", "/auth/me/export", "", Value::Null).await.status, StatusCode::UNAUTHORIZED);
     });
 }
+
+fn vars(pairs: &[(&str, &str)]) -> loco_rs::task::Vars {
+    loco_rs::task::Vars::from_cli_args(pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect())
+}
+
+async fn task(ctx: &AppContext, name: &str, pairs: &[(&str, &str)]) -> loco_rs::Result<()> {
+    let mut tasks = loco_rs::task::Tasks::default();
+    <App as loco_rs::app::Hooks>::register_tasks(&mut tasks);
+    tasks.run(ctx, name, &vars(pairs)).await
+}
+
+#[test]
+fn operator_tasks_invite_list_disable_and_enable() {
+    use auth_chad_loco::tasks::{access, invite, users};
+    use example_loco::accounts::AppAuth;
+    with_app(|s, ctx| async move {
+        let mut tasks = loco_rs::task::Tasks::default();
+        <App as loco_rs::app::Hooks>::register_tasks(&mut tasks);
+        let names = tasks.names();
+        for name in ["auth_work", "auth_chad:invite", "auth_chad:users", "auth_chad:disable", "auth_chad:enable"] {
+            assert!(names.iter().any(|n| n == name), "{name}");
+        }
+        let jane = [("email", "Jane@Example.org")];
+        let made = invite::<AppAuth>(&ctx, &vars(&jane)).await.unwrap();
+        assert!(made.contains("http://localhost:5150/signup?invite="), "{made}");
+        let token = made.rsplit("invite=").next().unwrap().trim();
+        let joined = s.join(1, "Jane", Some(token)).await;
+        assert_eq!(joined.status, StatusCode::OK, "{}", joined.body);
+        let cookie = joined.cookie.unwrap();
+        let used = json!({ "display_name": "Thief", "invite": token });
+        assert_ne!(
+            s.call("POST", "/auth/signup/start", "", used).await.status,
+            StatusCode::OK,
+            "one account per invite"
+        );
+        let listed = users::<AppAuth>(&ctx, &vars(&[])).await.unwrap();
+        assert!(listed.contains("  jane@example.org  ") && listed.ends_with("active\n"), "{listed}");
+        assert!(!listed.contains(token) && !listed.contains(cookie.split_once('=').unwrap().1));
+
+        let dry = [("email", "jane@example.org"), ("dry_run", "true")];
+        let would = access::<AppAuth>(&ctx, &vars(&dry), true).await.unwrap();
+        assert!(would.starts_with("would disable jane@example.org"), "{would}");
+        assert_eq!(s.call("GET", "/secret", &cookie, Value::Null).await.status, StatusCode::OK);
+        task(&ctx, "auth_chad:disable", &[("email", "jane@example.org")]).await.unwrap();
+        assert_eq!(s.call("GET", "/secret", &cookie, Value::Null).await.status, StatusCode::UNAUTHORIZED);
+        assert!(users::<AppAuth>(&ctx, &vars(&[])).await.unwrap().ends_with("disabled\n"));
+        let again = access::<AppAuth>(&ctx, &vars(&[("email", "jane@example.org")]), true).await.unwrap();
+        assert_eq!(again, "jane@example.org is already disabled");
+        task(&ctx, "auth_chad:enable", &[("email", "jane@example.org")]).await.unwrap();
+        assert!(users::<AppAuth>(&ctx, &vars(&[])).await.unwrap().ends_with("active\n"));
+        assert!(task(&ctx, "auth_chad:disable", &[("email", "bob@example.org")]).await.is_err());
+        assert!(task(&ctx, "auth_chad:invite", &[("email", "not an address")]).await.is_err());
+    });
+}
+
+#[test]
+fn an_invite_by_mail_goes_through_locos_mailer() {
+    with_app(|_, ctx| async move {
+        task(&ctx, "auth_chad:invite", &[("email", "bob@example.org"), ("mail", "true")]).await.unwrap();
+        task(&ctx, "auth_work", &[]).await.unwrap();
+        let messages = ctx.mailer.as_ref().unwrap().deliveries().messages;
+        let last = messages.last().unwrap();
+        assert!(last.contains("bob@example.org") && last.contains("/signup?invite="), "{last}");
+    });
+}
+
+#[test]
+fn the_doctor_task_fails_when_the_site_does_not_answer() {
+    with_app(|_, ctx| async move {
+        let closed = [("site", "http://127.0.0.1:9"), ("api", "http://127.0.0.1:9")];
+        let (text, ok) = auth_chad_loco::tasks::doctor(&ctx, &vars(&closed)).unwrap();
+        assert!(!ok && text.contains("FAIL  page answers"), "{text}");
+        assert!(task(&ctx, "auth_chad:doctor", &closed).await.is_err());
+    });
+}

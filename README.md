@@ -18,7 +18,7 @@ crates, the data, the flows and the interfaces, with code on each page.
 | To judge the security | [THREATS.md](THREATS.md) |
 | The reasons for a decision | [docs/decisions/](docs/decisions/README.md) |
 | To work on this repository (agents too) | [AGENTS.md](AGENTS.md) |
-| To use it from a coding agent | [skills/auth-chad](skills/auth-chad/SKILL.md) |
+| To use it from a coding agent | [skills/auth-chad](skills/auth-chad/SKILL.md); to set it up, [skills/auth-chad-setup](skills/auth-chad-setup/SKILL.md) |
 
 ```sh
 cd rust && cargo run -p example-minimal   # a whole application with passkeys, on http://localhost:3000

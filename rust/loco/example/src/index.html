@@ -11,7 +11,8 @@
   const out = (t) => (document.querySelector("#out").textContent = t);
   const on = (id, f) => document.querySelector(id).addEventListener("click", () => f().then(show, (e) => out(e.code ?? e)));
   const show = async () => out((await session()) ? await (await fetch("/secret")).text() : "logged out");
-  on("#signup", () => signup({ displayName: "Jane Doe" }));
+  const invite = new URLSearchParams(location.search).get("invite") ?? undefined;
+  on("#signup", () => signup({ displayName: "Jane Doe", invite }));
   on("#login", login);
   on("#logout", logout);
   on("#danger", async () => {

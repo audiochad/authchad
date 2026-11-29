@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>@@NAME@@</title>
+<input id="name" placeholder="Your name"> <button id="signup">Sign up</button>
+<button id="login">Log in</button> <button id="danger">Danger</button> <button id="logout">Log out</button>
+<pre id="out"></pre>
+<script type="module">
+  import { signup, login, logout, session, stepUp } from "/auth/auth-chad.js";
+  const out = (t) => (document.querySelector("#out").textContent = t);
+  const show = async () => out((await session()) ? await (await fetch("/me")).text() : "logged out");
+  const on = (id, f) => document.querySelector(id).addEventListener("click", () => f().catch((e) => out(e.code ?? e)));
+  on("#signup", async () => {
+    const made = await signup({ displayName: document.querySelector("#name").value || "New user" });
+    out(made.recovery_key ? `Your recovery key. Keep it safe; it is shown once:\n${made.recovery_key}` : "signed up");
+  });
+  on("#login", () => login().then(show));
+  on("#logout", () => logout().then(show));
+  on("#danger", async () => {
+    let res = await fetch("/danger", { method: "POST" });
+    if (res.status === 401) { await stepUp("danger"); res = await fetch("/danger", { method: "POST" }); }
+    out(await res.text());
+  });
+  show();
+</script>

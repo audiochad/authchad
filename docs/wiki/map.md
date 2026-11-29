@@ -45,7 +45,7 @@ flowchart TB
 | `docs/wiki/` | This wiki |
 | `docs/recipes/` | One page per task. Their Rust code compiles |
 | `docs/decisions/` | Decisions and their reasons |
-| `skills/` | Instructions for coding agents that add authchad to an application |
+| `skills/` | Instructions for coding agents that add authchad to an application, and set it up |
 | `rust/` | The Rust workspace |
 | `rust/loco/` | A separate workspace: the Loco adapter and an example |
 
@@ -78,7 +78,8 @@ flowchart TB
 | `auth-chad-mail` | adapter | Branded mail from templates (plain text and HTML); an SMTP sender with TLS (feature `smtp`) |
 | `auth-chad` | facade | Re-exports the crates by feature. Applications depend on this crate |
 | `auth-chad-client` | client | The account API from a CLI, or from wasm in a browser (feature `browser`) |
-| `auth-chad-cli` | tool | The `auth-chad` command: schema, features, memberships, after-restore, doctor, docs |
+| `auth-chad-cli` | tool | The `auth-chad` command: new application, schema, features, memberships, after-restore, doctor, docs |
+| `auth-chad-doctor` | tool | The checks of `auth-chad doctor`, also for the Loco task `auth_chad:doctor` |
 | `auth-chad-testing` | test | A memory store, a fake clock, fake random bytes, a software authenticator, storage tests |
 | `auth-chad-flow-tests` | test | All flows together |
 | `auth-chad-recipes` | test | Compiles the Rust code in the recipes and in this wiki |

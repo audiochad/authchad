@@ -26,6 +26,7 @@ async fn danger(fresh: FreshLogin<60>) -> String {
 pub fn routes() -> Routes {
     Routes::new()
         .add("/", get(page))
+        .add("/signup", get(page))
         .add("/greeting", get(greeting))
         .add("/secret", get(secret))
         .add("/danger", post(danger))

@@ -18,6 +18,7 @@ It works with Loco 1.1 to 1.3 and SeaORM 2, on SQLite and PostgreSQL. A whole ap
 | A role and a recent passkey together | [`src/controllers/orgs.rs`](../rust/loco/example/src/controllers/orgs.rs) |
 | Connected apps (MCP) | [`src/controllers/apps.rs`](../rust/loco/example/src/controllers/apps.rs) |
 | Moving accounts with passwords | [`src/controllers/legacy.rs`](../rust/loco/example/src/controllers/legacy.rs) |
+| Operator tasks: invite, users, disable, enable, doctor | [`src/app.rs`](../rust/loco/example/src/app.rs), [operator tasks](#operator-tasks) |
 | Tests with Loco's test server | [`tests/requests.rs`](../rust/loco/example/tests/requests.rs) |
 
 ```sh
@@ -43,7 +44,7 @@ fn middlewares(ctx: &AppContext) -> Vec<Box<dyn MiddlewareLayer>> {
     auth::middlewares::<AppAuth>(ctx)                           // Loco's, and the caller
 }
 fn register_tasks(tasks: &mut Tasks) {
-    tasks.register(auth::Work::<AppAuth>::default());           // auth_work: prune, mails, places
+    auth::tasks::register::<AppAuth>(tasks);                    // auth_work and the operator tasks
 }
 ```
 
@@ -55,6 +56,7 @@ settings:
     rp_id: example.com
     rp_name: Example
     origins: ["https://example.com"]
+    signup_page: /signup                                         # optional: the page of invite links
 ```
 
 The environment variable `AUTH_CHAD_MASTER` has the master key: 32 random bytes, base64url without padding. It is not in the
@@ -118,6 +120,27 @@ scheduler:
 
 Start the scheduler in the process that should do the work: `cargo loco start --scheduler`, or a worker process. Behind
 a load balancer, set Loco's trusted proxies (`remote_ip` middleware): authchad uses the address that Loco gives.
+
+## Operator tasks
+
+`auth_chad_loco::tasks::register` adds these tasks to the application's own CLI. They need the master key, as the
+server does. They change only authchad's rows, in the root tenant, and find an account by its identifier: the lookup
+key of the address.
+
+| Task | Does |
+|---|---|
+| `cargo loco task auth_chad:invite email:<address>` | Makes an invite for one account, with the address as its identifier, and prints the link: the first origin, `signup_page`, then `?invite=<token>`. The link works for 7 days |
+| `cargo loco task auth_chad:invite email:<address> mail:true` | Queues the invite in authchad's outbox instead. `auth_work` gives it to `Hooks::send` as `Mail::App` with the kind `invite` (`tasks::INVITE_MAIL`) and the token in `data` |
+| `cargo loco task auth_chad:users` | Prints every account: ID, identifier, creation time (Unix seconds), `active` or `disabled`. No credentials |
+| `cargo loco task auth_chad:disable email:<address>` | Disables the account with `account::set_access`: ends every session, token, grant and API key, revokes the user devices, and deletes the user's open invites. Then runs `account::leftovers` for a device approved in between |
+| `cargo loco task auth_chad:disable email:<address> dry_run:true` | Prints what a disable would do, and changes nothing |
+| `cargo loco task auth_chad:disable email:<address> machines:true` | Revokes the machines that the user approved, too |
+| `cargo loco task auth_chad:enable email:<address>` | Lets the account log in again. It gives back nothing that the disable revoked |
+| `cargo loco task auth_chad:doctor [site:<url>] [api:<url>]` | Runs the checks of `auth-chad doctor`. The site is the first origin and the API is the issuer, unless given. Fails when a check fails |
+
+The application decides who may be an administrator: the generic tasks know no roles. An invite that gives rights
+carries the application's own data, from its own code (see [invites](recipes/invites.md)). The example renders the
+invite mail in `Accounts::send`, and its page reads `?invite=` at `/signup`.
 
 ## Gaps
 

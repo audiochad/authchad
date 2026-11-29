@@ -7,6 +7,8 @@ description: Add authentication to a Rust application with the authchad library 
 
 ## Before you write code
 
+An application without authchad: follow the [setup skill](../auth-chad-setup/SKILL.md) first.
+
 1. Find the recipe in the table. Read only that page: `docs/recipes/<page>.md` in the `auth-chad` repository, or
    `auth-chad docs <page>` (for example `auth-chad docs start`) from the CLI of the pinned version.
 2. For the mental model, read `concepts` (ideas and glossary) and `interfaces` (hooks, extractors, traits) the same way.

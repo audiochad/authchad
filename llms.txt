@@ -4,6 +4,7 @@
 > end-to-end encryption. No passwords. The application owns its database.
 
 - [How to use it](skills/auth-chad/SKILL.md): start here
+- [Set it up in an application](skills/auth-chad-setup/SKILL.md): a new or existing axum or Loco application, step by step; `auth-chad new <dir>` writes a new one
 - [Recipes](docs/recipes/README.md): one page for each task, with code that compiles
 - [Whole example](rust/examples/minimal/src/main.rs)
 - [Loco and SeaORM](docs/loco.md), with a whole example

@@ -13,6 +13,7 @@ all of them. Exact rules are in `spec/`; task code is in `docs/recipes/`.
 - [interfaces.md](interfaces.md): traits and extractors: Hooks, Refusal, By, Store, Reader, Clock, Draws, Placement, Mailer, Columns, Http, Passkeys, Service, Row, Field, Worker; FirstParty, InPerson, FreshLogin, ConnectedApp, ApiKey, Member, Here, At, Caller.
 - [scaling.md](scaling.md): from one process to many, and from one database to many; network assumptions; the worker; unsupported patterns. Terms: step, users' database, directory, place, with_proxies.
 - [recipes.md](recipes.md): the task index, with the feature each task needs.
+- [../../skills/auth-chad-setup/SKILL.md](../../skills/auth-chad-setup/SKILL.md): the skill that adds authchad to a new or existing application, step by step, with `auth-chad new` and the Loco tasks. Terms: dependency, master key, migration, router, extractor, doctor.
 - [../decisions/README.md](../decisions/README.md): decisions and their reasons.
 - [../../spec/README.md](../../spec/README.md): the normative spec, by topic.
 - [../../THREATS.md](../../THREATS.md): what the design protects against, and what it does not.

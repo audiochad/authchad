@@ -13,9 +13,13 @@ sqlite = ["auth-chad-sea-orm/sqlite"]
 postgres = ["auth-chad-sea-orm/postgres"]
 
 [dependencies]
+auth-chad-account.workspace = true
 auth-chad-axum.workspace = true
 auth-chad-core.workspace = true
+auth-chad-doctor.workspace = true
+auth-chad-recovery.workspace = true
 auth-chad-sea-orm.workspace = true
+auth-chad-signup.workspace = true
 async-trait.workspace = true
 axum.workspace = true
 base64.workspace = true

@@ -14,10 +14,9 @@ path = "src/main.rs"
 
 [dependencies]
 auth-chad-core.workspace = true
+auth-chad-doctor.workspace = true
 auth-chad-postgres.workspace = true
 auth-chad-sqlite.workspace = true
-serde_json = { workspace = true, features = ["std"] }
-ureq.workspace = true
 
 [lints]
 workspace = true

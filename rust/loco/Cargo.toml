@@ -12,9 +12,13 @@ publish = false
 
 [workspace.dependencies]
 auth-chad = { path = "../auth-chad", default-features = false }
+auth-chad-account = { path = "../flows/account" }
 auth-chad-axum = { path = "../adapters/axum" }
 auth-chad-core = { path = "../formats/core" }
+auth-chad-doctor = { path = "../doctor" }
+auth-chad-recovery = { path = "../flows/recovery" }
 auth-chad-sea-orm = { path = "../adapters/sea-orm" }
+auth-chad-signup = { path = "../flows/signup" }
 auth-chad-testing = { path = "../testing" }
 auth-chad-loco = { path = "adapter" }
 async-trait = "0.1"

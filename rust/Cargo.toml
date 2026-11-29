@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["formats/*", "flows/*", "adapters/sqlite", "adapters/postgres", "adapters/sea-orm", "adapters/axum", "adapters/mail", "auth-chad", "cli", "client", "testing", "flow-tests", "recipes", "examples/*"]
+members = ["formats/*", "flows/*", "adapters/sqlite", "adapters/postgres", "adapters/sea-orm", "adapters/axum", "adapters/mail", "auth-chad", "cli", "client", "doctor", "testing", "flow-tests", "recipes", "examples/*"]
 
 [workspace.package]
 version = "0.2.0"
@@ -35,6 +35,7 @@ auth-chad-sea-orm = { path = "adapters/sea-orm" }
 auth-chad-axum = { path = "adapters/axum" }
 auth-chad-mail = { path = "adapters/mail" }
 auth-chad-client = { path = "client" }
+auth-chad-doctor = { path = "doctor" }
 auth-chad = { path = "auth-chad" }
 auth-chad-testing = { path = "testing" }
 
