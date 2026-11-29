@@ -85,6 +85,7 @@ impl Hooks<SqliteStore> for Rules {
 | Email identity | `commit_identifier`, `open_invite_data` |
 | Account | `commit_delete`, `export_data` | Your rows of a deleted account, refusals (last admin, only owner), your part of an export | Your rows for a new address |
 | Recovery | `commit_recovery`, `commit_undo`, `may_recover`, `verified_address`, `find_account` | Notices, your clean-up |
+| Notices | `notice_address` | The address of a user for notices such as a passkey change, or none. The default is the identifier with email identity |
 | Tenants | `may_create_tenant`, `may_manage` | Who runs a tenant |
 | Others | `may_view`, `may_create_key`, `send`, `exchange`, `provider_keys` | Support access, API keys, mail, external login |
 

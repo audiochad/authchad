@@ -1,7 +1,7 @@
 # Keys
 
 > **Summary:** every key and secret in authchad: who makes it, who holds it, what it proves, what the server stores, and what a leak gives an attacker.\
-> **Key terms:** passkey, session key, DPoP proof, device key, master key, ceremony key, nonce key, link key, token hash, recovery key, verifier, identity secret, PRF output, envelope, API key.\
+> **Key terms:** passkey, session key, DPoP proof, device key, device encryption key, master key, ceremony key, nonce key, link key, token hash, recovery key, verifier, identity secret, PRF output, envelope, device envelope, API key.\
 > **Related:** [How passkeys work](passkeys.md) · [Data](data.md) · [spec 00](../../spec/00-conventions.md#server-keys) · [Threats](../../THREATS.md)
 
 authchad uses a small set of keys and secrets. Private keys stay with the person, the client or the device that made
@@ -26,7 +26,7 @@ tables mark them **e2ee only**. The last section shows which keys take part in e
 |---|---|---|---|---|---|---|
 | Device key | The CLI, app or machine, before its first request: ES256 or Ed25519 | The device | Its token requests (signed assertions, RFC 7523) and its DPoP proofs. A user device acts as its user, a machine as itself | Public key (canonical JWK) and thumbprint in `devices` | The device's access (the user, or the machine's scope) until the device is revoked | [07](../../spec/07-devices.md) |
 | Device code | The server | The device, for at most 15 minutes | Which device request a token request polls | SHA-256 hash, as the key of `device_requests` | Nothing without the device key, which signs each token request | [07](../../spec/07-devices.md#request) |
-| User code | The server: 8 characters | Shown on the device, typed by the person | Which request the person approves | A MAC under the link key, in `device_requests` | Nothing alone: approval needs a fresh login, and the person compares the key's fingerprint | [07](../../spec/07-devices.md#approval) |
+| User code | The server: 8 characters | Shown on the device, typed by the person | Which request the person approves | A MAC under the link key, in `device_requests` | Nothing alone: approval needs a fresh login, and the person compares the fingerprint of the device keys | [07](../../spec/07-devices.md#approval) |
 
 ## Server keys
 
@@ -71,10 +71,11 @@ These keys exist only with `Auth::with_e2ee()`. The server stores ciphertext and
 | Identity secret | The client, at signup: 64 random bytes. The application derives its own keys from it | Client memory. In a browser, for the life of the session, encrypted with a non-extractable key | The application's end-to-end encrypted data | Only the envelopes | The user's encrypted data. Replacing it needs a passkey assertion, a signature by the old secret, and the application's new ciphertext in the same commit | [12](../../spec/12-e2ee.md) |
 | PRF output | The authenticator, from the passkey's own PRF secret and the fixed input `<namespace>/passkey-prf` | The client, during one login. It never leaves the client | Opens the envelope of that passkey (HKDF with the envelope's salt, then XChaCha20-Poly1305) | Nothing | That passkey's envelope, which gives the identity secret | [12](../../spec/12-e2ee.md) |
 | Envelope | The client: the identity secret sealed once for each passkey (PRF) and once for the recovery key | The server | Keeps the identity secret from the server | Salt, nonce, ciphertext and tag in `envelopes`, in the commit that adds, uses or removes its passkey | Nothing without the PRF output or the recovery key | [12](../../spec/12-e2ee.md#in-the-routes) |
+| Device encryption key | A user device that needs the identity secret: an X25519 key pair, with its device request | The device. The private key never leaves it | Opens the device envelope | The public key in `device_requests` until the decision. The fingerprint that the person compares covers it | The device envelope, which gives the identity secret | [12](../../spec/12-e2ee.md#user-devices) |
+| Device envelope | The approving client, which has the identity secret open: HPKE (RFC 9180) to the device encryption key, bound to the namespace, the user and the device ID | The server, and the device in each token answer | Gives the identity secret to one approved user device | `enc`, ciphertext and tag in `envelopes` (key ID `device:<id>`), in the approval's commit. Revoking the device deletes it | Nothing without the device's private key | [12](../../spec/12-e2ee.md#user-devices) |
 
 With end-to-end encryption, the recovery key has one more use: it also seals the recovery envelope, and recovery by
-email, by a link or by owners is refused. Spec 12 also describes an envelope sealed to a user device's key (HPKE) by
-the client that approves the device. The Rust crates do not implement it yet.
+email, by a link or by owners is refused. A machine never gets a device envelope.
 
 ## Which key is used when
 
@@ -85,6 +86,7 @@ the client that approves the device. The Rust crates do not implement it yet.
 | Device login | The device key signs the first request, a DPoP proof. The person approves with a fresh login and compares the key's fingerprint. The device then signs each token request with its key and gets an access token bound to that key |
 | Recovery with the recovery key | The ceremony key seals the challenge. The client derives the Ed25519 signing key from the recovery key and signs the challenge, and the server checks it with the verifier. A new passkey is created in the same commit |
 | Unlocking the identity secret (e2ee) | At login, the server returns the passkey's envelope, and the PRF output from the same prompt opens it on the client. In a recovery, the recovery key opens the recovery envelope |
+| Approving a user device (e2ee) | The device sends its encryption key with its request. The approving client shows the fingerprint of both device keys, seals the identity secret to the encryption key, and sends the device envelope with the approval. The device opens it from its token answer with its private key |
 
 ```mermaid
 flowchart LR
@@ -103,4 +105,6 @@ flowchart LR
     PRF -. e2ee only .-> EN[Envelope]
     RK[Recovery key] -. e2ee only .-> EN
     EN -. e2ee only .-> IS[Identity secret]
+    IS -. e2ee only .-> DE[Device envelope<br/>HPKE]
+    DK[Device encryption key<br/>on the device] -. e2ee only .-> DE
 ```

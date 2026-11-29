@@ -63,6 +63,36 @@ fn email_waits_notifies_and_works_once() {
 }
 
 #[test]
+fn a_link_ceremony_for_another_user_is_refused() {
+    use auth_chad_core::encoding::b64;
+    block_on(async {
+        let mut w = World::default();
+        w.config.email_recovery = true;
+        let p = Person::join(&w, 1, "jane").await;
+        let bob = Person::join(&w, 2, "bob").await;
+        let token = request(&w, &p).await.unwrap();
+        w.clock.advance(Limits::PROFILE.recovery_wait);
+        let mut draws = w.draws();
+        let data = serde_json::json!({ "user": bob.id, "hash": b64(&auth_chad_core::token_hash(&token)) });
+        let forged = auth_chad_core::ceremony::start(&w.ctx(), &mut draws, "recovery_link", data).unwrap();
+        let options = recovery::link_start(&w.ctx(), &w.store, &mut draws, &token, NAMES).await.unwrap();
+        let soft = World::passkey(3);
+        let new = new_credential(
+            &soft,
+            &auth_chad_passkey::CreationOptions {
+                ceremony: forged.ceremony.clone(),
+                challenge: forged.challenge,
+                user_id: bob.id,
+                ..options
+            },
+        );
+        let got = recovery::link_finish(&w.ctx(), &w.store, &mut draws, &forged.ceremony, &new).await;
+        assert_eq!(code(got), Some(Code::Ceremony), "the recovery row's user is not the ceremony's");
+        assert!(finish(&w, &token, 4).await.is_ok(), "the link still works for its own user");
+    });
+}
+
+#[test]
 fn links_expire_and_can_be_cancelled() {
     block_on(async {
         let mut w = World::default();
@@ -95,7 +125,7 @@ fn the_owner_can_take_the_account_back() {
         let theirs = session::authenticate_cookie(&w.ctx(), &w.store, &stolen).await.unwrap().out;
         let fresh = theirs.fresh::<900>(w.ctx().now).unwrap();
         let mut draws = w.draws();
-        let remove = passkey::remove(&w.ctx(), &w.store, &mut draws, fresh, &p.soft.credential_id).await;
+        let remove = passkey::remove(&w.ctx(), &w.store, &mut draws, fresh, &p.soft.credential_id, None).await;
         assert_eq!(code(remove), Some(Code::OnHold));
         let keys = api_key::ApiKeys::new("test_", &["read"]).unwrap();
         let wanted = api_key::Request { name: "k", scopes: &["read"], lifetime: 60 };
@@ -118,13 +148,18 @@ async fn cookie_login(w: &World, p: &Person, soft: &SoftAuthenticator, count: u3
     session::authenticate_cookie(&w.ctx(), &w.store, &token).await.unwrap().out
 }
 
+/// Approves a device. A user device gets an envelope of the identity key, as with end-to-end encryption.
 async fn add_device(w: &World, key: &SigningKey, fresh: Fresh<900>, kind: DeviceKind) -> device::Issued {
-    let ask = device::Request { name: "laptop", scope: "user", data: "{}" };
+    let ask = device::Request { name: "laptop", scope: "user", data: "{}", enc_key: Some([7; 32]) };
     let mut draws = w.draws();
     let asked = done(w, device::request(&w.ctx(), &mut draws, &proof(w, key, None), ask).unwrap()).await;
     let waiting = device::find(&w.ctx(), &w.store, &asked.user_code).await.unwrap();
-    let yes = device::approve(&w.ctx(), &w.store, &mut draws, fresh, &waiting, kind).await;
-    attempt(w, yes).await.unwrap();
+    let mut yes = device::approve(&w.ctx(), &w.store, &mut draws, fresh, &waiting, kind).await.unwrap();
+    if kind == DeviceKind::User {
+        let envelope = auth_chad_e2ee::DeviceEnvelope { enc: [1; 32], ciphertext: [2; 64], tag: [3; 16] };
+        yes.writes.push(auth_chad_e2ee::attach_device(&w.ctx(), fresh.user(), asked.device, &envelope));
+    }
+    done(w, yes).await;
     let got = device::poll(&w.ctx(), &w.store, &mut draws, &asked.device_code, &proof(w, key, None)).await;
     match attempt(w, got).await.unwrap() {
         device::Poll::Issued(issued) => issued,
@@ -222,8 +257,10 @@ fn undo_leaves_the_thief_nothing_and_the_owner_everything() {
             let linked: Vec<_> = linked.iter().map(|i| i.row.subject.as_str()).collect();
             assert_eq!(linked, ["jane"]);
             let kept = w.store.find_by::<Envelope>("user", p.id.store()).await.unwrap();
-            let kept: Vec<_> = kept.iter().map(|e| e.row.kid.as_str()).collect();
-            assert_eq!(kept, ["mine"], "envelopes sealed since the recovery go");
+            let mut kept: Vec<_> = kept.iter().map(|e| e.row.kid.clone()).collect();
+            kept.sort_unstable();
+            let own = Envelope::device_kid(before.device);
+            assert_eq!(kept, [own, "mine".into()], "envelopes sealed since the recovery go, a revoked device's too");
             assert_eq!((key_made(&w, &p).await, first.is_some()), (first, own_key));
             let all = actions(&w.store, p.id).await;
             assert_eq!(all.iter().filter(|a| *a == "device_revoke").count(), 3, "two here, one before");
@@ -247,7 +284,7 @@ fn the_hold_ends() {
         let who = session::authenticate_cookie(&w.ctx(), &w.store, &cookie).await.unwrap().out;
         let fresh = who.fresh::<900>(w.ctx().now).unwrap();
         let mut draws = w.draws();
-        let gone = passkey::remove(&w.ctx(), &w.store, &mut draws, fresh, &p.soft.credential_id).await;
+        let gone = passkey::remove(&w.ctx(), &w.store, &mut draws, fresh, &p.soft.credential_id, None).await;
         attempt(&w, gone).await.unwrap();
         assert_eq!(code(recovery::undo(&w.ctx(), &w.store, &mut draws, &who).await), Some(Code::NotFound));
     });

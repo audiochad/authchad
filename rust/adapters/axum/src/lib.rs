@@ -155,6 +155,18 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
         std::future::ready(None)
     }
 
+    /// The address of a user for notices, for example of a passkey change. `None` sends none. `verified` is the
+    /// identifier with email identity ([`Auth::with_email_identity`]), a proved address; the default sends the notice
+    /// there.
+    fn notice_address(
+        &self,
+        _store: &S,
+        _user: UserId,
+        verified: Option<&str>,
+    ) -> impl Future<Output = Option<String>> + Send {
+        std::future::ready(verified.map(Into::into))
+    }
+
     /// The user with this name, for a recovery with a key.
     fn find_account(&self, store: &S, name: &str) -> impl Future<Output = Option<UserId>> + Send {
         let name = Value::Text(name.into());
@@ -584,8 +596,10 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
         self
     }
 
-    /// End-to-end encryption: signup, passkeys and the recovery key carry the envelopes of the identity key, and
-    /// recovery by email or by owners is refused, because it cannot restore the key. See spec 12.
+    /// End-to-end encryption: signup, passkeys, the recovery key and approved user devices carry the envelopes of the
+    /// identity key, and recovery by email or by owners is refused, because it cannot restore the key. See spec 12.
+    /// Needs the `e2ee` feature.
+    #[cfg(feature = "e2ee")]
     #[must_use]
     pub const fn with_e2ee(mut self) -> Self {
         self.e2ee = true;

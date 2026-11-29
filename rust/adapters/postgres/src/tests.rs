@@ -96,6 +96,7 @@ async fn version_4_gets_the_core_tables_then_a_feature_and_memberships_keep_the_
     first
         .batch_execute(&format!(
             "DROP TABLE {schema}.auth_limits; DROP TABLE {schema}.auth_leases; DROP TABLE {schema}.auth_features;
+             ALTER TABLE {schema}.auth_device_requests DROP COLUMN enc_key;
              UPDATE {schema}.auth_meta SET version = 4;"
         ))
         .await
@@ -108,6 +109,10 @@ async fn version_4_gets_the_core_tables_then_a_feature_and_memberships_keep_the_
     let exists = |table: &str| format!("SELECT to_regclass('{schema}.{table}') IS NOT NULL");
     let has = |row: tokio_postgres::Row| row.get::<_, bool>(0);
     assert!(has(first.query_one(&exists("auth_leases"), &[]).await.unwrap()));
+    let column = format!(
+        "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = '{schema}' AND table_name = 'auth_device_requests' AND column_name = 'enc_key')"
+    );
+    assert!(has(first.query_one(&column, &[]).await.unwrap()), "the column of version 7");
     assert!(!has(first.query_one(&exists("auth_memberships"), &[]).await.unwrap()), "no feature, no tables");
     let store = PostgresStore::new(vec![connect(&url).await], &schema, &prefix).await.unwrap();
     assert_eq!(auth_chad_core::store::missing(&store, &[Feature::Tenants]).await, Ok(Some(Feature::Tenants)));

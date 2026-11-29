@@ -129,6 +129,11 @@ impl Hooks<MemStore> for App {
         scopes != ["staff"]
     }
 
+    async fn notice_address(&self, store: &MemStore, user: UserId, _: Option<&str>) -> Option<String> {
+        let found = store.get::<User>(&[auth_chad_core::row::Field::store(user)]).await.ok()??;
+        found.row.identifier.map(|name| format!("{name}@example.com"))
+    }
+
     async fn verified_address(&self, store: &MemStore, address: &str) -> Option<UserId> {
         let name = address.strip_suffix("@example.com")?;
         Some(store.find_by::<User>("identifier", auth_chad_core::Value::Text(name.into())).await.ok()?.pop()?.row.id)
@@ -154,6 +159,7 @@ impl Hooks<MemStore> for App {
             Mail::Code { to, purpose, code, minutes } => format!("code {purpose} {to} {code} {minutes}"),
             Mail::Known { to, purpose } => format!("known {purpose} {to}"),
             Mail::Changed { to, new } => format!("changed {to} {new}"),
+            Mail::Passkey { to, added } => format!("passkey {to} {added}"),
         };
         self.mails.lock().unwrap().push(text);
         true
@@ -233,7 +239,10 @@ fn site_full(
         .with_sources(clock.clone(), draws.clone())
         .with_provider(provider)
         .with_limit(limit);
+    #[cfg(feature = "e2ee")]
     let auth = if e2ee { auth.with_e2ee() } else { auth };
+    #[cfg(not(feature = "e2ee"))]
+    assert!(!e2ee, "needs the e2ee feature");
     let auth = Arc::new(if let Some(keys) = keys { auth.with_api_keys(keys) } else { auth });
     let app =
         Router::new()
@@ -524,6 +533,28 @@ async fn invites() {
     let closed = site_with(|c| c.with_policy(Policy::invite_only()), None);
     let got = closed.call("POST", "/auth/signup/start", "", json!({ "display_name": "X" })).await;
     assert_eq!((got.status, &got.body["error"]), (StatusCode::FORBIDDEN, &json!("signup_closed")));
+}
+
+#[tokio::test]
+async fn a_passkey_change_queues_a_notice_to_the_hook_s_address() {
+    use auth_chad_core::rows::Outbox;
+    let store = MemStore::default();
+    let s = site_of(store.clone(), |c| c, None, None);
+    let j = named(&s, 4, "jane").await;
+    let anonymous = join(&s).await;
+    for (who, seed) in [(&j.cookie, 2), (&anonymous.cookie, 3)] {
+        let names = json!({ "user_name": "x", "display_name": "X" });
+        let options = s.call("POST", "/auth/passkeys/start", who, names).await;
+        let new = World::passkey(seed);
+        assert_eq!(s.call("POST", "/auth/passkeys", who, created(&new, &options.body)).await.status, 201);
+        let path = format!("/auth/passkeys/{}", b64(&new.credential_id));
+        assert_eq!(s.call("DELETE", &path, who, json!(null)).await.status, 204);
+    }
+    let kind = auth_chad_core::Value::Text(auth_chad_recovery::PASSKEY_CHANGED.into());
+    let mut queued = store.find_by::<Outbox>("kind", kind).await.unwrap();
+    queued.sort_by_key(|r| r.row.id);
+    let queued: Vec<_> = queued.iter().map(|r| (r.row.to.as_str(), r.row.data.as_str())).collect();
+    assert_eq!(queued, [("jane@example.com", "added"), ("jane@example.com", "removed")], "none without an address");
 }
 
 #[tokio::test]
@@ -1369,6 +1400,7 @@ fn sealed(unlock: u8, kid: &str, method: auth_chad_e2ee::Method) -> Value {
     serde_json::to_value(envelope).unwrap()
 }
 
+#[cfg(feature = "e2ee")]
 #[tokio::test]
 async fn end_to_end_encryption_keeps_the_envelopes_with_the_passkeys() {
     use auth_chad_e2ee::Method::{Prf, Recovery};
@@ -1442,6 +1474,92 @@ async fn without_end_to_end_encryption_envelopes_are_refused() {
     body["e2ee"] = json!({ "envelope": envelope, "recovery_envelope": envelope, "recovery_verifier": verifier });
     let done = s.call("POST", "/auth/signup/finish", "", body).await;
     assert_eq!((done.status, &done.body["error"]), (StatusCode::BAD_REQUEST, &json!("invalid_request")));
+
+    let j = join(&s).await;
+    let key = SigningKey::ed25519(&[33; 32]);
+    let fields = [("device_name", "laptop"), ("scope", "user"), ("enc_key", &b64(&[7; 32]))];
+    let asked = s.form("/oauth/device_authorization", Some(&key), &fields).await;
+    assert_eq!((asked.status, &asked.body["error"]), (StatusCode::BAD_REQUEST, &json!("invalid_request")));
+    let asked = s.form("/oauth/device_authorization", Some(&key), &[("device_name", "laptop")]).await;
+    let code = asked.body["user_code"].as_str().unwrap().to_owned();
+    let page = s.call("GET", &format!("/auth/device/{code}"), &j.cookie, json!(null)).await;
+    assert!(page.body.get("enc_key").is_none());
+    let approve = format!("/auth/device/{code}/approve");
+    let sealed = json!({ "enc": b64(&[1; 32]), "ciphertext": b64(&[2; 64]), "tag": b64(&[3; 16]) });
+    let refused = s.call("POST", &approve, &j.cookie, json!({ "envelope": sealed })).await;
+    assert_eq!((refused.status, &refused.body["error"]), (StatusCode::BAD_REQUEST, &json!("invalid_request")));
+    assert_eq!(s.call("POST", &approve, &j.cookie, json!({})).await.status, StatusCode::NO_CONTENT);
+}
+
+#[cfg(feature = "e2ee")]
+#[tokio::test]
+async fn an_approved_user_device_gets_the_identity_key_sealed_to_it() {
+    use auth_chad_core::rows::Envelope;
+    use auth_chad_e2ee::{DeviceContext, DeviceEnvelope, DeviceKey, open_on_device, seal_to_device};
+    let store = MemStore::default();
+    let s = site_full(store.clone(), |c| c, None, None, true);
+    let soft = World::passkey(1);
+    let options = s.call("POST", "/auth/signup/start", "", json!({ "display_name": "Jane" })).await;
+    let mut body = created(&soft, &options.body);
+    body["e2ee"] = json!({ "envelope": sealed(1, "a", auth_chad_e2ee::Method::Prf) });
+    let done = s.call("POST", "/auth/signup/finish", "", body).await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+    let (user, fresh) = (done.body["user"].as_str().unwrap().to_owned(), cookie(&done));
+
+    let key = SigningKey::ed25519(&[33; 32]);
+    let enc = DeviceKey::from_bytes([21; 32]);
+    let public = enc.public().unwrap();
+    let bad = [("device_name", "laptop"), ("enc_key", "AAAA")];
+    assert_eq!(s.form("/oauth/device_authorization", Some(&key), &bad).await.body["error"], "invalid_request");
+    let fields = [("device_name", "laptop"), ("scope", "user"), ("enc_key", &b64(&public))];
+    let asked = s.form("/oauth/device_authorization", Some(&key), &fields).await;
+    assert_eq!(asked.status, StatusCode::OK, "{}", asked.body);
+    let code = asked.body["user_code"].as_str().unwrap().to_owned();
+    let device = auth_chad_core::DeviceId::parse(asked.body["device_id"].as_str().unwrap()).unwrap();
+    let page = s.call("GET", &format!("/auth/device/{code}"), &fresh, json!(null)).await;
+    assert_eq!(page.body["enc_key"], b64(&public));
+    let both = auth_chad_device::fingerprint_of(&key.public(), Some(&public));
+    assert_eq!(page.body["fingerprint"], both, "the person compares both keys");
+
+    let approve = format!("/auth/device/{code}/approve");
+    let bare = s.call("POST", &approve, &fresh, json!({})).await;
+    assert_eq!(bare.body["error"], "invalid_request", "a user device with an encryption key needs its envelope");
+    let context = DeviceContext { namespace: "test/v1", user: &user, device };
+    let envelope = seal_to_device(&mut SeqDraws::default(), &public, context, &[9; 64]).unwrap();
+    let as_machine = s.call("POST", &approve, &fresh, json!({ "machine": true, "envelope": envelope })).await;
+    assert_eq!(as_machine.status, StatusCode::FORBIDDEN, "this scope gives no machine");
+    assert_eq!(s.call("POST", &approve, &fresh, json!({ "envelope": envelope })).await.status, 204);
+
+    let device_code = asked.body["device_code"].as_str().unwrap().to_owned();
+    s.clock.advance(5);
+    let grant = [("grant_type", auth_chad_device_grant()), ("device_code", device_code.as_str())];
+    let got = s.form("/oauth/token", Some(&key), &grant).await;
+    assert_eq!((got.status, &got.body["user"]), (StatusCode::OK, &json!(user)), "{}", got.body);
+    let delivered: DeviceEnvelope = serde_json::from_value(got.body["envelope"].clone()).unwrap();
+    assert_eq!(*open_on_device(enc.as_bytes(), context, &delivered).unwrap(), [9; 64], "the device opens it");
+
+    let machine_key = SigningKey::ed25519(&[34; 32]);
+    let fields = [("device_name", "ci"), ("scope", "machine"), ("enc_key", &b64(&public))];
+    let asked = s.form("/oauth/device_authorization", Some(&machine_key), &fields).await;
+    let path = format!("/auth/device/{}/approve", asked.body["user_code"].as_str().unwrap());
+    let sealed = s.call("POST", &path, &fresh, json!({ "envelope": envelope })).await;
+    assert_eq!(sealed.body["error"], "invalid_request", "a machine never holds the identity key");
+    assert_eq!(s.call("POST", &path, &fresh, json!({})).await.status, 204);
+    let grant =
+        [("grant_type", auth_chad_device_grant()), ("device_code", asked.body["device_code"].as_str().unwrap())];
+    let got = s.form("/oauth/token", Some(&machine_key), &grant).await;
+    assert!(got.body.get("envelope").is_none() && got.body.get("user").is_none(), "{}", got.body);
+
+    let kid = Envelope::device_kid(device);
+    let owner = auth_chad_core::row::Field::store(UserId::parse(&user).unwrap());
+    let rows = async || {
+        let mine = store.find_by::<Envelope>("user", owner.clone()).await.unwrap();
+        mine.into_iter().map(|e| e.row.kid).collect::<Vec<_>>()
+    };
+    assert!(rows().await.contains(&kid));
+    let revoke = s.call("DELETE", &format!("/auth/devices/{device}"), &fresh, json!(null)).await;
+    assert_eq!(revoke.status, StatusCode::NO_CONTENT);
+    assert!(!rows().await.contains(&kid), "revoking the device deletes its envelope");
 }
 
 #[tokio::test]
@@ -1568,7 +1686,11 @@ async fn review_fixes_names_kinds_and_passkeys_from_before_the_mode() {
     assert_eq!(bad.body["error"], "invalid_request", "names are checked on every way to a new passkey");
     let typo = s.call("GET", "/auth/devices?kind=machines", &j.cookie, json!(null)).await;
     assert_eq!(typo.status, StatusCode::BAD_REQUEST);
+}
 
+#[cfg(feature = "e2ee")]
+#[tokio::test]
+async fn a_passkey_from_before_the_mode_logs_in_without_an_envelope() {
     let store = MemStore::default();
     let before = site_of(store.clone(), |c| c, None, None);
     let kim = named(&before, 2, "kim").await;

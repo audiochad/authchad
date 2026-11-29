@@ -147,20 +147,24 @@ sequenceDiagram
     participant D as Device (CLI)
     participant S as Server
     participant P as Person's browser
-    D->>S: device_authorization (name, scope, its public key)
+    D->>S: device_authorization (name, scope, its public key, e2ee: its X25519 key)
     S-->>D: device code + user code + link
     D->>P: shows the link and the code
     P->>S: opens the link, sees name, scope and address
-    P->>S: approve (fresh login, your app data)
+    P->>S: approve (fresh login, your app data, e2ee: the identity secret sealed to the X25519 key)
     S->>S: hooks: may_approve, device_kind, commit_approve
     loop until approved
         D->>S: token (device code, signed with its key)
     end
-    S-->>D: key-bound token
+    S-->>D: key-bound token (e2ee: and the device envelope)
 ```
 
 - A **user device** acts as the person. A **machine** acts as itself, with its own scopes.
 - The device holds no copyable secret: it signs every token request with its own key.
+- The person compares a fingerprint of the device keys: the signing key and, with e2ee, the X25519 key.
+- With e2ee, a user device that sent an X25519 key gets the identity secret sealed to it with HPKE by the approving
+  client. The envelope is in the approval's commit and in each token answer; revoking the device deletes it. A machine
+  never gets one. See [spec 12](../../spec/12-e2ee.md#user-devices).
 
 ## Recovery
 

@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
+use auth_chad_core::encoding::unb64_array;
 use auth_chad_core::rows::DeviceKind;
-use auth_chad_core::{Code, DeviceId, GrantId, Store, Tenant, UnixTime, Write, shared};
+use auth_chad_core::{Code, DeviceId, GrantId, Store, Tenant, UnixTime, UserId, Write, shared};
 use auth_chad_device::{self as device, Poll};
 use auth_chad_jose::KeySet;
 use auth_chad_provider::{
@@ -16,8 +17,9 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::e2ee::{self, DeviceEnvelope};
 use crate::extract::{FreshLogin, InPerson, MaybeProof, Public, Seen};
-use crate::{By, Hooks, Refusal, Refused, Service};
+use crate::{By, Hooks, Parts, Refusal, Refused, Service};
 
 type St<A> = State<Arc<A>>;
 type Result<T> = core::result::Result<T, Refused>;
@@ -300,17 +302,30 @@ struct DeviceToken<'a> {
     expires_in: u64,
     scope: &'a str,
     device_id: DeviceId,
+    /// The user that a user device acts as.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    user: Option<UserId>,
+    /// With end-to-end encryption: the identity key, sealed to the device's encryption key at the approval.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    envelope: Option<DeviceEnvelope>,
 }
 
-fn device_token(issued: &device::Issued) -> Response {
-    Json(DeviceToken {
+/// The token answer, with the device's envelope when it has one.
+async fn device_token<A: Service>(p: &Parts<'_, A>, issued: &device::Issued) -> core::result::Result<Response, Token> {
+    let envelope = match issued.user {
+        Some(user) if p.e2ee => e2ee::of_device(p.store, user, issued.device).await?,
+        _ => None,
+    };
+    Ok(Json(DeviceToken {
         access_token: &issued.access_token,
         token_type: "DPoP",
         expires_in: issued.expires_in,
         scope: &issued.scope,
         device_id: issued.device,
+        user: issued.user,
+        envelope,
     })
-    .into_response()
+    .into_response())
 }
 
 async fn token<A: Service>(
@@ -332,7 +347,7 @@ async fn token<A: Service>(
             let d = device::poll(&ctx, p.store, &mut draws, &code, &proof).await?;
             p.store.commit(d.writes).await?;
             match d.out {
-                Poll::Issued(issued) => Ok(device_token(&issued)),
+                Poll::Issued(issued) => device_token(&p, &issued).await,
                 Poll::Pending => Err(Code::Pending.into()),
                 Poll::SlowDown => Err(Code::SlowDown.into()),
                 Poll::Denied => Err(Code::AccessDenied.into()),
@@ -344,7 +359,7 @@ async fn token<A: Service>(
             let url = format!("{}/token", base(auth.as_ref()));
             let d = device::assertion_grant(&ctx, p.store, &mut draws, &text, &proof, &url).await?;
             p.store.commit(d.writes).await?;
-            Ok(device_token(&d.out))
+            device_token(&p, &d.out).await
         }
         "authorization_code" | "refresh_token" => {
             let client_id = need(&f.client_id)?;
@@ -424,6 +439,9 @@ struct DeviceForm {
     scope: String,
     #[serde(default)]
     data: String,
+    /// With end-to-end encryption: the device's X25519 public key, base64url.
+    #[serde(default)]
+    enc_key: Option<String>,
 }
 
 async fn device_authorization<A: Service>(
@@ -438,8 +456,12 @@ async fn device_authorization<A: Service>(
     if !p.hooks.may_request_device(&f.scope, &f.data).await {
         return Err(Code::InvalidScope.into());
     }
+    let enc_key = f.enc_key.as_deref().map(unb64_array::<32>).transpose().map_err(|_| Code::InvalidRequest)?;
+    if enc_key.is_some() && !p.e2ee {
+        return Err(Code::InvalidRequest.into());
+    }
     let ctx = p.ctx(Tenant::ROOT, ip.as_deref());
-    let ask = device::Request { name: &f.device_name, scope: &f.scope, data: &f.data };
+    let ask = device::Request { name: &f.device_name, scope: &f.scope, data: &f.data, enc_key };
     let d = device::request(&ctx, &mut p.draws(), &proof, ask)?;
     p.store.commit(d.writes).await?;
     let origin = p.config.origins.first().map_or("", AsRef::as_ref);
@@ -557,6 +579,9 @@ struct WaitingBody {
     fingerprint: String,
     /// The device's key, as a canonical JWK, for an application that shows a fingerprint of its own.
     public_key: String,
+    /// With end-to-end encryption: the device's X25519 public key. The approving client seals the identity key to it.
+    #[serde(skip_serializing_if = "Option::is_none", with = "auth_chad_core::encoding::serde_b64::option_array")]
+    enc_key: Option<[u8; 32]>,
     scope: String,
     data: String,
     ip: Option<String>,
@@ -581,6 +606,7 @@ async fn waiting<A: Service>(
         name: r.name.clone(),
         fingerprint: w.fingerprint(),
         public_key: r.public_key.clone(),
+        enc_key: r.enc_key,
         scope: r.scope.clone(),
         data: r.data.clone(),
         ip: r.ip.clone(),
@@ -605,6 +631,9 @@ struct ApproveBody {
     /// The application's own data, for [`Hooks::commit_approve`](crate::Hooks::commit_approve).
     #[serde(default)]
     app: Value,
+    /// With end-to-end encryption, for a user device that sent an encryption key: the identity key, sealed to it.
+    #[serde(default)]
+    envelope: Option<DeviceEnvelope>,
 }
 
 async fn approve<A: Service>(
@@ -625,7 +654,12 @@ async fn approve<A: Service>(
     let asked = if b.machine { DeviceKind::Machine } else { DeviceKind::User };
     let ask = w.request();
     let kind = p.hooks.device_kind(&ask.scope, &ask.data, asked).ok_or(Code::Forbidden)?;
-    let d = device::approve(&ctx, p.store, &mut p.draws(), fresh.0, &w, kind).await?;
+    let sealed = p.e2ee && kind == DeviceKind::User && ask.enc_key.is_some();
+    e2ee::expect(sealed, b.envelope.as_ref())?;
+    let mut d = device::approve(&ctx, p.store, &mut p.draws(), fresh.0, &w, kind).await?;
+    if let Some(envelope) = &b.envelope {
+        d.writes.push(e2ee::device(&ctx, d.out.user, d.out.id, envelope)?);
+    }
     p.hooks.commit_approve(p.store, By { who: &who.0, ip: ctx.ip }, w.request(), kind, &b.app, d.writes).await?;
     Ok(StatusCode::NO_CONTENT)
 }

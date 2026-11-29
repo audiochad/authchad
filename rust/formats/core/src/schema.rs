@@ -4,14 +4,25 @@ use core::fmt::Write as _;
 
 use crate::row::Row as _;
 use crate::row::{Kind, Table};
-use crate::rows::{CORE, FeatureRow, Lease, Limit, Membership, Place, TenantRow};
+use crate::rows::{CORE, DeviceRequest, FeatureRow, Lease, Limit, Membership, Place, TenantRow};
 
 /// Version of the core schema.
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 
-/// Migrations of the core: from a version to [`VERSION`], the tables that it adds. Migrations only add. Version 5 existed only before a
-/// release, and has no migration.
-const MIGRATIONS: &[(u32, &[&Table])] = &[(4, &[Limit::TABLE, Lease::TABLE, FeatureRow::TABLE])];
+/// A migration of the core: from a version to [`VERSION`], the tables and the nullable columns that it adds.
+struct Migration {
+    from: u32,
+    tables: &'static [&'static Table],
+    columns: &'static [(&'static Table, &'static str)],
+}
+
+const ENC_KEY: (&Table, &str) = (DeviceRequest::TABLE, "enc_key");
+
+/// Migrations only add. Version 5 existed only before a release, and has no migration.
+const MIGRATIONS: &[Migration] = &[
+    Migration { from: 4, tables: &[Limit::TABLE, Lease::TABLE, FeatureRow::TABLE], columns: &[ENC_KEY] },
+    Migration { from: 6, tables: &[], columns: &[ENC_KEY] },
+];
 
 /// An optional group of tables. An application adds it when it uses it, and never removes it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -163,10 +174,15 @@ pub fn create(dialect: Dialect, place: &str, prefix: &Prefix, features: &[Featur
 
 /// The SQL that brings the core from version `from` to [`VERSION`]. `None` if no migration exists from there.
 pub fn upgrade(dialect: Dialect, place: &str, prefix: &Prefix, from: u32) -> Option<String> {
-    let (_, tables) = MIGRATIONS.iter().find(|(v, _)| *v == from)?;
+    let step = MIGRATIONS.iter().find(|m| m.from == from)?;
     let mut out = String::new();
-    for table in *tables {
+    for table in step.tables {
         out += &create_table(dialect, place, prefix, table);
+    }
+    for (table, name) in step.columns {
+        let column = table.columns.iter().find(|c| c.name == *name && c.null)?;
+        let kind = dialect.kind(column.kind);
+        writeln!(out, "ALTER TABLE {place}\"{}\" ADD COLUMN \"{name}\" {kind};", prefix.name(table.name)).ok();
     }
     writeln!(out, "UPDATE {place}\"{}\" SET \"version\" = {VERSION};", prefix.name("meta")).ok();
     Some(out)
@@ -213,8 +229,13 @@ mod tests {
                 && up.contains("\"auth_leases\"")
                 && up.contains("\"auth_features\"")
         );
-        assert!(!up.contains("\"auth_tenants\"") && !up.contains("\"auth_users\"") && up.ends_with("= 6;\n"));
-        for none in [0, 3, 5, 6, 7] {
+        assert!(!up.contains("\"auth_tenants\"") && !up.contains("\"auth_users\"") && up.ends_with("= 7;\n"));
+        let column = "ALTER TABLE \"auth_device_requests\" ADD COLUMN \"enc_key\" BLOB;";
+        assert!(up.contains(column));
+        let six = upgrade(Dialect::Postgres, "\"s\".", &Prefix::default(), 6).unwrap_or_default();
+        assert!(six.contains("ALTER TABLE \"s\".\"auth_device_requests\" ADD COLUMN \"enc_key\" BYTEA;"));
+        assert!(!six.contains("CREATE TABLE") && six.ends_with("= 7;\n"));
+        for none in [0, 3, 5, 7, 8] {
             assert_eq!(upgrade(Dialect::Postgres, "", &Prefix::default(), none), None, "{none}");
         }
     }

@@ -9,7 +9,7 @@ use core::fmt::Write as _;
 
 use auth_chad_core::crypto::sha256;
 use auth_chad_core::row::Field;
-use auth_chad_core::rows::{Device, DeviceKind, DeviceRequest, RequestState, Token, TokenKind, User};
+use auth_chad_core::rows::{Device, DeviceKind, DeviceRequest, Envelope, RequestState, Token, TokenKind, User};
 use auth_chad_core::{
     Code, Ctx, Decision, DeviceId, Draws, Error, Fresh, Reader, Store, Stored, UserId, Write, token_hash,
 };
@@ -31,6 +31,9 @@ pub struct Request<'a> {
     pub name: &'a str,
     pub scope: &'a str,
     pub data: &'a str,
+    /// With end-to-end encryption: the device's X25519 public key. An approval as a user device seals the identity key
+    /// to it.
+    pub enc_key: Option<[u8; 32]>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -62,7 +65,14 @@ pub enum Poll {
 
 /// The text that a person compares: 80 bits of the key's hash.
 pub fn fingerprint(key: &PublicKey) -> String {
-    let hash = sha256(canonical(key).as_bytes());
+    fingerprint_of(key, None)
+}
+
+/// The text that a person compares for a device with both keys: 80 bits of the hash of the canonical key, followed by
+/// the encryption key if the device has one. The person compares both keys at once.
+pub fn fingerprint_of(key: &PublicKey, enc_key: Option<&[u8; 32]>) -> String {
+    let canonical = canonical(key);
+    let hash = sha256(&[canonical.as_bytes(), enc_key.map_or(&[][..], |k| &k[..])].concat());
     let mut out = String::with_capacity(24);
     for (i, b) in hash.iter().take(10).enumerate() {
         if i > 0 && i % 2 == 0 {
@@ -133,6 +143,7 @@ pub fn request(
         expires: ctx.now.plus(ctx.config.limits.device_code),
         state: RequestState::Pending,
         last_poll: None,
+        enc_key: request.enc_key,
     };
     let (head, tail) = code.split_at(CODE_LEN / 2);
     let out = Requested {
@@ -158,7 +169,7 @@ impl Waiting {
     }
 
     pub fn fingerprint(&self) -> String {
-        fingerprint(&self.key)
+        fingerprint_of(&self.key, self.stored.row.enc_key.as_ref())
     }
 }
 
@@ -311,7 +322,8 @@ pub async fn list(reader: &impl Reader, user: UserId) -> Result<Vec<Device>, Err
     Ok(reader.find_by::<Device>("user", user.store()).await?.into_iter().map(|d| d.row).collect())
 }
 
-/// Revokes a device and ends its tokens. The application checks that the caller may do this.
+/// Revokes a device, ends its tokens, and deletes the envelope of the identity key that was sealed to it. The
+/// application checks that the caller may do this.
 pub async fn revoke(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
@@ -324,7 +336,20 @@ pub async fn revoke(
     let mut event = ctx.event(draws, Some(by), "device_revoke");
     event.target = Some(id.to_string());
     let next = Device { revoked: true, ..device.row.clone() };
-    let writes =
-        [device.replace(next.clone()), Write::delete_where::<Token>("device", id.store()), Write::insert(event)];
-    Ok(Decision { out: next, writes: writes.into() })
+    let mut writes = Vec::from([
+        device.replace(next.clone()),
+        Write::delete_where::<Token>("device", id.store()),
+        Write::insert(event),
+    ]);
+    writes.extend(sealed(reader, &device.row).await?.map(|e| e.delete()));
+    Ok(Decision { out: next, writes })
+}
+
+/// The envelope of the identity key that was sealed to a user device, if it has one.
+pub async fn sealed(reader: &impl Reader, device: &Device) -> Result<Option<Stored<Envelope>>, Error> {
+    if device.kind != DeviceKind::User {
+        return Ok(None);
+    }
+    let key = [device.user.store(), Envelope::device_kid(device.id).store()];
+    Ok(reader.get::<Envelope>(&key).await?)
 }

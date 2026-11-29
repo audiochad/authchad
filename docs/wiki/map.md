@@ -106,8 +106,8 @@ auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.2.0", fe
 | `passkey`, `session`, `signup` | The default |
 | `tenant`, `place`, `recovery`, `device`, `provider`, `oidc`, `api-key`, `e2ee`, `email` | One flow each |
 | `sqlite`, `postgres`, `sea-orm` | A store |
-| `axum` | The HTTP API, with every flow it needs |
-| `client` | The Rust client |
+| `axum` | The HTTP API, with every flow it needs. End-to-end encryption (`Auth::with_e2ee`) needs `e2ee` too |
+| `client` | The Rust client. With `e2ee`: the identity key flows and sealing it to a user device (HPKE) |
 | `mail`, `smtp` | Mail from templates; with `smtp`, a sender for the outbox |
 | `rs256-sign` | RS256 ID tokens for the provider |
 

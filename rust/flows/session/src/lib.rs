@@ -12,8 +12,8 @@ use auth_chad_core::member;
 use auth_chad_core::proof::Claims;
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::{
-    ApiKey, AuthCode, CodeKind, Device, DeviceKind, ExternalIdentity, Grant, Session, SessionKind, Token, TokenKind,
-    User,
+    ApiKey, AuthCode, CodeKind, Device, DeviceKind, Envelope, ExternalIdentity, Grant, Session, SessionKind, Token,
+    TokenKind, User,
 };
 use auth_chad_core::{
     Authenticated, Binding, Code, Ctx, Decision, Draws, Error, Fresh, Level, Proved, Reader, SessionId, Stored,
@@ -273,8 +273,8 @@ pub async fn enter_with_code(
     Ok(enter_from(ctx, reader, draws, user, data.session, bind).await?.and([found.delete()]))
 }
 
-/// Ends the access of a user to one tenant: sessions, tokens, devices of the user, connected-app grants and API keys.
-/// Machines that the user approved stay: they act as themselves.
+/// Ends the access of a user to one tenant: sessions, tokens, devices of the user and their envelopes of the identity
+/// key, connected-app grants and API keys. Machines that the user approved stay: they act as themselves.
 pub async fn end_in_tenant(reader: &impl Reader, tenant: Tenant, user: UserId) -> Result<Vec<Write>, Error> {
     let mut writes = Vec::new();
     for s in reader.find_by::<Session>("user", user.store()).await?.into_iter().filter(|s| s.row.tenant == tenant) {
@@ -285,6 +285,8 @@ pub async fn end_in_tenant(reader: &impl Reader, tenant: Tenant, user: UserId) -
     for d in devices.into_iter().filter(|d| d.row.tenant == tenant && d.row.kind == DeviceKind::User && !d.row.revoked)
     {
         writes.push(Write::delete_where::<Token>("device", d.row.id.store()));
+        let sealed = [user.store(), Envelope::device_kid(d.row.id).store()];
+        writes.extend(reader.get::<Envelope>(&sealed).await?.map(|e| e.delete()));
         writes.push(d.replace(Device { revoked: true, ..d.row.clone() }));
     }
     for g in reader.find_by::<Grant>("user", user.store()).await?.into_iter().filter(|g| g.row.tenant == tenant) {

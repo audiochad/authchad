@@ -1,0 +1,41 @@
+{
+  "do_not_open": [
+    {
+      "device": "101112131415161718191a1b1c1d1e1f",
+      "namespace": "other/v1",
+      "user": "user-1"
+    },
+    {
+      "device": "101112131415161718191a1b1c1d1e1f",
+      "namespace": "example/v1",
+      "user": "user-2"
+    },
+    {
+      "device": "1112131415161718191a1b1c1d1e1f20",
+      "namespace": "example/v1",
+      "user": "user-1"
+    }
+  ],
+  "info": "labelled([namespace, \"/identity-to-device\"], [user, device]): the labels, then each part with its length as 4 bytes big-endian",
+  "suite": "HPKE base mode: DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20-Poly1305; empty aad",
+  "valid": {
+    "ciphertext": "f2d446c57dded7d6f07c3128403779a253fbe756792ab69d6ebfb4567844e928bbbc2c0f9f54306223bbe800f21915a19bbf968b7bea6045f9dcb22b25489a67",
+    "device": "101112131415161718191a1b1c1d1e1f",
+    "device_id": "EBESExQVFhcYGRobHB0eHw",
+    "enc": "7af03df159e2d75751c1a88eb5a9e87988f138dce7596ebda3ad7f0bb04a8734",
+    "envelope_json": {
+      "ciphertext": "8tRGxX3e19bwfDEoQDd5olP751Z5Kradbr-0VnhE6Si7vCwPn1QwYiO76ADyGRWhm7-Wi3vqYEX53LIrJUiaZw",
+      "enc": "evA98Vni11dRwaiOtanoeYjxONznWW69o61_C7BKhzQ",
+      "tag": "NjoCwCSRZvdQ8f-vdQU-HA"
+    },
+    "ikmE": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+    "info_bytes": "6578616d706c652f76312f6964656e746974792d746f2d64657669636500000006757365722d3100000010101112131415161718191a1b1c1d1e1f",
+    "namespace": "example/v1",
+    "pkRm": "79a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a",
+    "secret": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+    "skRm": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+    "tag": "363a02c0249166f750f1ffaf75053e1c",
+    "user": "user-1"
+  },
+  "wrong_skRm": "4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60"
+}

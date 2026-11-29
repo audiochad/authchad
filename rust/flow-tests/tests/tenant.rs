@@ -119,7 +119,17 @@ fn ending_a_membership_ends_everything_in_that_tenant_at_once() {
             &w,
             auth_chad_core::Decision {
                 out: (),
-                writes: vec![Write::insert(device(1, DeviceKind::User)), Write::insert(device(2, DeviceKind::Machine))],
+                writes: vec![
+                    Write::insert(device(1, DeviceKind::User)),
+                    Write::insert(device(2, DeviceKind::Machine)),
+                    Write::insert(auth_chad_core::rows::Envelope {
+                        user: jane.id,
+                        kid: auth_chad_core::rows::Envelope::device_kid(DeviceId([1; 16])),
+                        method: "device".into(),
+                        envelope: vec![0; 112],
+                        created: w.ctx().now,
+                    }),
+                ],
             },
         )
         .await;
@@ -136,6 +146,9 @@ fn ending_a_membership_ends_everything_in_that_tenant_at_once() {
         let devices = w.store.find_by::<Device>("user", auth_chad_core::row::Field::store(jane.id)).await.unwrap();
         let revoked: Vec<_> = devices.iter().map(|d| (d.row.kind, d.row.revoked)).collect();
         assert_eq!(revoked, [(DeviceKind::User, true), (DeviceKind::Machine, false)], "machines act as themselves");
+        let sealed =
+            w.store.find_by::<auth_chad_core::rows::Envelope>("user", auth_chad_core::row::Field::store(jane.id));
+        assert_eq!(sealed.await.unwrap(), [], "the revoked device's envelope goes");
         assert_eq!(code(enter(&w, t, &jane).await), Some(Code::NotFound));
         assert!(actions(&w.store, owner.id).await.contains(&"member_end".into()));
     });

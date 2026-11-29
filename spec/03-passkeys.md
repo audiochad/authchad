@@ -27,15 +27,18 @@ A passkey added later needs none.
 
 - Discoverable credentials only. The login page asks for no identifier.
 - The assertion carries the user handle, and it matches the credential's owner.
-- The signature counter MUST increase if either side is non-zero. Otherwise the assertion is refused and an event is
-  written.
+- The signature counter MUST increase if either side is non-zero. Otherwise the assertion is refused and an event
+  (`passkey_counter`, with the credential ID) is written. The event commits with the ceremony's single-use mark, because
+  the refused login commits nothing else; a replay of a used ceremony writes no second event.
 - A login starts a new session. It never continues an old one.
 
 ## Managing
 
 - Adding and removing a passkey needs a fresh login on the first-party level.
-- A user keeps at least one passkey. Removing one ends the sessions that it started.
-- A change sends a notice to the user, if the application has a way to.
+- A user keeps at least one passkey. Removing one ends the sessions that it started, except the session that removes it:
+  that session proved the user with a fresh login a short time ago.
+- A change queues a notice without a link (outbox kind `passkey_changed`, data `added` or `removed`) in the commit of the
+  change, if the application has an address for the user.
 
 ## Client rule
 

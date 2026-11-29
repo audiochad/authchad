@@ -93,21 +93,23 @@ impl Passkeys for Soft {
     }
 }
 
+#[cfg(feature = "e2ee")]
 fn server(store: &MemStore, clock: &FakeClock) -> Router {
-    server_with_limit(store, clock, None)
+    server_with(store, clock, true, None)
 }
 
-fn server_with_limit(store: &MemStore, clock: &FakeClock, per_minute: Option<u32>) -> Router {
+fn server_with(store: &MemStore, clock: &FakeClock, e2ee: bool, per_minute: Option<u32>) -> Router {
     let config = Config::new(NAMESPACE, ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap();
     let auth = Auth::new(config, &[1; 32], store.clone()).unwrap().with_sources(clock.clone(), SeqDraws::default());
-    let auth = Arc::new(auth.with_e2ee().with_limit(per_minute));
+    let auth = if e2ee { auth.with_e2ee() } else { auth };
+    let auth = Arc::new(auth.with_limit(per_minute));
     auth.router::<()>().merge(auth.oauth_router())
 }
 
 #[tokio::test]
 async fn a_rate_limit_while_waiting_for_approval_means_slow_down() {
     let (store, clock) = (MemStore::default(), FakeClock::default());
-    let router = server_with_limit(&store, &clock, Some(2));
+    let router = server_with(&store, &clock, false, Some(2));
     let mut laptop = client(&router, &clock, 5);
     let waiting = laptop.request_device("laptop", "user", "").await.unwrap();
     for _ in 0..6 {
@@ -124,6 +126,7 @@ fn client(router: &Router, clock: &FakeClock, seed: u8) -> Client<Local, FakeClo
     Client::new(Local(router.clone()), clock.clone(), draws, ISSUER, NAMESPACE, SigningKey::ed25519(&[seed; 32]))
 }
 
+#[cfg(feature = "e2ee")]
 #[tokio::test]
 async fn an_encrypted_account_signs_up_logs_in_adds_a_passkey_recovers_and_approves_a_device() {
     let (store, clock) = (MemStore::default(), FakeClock::default());
@@ -170,6 +173,7 @@ async fn an_encrypted_account_signs_up_logs_in_adds_a_passkey_recovers_and_appro
     assert!(lost.token().is_none());
 }
 
+#[cfg(feature = "e2ee")]
 #[tokio::test]
 async fn a_signup_seals_the_secret_it_is_given_and_a_call_sends_more_headers() {
     let (store, clock) = (MemStore::default(), FakeClock::default());
@@ -210,4 +214,78 @@ async fn the_client_follows_the_mount_path() {
     c.login(&keys, false).await.unwrap();
     let rows: serde_json::Value = c.get("/sessions").await.unwrap();
     assert_eq!(rows.as_array().unwrap().len(), 2, "the recovered session and this one");
+}
+
+#[tokio::test]
+async fn a_device_is_approved_with_the_fingerprint_of_its_keys() {
+    let (store, clock) = (MemStore::default(), FakeClock::default());
+    let router = server_with(&store, &clock, false, None);
+    let keys = Soft::default();
+    let mut jane = client(&router, &clock, 1);
+    let ask = Signup { identifier: Some("jane"), display_name: "Jane", ..Signup::default() };
+    jane.signup(&keys, ask, false).await.unwrap();
+    let mut laptop = client(&router, &clock, 5);
+    let waiting = laptop.request_device("laptop", "user", "").await.unwrap();
+    let seen = jane.waiting_device(&waiting.user_code).await.unwrap();
+    assert_eq!((seen.device, seen.enc_key), (waiting.device_id, None));
+    assert_eq!(seen.fingerprint, auth_chad_device::fingerprint(&laptop.key().public()), "from the keys");
+    jane.approve_device(&waiting.user_code, false, &serde_json::Value::Null).await.unwrap();
+    clock.advance(6);
+    assert_eq!(laptop.poll(&waiting).await.unwrap(), Poll::Approved);
+}
+
+#[cfg(not(feature = "e2ee"))]
+#[tokio::test]
+async fn without_the_feature_the_identity_key_flows_are_refused() {
+    let (store, clock) = (MemStore::default(), FakeClock::default());
+    let router = server_with(&store, &clock, false, None);
+    let keys = Soft::default();
+    let mut jane = client(&router, &clock, 1);
+    let ask = Signup { display_name: "Jane", ..Signup::default() };
+    assert_eq!(jane.signup(&keys, ask, true).await.err(), Some(Error::Unsupported));
+    assert_eq!(jane.login(&keys, true).await.err(), Some(Error::Unsupported));
+}
+
+#[cfg(feature = "e2ee")]
+#[tokio::test]
+async fn an_approved_user_device_opens_the_identity_key_after_each_token() {
+    use auth_chad_client::DeviceKey;
+    let (store, clock) = (MemStore::default(), FakeClock::default());
+    let router = server(&store, &clock);
+    let keys = Soft::default();
+    let mut jane = client(&router, &clock, 1);
+    let ask = Signup { identifier: Some("jane"), display_name: "Jane", ..Signup::default() };
+    let (session, made) = jane.signup(&keys, ask, true).await.unwrap();
+    let secret = made.unwrap().secret.unwrap();
+
+    let mut laptop = client(&router, &clock, 5);
+    let enc = DeviceKey::from_bytes([21; 32]);
+    let waiting = laptop.request_device_sealed("laptop", "user", "", &enc).await.unwrap();
+    let seen = jane.waiting_device(&waiting.user_code).await.unwrap();
+    assert_eq!(seen.enc_key, Some(enc.public().unwrap()));
+    let both = auth_chad_device::fingerprint_of(&laptop.key().public(), Some(&enc.public().unwrap()));
+    assert_eq!(seen.fingerprint, both, "the person compares both keys");
+    let plain = jane.approve_device(&waiting.user_code, false, &serde_json::Value::Null).await;
+    assert_eq!(plain.err().and_then(|e| e.code().map(str::to_owned)).as_deref(), Some("invalid_request"));
+    jane.approve_user_device(&waiting.user_code, &seen, session.user, &secret, &serde_json::Value::Null).await.unwrap();
+    clock.advance(6);
+    assert_eq!(laptop.poll(&waiting).await.unwrap(), Poll::Approved);
+    assert_eq!(*laptop.device_secret(&enc).await.unwrap().unwrap(), *secret, "the device opens it");
+    assert_eq!(laptop.device_secret(&DeviceKey::from_bytes([22; 32])).await.err(), Some(Error::Key));
+
+    let draws = SeqDraws::default();
+    for _ in 0..1000 {
+        auth_chad_core::Draws::bytes::<1>(&mut draws.clone(), "skip");
+    }
+    let key = SigningKey::ed25519(&[5; 32]);
+    let mut later = Client::new(Local(router.clone()), clock.clone(), draws, ISSUER, NAMESPACE, key);
+    later.set_device(waiting.device_id);
+    assert_eq!(*later.device_secret(&enc).await.unwrap().unwrap(), *secret, "a new run gets it with a new token");
+
+    let mut ci = client(&router, &clock, 6);
+    let waiting = ci.request_device("ci", "user", "").await.unwrap();
+    jane.approve_device(&waiting.user_code, false, &serde_json::Value::Null).await.unwrap();
+    clock.advance(6);
+    assert_eq!(ci.poll(&waiting).await.unwrap(), Poll::Approved);
+    assert!(ci.device_secret(&enc).await.unwrap().is_none(), "a device without an encryption key gets none");
 }

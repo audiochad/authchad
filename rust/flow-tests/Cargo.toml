@@ -21,6 +21,7 @@ auth-chad-testing.workspace = true
 auth-chad-account.workspace = true
 auth-chad-api-key.workspace = true
 auth-chad-device.workspace = true
+auth-chad-e2ee.workspace = true
 auth-chad-email.workspace = true
 auth-chad-jose.workspace = true
 auth-chad-keys = { workspace = true, features = ["rs256-sign"] }
