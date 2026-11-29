@@ -210,7 +210,8 @@ impl Hooks<SeaOrmStore> for Accounts {
             ),
             Mail::Passkey { to, added } => {
                 let change = if added { "added to" } else { "removed from" };
-                let text = format!("A passkey was {change} your account. If you did not do this, use your recovery key.");
+                let text =
+                    format!("A passkey was {change} your account. If you did not do this, use your recovery key.");
                 (to, "Your passkeys changed", text)
             }
             Mail::App { kind: auth_chad_loco::tasks::INVITE_MAIL, to, data } => {

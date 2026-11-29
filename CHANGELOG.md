@@ -29,6 +29,14 @@ auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.3.0", fe
   session.
 - `example-minimal`: `MINIMAL_JS=<dir>` serves the TypeScript client's example page, and `MINIMAL_E2EE=1` turns on
   end-to-end encryption. `examples/minimal/e2e/run.mjs js` runs that page with cookies, DPoP and e2ee.
+- **Loco task `auth_chad:after_restore [dry_run:true]`.** It runs the SQL of `auth-chad after-restore` on the
+  application's database connection, in one transaction: it deletes every session, token, code and API key after a
+  restore from a backup. `dry_run:true` prints the rows that it would delete in each table. It does not need the master
+  key. `auth-chad-sea-orm`: `after_restore(db, sql, dry_run)`. `auth-chad-core`: `Sql::after_restore_steps` and
+  `sql::Ending`.
+- **Loco 1.3.** `auth-chad-loco` needs `loco-rs` 1.3 (was 1.1); the API that the adapter uses did not change.
+  `docs/loco.md` has a section on applications from `loco new`: they replace the JWT recipe of the generated Loco skill
+  and do not enable Loco's JWT authentication.
 
 ## 0.3.0 (2026-11-28)
 

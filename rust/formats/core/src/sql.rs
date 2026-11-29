@@ -15,6 +15,15 @@ struct Statements {
     require: String,
 }
 
+/// One table that [`Sql::after_restore`] empties.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ending {
+    pub table: &'static str,
+    /// Answers one integer: the number of rows.
+    pub count: String,
+    pub delete: String,
+}
+
 /// The SQL of every table, built once.
 pub struct Sql {
     dialect: Dialect,
@@ -150,13 +159,25 @@ impl Sql {
         ]
     }
 
+    /// The tables that [`Sql::after_restore`] empties, each with a statement that counts its rows and one that deletes
+    /// them.
+    pub fn after_restore_steps(&self) -> Vec<Ending> {
+        use crate::row::Row as _;
+        use crate::rows::{ApiKey, AuthCode, Session, Token};
+        [Token::TABLE, Session::TABLE, AuthCode::TABLE, ApiKey::TABLE]
+            .iter()
+            .map(|t| Ending {
+                table: t.name,
+                count: format!("SELECT COUNT(*) FROM {}", self.name(t)),
+                delete: format!("DELETE FROM {}", self.name(t)),
+            })
+            .collect()
+    }
+
     /// Ends every session, token, code and API key, for a database that was restored from a copy: the copy has
     /// sessions that were ended since.
     pub fn after_restore(&self) -> String {
-        use crate::row::Row as _;
-        use crate::rows::{ApiKey, AuthCode, Session, Token};
-        let tables = [Token::TABLE, Session::TABLE, AuthCode::TABLE, ApiKey::TABLE];
-        joined(tables.iter().map(|t| format!("DELETE FROM {};\n", self.name(t))), "")
+        joined(self.after_restore_steps().into_iter().map(|s| format!("{};\n", s.delete)), "")
     }
 
     /// Adds the application's own columns to the memberships table.

@@ -1,5 +1,5 @@
 //! Operator tasks: `cargo loco task auth_chad:<name> key:value …`. Each one touches only authchad's rows, in the root
-//! tenant. Register them with [`register`].
+//! tenant; `auth_chad:after_restore` touches every tenant. Register them with [`register`].
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -164,6 +164,27 @@ pub fn doctor(ctx: &AppContext, vars: &Vars) -> Result<(String, bool)> {
     Ok((auth_chad_doctor::text(&checks), checks.iter().all(|c| c.ok)))
 }
 
+/// What an after-restore does, or did: the rows of each table.
+pub fn restore_text(rows: &[(&str, u64)], dry_run: bool) -> String {
+    let mut out = String::from(if dry_run { "would delete" } else { "deleted" });
+    for (i, (table, n)) in rows.iter().enumerate() {
+        write!(out, "{} {n} {table}", if i == 0 { ":" } else { "," }).ok();
+    }
+    out
+}
+
+/// `auth_chad:after_restore [dry_run:true]`: the SQL of `auth-chad after-restore`, on the application's database. It
+/// ends every session, token, code and API key of every tenant, for a database that was restored from a copy. Users
+/// log in again. It does not need the master key.
+pub async fn after_restore(ctx: &AppContext, vars: &Vars) -> Result<String> {
+    let dry_run = flag(vars, "dry_run")?;
+    let prefix = Settings::load(ctx)?.prefix()?;
+    let sql = auth_chad_sea_orm::sql(ctx.db.get_database_backend(), &prefix).map_err(message)?;
+    auth_chad_sea_orm::check(&ctx.db, &sql).await.map_err(message)?;
+    let rows = auth_chad_sea_orm::after_restore(&ctx.db, &sql, dry_run).await.map_err(message)?;
+    Ok(restore_text(&rows, dry_run))
+}
+
 fn print(text: &str) {
     writeln!(std::io::stdout(), "{}", text.trim_end()).ok();
 }
@@ -175,6 +196,7 @@ enum Kind {
     Disable,
     Enable,
     Doctor,
+    AfterRestore,
 }
 
 /// One operator task. [`register`] adds all of them.
@@ -192,6 +214,9 @@ impl<A: Service> Task for Operator<A> {
             Kind::Disable => ("disable", "Disables email:<address>: ends sessions, revokes devices; dry_run:true"),
             Kind::Enable => ("enable", "Enables email:<address> again"),
             Kind::Doctor => ("doctor", "Checks the deployment at site:<url> (default: the first origin)"),
+            Kind::AfterRestore => {
+                ("after_restore", "After a database restore: ends every session and key; dry_run:true")
+            }
         };
         TaskInfo { name: format!("auth_chad:{name}"), detail: detail.into() }
     }
@@ -202,6 +227,7 @@ impl<A: Service> Task for Operator<A> {
             Kind::Users => users::<A>(ctx, vars).await?,
             Kind::Disable => access::<A>(ctx, vars, true).await?,
             Kind::Enable => access::<A>(ctx, vars, false).await?,
+            Kind::AfterRestore => after_restore(ctx, vars).await?,
             Kind::Doctor => {
                 let (text, ok) = doctor(ctx, vars)?;
                 print(&text);
@@ -214,10 +240,10 @@ impl<A: Service> Task for Operator<A> {
 }
 
 /// Registers `auth_work` and the operator tasks: `auth_chad:invite`, `auth_chad:users`, `auth_chad:disable`,
-/// `auth_chad:enable` and `auth_chad:doctor`. For `Hooks::register_tasks`.
+/// `auth_chad:enable`, `auth_chad:doctor` and `auth_chad:after_restore`. For `Hooks::register_tasks`.
 pub fn register<A: Service>(tasks: &mut Tasks) {
     tasks.register(crate::Work::<A>::default());
-    for kind in [Kind::Invite, Kind::Users, Kind::Disable, Kind::Enable, Kind::Doctor] {
+    for kind in [Kind::Invite, Kind::Users, Kind::Disable, Kind::Enable, Kind::Doctor, Kind::AfterRestore] {
         tasks.register(Operator::<A> { kind, marker: PhantomData });
     }
 }
@@ -243,6 +269,13 @@ mod tests {
         assert_eq!(address(&vars(&[("email", " Jane@Example.org ")])).unwrap().key, "jane@example.org");
         assert!(address(&vars(&[("email", "jane")])).is_err());
         assert!(address(&vars(&[])).is_err());
+    }
+
+    #[test]
+    fn the_restore_text_names_each_table() {
+        let rows = [("tokens", 2), ("sessions", 1)];
+        assert_eq!(restore_text(&rows, true), "would delete: 2 tokens, 1 sessions");
+        assert_eq!(restore_text(&rows, false), "deleted: 2 tokens, 1 sessions");
     }
 
     #[test]

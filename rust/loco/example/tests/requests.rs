@@ -498,7 +498,8 @@ fn operator_tasks_invite_list_disable_and_enable() {
         let mut tasks = loco_rs::task::Tasks::default();
         <App as loco_rs::app::Hooks>::register_tasks(&mut tasks);
         let names = tasks.names();
-        for name in ["auth_work", "auth_chad:invite", "auth_chad:users", "auth_chad:disable", "auth_chad:enable"] {
+        let all = ["auth_work", "auth_chad:invite", "auth_chad:users", "auth_chad:disable", "auth_chad:enable"];
+        for name in all.iter().chain(&["auth_chad:doctor", "auth_chad:after_restore"]) {
             assert!(names.iter().any(|n| n == name), "{name}");
         }
         let jane = [("email", "Jane@Example.org")];
@@ -552,5 +553,22 @@ fn the_doctor_task_fails_when_the_site_does_not_answer() {
         let (text, ok) = auth_chad_loco::tasks::doctor(&ctx, &vars(&closed)).unwrap();
         assert!(!ok && text.contains("FAIL  page answers"), "{text}");
         assert!(task(&ctx, "auth_chad:doctor", &closed).await.is_err());
+    });
+}
+
+#[test]
+fn after_restore_ends_every_session() {
+    use auth_chad_loco::tasks::after_restore;
+    with_app(|s, ctx| async move {
+        let cookie = s.join(1, "Jane", None).await.cookie.unwrap();
+        let would = after_restore(&ctx, &vars(&[("dry_run", "true")])).await.unwrap();
+        assert!(would.starts_with("would delete:") && would.contains(" 1 sessions"), "{would}");
+        assert_eq!(s.call("GET", "/secret", &cookie, Value::Null).await.status, StatusCode::OK);
+        task(&ctx, "auth_chad:after_restore", &[]).await.unwrap();
+        assert_eq!(s.call("GET", "/secret", &cookie, Value::Null).await.status, StatusCode::UNAUTHORIZED);
+        let after = after_restore(&ctx, &vars(&[])).await.unwrap();
+        assert_eq!(after, "deleted: 0 tokens, 0 sessions, 0 codes, 0 api_keys");
+        assert_eq!(auth_users(&ctx).await, 1, "accounts stay");
+        assert!(task(&ctx, "auth_chad:after_restore", &[("dry_run", "yes")]).await.is_err());
     });
 }
