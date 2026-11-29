@@ -28,8 +28,8 @@ A passkey added later needs none.
 - Discoverable credentials only. The login page asks for no identifier.
 - The assertion carries the user handle, and it matches the credential's owner.
 - The signature counter MUST increase if either side is non-zero. Otherwise the assertion is refused and an event
-  (`passkey_counter`, with the credential ID) is written. The event commits alone, because the refused login commits
-  nothing.
+  (`passkey_counter`, with the credential ID) is written. The event commits with the ceremony's single-use mark, because
+  the refused login commits nothing else; a replay of a used ceremony writes no second event.
 - A login starts a new session. It never continues an old one.
 
 ## Managing
