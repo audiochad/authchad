@@ -51,6 +51,8 @@ flowchart LR
 | You are | Read |
 |---|---|
 | New to the project | [Concepts](concepts.md): the model and the vocabulary |
+| New to passkeys, developer or not | [How passkeys work](passkeys.md) |
+| Looking for a key or secret | [Keys](keys.md): every key, who holds it, what a leak gives |
 | Adding authchad to an application | [Recipes](recipes.md), starting with `start` |
 | Changing authchad | [Map](map.md), [Data](data.md), [Flows](flows.md), [Interfaces](interfaces.md), then the [spec](../../spec/README.md) |
 | A coding agent | [INDEX.md](INDEX.md), then one recipe or page |

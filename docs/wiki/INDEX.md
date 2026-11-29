@@ -5,6 +5,8 @@ all of them. Exact rules are in `spec/`; task code is in `docs/recipes/`.
 
 - [index.md](index.md): what authchad is, what it is for and not for, where to start. Terms: passkey, device key, authentication, authorization, status.
 - [concepts.md](concepts.md): the mental model in seven ideas, and the glossary. Terms: flow, decision, write, commit, Authenticated, tenant, realm, policy, DPoP, ceremony, envelope, hold.
+- [passkeys.md](passkeys.md): how passkeys work, for everyone, then the WebAuthn ceremonies in authchad. Terms: key pair, challenge, user verification, RP ID, synced passkey, cross-device login, security key, signature counter, backup eligible, device_bound_passkeys, PRF.
+- [keys.md](keys.md): every key and secret, who makes and holds it, what the server stores, what a leak gives, which key is used when. Terms: session key, DPoP proof, device key, master key, ceremony key, nonce key, link key, recovery key, verifier, identity secret, envelope, API key.
 - [map.md](map.md): repository and crate layout, dependency rules, where to change things, code rules, tests. Terms: formats, flows, adapters, crate, feature, no_std.
 - [data.md](data.md): every table, the request types, rows and versions, writes and their conditions. Terms: row, version, Stored, Write, Decision, Ctx, hash at rest, prefix.
 - [flows.md](flows.md): the request check, decide-then-commit, signup, login, device login, recovery, connected apps, outbox and worker. Terms: ceremony, fresh login, device code, grant, lease.
