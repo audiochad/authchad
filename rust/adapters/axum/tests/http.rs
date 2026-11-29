@@ -129,7 +129,7 @@ impl Hooks<MemStore> for App {
         scopes != ["staff"]
     }
 
-    async fn notice_address(&self, store: &MemStore, user: UserId) -> Option<String> {
+    async fn notice_address(&self, store: &MemStore, user: UserId, _: Option<&str>) -> Option<String> {
         let found = store.get::<User>(&[auth_chad_core::row::Field::store(user)]).await.ok()??;
         found.row.identifier.map(|name| format!("{name}@example.com"))
     }

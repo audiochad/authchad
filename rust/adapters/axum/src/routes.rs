@@ -625,16 +625,15 @@ async fn remove<A: Service>(
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
-/// The address that gets the notices of a user: the application's, or the identifier with email identity.
+/// The address that gets the notices of a user, from [`Hooks::notice_address`]. With email identity, the identifier is
+/// a proved address, and the hook gets it.
 pub(crate) async fn notice_address<A: Service>(p: &Parts<'_, A>, user: UserId) -> Result<Option<String>> {
-    if let Some(address) = p.hooks.notice_address(p.store, user).await {
-        return Ok(Some(address));
-    }
-    if p.email.is_none() {
-        return Ok(None);
-    }
-    let found = p.store.get::<auth_chad_core::rows::User>(&[auth_chad_core::row::Field::store(user)]).await?;
-    Ok(found.and_then(|u| u.row.identifier))
+    let verified = match p.email {
+        Some(_) => p.store.get::<auth_chad_core::rows::User>(&[auth_chad_core::row::Field::store(user)]).await?,
+        None => None,
+    };
+    let verified = verified.and_then(|u| u.row.identifier);
+    Ok(p.hooks.notice_address(p.store, user, verified.as_deref()).await)
 }
 
 async fn inviter<A: Service>(auth: &A, who: &Authenticated) -> Result<UserId> {

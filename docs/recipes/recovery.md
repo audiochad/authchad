@@ -33,7 +33,7 @@ impl Hooks<SqliteStore> for App {
             // An entry that you queued with `auth_chad_recovery::queue`, of your own kind.
             Mail::App { kind, to, data } => false,
             // "A passkey was added to (or removed from) your account. Not you? Use your recovery key." No link. It goes
-            // to `Hooks::notice_address`, or to the identifier with email identity.
+            // to `Hooks::notice_address`: by default the identifier with email identity.
             Mail::Passkey { to, added } => false,
             // Emailed codes: see the email-identity recipe.
             Mail::Code { .. } | Mail::Known { .. } | Mail::Changed { .. } => false,

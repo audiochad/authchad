@@ -112,8 +112,8 @@ A person can add passkeys for more devices or password managers. authchad has th
 - Removing a passkey ends the sessions that it started, except the session that sends the request: that session has a
   fresh login, so the person who removes the passkey keeps working.
 - Each change writes an audit event (`passkey_add`, `passkey_remove`) and queues a notice without a link
-  (`Mail::Passkey`) in the same commit. The notice goes to the address from `Hooks::notice_address`, or to the
-  identifier with email identity. Without an address, no notice is queued.
+  (`Mail::Passkey`) in the same commit. The notice goes to the address from `Hooks::notice_address`; by default
+  that is the identifier with email identity, a proved address. Without an address, no notice is queued.
 - After a recovery, passkeys that are older than the recovery cannot be removed for 72 hours. See
   [Recovery](flows.md#recovery).
 

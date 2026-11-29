@@ -28,8 +28,8 @@ auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.2.0", fe
   envelope or an encryption key is refused with `invalid_request`, and the client's identity key flows return
   `Error::Unsupported`. HPKE is compiled only with the client's `e2ee` feature.
 - **Passkey change notices** (spec 03): adding or removing a passkey queues `Mail::Passkey` (outbox kind
-  `passkey_changed`, no link) in the same commit, to the address of the new hook `Hooks::notice_address`, or to the
-  identifier with email identity. `passkey::add_finish` and `passkey::remove` take the address (`Option<&str>`).
+  `passkey_changed`, no link) in the same commit, to the address of the new hook `Hooks::notice_address` (by default
+  the identifier with email identity; `None` sends none). `passkey::add_finish` and `passkey::remove` take the address (`Option<&str>`).
   `auth_chad_core::outbox::queue` is the old `recovery::queue`, which stays as a re-export. Applications that match
   `Mail` handle the new variant.
 - **A signature counter that went backwards writes an event** (`passkey_counter`, with the credential ID) in addition to

@@ -155,10 +155,16 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
         std::future::ready(None)
     }
 
-    /// The address of a user for notices, for example of a passkey change. With email identity
-    /// ([`Auth::with_email_identity`]) and without this hook, the notice goes to the identifier. `None` sends none.
-    fn notice_address(&self, _store: &S, _user: UserId) -> impl Future<Output = Option<String>> + Send {
-        std::future::ready(None)
+    /// The address of a user for notices, for example of a passkey change. `None` sends none. `verified` is the
+    /// identifier with email identity ([`Auth::with_email_identity`]), a proved address; the default sends the notice
+    /// there.
+    fn notice_address(
+        &self,
+        _store: &S,
+        _user: UserId,
+        verified: Option<&str>,
+    ) -> impl Future<Output = Option<String>> + Send {
+        std::future::ready(verified.map(Into::into))
     }
 
     /// The user with this name, for a recovery with a key.
