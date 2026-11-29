@@ -6,6 +6,7 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+mod data;
 mod device;
 mod recovery;
 
@@ -22,6 +23,7 @@ use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+pub use data::{DATA_MAX, DATA_VERSION, DataContext, open_data, seal_data};
 pub use device::{DEVICE_METHOD, DeviceContext, DeviceEnvelope, attach_device, device_envelope};
 #[cfg(feature = "hpke")]
 pub use device::{DeviceKey, open_on_device, seal_to_device};

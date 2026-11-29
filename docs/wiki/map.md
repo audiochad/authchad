@@ -48,6 +48,8 @@ flowchart TB
 | `skills/` | Instructions for coding agents that add authchad to an application, and set it up |
 | `rust/` | The Rust workspace |
 | `rust/loco/` | A separate workspace: the Loco adapter and an example |
+| `js/client/` | The TypeScript client `@auth-chad/client` for browsers ([JavaScript client](js-client.md)) |
+| `js/examples/minimal/` | The page of `example-minimal`, on the TypeScript client |
 
 ## The crates
 
@@ -78,6 +80,7 @@ flowchart TB
 | `auth-chad-mail` | adapter | Branded mail from templates (plain text and HTML); an SMTP sender with TLS (feature `smtp`) |
 | `auth-chad` | facade | Re-exports the crates by feature. Applications depend on this crate |
 | `auth-chad-client` | client | The account API from a CLI, or from wasm in a browser (feature `browser`) |
+| `auth-chad-wasm` | client | The end-to-end encryption of `auth-chad-e2ee`, compiled with `wasm-bindgen` for the TypeScript client's `e2ee` entry point |
 | `auth-chad-cli` | tool | The `auth-chad` command: new application, schema, features, memberships, after-restore, doctor, docs |
 | `auth-chad-doctor` | tool | The checks of `auth-chad doctor`, also for the Loco task `auth_chad:doctor` |
 | `auth-chad-testing` | test | A memory store, a fake clock, fake random bytes, a software authenticator, storage tests |
@@ -139,7 +142,8 @@ auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.3.0", fe
 | Unit and property tests with a fake clock | Every flow |
 | Storage conformance (`auth-chad-testing::conformance`) | Every store |
 | HTTP tests (`rust/adapters/axum/tests`) | Every route |
-| Browser tests with a virtual authenticator | `example-minimal`, the Loco example |
+| Browser tests with a virtual authenticator | `example-minimal`, the Loco example, the TypeScript client (`run.mjs js`) |
+| Node tests (`js/client`) | The TypeScript client against a fake server and the Rust vectors |
 | Compiled recipes and wiki | `auth-chad-recipes` |
 
 All crates share one version and release together. Before 1.0, an application pins a commit.

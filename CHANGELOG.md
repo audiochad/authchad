@@ -8,6 +8,28 @@ a git tag `vX.Y.Z`. Depend on a tag:
 auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.3.0", features = ["axum", "sqlite"] }
 ```
 
+## Unreleased
+
+- **TypeScript client `@auth-chad/client`** (`js/client`, not on npm yet; install from a tarball, see
+  `docs/wiki/js-client.md`). ES modules, no runtime dependencies, any framework. Signup (invite and open), login,
+  logout, session, step-up, passkeys, recovery key and links, device approval with a fingerprint computed from the
+  device's keys, email identity, invites, account deletion and export, and an authorized `fetch`. A page on the
+  server's origin uses the cookie session; a page on another origin uses a DPoP session with a non-extractable ES256
+  key, optionally kept in IndexedDB. Typed errors: `AuthError` with the server's codes and the client's own.
+- **`@auth-chad/client/e2ee`**: signup, login, adding a passkey, a new recovery key, recovery with the key and
+  approving a user device with the identity key, on WebAssembly compiled from `auth-chad-e2ee` by the new crate
+  `auth-chad-wasm` (`rust/wasm`, `wasm-bindgen` 0.2.130, profile `wasm`). The default entry point does not load it.
+  The identity secret stays in the module's memory as a handle that is zeroed when freed.
+- **Sealing application data with the identity secret** (spec 12, "Application data"): `auth-chad-e2ee` has
+  `DataContext`, `seal_data`, `open_data`, `DATA_VERSION` and `DATA_MAX`. Vectors in
+  `rust/flows/e2ee/tests/vectors/app-data.json`.
+- **Vectors for clients** in `rust/client/tests/vectors/client.json`: the recovery key's text, verifier and signature,
+  and device fingerprints.
+- Spec 04: a script on the server's own origin may use the cookie session; a script on another origin uses a key-bound
+  session.
+- `example-minimal`: `MINIMAL_JS=<dir>` serves the TypeScript client's example page, and `MINIMAL_E2EE=1` turns on
+  end-to-end encryption. `examples/minimal/e2e/run.mjs js` runs that page with cookies, DPoP and e2ee.
+
 ## 0.3.0 (2026-11-28)
 
 - **Sealing the identity key to a user device** (spec 12, "User devices"). A device request may carry an X25519 key

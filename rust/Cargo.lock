@@ -461,6 +461,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "auth-chad-wasm"
+version = "0.3.0"
+dependencies = [
+ "auth-chad-core",
+ "auth-chad-e2ee",
+ "getrandom 0.4.3",
+ "wasm-bindgen",
+ "zeroize",
+]
+
+[[package]]
 name = "auth-chad-webauthn"
 version = "0.3.0"
 dependencies = [

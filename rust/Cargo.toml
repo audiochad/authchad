@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["formats/*", "flows/*", "adapters/sqlite", "adapters/postgres", "adapters/sea-orm", "adapters/axum", "adapters/mail", "auth-chad", "cli", "client", "doctor", "testing", "flow-tests", "recipes", "examples/*"]
+members = ["formats/*", "flows/*", "adapters/sqlite", "adapters/postgres", "adapters/sea-orm", "adapters/axum", "adapters/mail", "auth-chad", "cli", "client", "doctor", "testing", "flow-tests", "recipes", "wasm", "examples/*"]
 
 [workspace.package]
 version = "0.3.0"
@@ -70,6 +70,14 @@ tower = { version = "0.5", default-features = false }
 lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "tokio1-rustls", "webpki-roots", "ring"] }
 ciborium = { version = "0.2", default-features = false, features = ["std"] }
 proptest = { version = "1.12", default-features = false, features = ["std"] }
+
+# The e2ee module of the TypeScript client: `cargo build -p auth-chad-wasm --target wasm32-unknown-unknown --profile wasm`.
+[profile.wasm]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

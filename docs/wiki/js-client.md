@@ -1,0 +1,253 @@
+# JavaScript client
+
+> **Summary:** the TypeScript client `@auth-chad/client` for browser pages: install, configuration, cookie or DPoP sessions, every account flow, errors, and the optional end-to-end encryption entry point on WebAssembly.\
+> **Key terms:** AuthClient, binding, cookie session, key-bound session, DPoP, AuthError, step-up, Identity, sealed data, wasm.\
+> **Related:** [Keys](keys.md) · [Flows](flows.md) · [spec 04](../../spec/04-sessions.md) · [spec 12](../../spec/12-e2ee.md) · [Rust client](../recipes/client.md)
+
+`@auth-chad/client` calls the account API of an authchad server from a browser page. It is written in TypeScript, ships
+as ES modules, and has no runtime dependencies: it uses WebAuthn, WebCrypto and `fetch`. It works with any framework,
+or with none. The optional entry point `@auth-chad/client/e2ee` seals and opens the identity key with WebAssembly that
+is compiled from the Rust crate `auth-chad-e2ee`, so the encryption code is the same in both languages. The default
+entry point never loads that module.
+
+## Install
+
+The package is not on npm yet. Build it from a release tag, then install the tarball in the application:
+
+```sh
+git clone --depth 1 --branch v0.3.0 https://github.com/audiochad/auth-chad
+cd auth-chad/js/client
+npm ci && npm run build && npm pack        # writes auth-chad-client-0.3.0.tgz
+cd /path/to/app && npm install /path/to/auth-chad-client-0.3.0.tgz
+```
+
+The build needs Node 22 or later, the Rust toolchain of `rust/rust-toolchain.toml` with the `wasm32-unknown-unknown`
+target, and the `wasm-bindgen` command of the version that `rust/wasm/Cargo.toml` pins
+(`cargo install wasm-bindgen-cli --version 0.2.130`). `WASM_BINDGEN` names another path to the command.
+
+| Entry point | Size with gzip, before minification | Loads |
+|---|---|---|
+| `@auth-chad/client` | 11 KB of JS | Nothing more |
+| `@auth-chad/client/e2ee` | 8 KB of JS, and a 106 KB `.wasm` file (42 KB with gzip) | The `.wasm` file, at the first e2ee call |
+
+## Configure
+
+```ts
+import { createClient } from "@auth-chad/client";
+
+export const auth = createClient({
+  baseUrl: "https://api.example.com", // the server's origin; the default is the page's origin
+  mount: "/auth",                     // where the server mounted the account API; the default
+  namespace: "example/v1",            // the server's Config namespace; the e2ee entry point needs it
+});
+```
+
+| Option | Default | Use |
+|---|---|---|
+| `baseUrl` | The page's origin | The server's origin |
+| `mount` | `/auth` | The path of the account API |
+| `binding` | `cookie` on the server's origin, else `dpop` | How the browser proves its session |
+| `namespace` | None | The server's namespace: PRF input and envelope labels with e2ee |
+| `store` | `memoryStore()` | Where a `dpop` session is kept. `indexedDbStore()` keeps it across page loads |
+| `passkeys` | `browserPasskeys` | Makes and uses passkeys. Tests give their own |
+| `fetch` | The global `fetch` | Sends requests |
+| `label` | The user ID | The text of a user in the envelopes of the identity key |
+
+## Cookie or DPoP
+
+A browser page proves its session in one of two ways ([spec 04](../../spec/04-sessions.md)). The client picks one from
+the page's origin, and `binding` sets it.
+
+```mermaid
+flowchart LR
+    P[Page] -->|same origin as the server| C[cookie: the server sets an HttpOnly cookie]
+    P -->|another origin| D[dpop: a key pair in the browser signs each request]
+    C --> S[Account API and application routes]
+    D --> S
+```
+
+- **`cookie`.** The server sets a `__Host-` cookie with `HttpOnly` and `SameSite=Strict` at login. Scripts cannot read
+  it. Requests use `credentials: "same-origin"`. The page also loads server-rendered routes with the same session.
+  This is the default for a page on the server's own origin, and the served script `/auth/auth-chad.js` does the same.
+- **`dpop`.** The client makes an ES256 key pair with WebCrypto, non-extractable, and signs a DPoP proof (RFC 9449) for
+  each request. The server binds the access token to the key's thumbprint. Requests use `credentials: "omit"`. A page
+  on another origin needs this: add its origin to the `Config` origins (for WebAuthn) and to `Auth::with_web_origins`
+  (for CORS). A server with the policy `key_bound` refuses cookie logins, so every page uses `dpop` there.
+
+With `dpop`, the access token lives in memory and renews 30 seconds before it ends. With `indexedDbStore()`, the key
+pair and the token survive a page load: the token is encrypted with a non-extractable AES-GCM key, as spec 04 asks.
+Store keys name the server's origin and mount, so clients of two servers can share one store. The
+first request gets the server's nonce and sends the proof again, as the Rust client does.
+
+## Flows
+
+Call every flow that opens a passkey prompt from a click. A browser can refuse a prompt without a user gesture, and the
+spec forbids two prompts from one gesture ([spec 03](../../spec/03-passkeys.md#client-rule)).
+
+```ts
+const { session, recoveryKey } = await auth.signup({ displayName: "Jane Doe", identifier: "jane", invite });
+// recoveryKey: show it once; the server keeps only its verifier
+await auth.login();
+const me = await auth.session();           // the user, or null
+await auth.logout();
+```
+
+| Task | Call |
+|---|---|
+| Sign up, with an invite or by open signup | `signup({ displayName, identifier?, invite?, external?, tenant?, app? })` |
+| Log in, log out | `login()`, `logout()`, `logoutEverywhere()` |
+| The current user | `session()`: `{ user, tenant, session, provedAt, view? }` or `null` |
+| Sessions | `sessions()`, `endSession(id)` |
+| A fresh login for one action | `stepUp(action)`, `withStepUp(action, f)` |
+| Passkeys | `passkeyList()`, `addPasskey({ userName, displayName })`, `removePasskey(id)` |
+| A new recovery key | `newRecoveryKey()`: the text to show once |
+| Recovery with the key | `recoverWithKey({ identifier, displayName, key })` |
+| Recovery by email | `recoverByEmail(address)`, `recoverWithLink({ token, userName, displayName })`, `recovery()`, `cancelRecovery()`, `undoRecovery()` |
+| Approve a device | `waitingDevice(userCode)`, then `approveDevice(userCode, { machine?, app? })` or `denyDevice(userCode)` |
+| Devices | `devices(kind?)`, `revokeDevice(id)` |
+| Email identity | `changeIdentifierStart(address)`, `changeIdentifier(state, code)`, `signupCodeStart(address)`, `signupCode(state, code)` |
+| Invites | `invites()`, `createInvite({ identifier?, data? })`, `checkInvite(token)`, `cancelInvite(id)` |
+| The account | `deleteAccount(confirm, app?)`, `exportAccount()`, `events()` |
+| Connected apps, API keys | `apps()`, `endApp(id)`, `apiKeys()`, `newApiKey({ name, scopes, days })`, `endApiKey(id)` |
+| View as a user (cookie) | `viewAs(user)`, `endView()` |
+| Any other account route | `call(method, path, body?)`, `publicCall(method, path, body?)` |
+
+### Your own routes and a fresh login
+
+`auth.fetch(input, init)` sends a request to the server with the session: the cookie, or the token and a proof. It
+renews the token when needed and returns the `Response`. It refuses a URL on another origin (`other_origin`), so the
+token and its proof go only to the server. A route that needs a fresh login answers `401` with
+`step_up_required`. Use the passkey from the same click, then send again:
+
+```ts
+async function danger() {
+  const res = await auth.fetch("/danger", { method: "POST" });
+  if (res.status === 401 && (await res.clone().json()).error === "step_up_required") {
+    await auth.stepUp("danger");
+    return auth.fetch("/danger", { method: "POST" });
+  }
+  return res;
+}
+```
+
+`withStepUp(action, f)` does the same for `f` that throws an `AuthError`, for example `auth.call(...)`. Adding a
+passkey needs a fresh login and opens a prompt itself, so call `stepUp` from an earlier click.
+
+### Device approval
+
+A CLI shows a user code and the fingerprint of its keys. The page asks for the code, then shows the fingerprint:
+
+```ts
+const waiting = await auth.waitingDevice(code);   // fingerprint computed here, from the device's keys
+// show waiting.name, waiting.scope and waiting.fingerprint; the person compares the fingerprint with the device
+await auth.approveDevice(code);                     // after a fresh login
+```
+
+The client computes the fingerprint from the device's canonical JWK and its X25519 key ([spec 07](../../spec/07-devices.md)).
+A server that sends a different fingerprint gets `fingerprint_mismatch`.
+
+## Errors
+
+Every failure is an `AuthError` with a stable `code`, the HTTP `status` if the server refused, and `serverMessage` if
+the server sent text for a person. Show your own text for each code.
+
+```ts
+import { isAuthError } from "@auth-chad/client";
+
+try {
+  await auth.login();
+} catch (e) {
+  if (isAuthError(e, "cancelled")) return;
+  throw e;
+}
+```
+
+`SERVER_CODES` lists the server's codes (`rust/formats/core/src/error.rs`), for example `step_up_required`,
+`unauthenticated`, `signup_closed`, `taken`, `last_passkey`, `on_hold` and `wrong_code`. An application's hooks can
+refuse with their own codes. `CLIENT_CODES` lists this client's codes:
+
+| Code | Meaning |
+|---|---|
+| `network` | The request or its answer did not arrive |
+| `malformed` | The server's answer has an unexpected shape |
+| `cancelled` | The person cancelled the passkey prompt, or its time ran out |
+| `already_registered` | The authenticator already has a passkey for this account |
+| `passkey_failed` | The browser refused the prompt, for example for this address |
+| `no_prf` | The passkey gave no PRF output, so it cannot unlock the identity key |
+| `key` | A key does not open, or is not valid |
+| `recovery_key_invalid` | The typed recovery key has a wrong length, character or checksum |
+| `fingerprint_mismatch` | The server's device fingerprint is not the one of the device's keys |
+| `other_origin` | `fetch` was asked to send the session to another origin than the server's |
+| `unsupported` | The call needs end-to-end encryption, or a missing `namespace` |
+
+## Any framework
+
+The client is a plain object with async methods and no global state. Create one for the application and import it
+where it is needed. Keep the user in your framework's state: read `session()` when the application starts, and set the
+state again after `signup`, `login`, `recoverWithKey` and `logout`. Connect the flows to click handlers. Nothing in the
+package renders or schedules work.
+
+```ts
+let user = await auth.session();                    // at start
+button.onclick = async () => { await auth.login(); user = await auth.session(); };
+```
+
+## End-to-end encryption
+
+`@auth-chad/client/e2ee` gives each user an identity key that the server cannot read ([spec 12](../../spec/12-e2ee.md)).
+The server must run with `Auth::with_e2ee()`, and the client needs `namespace`. Its flows replace the default ones for
+signup, login, adding a passkey, a new recovery key, recovery with the key, and approving a user device.
+
+```ts
+import * as e2ee from "@auth-chad/client/e2ee";
+
+const { identity, recoveryKey } = await e2ee.signup(auth, { displayName: "Jane Doe", identifier: "jane" });
+const { identity } = await e2ee.login(auth);        // one prompt logs in and unlocks the key (PRF)
+const sealed = await identity.seal("notes", "a note", noteId);   // base64url text, for the server to store
+const text = await identity.openText("notes", sealed, noteId);
+```
+
+| Task | Call |
+|---|---|
+| Sign up with a new identity key and recovery key | `signup(auth, ask)`: `{ session, identity, recoveryKey }` |
+| Log in and unlock | `login(auth)`: `identity` is `null` for a passkey from before e2ee |
+| Add a passkey with its envelope | `addPasskey(auth, identity, { userName, displayName })` |
+| Replace the recovery key and its envelope | `newRecoveryKey(auth, identity)` |
+| Recover: open the key with the recovery key | `recoverWithKey(auth, { identifier, displayName, key })` |
+| Approve a user device and seal the key to it | `approveUserDevice(auth, userCode, waiting, identity, app?)` |
+| Seal and open application data | `identity.seal(purpose, data, aad?)`, `identity.open(...)`, `identity.openText(...)` |
+| Keep the identity for the session | `identity.save(auth, store?)`, `Identity.restore(auth, store?)`, `identity.forget(auth?)` |
+
+- The WebAssembly module seals and opens. The TypeScript code runs the flows, the passkey prompts and the HTTP calls.
+  The recovery key's verifier and signature use WebCrypto Ed25519 and match the Rust vectors.
+- While it is unlocked, the identity secret stays in the WebAssembly module's memory. `Identity` holds a handle to it,
+  and JavaScript never gets its bytes. `forget()` zeroes it, and the garbage collector zeroes a lost handle later. The
+  module also zeroes the PRF output, the recovery key and device keys that it receives. This does not protect against
+  a script on the page's origin, which can call the methods ([THREATS.md](../../THREATS.md)).
+- `save` takes the secret out of the module once: it encrypts it with a new non-extractable AES-GCM key, stores both,
+  and zeroes the bytes. This protects a copy of the stored data that lacks that key, as spec 12 asks. A saved identity
+  is bound to its session: `restore` asks the server for the session and deletes a copy of another session or user,
+  and `auth.logout()` deletes it from the client's store.
+- Sealed data is bound to the namespace, the user, a `purpose` and an optional `aad` such as a record ID
+  ([spec 12, Application data](../../spec/12-e2ee.md#application-data)).
+- An authenticator that gives no PRF output when it creates a passkey needs a second prompt to seal its envelope, as in
+  the Rust client.
+- `loadE2ee(source?)` loads the module; the flows call it themselves. The default URL is the `.wasm` file beside the
+  package's module (`new URL(..., import.meta.url)`), which Vite, webpack and esbuild copy. Pass a URL when the
+  application serves the file from another place.
+
+## Tests and the example
+
+- `npm test` in `js/client` runs the flows against a fake server and fake passkeys, and checks the client against the
+  Rust vectors: `rust/client/tests/vectors/client.json` and `rust/flows/e2ee/tests/vectors/`.
+- `js/examples/minimal/index.html` is the page of `example-minimal` on this client. Run
+  `MINIMAL_JS=../js cargo run -p example-minimal` in `rust/` and open
+  `http://localhost:3000/js/examples/minimal/index.html`; add `?binding=dpop`, and `?e2ee=1` with `MINIMAL_E2EE=1`.
+- `node examples/minimal/e2e/run.mjs js` in `rust/` drives that page in headless Chromium with a virtual authenticator:
+  signup, step-up, logout, login and recovery, with cookies, with DPoP, and both with end-to-end encryption.
+
+## Not in this client
+
+- The device side of the device flow (`request_device`, `poll`): a device is a CLI or an app, and the Rust client has it.
+- Entering a tenant, and connected-app consent pages: the server renders those pages.
+- View as a user with `dpop`.

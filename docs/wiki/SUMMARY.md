@@ -15,6 +15,7 @@
 
 # Build
 
+- [JavaScript client](docs/wiki/js-client.md)
 - [Recipes](docs/wiki/recipes.md)
     - [Start](docs/recipes/start.md)
     - [Protect a route](docs/recipes/protect-a-route.md)
