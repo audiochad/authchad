@@ -1,6 +1,6 @@
 # authchad in a Loco application
 
-It works with Loco 1.1 to 1.3 and SeaORM 2, on SQLite and PostgreSQL. A whole application, with tests, is in
+It works with Loco 1.3 and SeaORM 2, on SQLite and PostgreSQL. A whole application, with tests, is in
 [`rust/loco/example`](../rust/loco/example).
 
 | You want to see | File |
@@ -18,7 +18,7 @@ It works with Loco 1.1 to 1.3 and SeaORM 2, on SQLite and PostgreSQL. A whole ap
 | A role and a recent passkey together | [`src/controllers/orgs.rs`](../rust/loco/example/src/controllers/orgs.rs) |
 | Connected apps (MCP) | [`src/controllers/apps.rs`](../rust/loco/example/src/controllers/apps.rs) |
 | Moving accounts with passwords | [`src/controllers/legacy.rs`](../rust/loco/example/src/controllers/legacy.rs) |
-| Operator tasks: invite, users, disable, enable, doctor | [`src/app.rs`](../rust/loco/example/src/app.rs), [operator tasks](#operator-tasks) |
+| Operator tasks: invite, users, disable, enable, doctor, after-restore | [`src/app.rs`](../rust/loco/example/src/app.rs), [operator tasks](#operator-tasks) |
 | Tests with Loco's test server | [`tests/requests.rs`](../rust/loco/example/tests/requests.rs) |
 
 ```sh
@@ -84,6 +84,19 @@ Remove `auth:` from the configuration, the `auth` feature of `loco-rs` if you ne
 `JWTWithUser` extractors, `Authenticable`, and the password, magic link and reset columns. Generated controllers use
 `auth::JWT`: replace it with `CurrentUser` or your own extractor.
 
+### An application from `loco new`
+
+`loco new` (1.3) makes a starter with Loco's JWT authentication: `auth:` in the configuration, `controllers/auth.rs`
+below `/api/auth`, the auth mailer, the tasks `user_create` and `user_delete`, and the password columns of `users`. It
+also writes an agent guide (`AGENTS.md`) and a Loco skill in `.claude/skills/loco/`, whose `recipes/auth.md` protects
+handlers with `auth::JWT`. An authchad application replaces that recipe: it does not enable Loco's JWT authentication,
+and its handlers take authchad's extractors. Add a line to the generated `AGENTS.md` that says so, and remove the
+starter's auth controller, mailer and tasks when you remove the columns.
+
+Depend on `auth-chad-loco` and `auth-chad` from the same git tag. Path dependencies on both crates from a checkout do
+not build: the crates are in two nested workspaces, and Cargo reads the workspace dependencies of the outer one for
+both.
+
 Exclude the tables from `cargo loco db entities`: add them to `ignore-tables` in `[package.metadata.db.entity]`.
 
 ## Email identity, deletion and export
@@ -124,8 +137,8 @@ a load balancer, set Loco's trusted proxies (`remote_ip` middleware): authchad u
 ## Operator tasks
 
 `auth_chad_loco::tasks::register` adds these tasks to the application's own CLI. They need the master key, as the
-server does. They change only authchad's rows, in the root tenant, and find an account by its identifier: the lookup
-key of the address.
+server does, except `auth_chad:after_restore`. They change only authchad's rows, in the root tenant, and find an account
+by its identifier: the lookup key of the address. `auth_chad:after_restore` changes the rows of every tenant.
 
 | Task | Does |
 |---|---|
@@ -137,6 +150,8 @@ key of the address.
 | `cargo loco task auth_chad:disable email:<address> machines:true` | Revokes the machines that the user approved, too |
 | `cargo loco task auth_chad:enable email:<address>` | Lets the account log in again. It gives back nothing that the disable revoked |
 | `cargo loco task auth_chad:doctor [site:<url>] [api:<url>]` | Runs the checks of `auth-chad doctor`. The site is the first origin and the API is the issuer, unless given. Fails when a check fails |
+| `cargo loco task auth_chad:after_restore` | After a restore of the database from a backup: runs the SQL of `auth-chad after-restore` on the application's database connection, in one transaction. It deletes every session, token, code and API key, because the copy has sessions that were ended since. Every user logs in again. Accounts, passkeys and devices stay |
+| `cargo loco task auth_chad:after_restore dry_run:true` | Prints the number of rows that it would delete in each table, and changes nothing |
 
 The application decides who may be an administrator: the generic tasks know no roles. An invite that gives rights
 carries the application's own data, from its own code (see [invites](recipes/invites.md)). The example renders the

@@ -162,7 +162,7 @@ TLS can end at the load balancer or at the process. Sticky sessions are not need
 | Foreign keys and joins to users | The user ID |
 | A consistent backup | `place::in_states` lists places that wait for their data |
 | Few connections | Nothing: keep pools small, or share a database between customers |
-| Valid sessions after restoring an old users' database | `auth-chad after-restore` prints SQL that ends all sessions, tokens, codes and API keys |
+| Valid sessions after restoring an old users' database | `auth-chad after-restore` prints SQL that ends all sessions, tokens, codes and API keys; the Loco task `auth_chad:after_restore` runs it |
 
 ## Capacity of one process
 

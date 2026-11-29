@@ -106,6 +106,15 @@ async fn the_application_shares_the_transaction() {
     assert_eq!(store.db().query_all_raw(rows).await.unwrap().len(), 1);
 }
 
+#[tokio::test]
+async fn after_restore_counts_or_deletes_the_four_tables() {
+    let store = sqlite().await.unwrap();
+    for dry_run in [true, false] {
+        let found = after_restore(store.db(), store.sql(), dry_run).await.unwrap();
+        assert_eq!(found, [("tokens", 0), ("sessions", 0), ("codes", 0), ("api_keys", 0)]);
+    }
+}
+
 #[test]
 fn other_databases_are_refused() {
     assert!(matches!(sql(DbBackend::MySql, &Prefix::default()), Err(OpenError::Backend)));

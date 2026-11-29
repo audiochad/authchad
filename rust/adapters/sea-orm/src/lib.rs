@@ -214,6 +214,29 @@ pub async fn prune(conn: &impl ConnectionTrait, sql: &Sql, now: UnixTime) -> Res
     Ok(removed)
 }
 
+/// The rows of each table that [`Sql::after_restore`] empties, for a database that was restored from a copy. Without
+/// `dry_run` it deletes them, in one transaction, and answers the deleted rows.
+pub async fn after_restore(
+    db: &DatabaseConnection,
+    sql: &Sql,
+    dry_run: bool,
+) -> Result<Vec<(&'static str, u64)>, DbErr> {
+    let tx = db.begin().await?;
+    let mut out = Vec::new();
+    for step in sql.after_restore_steps() {
+        let rows = if dry_run {
+            let found = tx.query_one_raw(statement(&tx, &step.count, vec![], core::iter::empty())).await?;
+            let count: i64 = found.map(|r| r.try_get_by_index(0)).transpose()?.unwrap_or(0);
+            u64::try_from(count).unwrap_or(0)
+        } else {
+            tx.execute_raw(statement(&tx, &step.delete, vec![], core::iter::empty())).await?.rows_affected()
+        };
+        out.push((step.table, rows));
+    }
+    tx.commit().await?;
+    Ok(out)
+}
+
 /// Removes account events before `events`, and the addresses of events before `ips`.
 pub async fn prune_events(
     conn: &impl ConnectionTrait,

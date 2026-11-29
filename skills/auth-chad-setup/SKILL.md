@@ -176,3 +176,7 @@ The crate `auth-chad-loco` does steps 4, 5 and 8 through Loco's hooks. A whole a
    | `cargo loco task auth_chad:disable email:<address> [dry_run:true]` | Ends every session, revokes the devices, deletes the user's invites |
    | `cargo loco task auth_chad:enable email:<address>` | Lets the account log in again |
    | `cargo loco task auth_chad:doctor [site:<url>]` | The checks of `auth-chad doctor` |
+   | `cargo loco task auth_chad:after_restore [dry_run:true]` | After a restore of the database: ends every session, token, code and API key, like `auth-chad after-restore` |
+
+8. In an application from `loco new`, do not enable Loco's JWT authentication. authchad replaces the JWT recipe of the
+   generated Loco skill (`.claude/skills/loco/recipes/auth.md`): say so in the generated `AGENTS.md`.
