@@ -5,10 +5,10 @@ version (0.x) may change the API. The spec has its own draft number and profile 
 a git tag `vX.Y.Z`. Depend on a tag:
 
 ```toml
-auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.2.0", features = ["axum", "sqlite"] }
+auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.3.0", features = ["axum", "sqlite"] }
 ```
 
-## Unreleased
+## 0.3.0 (2026-11-28)
 
 - **Sealing the identity key to a user device** (spec 12, "User devices"). A device request may carry an X25519 key
   (`enc_key`, with `with_e2ee()` only); the fingerprint then covers both device keys (`device::fingerprint_of`). The
