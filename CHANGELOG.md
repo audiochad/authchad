@@ -5,10 +5,10 @@ version (0.x) may change the API. The spec has its own draft number and profile 
 a git tag `vX.Y.Z`. Depend on a tag:
 
 ```toml
-auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.3.0", features = ["axum", "sqlite"] }
+auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.4.0", features = ["axum", "sqlite"] }
 ```
 
-## Unreleased
+## 0.4.0 (2026-11-29)
 
 - **TypeScript client `@auth-chad/client`** (`js/client`, not on npm yet; install from a tarball, see
   `docs/wiki/js-client.md`). ES modules, no runtime dependencies, any framework. Signup (invite and open), login,
