@@ -52,8 +52,8 @@ fn generated() -> Value {
     let ctx = |c: DataContext<'_>| json!({ "namespace": c.namespace, "user": c.user, "purpose": c.purpose, "aad": std::str::from_utf8(c.aad).unwrap() });
     json!({
         "format": "version (1 byte, 1) || nonce (24) || ciphertext || tag (16); XChaCha20-Poly1305",
-        "key": "HKDF-SHA256(ikm = identity secret, no salt, info = labelled([namespace, \"/app-data-key\"], [user, purpose]))",
-        "aad": "labelled([namespace, \"/app-data\"], [user, purpose, aad])",
+        "key": "HKDF-SHA256(ikm = identity secret, no salt, info = u32_be(len(namespace)) || namespace || labelled([\"/app-data-key\"], [user, purpose]))",
+        "aad": "u32_be(len(namespace)) || namespace || labelled([\"/app-data\"], [user, purpose, aad])",
         "valid": {
             "context": ctx(base),
             "secret": hex(&secret),

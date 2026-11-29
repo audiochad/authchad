@@ -53,8 +53,9 @@ export interface Used {
 export interface Passkeys {
   create(options: CreationOptions, prf?: Uint8Array): Promise<Created>;
   get(options: RequestOptions, prf?: Uint8Array): Promise<Used>;
-  /** The PRF output of one passkey, for an authenticator that gave none at creation. */
-  prf(credential: Uint8Array, input: Uint8Array): Promise<Bytes>;
+  /** The PRF output of one passkey, for an authenticator that gave none at creation. `rpId` is the one of the
+   * ceremony's options, so that the browser finds the passkey when the page's host is not the RP ID. */
+  prf(credential: Uint8Array, input: Uint8Array, rpId: string): Promise<Bytes>;
 }
 
 const buf = (bytes: Uint8Array): Bytes => new Uint8Array(bytes);
@@ -125,8 +126,8 @@ export const browserPasskeys: Passkeys = {
     return { credential, prf: prf ? prfOutput(c) : undefined };
   },
 
-  async prf(credential, input) {
-    const out = prfOutput(await assert(random(32), undefined, credential, input));
+  async prf(credential, input, rpId) {
+    const out = prfOutput(await assert(random(32), rpId, credential, input));
     if (!out) throw new AuthError("no_prf");
     return out;
   },

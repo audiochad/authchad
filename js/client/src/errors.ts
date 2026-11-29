@@ -58,6 +58,8 @@ export const CLIENT_CODES = [
   "recovery_key_invalid",
   /** The server sent a device fingerprint that differs from the one of the device's keys. */
   "fingerprint_mismatch",
+  /** `fetch` was asked to send the session to another origin than the server's. */
+  "other_origin",
   /** The call needs end-to-end encryption, or a configuration value that is missing. */
   "unsupported",
 ] as const;

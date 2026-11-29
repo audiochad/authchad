@@ -28,7 +28,7 @@ target, and the `wasm-bindgen` command of the version that `rust/wasm/Cargo.toml
 | Entry point | Size with gzip, before minification | Loads |
 |---|---|---|
 | `@auth-chad/client` | 11 KB of JS | Nothing more |
-| `@auth-chad/client/e2ee` | 8 KB of JS, and a 102 KB `.wasm` file (40 KB with gzip) | The `.wasm` file, at the first e2ee call |
+| `@auth-chad/client/e2ee` | 8 KB of JS, and a 106 KB `.wasm` file (42 KB with gzip) | The `.wasm` file, at the first e2ee call |
 
 ## Configure
 
@@ -75,7 +75,8 @@ flowchart LR
   (for CORS). A server with the policy `key_bound` refuses cookie logins, so every page uses `dpop` there.
 
 With `dpop`, the access token lives in memory and renews 30 seconds before it ends. With `indexedDbStore()`, the key
-pair and the token survive a page load: the token is encrypted with a non-extractable AES-GCM key, as spec 04 asks. The
+pair and the token survive a page load: the token is encrypted with a non-extractable AES-GCM key, as spec 04 asks.
+Store keys name the server's origin and mount, so clients of two servers can share one store. The
 first request gets the server's nonce and sends the proof again, as the Rust client does.
 
 ## Flows
@@ -114,7 +115,8 @@ await auth.logout();
 ### Your own routes and a fresh login
 
 `auth.fetch(input, init)` sends a request to the server with the session: the cookie, or the token and a proof. It
-renews the token when needed and returns the `Response`. A route that needs a fresh login answers `401` with
+renews the token when needed and returns the `Response`. It refuses a URL on another origin (`other_origin`), so the
+token and its proof go only to the server. A route that needs a fresh login answers `401` with
 `step_up_required`. Use the passkey from the same click, then send again:
 
 ```ts
@@ -175,6 +177,7 @@ refuse with their own codes. `CLIENT_CODES` lists this client's codes:
 | `key` | A key does not open, or is not valid |
 | `recovery_key_invalid` | The typed recovery key has a wrong length, character or checksum |
 | `fingerprint_mismatch` | The server's device fingerprint is not the one of the device's keys |
+| `other_origin` | `fetch` was asked to send the session to another origin than the server's |
 | `unsupported` | The call needs end-to-end encryption, or a missing `namespace` |
 
 ## Any framework
@@ -213,13 +216,18 @@ const text = await identity.openText("notes", sealed, noteId);
 | Recover: open the key with the recovery key | `recoverWithKey(auth, { identifier, displayName, key })` |
 | Approve a user device and seal the key to it | `approveUserDevice(auth, userCode, waiting, identity, app?)` |
 | Seal and open application data | `identity.seal(purpose, data, aad?)`, `identity.open(...)`, `identity.openText(...)` |
-| Keep the identity for the session | `identity.save(store)`, `Identity.restore(store)`, `identity.forget(store?)` |
+| Keep the identity for the session | `identity.save(auth, store?)`, `Identity.restore(auth, store?)`, `identity.forget(auth?)` |
 
 - The WebAssembly module seals and opens. The TypeScript code runs the flows, the passkey prompts and the HTTP calls.
   The recovery key's verifier and signature use WebCrypto Ed25519 and match the Rust vectors.
-- `Identity` keeps the secret encrypted with a non-extractable AES-GCM key, and opens it only for one call. This
-  protects a copy of the browser profile that lacks that key. It does not protect against a script on the page's
-  origin ([THREATS.md](../../THREATS.md)).
+- While it is unlocked, the identity secret stays in the WebAssembly module's memory. `Identity` holds a handle to it,
+  and JavaScript never gets its bytes. `forget()` zeroes it, and the garbage collector zeroes a lost handle later. The
+  module also zeroes the PRF output, the recovery key and device keys that it receives. This does not protect against
+  a script on the page's origin, which can call the methods ([THREATS.md](../../THREATS.md)).
+- `save` takes the secret out of the module once: it encrypts it with a new non-extractable AES-GCM key, stores both,
+  and zeroes the bytes. This protects a copy of the stored data that lacks that key, as spec 12 asks. A saved identity
+  is bound to its session: `restore` asks the server for the session and deletes a copy of another session or user,
+  and `auth.logout()` deletes it from the client's store.
 - Sealed data is bound to the namespace, the user, a `purpose` and an optional `aad` such as a record ID
   ([spec 12, Application data](../../spec/12-e2ee.md#application-data)).
 - An authenticator that gives no PRF output when it creates a passkey needs a second prompt to seal its envelope, as in

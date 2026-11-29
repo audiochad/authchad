@@ -130,7 +130,6 @@ export interface SessionBody {
   envelope?: Json;
 }
 
-const SESSION = "auth-chad/session";
 /** A token is renewed when it ends within this many seconds. */
 const RENEW_MARGIN = 30;
 
@@ -160,8 +159,9 @@ export class AuthClient {
   readonly namespace: string | undefined;
   readonly passkeys: Passkeys;
   readonly label: (user: string) => string;
+  /** Where the client keeps a `dpop` session; the e2ee entry point keeps a saved identity there too. */
+  readonly store: KeyValueStore;
   readonly #fetch: typeof fetch;
-  readonly #store: KeyValueStore;
   #keys: CryptoKeyPair | undefined;
   #token: { value: string; expires: number } | undefined;
   #nonce: string | undefined;
@@ -177,7 +177,13 @@ export class AuthClient {
     this.passkeys = config.passkeys ?? browserPasskeys;
     this.label = config.label ?? ((user) => user);
     this.#fetch = config.fetch ?? ((input, init) => globalThis.fetch(input, init));
-    this.#store = config.store ?? memoryStore();
+    this.store = config.store ?? memoryStore();
+  }
+
+  /** The key of one kind of value in the store, for this server and mount, so that clients of two servers can share a
+   * store. */
+  storageKey(kind: "session" | "identity"): string {
+    return `auth-chad/${kind}/${this.origin}${this.mount}`;
   }
 
   // ---- transport ----
@@ -185,14 +191,14 @@ export class AuthClient {
   async #load(): Promise<void> {
     if (this.binding !== "dpop") return;
     this.#loaded ??= (async () => {
-      const saved = (await this.#store.get(SESSION).catch(() => undefined)) as Saved | undefined;
+      const saved = (await this.store.get(this.storageKey("session")).catch(() => undefined)) as Saved | undefined;
       if (saved?.keys && saved.wrap) {
         try {
           const token = await crypto.subtle.decrypt({ name: "AES-GCM", iv: saved.iv }, saved.wrap, saved.token);
           this.#keys = saved.keys;
           this.#token = { value: new TextDecoder().decode(token), expires: saved.expires };
         } catch {
-          await this.#store.delete(SESSION).catch(() => undefined);
+          await this.store.delete(this.storageKey("session")).catch(() => undefined);
         }
       }
     })();
@@ -205,29 +211,36 @@ export class AuthClient {
     const iv = random(12);
     const token = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, wrap, new TextEncoder().encode(this.#token.value));
     const saved: Saved = { keys: this.#keys, wrap, iv, token, expires: this.#token.expires };
-    await this.#store.set(SESSION, saved).catch(() => undefined);
+    await this.store.set(this.storageKey("session"), saved).catch(() => undefined);
   }
 
+  /** Forgets the session, and an identity that the e2ee entry point saved in the same store. */
   async #forget(): Promise<void> {
     this.#token = undefined;
     this.#keys = undefined;
-    await this.#store.delete(SESSION).catch(() => undefined);
+    await this.store.delete(this.storageKey("session")).catch(() => undefined);
+    await this.store.delete(this.storageKey("identity")).catch(() => undefined);
   }
 
-  #url(path: string): string {
-    return /^https?:\/\//.test(path) ? path : this.origin + path;
+  /** The URL of a path or URL on the server's origin. Another origin is refused, so that no token or cookie goes
+   * there. */
+  #url(path: string): URL {
+    const url = new URL(path, this.origin);
+    if (url.origin !== this.origin) throw new AuthError("other_origin");
+    return url;
   }
 
   /** Sends one request. With `dpop`, it adds a proof and the token, and retries once with the server's nonce. */
   async #send(method: string, path: string, init: { headers?: HeadersInit; body?: Body; token?: string }): Promise<Response> {
-    const url = this.#url(path);
+    const target = this.#url(path);
+    const url = target.href;
     const headers = new Headers(init.headers);
     if (this.binding === "cookie") {
       return this.#transport(url, { method, headers, body: init.body ?? null, credentials: "same-origin" });
     }
     await this.#load();
     this.#keys ??= await newSessionKey();
-    const htu = url.split(/[?#]/)[0] ?? url;
+    const htu = target.origin + target.pathname;
     let res: Response | undefined;
     for (let attempt = 0; attempt < 2; attempt++) {
       headers.set("dpop", await prove(this.#keys, method, htu, this.#nonce, init.token));
@@ -289,12 +302,13 @@ export class AuthClient {
   /** An authorized request to any route of the server, for example the application's own API. `input` is a path or a
    * URL on the server's origin. With `dpop` it adds the token and a proof, renews the token when needed, and sends the
    * request again after a renewal; a body that is a stream cannot be sent twice. With `cookie` the browser sends the
-   * cookie. A refusal is in the answer: `step_up_required` means {@link stepUp} first. */
+   * cookie. A URL on another origin is refused with `other_origin`. A refusal of the server is in the answer:
+   * `step_up_required` means {@link stepUp} first. */
   async fetch(input: string | URL, init: RequestInit = {}): Promise<Response> {
     const path = typeof input === "string" ? input : input.href;
     const method = (init.method ?? "GET").toUpperCase();
     if (this.binding === "cookie") {
-      return this.#transport(this.#url(path), { ...init, method, credentials: init.credentials ?? "same-origin" });
+      return this.#transport(this.#url(path).href, { ...init, method, credentials: init.credentials ?? "same-origin" });
     }
     const send = async () => this.#send(method, path, { headers: init.headers ?? {}, body: init.body, token: await this.#current() });
     const res = await send();

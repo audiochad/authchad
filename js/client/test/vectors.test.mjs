@@ -76,15 +76,12 @@ test("application data", async () => {
   await assert.rejects(identity.open("notes", again, "note-8"), { code: "key" });
 });
 
-test("an identity survives a store and forgets", async () => {
-  const { memoryStore } = await import("../dist/index.js");
-  const store = memoryStore();
-  const identity = await e2ee.Identity.from(new Uint8Array(64).fill(5), "u", "t/v1", "u");
+test("the secret stays in the module: from() zeroes its input, forget() frees it", async () => {
+  const bytes = new Uint8Array(64).fill(5);
+  const identity = await e2ee.Identity.from(bytes, "u", "t/v1", "u");
+  assert.deepEqual(bytes, new Uint8Array(64), "the caller's copy is zeroed");
+  assert.equal(Object.values(identity).some((v) => v instanceof Uint8Array), false, "no secret bytes on the object");
   const sealed = await identity.seal("p", "x");
-  await identity.save(store);
-  const back = await e2ee.Identity.restore(store);
-  assert.equal(await back.openText("p", sealed), "x");
-  await back.forget(store);
-  assert.equal(await e2ee.Identity.restore(store), null);
-  await assert.rejects(back.open("p", sealed), { code: "key" });
+  await identity.forget();
+  await assert.rejects(identity.open("p", sealed), { code: "key" });
 });

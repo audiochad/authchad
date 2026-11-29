@@ -1,12 +1,13 @@
 /**
  * End-to-end encryption (spec 12): the identity key that the server cannot read. The sealing runs in a WebAssembly
- * module compiled from the Rust crate `auth-chad-e2ee`; this module runs the flows and holds the identity secret,
- * encrypted with a non-extractable key, between calls. Import it only where an application uses end-to-end
- * encryption: the default entry point does not load the module.
+ * module compiled from the Rust crate `auth-chad-e2ee`. While it is unlocked, the identity secret stays in that
+ * module's memory, as a handle that is zeroed when it is freed; JavaScript never holds its bytes, except in
+ * {@link Identity.save}. This module runs the flows. Import it only where an application uses end-to-end encryption:
+ * the default entry point does not load the module.
  */
 import init, * as wasm from "../../wasm/auth_chad_wasm.js";
 import type { AuthClient, Json, Session, SessionBody, SignupAsk, WaitingDevice } from "../client.js";
-import { b64, type Bytes, concat, unb64, utf8 } from "../encoding.js";
+import { b64, type Bytes, concat, random, unb64, utf8 } from "../encoding.js";
 import { AuthError } from "../errors.js";
 import type { CreationOptions, RequestOptions } from "../passkeys.js";
 import { newRecoveryKeyBytes, parseRecoveryKey, recoveryKeyText, recoverySignature, recoveryVerifier } from "../recovery.js";
@@ -75,32 +76,12 @@ function run<T>(f: () => T): T {
   }
 }
 
-interface Wrapped {
-  key: CryptoKey;
-  iv: Bytes;
-  data: ArrayBuffer;
-}
+const handles = new WeakMap<Identity, wasm.Secret>();
 
-const secrets = new WeakMap<Identity, Wrapped>();
-
-async function wrap(secret: Uint8Array): Promise<Wrapped> {
-  const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new Uint8Array(secret));
-  secret.fill(0);
-  return { key, iv, data };
-}
-
-/** Opens the secret for one call and clears it after. */
-async function using<T>(identity: Identity, f: (secret: Bytes) => T): Promise<T> {
-  const w = secrets.get(identity);
-  if (!w) throw new AuthError("key");
-  const secret = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: w.iv }, w.key, w.data));
-  try {
-    return f(secret);
-  } finally {
-    secret.fill(0);
-  }
+function handle(identity: Identity): wasm.Secret {
+  const h = handles.get(identity);
+  if (!h) throw new AuthError("key");
+  return h;
 }
 
 const bytesOf = (v: Uint8Array | string): Bytes => (typeof v === "string" ? utf8(v) : new Uint8Array(v));
@@ -108,6 +89,7 @@ const bytesOf = (v: Uint8Array | string): Bytes => (typeof v === "string" ? utf8
 /** Saved form of an identity in a {@link KeyValueStore}. */
 interface SavedIdentity {
   user: string;
+  session: string | null;
   namespace: string;
   label: string;
   key: CryptoKey;
@@ -115,26 +97,39 @@ interface SavedIdentity {
   data: ArrayBuffer;
 }
 
-/** The identity secret of one user, unlocked. It stays encrypted with a non-extractable key and opens only for one
- * call. This protects a copy of the browser profile that lacks that key; it does not protect against a script on the
- * page's origin (spec 12, "In a browser"). */
+/** The identity secret of one user, unlocked. The secret stays in the WebAssembly module's memory and never comes to
+ * JavaScript, except encrypted in {@link save}. {@link forget} zeroes it; so does the garbage collector, later. This
+ * does not protect against a script on the page's origin, which can call the methods (spec 12, "In a browser"). */
 export class Identity {
   readonly user: string;
   readonly namespace: string;
   /** The text of the user in envelopes. */
   readonly label: string;
+  /** The session that unlocked it. A saved identity is valid only with this session. */
+  readonly session: string | null;
 
-  private constructor(user: string, namespace: string, label: string) {
+  private constructor(user: string, namespace: string, label: string, session: string | null) {
     this.user = user;
     this.namespace = namespace;
     this.label = label;
+    this.session = session;
   }
 
   /** @internal */
-  static async from(secret: Uint8Array, user: string, namespace: string, label: string): Promise<Identity> {
-    const identity = new Identity(user, namespace, label);
-    secrets.set(identity, await wrap(secret));
+  static adopt(secret: wasm.Secret, user: string, namespace: string, label: string, session: string | null = null): Identity {
+    const identity = new Identity(user, namespace, label, session);
+    handles.set(identity, secret);
     return identity;
+  }
+
+  /** @internal An identity from the secret's bytes, which this call zeroes. For tests and vectors. */
+  static async from(secret: Uint8Array, user: string, namespace: string, label: string, session: string | null = null): Promise<Identity> {
+    await loadE2ee();
+    try {
+      return Identity.adopt(run(() => wasm.Secret.fromBytes(secret)), user, namespace, label, session);
+    } finally {
+      secret.fill(0);
+    }
   }
 
   /** Seals the application's data. `purpose` names the kind of data, for example `notes`. `aad` is what the data
@@ -144,7 +139,7 @@ export class Identity {
     await loadE2ee();
     const plain = bytesOf(data);
     try {
-      return b64(await using(this, (s) => run(() => wasm.sealData(s, this.namespace, this.label, purpose, bytesOf(aad), plain))));
+      return b64(run(() => wasm.sealData(handle(this), this.namespace, this.label, purpose, bytesOf(aad), plain)));
     } finally {
       if (typeof data === "string") plain.fill(0);
     }
@@ -154,7 +149,7 @@ export class Identity {
   async open(purpose: string, sealed: string, aad: Uint8Array | string = ""): Promise<Bytes> {
     await loadE2ee();
     const bytes = unb64(sealed);
-    return using(this, (s) => run(() => wasm.openData(s, this.namespace, this.label, purpose, bytesOf(aad), bytes) as Bytes));
+    return run(() => wasm.openData(handle(this), this.namespace, this.label, purpose, bytesOf(aad), bytes) as Bytes);
   }
 
   /** {@link open} for text. */
@@ -167,27 +162,49 @@ export class Identity {
     }
   }
 
-  /** Keeps the identity in a store, for example `indexedDbStore()`, for the life of the session. */
-  async save(store: KeyValueStore, name = "auth-chad/identity"): Promise<void> {
-    const w = secrets.get(this);
-    if (!w) throw new AuthError("key");
-    const saved: SavedIdentity = { user: this.user, namespace: this.namespace, label: this.label, ...w };
-    await store.set(name, saved);
+  /** Keeps the identity for the life of its session, by default in the client's store (`indexedDbStore()` keeps it
+   * across page loads). The secret's bytes leave the module once here: they are encrypted with a new non-extractable
+   * AES-GCM key, which is stored beside them, and then zeroed. This protects a copy of the stored data that lacks that
+   * key, as spec 12 asks; the browser keeps the key itself. {@link AuthClient.logout} deletes it from the client's
+   * store, and {@link restore} refuses it for another session. */
+  async save(client: AuthClient, store: KeyValueStore = client.store): Promise<void> {
+    const exported = handle(this).exportBytes() as Bytes;
+    try {
+      const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+      const iv = random(12);
+      const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, exported);
+      const saved: SavedIdentity = { user: this.user, session: this.session, namespace: this.namespace, label: this.label, key, iv, data };
+      await store.set(client.storageKey("identity"), saved);
+    } finally {
+      exported.fill(0);
+    }
   }
 
-  /** An identity that {@link save} kept, or `null`. */
-  static async restore(store: KeyValueStore, name = "auth-chad/identity"): Promise<Identity | null> {
+  /** The identity that {@link save} kept for the client's current session, or `null`. One of another session or user
+   * is deleted. It asks the server for the session. */
+  static async restore(client: AuthClient, store: KeyValueStore = client.store): Promise<Identity | null> {
+    const name = client.storageKey("identity");
     const s = (await store.get(name)) as SavedIdentity | undefined;
     if (!s?.key || typeof s.user !== "string") return null;
-    const identity = new Identity(s.user, s.namespace, s.label);
-    secrets.set(identity, { key: s.key, iv: s.iv, data: s.data });
-    return identity;
+    const me = await client.session();
+    if (!me || me.user !== s.user || (s.session !== null && me.session !== s.session)) {
+      await store.delete(name);
+      return null;
+    }
+    await loadE2ee();
+    const bytes = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: s.iv }, s.key, s.data));
+    try {
+      return Identity.adopt(run(() => wasm.Secret.fromBytes(bytes)), s.user, s.namespace, s.label, s.session);
+    } finally {
+      bytes.fill(0);
+    }
   }
 
-  /** Forgets the secret here, and in `store` if one is given. Call it at logout. */
-  async forget(store?: KeyValueStore, name = "auth-chad/identity"): Promise<void> {
-    secrets.delete(this);
-    await store?.delete(name);
+  /** Zeroes the secret in the module, and deletes the saved copy if a client is given. Call it at logout. */
+  async forget(client?: AuthClient, store: KeyValueStore | undefined = client?.store): Promise<void> {
+    handles.get(this)?.free();
+    handles.delete(this);
+    if (client && store) await store.delete(client.storageKey("identity"));
   }
 }
 
@@ -199,15 +216,20 @@ function namespaceOf(client: AuthClient): string {
 /** The input of the WebAuthn PRF extension: `<namespace>/passkey-prf`. */
 export const prfInput = (namespace: string): Bytes => utf8(`${namespace}/passkey-prf`);
 
-/** The PRF output of a passkey prompt, or a second prompt for an authenticator that gave none in the first. */
-async function prfOf(client: AuthClient, credentialId: string, given: Uint8Array | undefined): Promise<Bytes> {
+/** The PRF output of a passkey prompt, or a second prompt for an authenticator that gave none in the first. `rpId`
+ * is the one of the first prompt, so that the browser finds the same passkey. */
+async function prfOf(client: AuthClient, credentialId: string, given: Uint8Array | undefined, rpId: string): Promise<Bytes> {
   if (given) return new Uint8Array(given);
-  return client.passkeys.prf(unb64(credentialId), prfInput(namespaceOf(client)));
+  return client.passkeys.prf(unb64(credentialId), prfInput(namespaceOf(client)), rpId);
 }
 
-function sealPasskey(prf: Bytes, identity: Identity, credentialId: string, secret: Bytes): EnvelopeJson {
-  const sealed = run(() => wasm.sealWithPasskey(prf, identity.namespace, identity.label, unb64(credentialId), secret));
-  return toJson(sealed, SIZES);
+/** Seals with a PRF output, which this call zeroes. */
+function sealPasskey(prf: Bytes, identity: Identity, credentialId: string): EnvelopeJson {
+  try {
+    return toJson(run(() => wasm.sealWithPasskey(prf, identity.namespace, identity.label, unb64(credentialId), handle(identity))), SIZES);
+  } finally {
+    prf.fill(0);
+  }
 }
 
 export interface E2eeSignedUp {
@@ -220,33 +242,39 @@ export interface E2eeSignedUp {
 
 /** Creates an account with a new passkey, a new identity secret and a recovery key, and seals the secret for both.
  * Call it from a click. The server must run with `with_e2ee()`. `secret` is an identity secret that the application
- * made first, for example to put public keys from it into `app`. */
+ * made first, for example to put public keys from it into `app`; this call zeroes it. */
 export async function signup(client: AuthClient, ask: SignupAsk & { secret?: Uint8Array }): Promise<E2eeSignedUp> {
   await loadE2ee();
   const namespace = namespaceOf(client);
   const start = { display_name: ask.displayName, identifier: ask.identifier, invite: ask.invite, external: ask.external, tenant: ask.tenant };
   const options = await client.publicCall<CreationOptions>("POST", "/signup/start", start);
   const made = await client.passkeys.create(options, prfInput(namespace));
-  const prf = await prfOf(client, made.credential.id, made.prf);
+  const prf = await prfOf(client, made.credential.id, made.prf, options.rp_id);
   const label = client.label(options.user_id);
-  const identity = await Identity.from(ask.secret ? new Uint8Array(ask.secret) : wasm.newSecret(), options.user_id, namespace, label);
+  const secret = ask.secret ? run(() => wasm.Secret.fromBytes(ask.secret as Uint8Array)) : wasm.Secret.generate();
+  ask.secret?.fill(0);
+  const identity = Identity.adopt(secret, options.user_id, namespace, label);
   const recovery = newRecoveryKeyBytes();
-  const e2ee = await using(identity, (secret) => ({
-    envelope: sealPasskey(prf, identity, made.credential.id, secret),
-    recovery_envelope: toJson(run(() => wasm.sealWithRecovery(recovery, namespace, label, secret)), SIZES),
-  }));
-  prf.fill(0);
-  const body = {
-    ceremony: options.ceremony,
-    credential: made.credential,
-    app: ask.app ?? null,
-    tenant: ask.tenant,
-    e2ee: { ...e2ee, recovery_verifier: await recoveryVerifier(namespace, recovery) },
-  };
-  const session = await client.adopt(await client.publicCall<SessionBody>("POST", "/signup/finish", body));
-  const recoveryKey = await recoveryKeyText(recovery);
-  recovery.fill(0);
-  return { session, identity, recoveryKey };
+  try {
+    const envelope = sealPasskey(prf, identity, made.credential.id);
+    const recoveryEnvelope = toJson(run(() => wasm.sealWithRecovery(recovery, namespace, label, secret)), SIZES);
+    const body = {
+      ceremony: options.ceremony,
+      credential: made.credential,
+      app: ask.app ?? null,
+      tenant: ask.tenant,
+      e2ee: { envelope, recovery_envelope: recoveryEnvelope, recovery_verifier: await recoveryVerifier(namespace, recovery) },
+    };
+    const session = await client.adopt(await client.publicCall<SessionBody>("POST", "/signup/finish", body));
+    const unlocked = Identity.adopt(secret, session.user, namespace, label, session.session);
+    handles.delete(identity);
+    return { session, identity: unlocked, recoveryKey: await recoveryKeyText(recovery) };
+  } catch (e) {
+    await identity.forget();
+    throw e;
+  } finally {
+    recovery.fill(0);
+  }
 }
 
 /** Logs in with a passkey and unlocks the identity key with the same prompt. Call it from a click. `identity` is
@@ -258,13 +286,20 @@ export async function login(client: AuthClient): Promise<{ session: Session; ide
   const used = await client.passkeys.get(options, prfInput(namespace));
   const body = await client.publicCall<SessionBody>("POST", "/login/finish", { ceremony: options.ceremony, credential: used.credential });
   const session = await client.adopt(body);
-  if (!body.envelope) return { session, identity: null };
-  const prf = await prfOf(client, used.credential.id, used.prf);
+  if (!body.envelope) {
+    used.prf?.fill(0);
+    return { session, identity: null };
+  }
+  const prf = await prfOf(client, used.credential.id, used.prf, options.rp_id);
+  used.prf?.fill(0);
   const label = client.label(session.user);
   const sealed = toBytes(body.envelope, SIZES);
-  const secret = run(() => wasm.openWithPasskey(prf, namespace, label, unb64(used.credential.id), sealed));
-  prf.fill(0);
-  return { session, identity: await Identity.from(secret, session.user, namespace, label) };
+  try {
+    const secret = run(() => wasm.openWithPasskey(prf, namespace, label, unb64(used.credential.id), sealed));
+    return { session, identity: Identity.adopt(secret, session.user, namespace, label, session.session) };
+  } finally {
+    prf.fill(0);
+  }
 }
 
 /** Adds a passkey and seals the identity key for it. Needs a fresh login from an earlier click. Call it from a click. */
@@ -272,9 +307,8 @@ export async function addPasskey(client: AuthClient, identity: Identity, names: 
   await loadE2ee();
   const options = await client.call<CreationOptions>("POST", "/passkeys/start", { user_name: names.userName, display_name: names.displayName });
   const made = await client.passkeys.create(options, prfInput(identity.namespace));
-  const prf = await prfOf(client, made.credential.id, made.prf);
-  const envelope = await using(identity, (secret) => sealPasskey(prf, identity, made.credential.id, secret));
-  prf.fill(0);
+  const prf = await prfOf(client, made.credential.id, made.prf, options.rp_id);
+  const envelope = sealPasskey(prf, identity, made.credential.id);
   await client.call("POST", "/passkeys", { ceremony: options.ceremony, credential: made.credential, envelope });
 }
 
@@ -282,12 +316,14 @@ export async function addPasskey(client: AuthClient, identity: Identity, names: 
 export async function newRecoveryKey(client: AuthClient, identity: Identity): Promise<string> {
   await loadE2ee();
   const recovery = newRecoveryKeyBytes();
-  const sealed = await using(identity, (secret) => run(() => wasm.sealWithRecovery(recovery, identity.namespace, identity.label, secret)));
-  const verifier = await recoveryVerifier(identity.namespace, recovery);
-  await client.call("PUT", "/recovery/key", { verifier, envelope: toJson(sealed, SIZES) });
-  const text = await recoveryKeyText(recovery);
-  recovery.fill(0);
-  return text;
+  try {
+    const sealed = run(() => wasm.sealWithRecovery(recovery, identity.namespace, identity.label, handle(identity)));
+    const verifier = await recoveryVerifier(identity.namespace, recovery);
+    await client.call("PUT", "/recovery/key", { verifier, envelope: toJson(sealed, SIZES) });
+    return await recoveryKeyText(recovery);
+  } finally {
+    recovery.fill(0);
+  }
 }
 
 /** Recovers an account with its recovery key: opens the identity key, makes a new passkey with its envelope, and logs
@@ -298,23 +334,30 @@ export async function recoverWithKey(
 ): Promise<{ session: Session; identity: Identity }> {
   await loadE2ee();
   const key = await parseRecoveryKey(ask.key);
-  const options = await client.publicCall<CreationOptions & { namespace: string; envelope?: Json }>("POST", "/recovery/key/start", {
-    identifier: ask.identifier,
-    display_name: ask.displayName,
-  });
-  const namespace = options.namespace;
-  const label = client.label(options.user_id);
-  const opened = run(() => wasm.openWithRecovery(key, namespace, label, toBytes(options.envelope, SIZES)));
-  const identity = await Identity.from(opened, options.user_id, namespace, label);
-  const made = await client.passkeys.create(options, prfInput(namespace));
-  const signature = await recoverySignature(namespace, key, options.challenge, options.user_id);
-  key.fill(0);
-  const prf = await prfOf(client, made.credential.id, made.prf);
-  const envelope = await using(identity, (secret) => sealPasskey(prf, identity, made.credential.id, secret));
-  prf.fill(0);
-  const body = { ceremony: options.ceremony, credential: made.credential, signature, envelope };
-  const session = await client.adopt(await client.publicCall<SessionBody>("POST", "/recovery/key/finish", body));
-  return { session, identity };
+  let identity: Identity | undefined;
+  try {
+    const options = await client.publicCall<CreationOptions & { namespace: string; envelope?: Json }>("POST", "/recovery/key/start", {
+      identifier: ask.identifier,
+      display_name: ask.displayName,
+    });
+    const namespace = options.namespace;
+    const label = client.label(options.user_id);
+    const secret = run(() => wasm.openWithRecovery(key, namespace, label, toBytes(options.envelope, SIZES)));
+    identity = Identity.adopt(secret, options.user_id, namespace, label);
+    const made = await client.passkeys.create(options, prfInput(namespace));
+    const signature = await recoverySignature(namespace, key, options.challenge, options.user_id);
+    const prf = await prfOf(client, made.credential.id, made.prf, options.rp_id);
+    const envelope = sealPasskey(prf, identity, made.credential.id);
+    const body = { ceremony: options.ceremony, credential: made.credential, signature, envelope };
+    const session = await client.adopt(await client.publicCall<SessionBody>("POST", "/recovery/key/finish", body));
+    handles.delete(identity);
+    return { session, identity: Identity.adopt(secret, session.user, namespace, label, session.session) };
+  } catch (e) {
+    await identity?.forget();
+    throw e;
+  } finally {
+    key.fill(0);
+  }
 }
 
 /** Approves a user device that sent an X25519 key, and seals the identity key to it. Call it after the person compared
@@ -329,14 +372,13 @@ export async function approveUserDevice(
   await loadE2ee();
   if (!waiting.encKey) throw new AuthError("key");
   const recipient = unb64(waiting.encKey);
-  const sealed = await using(identity, (secret) =>
-    run(() => wasm.sealToDevice(recipient, identity.namespace, identity.label, waiting.device, secret)),
-  );
+  const sealed = run(() => wasm.sealToDevice(recipient, identity.namespace, identity.label, waiting.device, handle(identity)));
   const body = { machine: false, app: app ?? null, envelope: toJson<DeviceEnvelopeJson>(sealed, DEVICE_SIZES) };
   await client.call("POST", `/device/${encodeURIComponent(userCode)}/approve`, body);
 }
 
-/** Opens a device envelope with the device's X25519 private key: what a user device does with its token answer. */
+/** Opens a device envelope with the device's X25519 private key: what a user device does with its token answer. The
+ * answer is the secret's bytes, for a device that keeps it in its own way; the caller zeroes them. */
 export async function openOnDevice(
   deviceKey: Uint8Array,
   envelope: DeviceEnvelopeJson,
@@ -344,7 +386,12 @@ export async function openOnDevice(
 ): Promise<Bytes> {
   await loadE2ee();
   const sealed = toBytes(envelope, DEVICE_SIZES);
-  return run(() => wasm.openOnDevice(deviceKey, ask.namespace, ask.user, ask.device, sealed) as Bytes);
+  const secret = run(() => wasm.openOnDevice(deviceKey, ask.namespace, ask.user, ask.device, sealed));
+  try {
+    return secret.exportBytes() as Bytes;
+  } finally {
+    secret.free();
+  }
 }
 
 /** The HPKE `info` of a device envelope, for tests against the vectors. */

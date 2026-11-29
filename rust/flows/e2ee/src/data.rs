@@ -31,14 +31,22 @@ pub struct DataContext<'a> {
 }
 
 impl DataContext<'_> {
+    /// `u32_be(len(namespace)) || namespace || purpose || parts…`: the namespace has its length, so that no namespace
+    /// and purpose can join to another pair.
+    fn label(&self, purpose: &str, parts: &[&[u8]]) -> Vec<u8> {
+        let mut out = labelled(&[], &[self.namespace.as_bytes()]);
+        out.extend_from_slice(&labelled(&[purpose], parts));
+        out
+    }
+
     fn cipher(&self, secret: &[u8; SECRET_LEN]) -> Result<XChaCha20Poly1305, OpenError> {
-        let info = labelled(&[self.namespace, "/app-data-key"], &[self.user.as_bytes(), self.purpose.as_bytes()]);
+        let info = self.label("/app-data-key", &[self.user.as_bytes(), self.purpose.as_bytes()]);
         let key = hkdf(secret, None, &info).map_err(|_| OpenError)?;
         Ok(XChaCha20Poly1305::new((&*key).into()))
     }
 
     fn aad(&self) -> Vec<u8> {
-        labelled(&[self.namespace, "/app-data"], &[self.user.as_bytes(), self.purpose.as_bytes(), self.aad])
+        self.label("/app-data", &[self.user.as_bytes(), self.purpose.as_bytes(), self.aad])
     }
 }
 

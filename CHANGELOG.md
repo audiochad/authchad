@@ -19,6 +19,7 @@ auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.3.0", fe
 - **`@auth-chad/client/e2ee`**: signup, login, adding a passkey, a new recovery key, recovery with the key and
   approving a user device with the identity key, on WebAssembly compiled from `auth-chad-e2ee` by the new crate
   `auth-chad-wasm` (`rust/wasm`, `wasm-bindgen` 0.2.130, profile `wasm`). The default entry point does not load it.
+  The identity secret stays in the module's memory as a handle that is zeroed when freed.
 - **Sealing application data with the identity secret** (spec 12, "Application data"): `auth-chad-e2ee` has
   `DataContext`, `seal_data`, `open_data`, `DATA_VERSION` and `DATA_MAX`. Vectors in
   `rust/flows/e2ee/tests/vectors/app-data.json`.

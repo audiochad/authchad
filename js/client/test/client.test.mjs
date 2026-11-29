@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { AuthClient, AuthError, b64, memoryStore, parseRecoveryKey, unb64 } from "../dist/index.js";
+import { AuthClient, AuthError, b64, browserPasskeys, memoryStore, parseRecoveryKey, unb64 } from "../dist/index.js";
 import { recoveryVerifier } from "../dist/recovery.js";
 import * as e2ee from "../dist/e2ee/index.js";
 
@@ -68,8 +68,8 @@ function passkeys({ prfAtCreate = true } = {}) {
       const credential = { id: b64(new Uint8Array([7, 7, 7])), user_handle: USER, client_data_json: "e30", authenticator_data: "AA", signature: "AA" };
       return { credential, prf: input ? prf(credential.id) : undefined };
     },
-    async prf(credential, input) {
-      calls.push(["prf", b64(credential), new TextDecoder().decode(input)]);
+    async prf(credential, input, rpId) {
+      calls.push(["prf", b64(credential), new TextDecoder().decode(input), rpId]);
       return prf(b64(credential));
     },
   };
@@ -147,7 +147,7 @@ test("dpop: a session in a store survives a new client", async () => {
   const proofs = await Promise.all(s.seen.slice(-2).map((r) => claims(r.headers.get("dpop"))));
   assert.equal(proofs[0].jkt, proofs[1].jkt, "the same key after a reload");
   await second.logout();
-  assert.equal(await store.get("auth-chad/session"), undefined);
+  assert.equal(await store.get(`auth-chad/session/${ORIGIN}/auth`), undefined);
   assert.equal(await second.session(), null);
 });
 
@@ -231,6 +231,7 @@ test("e2ee: signup seals, login opens, recovery opens and seals again", async ()
   const up = await e2ee.signup(client, { displayName: "Jane Doe", identifier: "jane" });
   assert.equal(stored.recovery_verifier, await recoveryVerifier(NAMESPACE, await parseRecoveryKey(up.recoveryKey)));
   assert.deepEqual(keys.calls.map((c) => c[0]), ["create", "prf"], "a second prompt when creation gave no PRF output");
+  assert.equal(keys.calls[1][3], creation.rp_id, "the second prompt has the ceremony's RP ID");
   assert.equal(keys.calls[0][2], `${NAMESPACE}/passkey-prf`);
   const note = await up.identity.seal("notes", "only mine", "n1");
 
@@ -247,4 +248,98 @@ test("e2ee: signup seals, login opens, recovery opens and seals again", async ()
   await assert.rejects(client.recoverWithKey({ identifier: "jane", displayName: "Jane Doe", key: up.recoveryKey }), { code: "unsupported" });
   const plain = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: s.fetch, passkeys: keys });
   await assert.rejects(e2ee.login(plain), { code: "unsupported" });
+});
+
+test("the browser's second PRF prompt names the RP ID", async () => {
+  let asked;
+  const credentials = {
+    async get({ publicKey }) {
+      asked = publicKey;
+      return { getClientExtensionResults: () => ({ prf: { results: { first: new Uint8Array(32).fill(1).buffer } } }) };
+    },
+  };
+  const before = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { value: { credentials }, configurable: true });
+  try {
+    const out = await browserPasskeys.prf(Uint8Array.from([7, 7, 7]), new TextEncoder().encode("x"), "example.com");
+    assert.equal(out.length, 32);
+    assert.equal(asked.rpId, "example.com");
+    assert.deepEqual(new Uint8Array(asked.allowCredentials[0].id), Uint8Array.from([7, 7, 7]));
+  } finally {
+    if (before) Object.defineProperty(globalThis, "navigator", before);
+    else delete globalThis.navigator;
+  }
+});
+
+test("fetch refuses another origin, with both bindings", async () => {
+  const s = server({ "POST /auth/login/start": () => request, "POST /auth/login/finish": () => opened("t1") });
+  const dpop = new AuthClient({ baseUrl: ORIGIN, fetch: s.fetch, passkeys: passkeys() });
+  await dpop.login();
+  const before = s.seen.length;
+  for (const url of ["https://evil.example/steal", "//evil.example/x", "http://api.example.com/x"]) {
+    await assert.rejects(dpop.fetch(url), { code: "other_origin" }, url);
+  }
+  const cookie = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: s.fetch });
+  await assert.rejects(cookie.fetch("https://evil.example/x"), { code: "other_origin" });
+  assert.equal(s.seen.length, before, "nothing was sent");
+  assert.equal((await dpop.fetch(`${ORIGIN}/auth/login/start`, { method: "POST" })).status, 200, "the server's own origin works");
+});
+
+test("htu is the URL as the server sees it: no query, encoded, without dot segments", async () => {
+  const s = server({ "POST /auth/login/start": () => request, "POST /auth/login/finish": () => opened("t1"), "GET /a%20b/d": () => ({}) });
+  const client = new AuthClient({ baseUrl: ORIGIN, fetch: s.fetch, passkeys: passkeys() });
+  await client.login();
+  await client.fetch("/a b/./c/../d?q=1#f");
+  const last = s.seen.at(-1);
+  assert.equal(last.path, "/a%20b/d?q=1");
+  assert.equal((await claims(last.headers.get("dpop"))).htu, `${ORIGIN}/a%20b/d`);
+});
+
+test("two servers share a store without overwriting each other", async () => {
+  const store = memoryStore();
+  const make = (origin, token) => {
+    const s = server({
+      "POST /auth/login/start": () => request,
+      "POST /auth/login/finish": () => opened(token),
+      "GET /auth/session": () => ({ user: USER, tenant: "root", session: token, proved_at: 1 }),
+    });
+    return { s, client: () => new AuthClient({ baseUrl: origin, fetch: s.fetch, passkeys: passkeys(), store }) };
+  };
+  const a = make("https://a.example.com", "ta");
+  const b = make("https://b.example.com", "tb");
+  await a.client().login();
+  await b.client().login();
+  await a.client().session();
+  await b.client().session();
+  assert.equal(a.s.seen.at(-1).headers.get("authorization"), "DPoP ta");
+  assert.equal(b.s.seen.at(-1).headers.get("authorization"), "DPoP tb");
+});
+
+test("a saved identity lives only as long as its session", async () => {
+  let session = "s1";
+  const s = server({
+    "POST /auth/login/start": () => request,
+    "POST /auth/login/finish": () => ({ ...opened("t1"), session }),
+    "GET /auth/session": () => ({ user: USER, tenant: "root", session, proved_at: 1 }),
+    "DELETE /auth/session": () => new Response(null, { status: 204 }),
+  });
+  const store = memoryStore();
+  const client = new AuthClient({ baseUrl: ORIGIN, fetch: s.fetch, passkeys: passkeys(), store, namespace: NAMESPACE });
+  await client.login();
+  const identity = await e2ee.Identity.from(new Uint8Array(64).fill(3), USER, NAMESPACE, USER, "s1");
+  const sealed = await identity.seal("p", "kept");
+  await identity.save(client);
+  const key = client.storageKey("identity");
+  assert.equal(key, `auth-chad/identity/${ORIGIN}/auth`);
+  const back = await e2ee.Identity.restore(client);
+  assert.equal(await back.openText("p", sealed), "kept");
+
+  session = "s2";
+  assert.equal(await e2ee.Identity.restore(client), null, "another session gets nothing");
+  assert.equal(await store.get(key), undefined, "and the copy is deleted");
+
+  session = "s1";
+  await identity.save(client);
+  await client.logout();
+  assert.equal(await store.get(key), undefined, "logout deletes it");
 });
