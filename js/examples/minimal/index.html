@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Minimal with the TypeScript client</title>
+<p>Add <code>?binding=dpop</code> for a key-bound session, <code>?e2ee=1</code> with a server that runs with <code>MINIMAL_E2EE=1</code>.</p>
+<button id="signup">Sign up</button> <button id="login">Log in</button> <button id="danger">Danger</button>
+<button id="logout">Log out</button>
+<button id="key">Recovery key</button> <input id="text"> <button id="recover">Recover</button>
+<button id="note">Seal a note</button>
+<pre id="out"></pre>
+<script type="module">
+  import { AuthClient, isAuthError } from "/js/client/dist/index.js";
+
+  const params = new URLSearchParams(location.search);
+  const e2ee = params.has("e2ee") ? await import("/js/client/dist/e2ee/index.js") : null;
+  const client = new AuthClient({ namespace: "minimal/v1", binding: params.get("binding") ?? "cookie" });
+  let identity = null;
+
+  const $ = (id) => document.querySelector(id);
+  const out = (t) => ($("#out").textContent = t);
+  const show = async () => out((await client.session()) ? await (await client.fetch("/secret")).text() : "logged out");
+  const shown = (t) => (typeof t === "string" ? out(t) : show());
+  const on = (id, f) => $(id).addEventListener("click", () => f().then(shown, (e) => out(isAuthError(e) ? e.code : String(e))));
+  const ask = { displayName: "Jane Doe", identifier: "jane" };
+
+  on("#signup", async () => {
+    const up = e2ee ? await e2ee.signup(client, ask) : await client.signup(ask);
+    identity = up.identity ?? null;
+    $("#text").value = up.recoveryKey ?? "";
+  });
+  on("#login", async () => {
+    if (e2ee) ({ identity } = await e2ee.login(client));
+    else await client.login();
+  });
+  on("#logout", async () => {
+    await identity?.forget();
+    identity = null;
+    await client.logout();
+  });
+  on("#danger", async () => {
+    const danger = async () => {
+      const res = await client.fetch("/danger", { method: "POST" });
+      if (res.status === 401) throw Object.assign(new Error(), { code: (await res.json()).error });
+      return res.text();
+    };
+    try {
+      return await danger();
+    } catch (e) {
+      if (e.code !== "step_up_required") throw e;
+      await client.stepUp("danger");
+      return danger();
+    }
+  });
+  on("#key", async () => {
+    $("#text").value = e2ee ? await e2ee.newRecoveryKey(client, identity) : await client.newRecoveryKey();
+  });
+  on("#recover", async () => {
+    const key = $("#text").value;
+    if (e2ee) ({ identity } = await e2ee.recoverWithKey(client, { ...ask, key }));
+    else await client.recoverWithKey({ ...ask, key });
+  });
+  on("#note", async () => {
+    const sealed = await identity.seal("notes", "only Jane can read this", "note-1");
+    return `opened: ${await identity.openText("notes", sealed, "note-1")}`;
+  });
+  show();
+</script>

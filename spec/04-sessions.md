@@ -16,7 +16,8 @@ For JavaScript clients, native apps and CLIs. The client makes a key pair for th
 
 ## Cookie sessions
 
-For page loads, where a browser cannot send a proof.
+For page loads, where a browser cannot send a proof. A script on a page of the server's own origin MAY use the cookie
+session too. A script on another origin uses a key-bound session.
 
 - Name `__Host-…`, with `Secure`, `HttpOnly`, `Path=/`, `SameSite=Strict`. An application that needs to arrive
   logged in from a link MAY use `Lax`.

@@ -58,6 +58,7 @@ jobs:
             cargo check --quiet -p auth-chad-$c --target wasm32-unknown-unknown
           done
           cargo clippy --quiet -p auth-chad-client --features browser --target wasm32-unknown-unknown -- -D warnings
+          cargo clippy --quiet -p auth-chad-wasm --target wasm32-unknown-unknown -- -D warnings
       - name: each feature builds alone
         run: |
           for f in passkey session signup recovery device api-key provider rs256-sign oidc e2ee client sqlite postgres sea-orm axum; do
@@ -89,6 +90,28 @@ jobs:
           workspaces: rust
       - run: cargo build -p example-minimal
       - run: CHROMIUM=google-chrome node examples/minimal/e2e/run.mjs
+
+  js:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.130
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm ci && npm run build && npm test
+        working-directory: js/client
+      - run: cargo build -p example-minimal
+      - run: CHROMIUM=google-chrome node examples/minimal/e2e/run.mjs js
 
   loco:
     runs-on: ubuntu-latest

@@ -14,6 +14,7 @@ crates, the data, the flows and the interfaces, with code on each page.
 |---|---|
 | To understand it | [Concepts](docs/wiki/concepts.md) |
 | To add it to an application | [Recipes](docs/wiki/recipes.md) |
+| To call it from a browser page in TypeScript | [JavaScript client](docs/wiki/js-client.md) |
 | The exact rules | [spec/](spec/README.md) |
 | To judge the security | [THREATS.md](THREATS.md) |
 | The reasons for a decision | [docs/decisions/](docs/decisions/README.md) |

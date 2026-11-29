@@ -1,0 +1,26 @@
+[package]
+name = "auth-chad-wasm"
+description = "The end-to-end encryption of the client, compiled to wasm for the TypeScript client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+auth-chad-core.workspace = true
+auth-chad-e2ee = { workspace = true, features = ["hpke"] }
+getrandom.workspace = true
+# The version of the `wasm-bindgen` command that builds the TypeScript client's module.
+wasm-bindgen = "=0.2.130"
+zeroize.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { workspace = true, features = ["wasm_js"] }
+
+[lints]
+workspace = true

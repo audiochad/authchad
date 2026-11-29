@@ -92,6 +92,9 @@ let app = auth.layer(app).merge(auth.router());   // the account API is below /a
   work of places.
 - The page imports `/auth/auth-chad.js` and calls `signup`, `login`, `logout`, `session` and `stepUp` from a click.
   `signup()` answers a `recovery_key` while the policy needs one (the default): show it once.
+- A page built with a bundler or a framework (SolidJS, React, plain TypeScript) uses the TypeScript client
+  `@auth-chad/client` instead: see [the JavaScript client](../../docs/wiki/js-client.md). A page on another origin
+  needs `Auth::with_web_origins` and gets a key-bound (DPoP) session; end-to-end encryption uses its `e2ee` entry point.
 
 ## 6. Turn on optional features with the builder
 

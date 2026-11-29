@@ -7,6 +7,7 @@
 - [Set it up in an application](skills/auth-chad-setup/SKILL.md): a new or existing axum or Loco application, step by step; `auth-chad new <dir>` writes a new one
 - [Recipes](docs/recipes/README.md): one page for each task, with code that compiles
 - [Whole example](rust/examples/minimal/src/main.rs)
+- [TypeScript client for browsers](docs/wiki/js-client.md): `@auth-chad/client`, any framework, with an optional e2ee entry point
 - [Loco and SeaORM](docs/loco.md), with a whole example
 - [What it refuses, and why](THESIS.md)
 - [Specification](spec/README.md)

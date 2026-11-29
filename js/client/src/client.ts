@@ -1,0 +1,630 @@
+import { prove, newSessionKey } from "./dpop.js";
+import { type Bytes, random } from "./encoding.js";
+import { AuthError, refusal } from "./errors.js";
+import { deviceFingerprint } from "./fingerprint.js";
+import { browserPasskeys, type CreationOptions, type Passkeys, type RequestOptions } from "./passkeys.js";
+import { newRecoveryKeyBytes, parseRecoveryKey, recoveryKeyText, recoverySignature, recoveryVerifier } from "./recovery.js";
+import { type KeyValueStore, memoryStore } from "./store.js";
+
+/** How the browser proves its session (spec 04). */
+export type Binding = "cookie" | "dpop";
+
+export interface ClientConfig {
+  /** The server's origin, for example `https://api.example.com`. The default is the page's origin. */
+  baseUrl?: string;
+  /** Where the server mounted the account API. The default is `/auth`. */
+  mount?: string;
+  /** `cookie` for a page on the server's own origin, `dpop` for a page on another origin. The default is `cookie` when
+   * `baseUrl` is the page's origin, else `dpop`. */
+  binding?: Binding;
+  /** The server's `Config` namespace. The e2ee entry point needs it. */
+  namespace?: string;
+  /** The passkeys to use. The default is `navigator.credentials`. */
+  passkeys?: Passkeys;
+  /** Where a `dpop` session is kept. The default keeps it in memory, so it ends with the page. */
+  store?: KeyValueStore;
+  /** The `fetch` to use. The default is the global one. */
+  fetch?: typeof fetch;
+  /** The text of a user in the identity key's envelopes. The default is the user ID. */
+  label?: (user: string) => string;
+}
+
+/** A session that a login, a signup or a recovery opened. */
+export interface Session {
+  user: string;
+  session: string;
+  /** Seconds until the access token (`dpop`) or the cookie ends. */
+  expiresIn: number;
+}
+
+/** The logged-in user, as `GET /session` answers. */
+export interface Me {
+  user: string;
+  tenant: string;
+  session: string | null;
+  /** When the user last used a passkey in this session. */
+  provedAt: number | null;
+  /** Someone views as this user: show it on every page. */
+  view?: { by: string; readOnly: boolean };
+}
+
+export interface SignupAsk {
+  displayName: string;
+  /** The account's name, for example an address. */
+  identifier?: string;
+  /** An invite token. Without one, the server's open signup decides. */
+  invite?: string;
+  /** A login at an external provider gives the permission. */
+  external?: boolean;
+  /** The tenant whose invite this is. */
+  tenant?: string;
+  /** The application's own data, for its signup hook. */
+  app?: unknown;
+}
+
+export interface SignedUp {
+  session: Session;
+  /** The recovery key's text, when the server's policy needs one. Show it once: the server never sees it. */
+  recoveryKey?: string;
+}
+
+export interface PasskeyRow {
+  id: string;
+  created: number;
+  lastUsed: number | null;
+  /** The passkey can sync to the person's other devices. */
+  syncs: boolean;
+}
+
+export interface SessionRow {
+  id: string;
+  tenant: string;
+  kind: string;
+  created: number;
+  renewed: number;
+  current: boolean;
+  view: boolean;
+  passkey?: string;
+}
+
+/** A device request, as the approving person sees it. `fingerprint` comes from the device's keys, computed here. */
+export interface WaitingDevice {
+  device: string;
+  name: string;
+  /** Compare it with the one on the device before approving. */
+  fingerprint: string;
+  publicKey: string;
+  /** The device's X25519 key, if it asked for the identity key. */
+  encKey?: string;
+  scope: string;
+  data: string;
+  ip: string | null;
+  created: number;
+}
+
+export interface DeviceRow {
+  id: string;
+  name: string;
+  kind: "user" | "machine";
+  scope: string;
+  publicKey: string;
+  data: string;
+  created: number;
+  revoked: boolean;
+}
+
+/** An emailed code's state. Keep it for the second step. */
+export interface CodeSent {
+  state: string;
+  minutes: number;
+}
+
+export type Json = Record<string, unknown>;
+
+/** The answer of a session as the server sends it. */
+export interface SessionBody {
+  user: string;
+  session: string;
+  access_token?: string;
+  expires_in: number;
+  envelope?: Json;
+}
+
+const SESSION = "auth-chad/session";
+/** A token is renewed when it ends within this many seconds. */
+const RENEW_MARGIN = 30;
+
+interface Saved {
+  keys: CryptoKeyPair;
+  wrap: CryptoKey;
+  iv: Bytes;
+  token: ArrayBuffer;
+  expires: number;
+}
+
+type Body = BodyInit | null | undefined;
+
+const now = () => Math.floor(Date.now() / 1000);
+const pageOrigin = () => (typeof location === "undefined" ? undefined : location.origin);
+
+function session(b: SessionBody): Session {
+  if (typeof b?.user !== "string" || typeof b.session !== "string") throw new AuthError("malformed");
+  return { user: b.user, session: b.session, expiresIn: b.expires_in };
+}
+
+/** One person's connection to one authchad server, from a browser. */
+export class AuthClient {
+  readonly origin: string;
+  readonly mount: string;
+  readonly binding: Binding;
+  readonly namespace: string | undefined;
+  readonly passkeys: Passkeys;
+  readonly label: (user: string) => string;
+  readonly #fetch: typeof fetch;
+  readonly #store: KeyValueStore;
+  #keys: CryptoKeyPair | undefined;
+  #token: { value: string; expires: number } | undefined;
+  #nonce: string | undefined;
+  #loaded: Promise<void> | undefined;
+
+  constructor(config: ClientConfig = {}) {
+    const origin = config.baseUrl ?? pageOrigin();
+    if (!origin) throw new AuthError("unsupported");
+    this.origin = new URL(origin).origin;
+    this.mount = (config.mount ?? "/auth").replace(/\/+$/, "");
+    this.binding = config.binding ?? (this.origin === pageOrigin() ? "cookie" : "dpop");
+    this.namespace = config.namespace;
+    this.passkeys = config.passkeys ?? browserPasskeys;
+    this.label = config.label ?? ((user) => user);
+    this.#fetch = config.fetch ?? ((input, init) => globalThis.fetch(input, init));
+    this.#store = config.store ?? memoryStore();
+  }
+
+  // ---- transport ----
+
+  async #load(): Promise<void> {
+    if (this.binding !== "dpop") return;
+    this.#loaded ??= (async () => {
+      const saved = (await this.#store.get(SESSION).catch(() => undefined)) as Saved | undefined;
+      if (saved?.keys && saved.wrap) {
+        try {
+          const token = await crypto.subtle.decrypt({ name: "AES-GCM", iv: saved.iv }, saved.wrap, saved.token);
+          this.#keys = saved.keys;
+          this.#token = { value: new TextDecoder().decode(token), expires: saved.expires };
+        } catch {
+          await this.#store.delete(SESSION).catch(() => undefined);
+        }
+      }
+    })();
+    return this.#loaded;
+  }
+
+  async #save(): Promise<void> {
+    if (!this.#keys || !this.#token) return;
+    const wrap = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+    const iv = random(12);
+    const token = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, wrap, new TextEncoder().encode(this.#token.value));
+    const saved: Saved = { keys: this.#keys, wrap, iv, token, expires: this.#token.expires };
+    await this.#store.set(SESSION, saved).catch(() => undefined);
+  }
+
+  async #forget(): Promise<void> {
+    this.#token = undefined;
+    this.#keys = undefined;
+    await this.#store.delete(SESSION).catch(() => undefined);
+  }
+
+  #url(path: string): string {
+    return /^https?:\/\//.test(path) ? path : this.origin + path;
+  }
+
+  /** Sends one request. With `dpop`, it adds a proof and the token, and retries once with the server's nonce. */
+  async #send(method: string, path: string, init: { headers?: HeadersInit; body?: Body; token?: string }): Promise<Response> {
+    const url = this.#url(path);
+    const headers = new Headers(init.headers);
+    if (this.binding === "cookie") {
+      return this.#transport(url, { method, headers, body: init.body ?? null, credentials: "same-origin" });
+    }
+    await this.#load();
+    this.#keys ??= await newSessionKey();
+    const htu = url.split(/[?#]/)[0] ?? url;
+    let res: Response | undefined;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      headers.set("dpop", await prove(this.#keys, method, htu, this.#nonce, init.token));
+      if (init.token !== undefined) headers.set("authorization", `DPoP ${init.token}`);
+      res = await this.#transport(url, { method, headers, body: init.body ?? null, credentials: "omit", redirect: "error" });
+      const nonce = res.headers.get("dpop-nonce");
+      if (nonce) this.#nonce = nonce;
+      if (res.status < 400 || (await code(res)) !== "use_dpop_nonce") break;
+    }
+    if (!res) throw new AuthError("network");
+    return res;
+  }
+
+  async #transport(url: string, init: RequestInit): Promise<Response> {
+    try {
+      return await this.#fetch(url, init);
+    } catch {
+      throw new AuthError("network");
+    }
+  }
+
+  async #renew(): Promise<void> {
+    await this.#load();
+    const token = this.#token?.value;
+    if (!token) throw new AuthError("unauthenticated", 401);
+    const res = await this.#send("POST", this.mount + "/session", { token });
+    if (res.status === 401 || res.status === 403) {
+      await this.#forget();
+      throw new AuthError("unauthenticated", res.status);
+    }
+    if (!res.ok) throw await refusal(res);
+    await this.adopt((await res.json().catch(() => null)) as SessionBody);
+  }
+
+  async #current(): Promise<string> {
+    await this.#load();
+    if (!this.#token || this.#token.expires <= now() + RENEW_MARGIN) await this.#renew();
+    if (!this.#token) throw new AuthError("unauthenticated", 401);
+    return this.#token.value;
+  }
+
+  /** Keeps the token of a session answer (`dpop`), and returns the session. The e2ee entry point uses it. */
+  async adopt(body: SessionBody): Promise<Session> {
+    const opened = session(body);
+    if (this.binding === "dpop") {
+      if (typeof body.access_token !== "string") throw new AuthError("malformed");
+      this.#token = { value: body.access_token, expires: now() + body.expires_in };
+      await this.#save();
+    }
+    return opened;
+  }
+
+  /** Is there a `dpop` session here? Always `true` with `cookie`: only the server knows. */
+  async hasSession(): Promise<boolean> {
+    await this.#load();
+    return this.binding === "cookie" || this.#token !== undefined;
+  }
+
+  /** An authorized request to any route of the server, for example the application's own API. `input` is a path or a
+   * URL on the server's origin. With `dpop` it adds the token and a proof, renews the token when needed, and sends the
+   * request again after a renewal; a body that is a stream cannot be sent twice. With `cookie` the browser sends the
+   * cookie. A refusal is in the answer: `step_up_required` means {@link stepUp} first. */
+  async fetch(input: string | URL, init: RequestInit = {}): Promise<Response> {
+    const path = typeof input === "string" ? input : input.href;
+    const method = (init.method ?? "GET").toUpperCase();
+    if (this.binding === "cookie") {
+      return this.#transport(this.#url(path), { ...init, method, credentials: init.credentials ?? "same-origin" });
+    }
+    const send = async () => this.#send(method, path, { headers: init.headers ?? {}, body: init.body, token: await this.#current() });
+    const res = await send();
+    if (res.status !== 401 || (await code(res)) === "step_up_required") return res;
+    await this.#renew();
+    return send();
+  }
+
+  /** An authorized call to the account API: `path` is below the mount, for example `/sessions`. The answer is its JSON,
+   * or `null` for an empty answer. A refusal throws an {@link AuthError}. */
+  async call<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
+    const init: RequestInit = { method };
+    if (body !== undefined) {
+      init.headers = { "content-type": "application/json" };
+      init.body = JSON.stringify(body);
+    }
+    return answer<T>(await this.fetch(this.mount + path, init));
+  }
+
+  /** A call to the account API without a login: signup, login and recovery steps. With `dpop`, its proof binds the
+   * session that the call opens to this client's key. */
+  async publicCall<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
+    const json = body === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
+    return answer<T>(await this.#send(method, this.mount + path, json));
+  }
+
+  // ---- passkeys and sessions ----
+
+  /** Creates an account with a new passkey. Call it from a click. With the policy `recovery_key_required` (the
+   * default), it makes a recovery key and returns its text: show it once. */
+  async signup(ask: SignupAsk): Promise<SignedUp> {
+    const start = { display_name: ask.displayName, identifier: ask.identifier, invite: ask.invite, external: ask.external, tenant: ask.tenant };
+    const options = await this.publicCall<CreationOptions & { recovery_key?: boolean; namespace?: string }>("POST", "/signup/start", start);
+    const made = await this.passkeys.create(options);
+    const body: Json = { ceremony: options.ceremony, credential: made.credential, app: ask.app ?? null, tenant: ask.tenant };
+    let recoveryKey: string | undefined;
+    if (options.recovery_key) {
+      const namespace = options.namespace ?? this.namespace;
+      if (!namespace) throw new AuthError("malformed");
+      const key = newRecoveryKeyBytes();
+      body.recovery_verifier = await recoveryVerifier(namespace, key);
+      recoveryKey = await recoveryKeyText(key);
+    }
+    const opened = await this.adopt(await this.publicCall<SessionBody>("POST", "/signup/finish", body));
+    return recoveryKey === undefined ? { session: opened } : { session: opened, recoveryKey };
+  }
+
+  /** Logs in with a passkey. Call it from a click. The login page asks for no name: the passkey knows the account. */
+  async login(): Promise<Session> {
+    const options = await this.publicCall<RequestOptions>("POST", "/login/start", {});
+    const used = await this.passkeys.get(options);
+    return this.adopt(await this.publicCall<SessionBody>("POST", "/login/finish", { ceremony: options.ceremony, credential: used.credential }));
+  }
+
+  /** Uses the passkey again for one named action, which then works for a few minutes (a fresh login). Call it from a
+   * click, for example after a call refused with `step_up_required`. */
+  async stepUp(action: string): Promise<void> {
+    const options = await this.call<RequestOptions>("POST", "/step-up/start", { action });
+    const used = await this.passkeys.get(options);
+    await this.call("POST", "/step-up/finish", { action, ceremony: options.ceremony, credential: used.credential });
+  }
+
+  /** Runs `f`; if the server asks for a fresh login, uses the passkey for `action` and runs `f` again. Call it from a
+   * click: the passkey prompt needs one. `f` must not open a passkey prompt itself (spec 03, "Client rule"). */
+  async withStepUp<T>(action: string, f: () => Promise<T>): Promise<T> {
+    try {
+      return await f();
+    } catch (e) {
+      if (!(e instanceof AuthError) || e.code !== "step_up_required") throw e;
+      await this.stepUp(action);
+      return f();
+    }
+  }
+
+  /** The logged-in user, or `null`. */
+  async session(): Promise<Me | null> {
+    if (!(await this.hasSession())) return null;
+    try {
+      const me = await this.call<{ user: string; tenant: string; session: string | null; proved_at: number | null; view?: { by: string; read_only: boolean } }>("GET", "/session");
+      const out: Me = { user: me.user, tenant: me.tenant, session: me.session, provedAt: me.proved_at };
+      if (me.view) out.view = { by: me.view.by, readOnly: me.view.read_only };
+      return out;
+    } catch (e) {
+      if (e instanceof AuthError && e.code === "unauthenticated") return null;
+      throw e;
+    }
+  }
+
+  /** Ends this session. */
+  async logout(): Promise<void> {
+    try {
+      await this.call("DELETE", "/session");
+    } finally {
+      await this.#forget();
+    }
+  }
+
+  /** Ends every session, token, connected-app grant and API key of the user. */
+  async logoutEverywhere(): Promise<void> {
+    try {
+      await this.call("DELETE", "/sessions");
+    } finally {
+      await this.#forget();
+    }
+  }
+
+  async sessions(): Promise<SessionRow[]> {
+    const rows = await this.call<Array<SessionRow & Json>>("GET", "/sessions");
+    return rows.map((r) => {
+      const row: SessionRow = { id: r.id, tenant: r.tenant, kind: r.kind, created: r.created, renewed: r.renewed, current: r.current, view: r.view };
+      if (r.passkey) row.passkey = r.passkey;
+      return row;
+    });
+  }
+
+  async endSession(id: string): Promise<void> {
+    await this.call("DELETE", `/sessions/${encodeURIComponent(id)}`);
+  }
+
+  async passkeyList(): Promise<PasskeyRow[]> {
+    const rows = await this.call<Array<{ id: string; created: number; last_used: number | null; syncs: boolean }>>("GET", "/passkeys");
+    return rows.map((r) => ({ id: r.id, created: r.created, lastUsed: r.last_used, syncs: r.syncs }));
+  }
+
+  /** Adds a passkey. Call it from a click. Needs a fresh login: call {@link stepUp} from an earlier click, because a
+   * browser may refuse a second prompt from one click. */
+  async addPasskey(names: { userName: string; displayName: string }): Promise<void> {
+    const options = await this.call<CreationOptions>("POST", "/passkeys/start", { user_name: names.userName, display_name: names.displayName });
+    const made = await this.passkeys.create(options);
+    await this.call("POST", "/passkeys", { ceremony: options.ceremony, credential: made.credential });
+  }
+
+  /** Removes a passkey by its ID from {@link passkeyList}. Needs a fresh login. */
+  async removePasskey(id: string): Promise<void> {
+    await this.call("DELETE", `/passkeys/${encodeURIComponent(id)}`);
+  }
+
+  // ---- recovery ----
+
+  /** The recovery state of the account: a recovery that someone started has `ready_at`. */
+  recovery(): Promise<Json> {
+    return this.call("GET", "/recovery");
+  }
+
+  cancelRecovery(): Promise<null> {
+    return this.call("POST", "/recovery/cancel");
+  }
+
+  undoRecovery(): Promise<null> {
+    return this.call("POST", "/recovery/undo");
+  }
+
+  /** Makes a new recovery key and returns its text: show it once. Needs a fresh login. */
+  async newRecoveryKey(): Promise<string> {
+    const namespace = this.namespace ?? (await this.recovery()).namespace;
+    if (typeof namespace !== "string") throw new AuthError("malformed");
+    const key = newRecoveryKeyBytes();
+    await this.call("PUT", "/recovery/key", { verifier: await recoveryVerifier(namespace, key) });
+    return recoveryKeyText(key);
+  }
+
+  /** Makes a new passkey with the recovery key, and logs in. All other sessions end. Call it from a click. */
+  async recoverWithKey(ask: { identifier: string; displayName: string; key: string }): Promise<Session> {
+    const key = await parseRecoveryKey(ask.key);
+    const options = await this.publicCall<CreationOptions & { namespace: string; envelope?: Json }>("POST", "/recovery/key/start", { identifier: ask.identifier, display_name: ask.displayName });
+    if (options.envelope) throw new AuthError("unsupported");
+    const made = await this.passkeys.create(options);
+    const signature = await recoverySignature(options.namespace, key, options.challenge, options.user_id);
+    return this.adopt(await this.publicCall<SessionBody>("POST", "/recovery/key/finish", { ceremony: options.ceremony, credential: made.credential, signature }));
+  }
+
+  /** Asks for a recovery link by email. The answer is the same if there is no account. */
+  recoverByEmail(address: string): Promise<null> {
+    return this.publicCall("POST", "/recovery/email", { address });
+  }
+
+  /** Uses a recovery link's token: makes a new passkey. Call it from a click, not when the page opens: mail scanners
+   * open links. */
+  async recoverWithLink(ask: { token: string; userName: string; displayName: string }): Promise<Session> {
+    const options = await this.publicCall<CreationOptions>("POST", "/recovery/link/start", { token: ask.token, user_name: ask.userName, display_name: ask.displayName });
+    const made = await this.passkeys.create(options);
+    return this.adopt(await this.publicCall<SessionBody>("POST", "/recovery/link/finish", { ceremony: options.ceremony, credential: made.credential }));
+  }
+
+  // ---- devices ----
+
+  /** A device request by the code that the person typed. The fingerprint is computed here from the device's keys, so
+   * that a server cannot show the fingerprint of other keys; a server that sends a different one is refused. */
+  async waitingDevice(userCode: string): Promise<WaitingDevice> {
+    const w = await this.call<{ device: string; name: string; fingerprint?: string; public_key: string; enc_key?: string; scope: string; data: string; ip?: string | null; created: number }>("GET", `/device/${encodeURIComponent(userCode)}`);
+    const fingerprint = await deviceFingerprint(w.public_key, w.enc_key);
+    if (w.fingerprint !== undefined && w.fingerprint !== fingerprint) throw new AuthError("fingerprint_mismatch");
+    const out: WaitingDevice = { device: w.device, name: w.name, fingerprint, publicKey: w.public_key, scope: w.scope, data: w.data, ip: w.ip ?? null, created: w.created };
+    if (w.enc_key) out.encKey = w.enc_key;
+    return out;
+  }
+
+  /** Approves a device after the person compared the fingerprint. Needs a fresh login. A device that asked for the
+   * identity key needs `approveUserDevice` of the e2ee entry point instead. */
+  async approveDevice(userCode: string, options: { machine?: boolean; app?: unknown } = {}): Promise<void> {
+    await this.call("POST", `/device/${encodeURIComponent(userCode)}/approve`, { machine: options.machine ?? false, app: options.app ?? null });
+  }
+
+  async denyDevice(userCode: string): Promise<void> {
+    await this.call("POST", `/device/${encodeURIComponent(userCode)}/deny`);
+  }
+
+  async devices(kind?: "user" | "machine"): Promise<DeviceRow[]> {
+    const rows = await this.call<Array<Omit<DeviceRow, "publicKey"> & { public_key: string }>>("GET", kind ? `/devices?kind=${kind}` : "/devices");
+    return rows.map(({ public_key, ...r }) => ({ ...r, publicKey: public_key }));
+  }
+
+  async revokeDevice(id: string): Promise<void> {
+    await this.call("DELETE", `/devices/${encodeURIComponent(id)}`);
+  }
+
+  // ---- email identity ----
+
+  /** Sends a code to a new address for the account. Needs a fresh login. */
+  changeIdentifierStart(address: string): Promise<CodeSent> {
+    return this.call("POST", "/me/identifier/start", { address });
+  }
+
+  /** Checks the code; the address becomes the account's identifier. A wrong code uses the state up. */
+  async changeIdentifier(state: string, code: string): Promise<string> {
+    return (await this.call<{ identifier: string }>("POST", "/me/identifier", { state, code })).identifier;
+  }
+
+  /** Open signup with email: sends a code to the address. */
+  signupCodeStart(address: string): Promise<CodeSent> {
+    return this.publicCall("POST", "/signup/code/start", { address });
+  }
+
+  /** Checks the code, and gives an invite for {@link signup}. */
+  signupCode(state: string, code: string): Promise<{ invite: string; minutes: number }> {
+    return this.publicCall("POST", "/signup/code", { state, code });
+  }
+
+  // ---- invites ----
+
+  invites(): Promise<Array<{ id: string; identifier: string | null; data: string; expires: number }>> {
+    return this.call("GET", "/invites");
+  }
+
+  /** Creates an invite. Its token is in the answer once. */
+  createInvite(ask: { identifier?: string; data?: string } = {}): Promise<Json> {
+    return this.call("POST", "/invites", ask);
+  }
+
+  /** Is this invite token valid? */
+  async checkInvite(token: string): Promise<boolean> {
+    try {
+      await this.publicCall("GET", `/invites/${encodeURIComponent(token)}`);
+      return true;
+    } catch (e) {
+      if (e instanceof AuthError && e.status !== undefined && e.status < 500) return false;
+      throw e;
+    }
+  }
+
+  async cancelInvite(id: string): Promise<void> {
+    await this.call("DELETE", `/invites/${encodeURIComponent(id)}`);
+  }
+
+  // ---- the account ----
+
+  /** Deletes the account. `confirm` is the identifier as the person typed it, or `delete` for an account without one.
+   * Needs a fresh login. */
+  async deleteAccount(confirm: string, app?: unknown): Promise<void> {
+    await this.call("POST", "/me/delete", { confirm, app: app ?? null });
+    await this.#forget();
+  }
+
+  /** What the server knows about the account, and the application's part. */
+  exportAccount(): Promise<Json> {
+    return this.call("GET", "/me/export");
+  }
+
+  events(): Promise<Json[]> {
+    return this.call("GET", "/events");
+  }
+
+  /** The connected apps that the user allowed. */
+  apps(): Promise<Json[]> {
+    return this.call("GET", "/apps");
+  }
+
+  async endApp(id: string): Promise<void> {
+    await this.call("DELETE", `/apps/${encodeURIComponent(id)}`);
+  }
+
+  apiKeys(): Promise<Json[]> {
+    return this.call("GET", "/keys");
+  }
+
+  /** Creates an API key. Its secret is in the answer once: show it, and keep it nowhere. */
+  newApiKey(ask: { name: string; scopes: string[]; days: number }): Promise<Json> {
+    return this.call("POST", "/keys", { name: ask.name, scopes: ask.scopes, lifetime: ask.days * 86400 });
+  }
+
+  async endApiKey(id: string): Promise<void> {
+    await this.call("DELETE", `/keys/${encodeURIComponent(id)}`);
+  }
+
+  /** Sees the application as another user, for support, with `cookie`: the server sets a view cookie beside the
+   * session's. Needs a fresh login. {@link session} then has `view`: show it. */
+  async viewAs(user: string): Promise<Session> {
+    return session(await this.call<SessionBody>("POST", "/view", { user }));
+  }
+
+  async endView(): Promise<void> {
+    await this.call("DELETE", "/view");
+  }
+}
+
+async function code(res: Response): Promise<string | undefined> {
+  const body = (await res.clone().json().catch(() => null)) as { error?: unknown } | null;
+  return typeof body?.error === "string" ? body.error : undefined;
+}
+
+async function answer<T>(res: Response): Promise<T> {
+  if (!res.ok) throw await refusal(res);
+  const text = await res.text();
+  if (!text) return null as T;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new AuthError("malformed", res.status);
+  }
+}
+
+/** A client with this configuration. */
+export const createClient = (config?: ClientConfig): AuthClient => new AuthClient(config);

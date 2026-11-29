@@ -1,5 +1,7 @@
 # A Rust client: CLI or wasm in a browser
 
+For a browser page in TypeScript or JavaScript, use [the TypeScript client](../wiki/js-client.md) instead.
+
 `auth_chad::client::Client` talks to the account API. It proves its own key with `DPoP` on each call, renews its token,
 and with end-to-end encryption seals and opens the identity key. It sends requests through your `Http`, so the same
 code runs in a CLI and in a browser.

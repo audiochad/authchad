@@ -1,0 +1,32 @@
+export {
+  AuthClient,
+  createClient,
+  type Binding,
+  type ClientConfig,
+  type CodeSent,
+  type DeviceRow,
+  type Json,
+  type Me,
+  type PasskeyRow,
+  type Session,
+  type SessionBody,
+  type SessionRow,
+  type SignedUp,
+  type SignupAsk,
+  type WaitingDevice,
+} from "./client.js";
+export { AuthError, CLIENT_CODES, SERVER_CODES, isAuthError, type ClientCode, type ErrorCode, type ServerCode } from "./errors.js";
+export { b64, unb64 } from "./encoding.js";
+export { deviceFingerprint } from "./fingerprint.js";
+export {
+  browserPasskeys,
+  type Assertion,
+  type Created,
+  type CreationOptions,
+  type NewCredential,
+  type Passkeys,
+  type RequestOptions,
+  type Used,
+} from "./passkeys.js";
+export { parseRecoveryKey, recoveryKeyText } from "./recovery.js";
+export { indexedDbStore, memoryStore, type KeyValueStore } from "./store.js";

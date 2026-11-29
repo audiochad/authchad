@@ -1,0 +1,250 @@
+// The client's flows against a fake server and fake passkeys: request shapes, DPoP, renewal, refusals.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+
+import { AuthClient, AuthError, b64, memoryStore, parseRecoveryKey, unb64 } from "../dist/index.js";
+import { recoveryVerifier } from "../dist/recovery.js";
+import * as e2ee from "../dist/e2ee/index.js";
+
+e2ee.loadE2eeSync(readFileSync(new URL("../wasm/auth_chad_wasm_bg.wasm", import.meta.url)));
+
+const ORIGIN = "https://api.example.com";
+const NAMESPACE = "example/v1";
+const USER = b64(new Uint8Array(16).fill(1));
+const vectors = JSON.parse(readFileSync(new URL("../../../rust/client/tests/vectors/client.json", import.meta.url), "utf8"));
+
+const json = (status, body, headers = {}) =>
+  new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
+
+/** A fake server: `routes` maps "METHOD /path" to a handler of the parsed request. It records every request. */
+function server(routes, { nonce } = {}) {
+  const seen = [];
+  const fetch = async (url, init = {}) => {
+    const u = new URL(url);
+    const headers = new Headers(init.headers);
+    const body = typeof init.body === "string" ? JSON.parse(init.body) : undefined;
+    const req = { method: init.method ?? "GET", path: u.pathname + u.search, headers, body, init };
+    seen.push(req);
+    if (nonce && headers.has("dpop") && (await claims(headers.get("dpop"))).nonce !== nonce) {
+      return json(401, { error: "use_dpop_nonce" }, { "dpop-nonce": nonce });
+    }
+    const handler = routes[`${req.method} ${u.pathname}`];
+    if (!handler) return json(404, { error: "not_found" });
+    const out = await handler(req);
+    return out instanceof Response ? out : json(200, out);
+  };
+  return { fetch, seen };
+}
+
+async function claims(proof) {
+  const [h, c, s] = proof.split(".");
+  const header = JSON.parse(new TextDecoder().decode(unb64(h)));
+  const key = await crypto.subtle.importKey("jwk", header.jwk, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+  const ok = await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, unb64(s), new TextEncoder().encode(`${h}.${c}`));
+  assert.ok(ok, "the proof's signature verifies");
+  assert.equal(header.typ, "dpop+jwt");
+  assert.equal(header.alg, "ES256");
+  assert.deepEqual(Object.keys(header.jwk).sort(), ["crv", "kty", "x", "y"]);
+  return { ...JSON.parse(new TextDecoder().decode(unb64(c))), jkt: header.jwk.x };
+}
+
+const creation = { ceremony: "c1", challenge: b64(new Uint8Array(32)), user_id: USER, user_name: "jane", display_name: "Jane Doe", rp_id: "example.com", rp_name: "Example", algorithms: [-7, -8], exclude: [] };
+const request = { ceremony: "c2", challenge: b64(new Uint8Array(32).fill(2)), rp_id: "example.com" };
+
+/** Fake passkeys with a fixed PRF output for each credential. */
+function passkeys({ prfAtCreate = true } = {}) {
+  const calls = [];
+  const prf = (id) => new Uint8Array(32).fill(id.length);
+  return {
+    calls,
+    async create(o, input) {
+      calls.push(["create", o.ceremony, input && new TextDecoder().decode(input)]);
+      const credential = { id: b64(new Uint8Array([7, 7, 7])), client_data_json: "e30", attestation_object: "oA" };
+      return { credential, prf: input && prfAtCreate ? prf(credential.id) : undefined };
+    },
+    async get(o, input) {
+      calls.push(["get", o.ceremony, input && new TextDecoder().decode(input)]);
+      const credential = { id: b64(new Uint8Array([7, 7, 7])), user_handle: USER, client_data_json: "e30", authenticator_data: "AA", signature: "AA" };
+      return { credential, prf: input ? prf(credential.id) : undefined };
+    },
+    async prf(credential, input) {
+      calls.push(["prf", b64(credential), new TextDecoder().decode(input)]);
+      return prf(b64(credential));
+    },
+  };
+}
+
+const opened = (token) => ({ user: USER, session: "s1", expires_in: 900, ...(token ? { access_token: token } : {}) });
+
+test("cookie signup sends a recovery verifier and returns the key once", async () => {
+  let finish;
+  const s = server({
+    "POST /auth/signup/start": () => ({ ...creation, recovery_key: true, namespace: NAMESPACE }),
+    "POST /auth/signup/finish": (r) => ((finish = r.body), opened()),
+  });
+  const client = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: s.fetch, passkeys: passkeys() });
+  const { session, recoveryKey } = await client.signup({ displayName: "Jane Doe", identifier: "jane", invite: "inv", app: { plan: "free" } });
+  assert.equal(session.user, USER);
+  assert.deepEqual(s.seen[0].body, { display_name: "Jane Doe", identifier: "jane", invite: "inv" });
+  assert.equal(finish.ceremony, "c1");
+  assert.deepEqual(finish.app, { plan: "free" });
+  assert.equal(finish.recovery_verifier, await recoveryVerifier(NAMESPACE, await parseRecoveryKey(recoveryKey)));
+  for (const r of s.seen) {
+    assert.equal(r.init.credentials, "same-origin");
+    assert.equal(r.headers.has("dpop"), false);
+  }
+});
+
+test("dpop: the nonce, the proof, the token and its renewal", async () => {
+  let tokens = 0;
+  const s = server(
+    {
+      "POST /auth/login/start": () => request,
+      "POST /auth/login/finish": () => ({ ...opened(`t${++tokens}`), expires_in: 20 }),
+      "POST /auth/session": () => opened(`t${++tokens}`),
+      "GET /auth/sessions": () => [{ id: "s1", tenant: "root", kind: "browser", created: 1, renewed: 2, current: true, view: false, passkey: "BwcH" }],
+    },
+    { nonce: "n1" },
+  );
+  const client = new AuthClient({ baseUrl: ORIGIN, fetch: s.fetch, passkeys: passkeys() });
+  assert.equal(client.binding, "dpop");
+  assert.equal(await client.session(), null, "no call without a session");
+  assert.equal(s.seen.length, 0);
+  await client.login();
+  assert.deepEqual([s.seen[0].path, s.seen[1].path], ["/auth/login/start", "/auth/login/start"], "retried with the nonce");
+  assert.equal((await claims(s.seen[0].headers.get("dpop"))).nonce, undefined);
+  assert.equal((await claims(s.seen[1].headers.get("dpop"))).nonce, "n1");
+  const rows = await client.sessions();
+  assert.equal(rows[0].passkey, "BwcH");
+  const paths = s.seen.map((r) => `${r.method} ${r.path}`);
+  assert.deepEqual(paths.slice(-2), ["POST /auth/session", "GET /auth/sessions"], "a token that ends soon is renewed first");
+  const last = s.seen.at(-1);
+  const c = await claims(last.headers.get("dpop"));
+  assert.equal(c.htm, "GET");
+  assert.equal(c.htu, `${ORIGIN}/auth/sessions`);
+  assert.equal(c.nonce, "n1");
+  assert.equal(c.ath, b64(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("t2")))));
+  assert.equal(last.headers.get("authorization"), "DPoP t2");
+  assert.equal(last.init.credentials, "omit");
+  const keys = new Set(await Promise.all(s.seen.map(async (r) => (await claims(r.headers.get("dpop"))).jkt)));
+  assert.equal(keys.size, 1, "one session key");
+});
+
+test("dpop: a session in a store survives a new client", async () => {
+  const store = memoryStore();
+  const s = server({
+    "POST /auth/login/start": () => request,
+    "POST /auth/login/finish": () => opened("t1"),
+    "GET /auth/session": () => ({ user: USER, tenant: "root", session: "s1", proved_at: 5 }),
+    "DELETE /auth/session": () => new Response(null, { status: 204 }),
+  });
+  const first = new AuthClient({ baseUrl: ORIGIN, fetch: s.fetch, passkeys: passkeys(), store });
+  await first.login();
+  const second = new AuthClient({ baseUrl: ORIGIN, fetch: s.fetch, passkeys: passkeys(), store });
+  assert.deepEqual(await second.session(), { user: USER, tenant: "root", session: "s1", provedAt: 5 });
+  assert.equal(s.seen.at(-1).headers.get("authorization"), "DPoP t1");
+  const proofs = await Promise.all(s.seen.slice(-2).map((r) => claims(r.headers.get("dpop"))));
+  assert.equal(proofs[0].jkt, proofs[1].jkt, "the same key after a reload");
+  await second.logout();
+  assert.equal(await store.get("auth-chad/session"), undefined);
+  assert.equal(await second.session(), null);
+});
+
+test("a fresh login: step_up_required, then stepUp and again", async () => {
+  let fresh = false;
+  const s = server({
+    "POST /auth/step-up/start": (r) => (assert.deepEqual(r.body, { action: "danger" }), request),
+    "POST /auth/step-up/finish": (r) => ((fresh = r.body.action === "danger"), new Response(null, { status: 204 })),
+    "POST /danger": () => (fresh ? { ok: true } : json(401, { error: "step_up_required" })),
+  });
+  const keys = passkeys();
+  const client = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: s.fetch, passkeys: keys });
+  const danger = async () => {
+    const res = await client.fetch("/danger", { method: "POST" });
+    if (!res.ok) throw new AuthError((await res.json()).error, res.status);
+    return res.json();
+  };
+  await assert.rejects(danger(), { code: "step_up_required", status: 401 });
+  assert.deepEqual(await client.withStepUp("danger", danger), { ok: true });
+  assert.deepEqual(keys.calls, [["get", "c2", undefined]]);
+});
+
+test("refusals keep their code and message", async () => {
+  const s = server({
+    "GET /auth/passkeys": () => json(403, { error: "frozen", message: "Changes resume at noon." }),
+    "GET /auth/devices": () => new Response("<html>", { status: 502 }),
+    "DELETE /auth/passkeys/AQI": () => json(409, { error: "last_passkey" }),
+  });
+  const client = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: s.fetch });
+  await assert.rejects(client.passkeyList(), (e) => e instanceof AuthError && e.code === "frozen" && e.serverMessage === "Changes resume at noon.");
+  await assert.rejects(client.devices(), { code: "unavailable", status: 502 });
+  await assert.rejects(client.removePasskey("AQI"), { code: "last_passkey", status: 409 });
+  const down = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: async () => { throw new TypeError("offline"); } });
+  await assert.rejects(down.passkeyList(), { code: "network" });
+});
+
+test("a device request: the fingerprint is computed here", async () => {
+  const f = vectors.fingerprints[1];
+  const waiting = { device: b64(new Uint8Array(16).fill(3)), name: "laptop", public_key: f.public_key, enc_key: f.enc_key, scope: "user", data: "", ip: null, created: 1 };
+  let approved;
+  const s = server({
+    "GET /auth/device/ABCD-EFGH": () => ({ ...waiting, fingerprint: f.fingerprint }),
+    "GET /auth/device/LIAR-LIAR": () => ({ ...waiting, fingerprint: "0000-0000-0000-0000-0000" }),
+    "POST /auth/device/ABCD-EFGH/approve": (r) => ((approved = r.body), new Response(null, { status: 204 })),
+  });
+  const client = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: s.fetch, namespace: NAMESPACE });
+  const w = await client.waitingDevice("ABCD-EFGH");
+  assert.equal(w.fingerprint, f.fingerprint);
+  assert.equal(w.encKey, f.enc_key);
+  await assert.rejects(client.waitingDevice("LIAR-LIAR"), { code: "fingerprint_mismatch" });
+
+  const deviceKey = new Uint8Array(32).fill(9);
+  const withKey = { ...w, encKey: b64(await e2ee.devicePublicKey(deviceKey)) };
+  const secret = new Uint8Array(64).fill(4);
+  const identity = await e2ee.Identity.from(new Uint8Array(secret), USER, NAMESPACE, USER);
+  await e2ee.approveUserDevice(client, "ABCD-EFGH", withKey, identity, { note: 1 });
+  assert.equal(approved.machine, false);
+  assert.deepEqual(approved.app, { note: 1 });
+  const opened = await e2ee.openOnDevice(deviceKey, approved.envelope, { namespace: NAMESPACE, user: USER, device: w.device });
+  assert.deepEqual(opened, secret);
+});
+
+test("e2ee: signup seals, login opens, recovery opens and seals again", async () => {
+  const stored = {};
+  const s = server({
+    "POST /auth/signup/start": () => ({ ...creation, recovery_key: true, namespace: NAMESPACE }),
+    "POST /auth/signup/finish": (r) => {
+      Object.assign(stored, r.body.e2ee);
+      return opened();
+    },
+    "POST /auth/login/start": () => request,
+    "POST /auth/login/finish": () => ({ ...opened(), envelope: stored.envelope }),
+    "POST /auth/recovery/key/start": () => ({ ...creation, namespace: NAMESPACE, envelope: stored.recovery_envelope }),
+    "POST /auth/recovery/key/finish": (r) => {
+      stored.after = r.body;
+      return opened();
+    },
+  });
+  const keys = passkeys({ prfAtCreate: false });
+  const client = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: s.fetch, passkeys: keys, namespace: NAMESPACE });
+  const up = await e2ee.signup(client, { displayName: "Jane Doe", identifier: "jane" });
+  assert.equal(stored.recovery_verifier, await recoveryVerifier(NAMESPACE, await parseRecoveryKey(up.recoveryKey)));
+  assert.deepEqual(keys.calls.map((c) => c[0]), ["create", "prf"], "a second prompt when creation gave no PRF output");
+  assert.equal(keys.calls[0][2], `${NAMESPACE}/passkey-prf`);
+  const note = await up.identity.seal("notes", "only mine", "n1");
+
+  const { identity } = await e2ee.login(client);
+  assert.equal(await identity.openText("notes", note, "n1"), "only mine");
+
+  const back = await e2ee.recoverWithKey(client, { identifier: "jane", displayName: "Jane Doe", key: up.recoveryKey });
+  assert.equal(await back.identity.openText("notes", note, "n1"), "only mine");
+  assert.ok(stored.after.signature && stored.after.envelope.salt);
+  stored.envelope = stored.after.envelope;
+  const again = await e2ee.login(client);
+  assert.equal(await again.identity.openText("notes", note, "n1"), "only mine");
+
+  await assert.rejects(client.recoverWithKey({ identifier: "jane", displayName: "Jane Doe", key: up.recoveryKey }), { code: "unsupported" });
+  const plain = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: s.fetch, passkeys: keys });
+  await assert.rejects(e2ee.login(plain), { code: "unsupported" });
+});

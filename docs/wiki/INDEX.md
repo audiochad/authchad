@@ -12,6 +12,7 @@ all of them. Exact rules are in `spec/`; task code is in `docs/recipes/`.
 - [flows.md](flows.md): the request check, decide-then-commit, signup, login, device login, recovery, connected apps, outbox and worker. Terms: ceremony, fresh login, device code, grant, lease.
 - [interfaces.md](interfaces.md): traits and extractors: Hooks, Refusal, By, Store, Reader, Clock, Draws, Placement, Mailer, Columns, Http, Passkeys, Service, Row, Field, Worker; FirstParty, InPerson, FreshLogin, ConnectedApp, ApiKey, Member, Here, At, Caller.
 - [scaling.md](scaling.md): from one process to many, and from one database to many; network assumptions; the worker; unsupported patterns. Terms: step, users' database, directory, place, with_proxies.
+- [js-client.md](js-client.md): the TypeScript client for browsers: install, cookie or DPoP sessions, every flow, errors, the e2ee entry point on WebAssembly. Terms: AuthClient, binding, AuthError, Identity, sealed data, wasm.
 - [recipes.md](recipes.md): the task index, with the feature each task needs.
 - [../../skills/auth-chad-setup/SKILL.md](../../skills/auth-chad-setup/SKILL.md): the skill that adds authchad to a new or existing application, step by step, with `auth-chad new` and the Loco tasks. Terms: dependency, master key, migration, router, extractor, doctor.
 - [../decisions/README.md](../decisions/README.md): decisions and their reasons.
