@@ -37,6 +37,7 @@ async fn furnished(w: &World, seed: u8, name: &str, e2ee: bool) -> Person {
             method: "prf".into(),
             envelope: vec![1, 2],
             created: w.ctx().now,
+            suite: None,
         };
         writes.extend([Write::insert(envelope("a")), Write::insert(envelope("recovery"))]);
         writes.push(Write::insert(RecoveryKey { user: p.id, verifier: [seed; 32], created: w.ctx().now }));

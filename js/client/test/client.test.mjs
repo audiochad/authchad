@@ -185,8 +185,8 @@ test("refusals keep their code and message", async () => {
 });
 
 test("a device request: the fingerprint is computed here", async () => {
-  const f = vectors.fingerprints[1];
-  const waiting = { device: b64(new Uint8Array(16).fill(3)), name: "laptop", public_key: f.public_key, enc_key: f.enc_key, scope: "user", data: "", ip: null, created: 1 };
+  const f = vectors.fingerprints[4];
+  const waiting = { device: b64(new Uint8Array(16).fill(3)), name: "laptop", public_key: f.public_key, enc_key: f.enc_key, enc_suite: "xwing", again: false, scope: "user", data: "", ip: null, created: 1 };
   let approved;
   const s = server({
     "GET /auth/device/ABCD-EFGH": () => ({ ...waiting, fingerprint: f.fingerprint }),
@@ -197,16 +197,19 @@ test("a device request: the fingerprint is computed here", async () => {
   const w = await client.waitingDevice("ABCD-EFGH");
   assert.equal(w.fingerprint, f.fingerprint);
   assert.equal(w.encKey, f.enc_key);
+  assert.equal(w.encSuite, "xwing");
+  assert.equal(w.again, false);
   await assert.rejects(client.waitingDevice("LIAR-LIAR"), { code: "fingerprint_mismatch" });
 
   const deviceKey = new Uint8Array(32).fill(9);
-  const withKey = { ...w, encKey: b64(await e2ee.devicePublicKey(deviceKey)) };
+  const withKey = { ...w, encKey: b64(await e2ee.devicePublicKey(deviceKey, "xwing")) };
   const secret = new Uint8Array(64).fill(4);
   const identity = await e2ee.Identity.from(new Uint8Array(secret), USER, NAMESPACE, USER);
   await e2ee.approveUserDevice(client, "ABCD-EFGH", withKey, identity, { note: 1 });
   assert.equal(approved.machine, false);
   assert.deepEqual(approved.app, { note: 1 });
-  const opened = await e2ee.openOnDevice(deviceKey, approved.envelope, { namespace: NAMESPACE, user: USER, device: w.device });
+  assert.equal(approved.envelope.suite, "xwing");
+  const opened = await e2ee.openOnDevice(deviceKey, approved.envelope, { namespace: NAMESPACE, user: USER, device: w.device, suite: "xwing" });
   assert.deepEqual(opened, secret);
 });
 

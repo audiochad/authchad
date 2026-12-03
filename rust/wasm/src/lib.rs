@@ -5,8 +5,8 @@
 
 use auth_chad_core::{DeviceId, Draws};
 use auth_chad_e2ee::{
-    self as e2ee, Context, DataContext, DeviceContext, DeviceEnvelope, DeviceKey, Envelope, Method, RECOVERY_KID,
-    SECRET_LEN,
+    self as e2ee, Context, DataContext, DeviceContext, DeviceEnvelope, DeviceKey, DeviceSuite, Envelope, Method,
+    RECOVERY_KID, SECRET_LEN,
 };
 use wasm_bindgen::prelude::*;
 use zeroize::Zeroizing;
@@ -68,6 +68,15 @@ impl Secret {
 
 fn envelope(bytes: &[u8]) -> Result<Envelope, JsError> {
     Envelope::from_bytes(bytes).ok_or_else(|| fail("malformed"))
+}
+
+fn suite(text: &str) -> Result<DeviceSuite, JsError> {
+    DeviceSuite::parse(text).ok_or_else(|| fail("malformed"))
+}
+
+fn private_key(suite_text: &str, key: Vec<u8>) -> Result<DeviceKey, JsError> {
+    let suite = suite(suite_text)?;
+    Ok(DeviceKey::from_bytes(suite, *owned::<32>(key, "a device's private key has 32 bytes")?))
 }
 
 fn device(id: &str) -> Result<DeviceId, JsError> {
@@ -140,41 +149,46 @@ pub fn device_info(namespace: &str, user: &str, device_id: &str) -> Result<Vec<u
     Ok(DeviceContext { namespace, user, device: device(device_id)? }.info())
 }
 
-/// Seals the identity secret to a user device's X25519 key. The answer is the device envelope's bytes: enc, ciphertext, tag.
+/// Seals the identity secret to a user device's encryption key of `suite` (`xwing` or `x25519`). The answer is the
+/// device envelope's bytes: enc, ciphertext, tag.
 #[wasm_bindgen(js_name = sealToDevice)]
 pub fn seal_to_device(
+    suite_text: &str,
     enc_key: &[u8],
     namespace: &str,
     user: &str,
     device_id: &str,
     identity: &Secret,
 ) -> Result<Vec<u8>, JsError> {
-    let recipient = array::<32>(enc_key, "an X25519 key has 32 bytes")?;
+    let suite = suite(suite_text)?;
+    if enc_key.len() != suite.key_len() {
+        return Err(fail("malformed"));
+    }
     let context = DeviceContext { namespace, user, device: device(device_id)? };
-    let sealed = e2ee::seal_to_device(&mut Random, &recipient, context, &identity.0);
+    let sealed = e2ee::seal_to_device(&mut Random, suite, enc_key, context, &identity.0);
     Ok(sealed.map_err(|_| fail("key"))?.to_bytes())
 }
 
-/// Opens a device envelope (its bytes) with the device's X25519 private key.
+/// Opens a device envelope (its bytes) of `suite` with the device's private key of the same suite.
 #[wasm_bindgen(js_name = openOnDevice)]
 pub fn open_on_device(
+    suite_text: &str,
     device_key: Vec<u8>,
     namespace: &str,
     user: &str,
     device_id: &str,
     sealed: &[u8],
 ) -> Result<Secret, JsError> {
-    let key = owned::<32>(device_key, "an X25519 key has 32 bytes")?;
+    let key = private_key(suite_text, device_key)?;
     let context = DeviceContext { namespace, user, device: device(device_id)? };
-    let sealed = DeviceEnvelope::from_bytes(sealed).ok_or_else(|| fail("malformed"))?;
+    let sealed = DeviceEnvelope::from_bytes(key.suite(), sealed).ok_or_else(|| fail("malformed"))?;
     Ok(Secret(e2ee::open_on_device(&key, context, &sealed).map_err(|_| fail("key"))?))
 }
 
-/// The public key of an X25519 private key.
+/// The public key of a device's private key of `suite`: 32 bytes for `x25519`, 1,216 for `xwing`.
 #[wasm_bindgen(js_name = devicePublicKey)]
-pub fn device_public_key(device_key: Vec<u8>) -> Result<Vec<u8>, JsError> {
-    let key = DeviceKey::from_bytes(*owned::<32>(device_key, "an X25519 key has 32 bytes")?);
-    Ok(key.public().map_err(|_| fail("key"))?.to_vec())
+pub fn device_public_key(suite_text: &str, device_key: Vec<u8>) -> Result<Vec<u8>, JsError> {
+    private_key(suite_text, device_key)?.public().map_err(|_| fail("key"))
 }
 
 /// Seals the application's data with the identity secret. `aad` is what the data belongs to.

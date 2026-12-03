@@ -150,13 +150,15 @@ async fn cookie_login(w: &World, p: &Person, soft: &SoftAuthenticator, count: u3
 
 /// Approves a device. A user device gets an envelope of the identity key, as with end-to-end encryption.
 async fn add_device(w: &World, key: &SigningKey, fresh: Fresh<900>, kind: DeviceKind) -> device::Issued {
-    let ask = device::Request { name: "laptop", scope: "user", data: "{}", enc_key: Some([7; 32]) };
+    let enc_key = device::EncKey { suite: auth_chad_e2ee::DeviceSuite::XWing, key: &[7; 1216] };
+    let ask = device::Request { name: "laptop", scope: "user", data: "{}", enc_key: Some(enc_key) };
     let mut draws = w.draws();
     let asked = done(w, device::request(&w.ctx(), &mut draws, &proof(w, key, None), ask).unwrap()).await;
     let waiting = device::find(&w.ctx(), &w.store, &asked.user_code).await.unwrap();
     let mut yes = device::approve(&w.ctx(), &w.store, &mut draws, fresh, &waiting, kind).await.unwrap();
     if kind == DeviceKind::User {
-        let envelope = auth_chad_e2ee::DeviceEnvelope { enc: [1; 32], ciphertext: [2; 64], tag: [3; 16] };
+        let suite = auth_chad_e2ee::DeviceSuite::XWing;
+        let envelope = auth_chad_e2ee::DeviceEnvelope { suite, enc: vec![1; 1120], ciphertext: [2; 64], tag: [3; 16] };
         yes.writes.push(auth_chad_e2ee::attach_device(&w.ctx(), fresh.user(), asked.device, &envelope));
     }
     done(w, yes).await;
@@ -180,7 +182,14 @@ async fn uses(w: &World, key: &SigningKey, token: &str) -> bool {
 }
 
 async fn sealed(w: &World, p: &Person, kid: &str) {
-    let row = Envelope { user: p.id, kid: kid.into(), method: "prf".into(), envelope: vec![1], created: w.ctx().now };
+    let row = Envelope {
+        user: p.id,
+        kid: kid.into(),
+        method: "prf".into(),
+        envelope: vec![1],
+        created: w.ctx().now,
+        suite: None,
+    };
     w.store.commit([Write::insert(row)].into()).await.unwrap();
 }
 

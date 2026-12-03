@@ -33,7 +33,11 @@ test("recovery key: text, verifier and signature", async () => {
 
 test("device fingerprints", async () => {
   for (const f of read("client/tests/vectors/client.json").fingerprints) {
-    assert.equal(await deviceFingerprint(f.public_key, f.enc_key), f.fingerprint);
+    assert.equal(await deviceFingerprint(f.public_key, f.enc_key, f.enc_suite), f.fingerprint);
+    if (f.enc_suite) {
+      const other = f.enc_suite === "xwing" ? "x25519" : "xwing";
+      await assert.rejects(deviceFingerprint(f.public_key, f.enc_key, other), { code: "malformed" }, "the length of the suite");
+    }
   }
   const { public_key } = read("client/tests/vectors/client.json").fingerprints[0];
   const spaced = public_key.replace(",", ", ");
@@ -42,19 +46,55 @@ test("device fingerprints", async () => {
   await assert.rejects(deviceFingerprint(offCurve), { code: "malformed" });
 });
 
-test("device envelope", async () => {
-  const file = read("flows/e2ee/tests/vectors/device-envelope.json");
-  const v = file.valid;
+for (const suite of ["x25519", "xwing"]) {
+  test(`device envelope: ${suite}`, async () => {
+    const file = read("flows/e2ee/tests/vectors/device-envelope.json");
+    const v = file[suite].valid;
+    const ask = { namespace: v.namespace, user: v.user, device: v.device_id, suite };
+    assert.equal(v.envelope_json.suite, suite);
+    assert.equal(hex(await e2ee.deviceInfo(v.namespace, v.user, v.device_id)), v.info_bytes);
+    assert.equal(hex(await e2ee.devicePublicKey(unhex(v.skRm), suite)), v.pkRm);
+    assert.equal(hex(await e2ee.openOnDevice(unhex(v.skRm), v.envelope_json, ask)), v.secret);
+    for (const c of file.do_not_open) {
+      const other = { namespace: c.namespace, user: c.user, device: b64(unhex(c.device)) };
+      await assert.rejects(e2ee.openOnDevice(unhex(v.skRm), v.envelope_json, other), { code: "key" }, JSON.stringify(c));
+    }
+    await assert.rejects(e2ee.openOnDevice(unhex(file[suite].wrong_skRm), v.envelope_json, ask), { code: "key" });
+    await assert.rejects(e2ee.openOnDevice(unhex(v.skRm), { ...v.envelope_json, tag: "AA" }, ask), { code: "malformed" });
+    const other = suite === "xwing" ? "x25519" : "xwing";
+    await assert.rejects(e2ee.openOnDevice(unhex(v.skRm), v.envelope_json, { ...ask, suite: other }), { code: "key" });
+  });
+}
+
+test("device envelope: a server from before the suites sends none, and it is x25519", async () => {
+  const v = read("flows/e2ee/tests/vectors/device-envelope.json").x25519.valid;
+  const { suite, ...old } = v.envelope_json;
+  assert.equal(suite, "x25519");
   const ask = { namespace: v.namespace, user: v.user, device: v.device_id };
-  assert.equal(hex(await e2ee.deviceInfo(v.namespace, v.user, v.device_id)), v.info_bytes);
-  assert.equal(hex(await e2ee.devicePublicKey(unhex(v.skRm))), v.pkRm);
-  assert.equal(hex(await e2ee.openOnDevice(unhex(v.skRm), v.envelope_json, ask)), v.secret);
-  for (const c of file.do_not_open) {
-    const other = { namespace: c.namespace, user: c.user, device: b64(unhex(c.device)) };
-    await assert.rejects(e2ee.openOnDevice(unhex(v.skRm), v.envelope_json, other), { code: "key" }, JSON.stringify(c));
-  }
-  await assert.rejects(e2ee.openOnDevice(unhex(file.wrong_skRm), v.envelope_json, ask), { code: "key" });
-  await assert.rejects(e2ee.openOnDevice(unhex(v.skRm), { ...v.envelope_json, tag: "AA" }, ask), { code: "malformed" });
+  assert.equal(hex(await e2ee.openOnDevice(unhex(v.skRm), old, ask)), v.secret);
+  await assert.rejects(e2ee.openOnDevice(unhex(v.skRm), { ...old, suite: "kyber" }, ask), { code: "malformed" });
+});
+
+// An independent X-Wing HPKE implementation (@hpke/core with @hpke/hybridkem-x-wing, test only) opens the Rust vector,
+// and the Rust code in the module opens what it seals: the two agree on the draft that both follow.
+test("device envelope: xwing agrees with another implementation", async () => {
+  const { CipherSuite, HkdfSha256 } = await import("@hpke/core");
+  const { Chacha20Poly1305 } = await import("@hpke/chacha20poly1305");
+  const { XWing } = await import("@hpke/hybridkem-x-wing");
+  const v = read("flows/e2ee/tests/vectors/device-envelope.json").xwing.valid;
+  const kem = new XWing();
+  assert.equal(kem.id, 0x647a);
+  const suite = new CipherSuite({ kem, kdf: new HkdfSha256(), aead: new Chacha20Poly1305() });
+  const privateKey = await kem.importKey("raw", unhex(v.skRm), false);
+  const publicKey = await kem.importKey("raw", unhex(v.pkRm), true);
+  const info = unhex(v.info_bytes);
+  const recipient = await suite.createRecipientContext({ recipientKey: { privateKey, publicKey }, enc: unhex(v.enc), info });
+  assert.equal(hex(new Uint8Array(await recipient.open(unhex(v.ciphertext + v.tag), new Uint8Array()))), v.secret);
+  const sender = await suite.createSenderContext({ recipientPublicKey: publicKey, info });
+  const sealed = new Uint8Array(await sender.seal(unhex(v.secret), new Uint8Array()));
+  const envelope = { suite: "xwing", enc: b64(new Uint8Array(sender.enc)), ciphertext: b64(sealed.subarray(0, 64)), tag: b64(sealed.subarray(64)) };
+  const ask = { namespace: v.namespace, user: v.user, device: v.device_id, suite: "xwing" };
+  assert.equal(hex(await e2ee.openOnDevice(unhex(v.skRm), envelope, ask)), v.secret);
 });
 
 test("application data", async () => {

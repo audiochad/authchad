@@ -149,7 +149,9 @@ const waiting = await auth.waitingDevice(code);   // fingerprint computed here, 
 await auth.approveDevice(code);                     // after a fresh login
 ```
 
-The client computes the fingerprint from the device's canonical JWK and its X25519 key ([spec 07](../../spec/07-devices.md)).
+The client computes the fingerprint from the device's canonical JWK and its encryption key, of the suite that the
+server names (`xwing`, or `x25519` for devices from before) ([spec 07](../../spec/07-devices.md)). `waiting.again` is
+true for a device that asks to be approved again; `approveUserDevice` seals with `waiting.encSuite`.
 A server that sends a different fingerprint gets `fingerprint_mismatch`.
 
 ## Errors

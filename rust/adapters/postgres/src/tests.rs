@@ -97,6 +97,8 @@ async fn version_4_gets_the_core_tables_then_a_feature_and_memberships_keep_the_
         .batch_execute(&format!(
             "DROP TABLE {schema}.auth_limits; DROP TABLE {schema}.auth_leases; DROP TABLE {schema}.auth_features;
              ALTER TABLE {schema}.auth_device_requests DROP COLUMN enc_key;
+             ALTER TABLE {schema}.auth_device_requests DROP COLUMN enc_suite;
+             ALTER TABLE {schema}.auth_envelopes DROP COLUMN suite;
              UPDATE {schema}.auth_meta SET version = 4;"
         ))
         .await

@@ -52,8 +52,15 @@ pub(crate) fn passkey(_: &Ctx<'_>, _: UserId, _: &[u8], _: &Envelope) -> Result<
     off()
 }
 
-pub(crate) fn device(_: &Ctx<'_>, _: UserId, _: auth_chad_core::DeviceId, _: &DeviceEnvelope) -> Result<Write, Error> {
-    off()
+pub(crate) fn device(
+    _: &Ctx<'_>,
+    _: &impl Reader,
+    _: UserId,
+    _: auth_chad_core::DeviceId,
+    _: Option<auth_chad_core::rows::DeviceSuite>,
+    _: &DeviceEnvelope,
+) -> Ready<Result<Write, Error>> {
+    ready(off())
 }
 
 pub(crate) fn of_passkey(_: &impl Reader, _: UserId, _: &[u8]) -> Ready<Result<Option<Envelope>, Error>> {
@@ -62,6 +69,8 @@ pub(crate) fn of_passkey(_: &impl Reader, _: UserId, _: &[u8]) -> Ready<Result<O
 
 pub(crate) fn of_device(
     _: &impl Reader,
+    _: &auth_chad_core::policy::Policy,
+    _: auth_chad_core::UnixTime,
     _: UserId,
     _: auth_chad_core::DeviceId,
 ) -> Ready<Result<Option<DeviceEnvelope>, Error>> {

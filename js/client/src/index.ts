@@ -17,7 +17,7 @@ export {
 } from "./client.js";
 export { AuthError, CLIENT_CODES, SERVER_CODES, isAuthError, type ClientCode, type ErrorCode, type ServerCode } from "./errors.js";
 export { b64, unb64 } from "./encoding.js";
-export { deviceFingerprint } from "./fingerprint.js";
+export { DEVICE_KEY_LENGTH, type DeviceSuite, deviceFingerprint } from "./fingerprint.js";
 export {
   browserPasskeys,
   type Assertion,

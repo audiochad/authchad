@@ -1,5 +1,5 @@
 CREATE TABLE "auth_meta" ("version" INTEGER NOT NULL);
-INSERT INTO "auth_meta" VALUES (7);
+INSERT INTO "auth_meta" VALUES (8);
 
 CREATE TABLE "auth_users" (
     "id" BLOB NOT NULL,
@@ -143,6 +143,7 @@ CREATE TABLE "auth_device_requests" (
     "state" TEXT NOT NULL,
     "last_poll" INTEGER,
     "enc_key" BLOB,
+    "enc_suite" TEXT,
     "version" INTEGER NOT NULL,
     PRIMARY KEY ("hash")
 ) STRICT, WITHOUT ROWID;
@@ -258,6 +259,7 @@ CREATE TABLE "auth_envelopes" (
     "method" TEXT NOT NULL,
     "envelope" BLOB NOT NULL,
     "created" INTEGER NOT NULL,
+    "suite" TEXT,
     "version" INTEGER NOT NULL,
     PRIMARY KEY ("user", "kid")
 ) STRICT, WITHOUT ROWID;

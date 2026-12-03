@@ -73,6 +73,25 @@ pub mod serde_b64 {
         }
     }
 
+    /// An optional value of any length: absent or `null` is `None`.
+    pub mod option {
+        use super::{Cow, Deserialize, Deserializer, Serializer, Vec};
+        use serde::de::Error as _;
+
+        #[allow(clippy::ref_option)]
+        pub fn serialize<S: Serializer>(v: &Option<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
+            match v {
+                Some(v) => s.serialize_some(&super::super::b64(v)),
+                None => s.serialize_none(),
+            }
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<u8>>, D::Error> {
+            let text: Option<Cow<'de, str>> = Deserialize::deserialize(d)?;
+            text.map(|t| super::super::unb64(&t).map_err(|_| D::Error::custom("base64url"))).transpose()
+        }
+    }
+
     /// An optional fixed-size value: absent or `null` is `None`.
     pub mod option_array {
         use super::{Cow, Deserialize, Deserializer, Serializer, String};

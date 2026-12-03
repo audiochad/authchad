@@ -159,32 +159,121 @@ fn requests_are_checked() {
 #[test]
 fn an_encryption_key_is_in_the_fingerprint_and_revoking_deletes_the_envelope() {
     use auth_chad_core::row::Field;
-    use auth_chad_core::rows::Envelope;
+    use auth_chad_core::rows::{DeviceSuite, Envelope};
     use auth_chad_core::{Reader, UserId};
     use auth_chad_e2ee::{DeviceEnvelope, attach_device, device_envelope};
     block_on(async {
         let w = World::default();
         let p = Person::join(&w, 1, "jane").await;
         let key = SigningKey::ed25519(&[40; 32]);
-        let ask = Request { enc_key: Some([7; 32]), ..ASK };
+        let xwing = [7; 1216];
+        let ask = Request { enc_key: Some(device::EncKey { suite: DeviceSuite::XWing, key: &xwing }), ..ASK };
         let r = done(&w, device::request(&w.ctx(), &mut w.draws(), &proof(&w, &key, None), ask).unwrap()).await;
         let waiting = device::find(&w.ctx(), &w.store, &r.user_code).await.unwrap();
-        assert_eq!(waiting.request().enc_key, Some([7; 32]));
-        assert_eq!(waiting.fingerprint(), device::fingerprint_of(&key.public(), Some(&[7; 32])));
+        assert_eq!(waiting.request().enc_key.as_deref(), Some(&xwing[..]));
+        assert_eq!((waiting.enc_suite(), waiting.again()), (Some(DeviceSuite::XWing), false));
+        assert_eq!(waiting.fingerprint(), device::fingerprint_of(&key.public(), Some(&xwing)));
         assert_ne!(waiting.fingerprint(), device::fingerprint(&key.public()), "the person compares both keys");
-        assert_ne!(waiting.fingerprint(), device::fingerprint_of(&key.public(), Some(&[8; 32])));
+        let mut other = xwing;
+        other[1215] = 8;
+        assert_ne!(waiting.fingerprint(), device::fingerprint_of(&key.public(), Some(&other)), "all of the key");
         let fresh = p.fresh(&w).await;
         let yes = device::approve(&w.ctx(), &w.store, &mut w.draws(), fresh, &waiting, DeviceKind::User).await;
-        let envelope = DeviceEnvelope { enc: [1; 32], ciphertext: [2; 64], tag: [3; 16] };
+        let suite = DeviceSuite::XWing;
+        let envelope = DeviceEnvelope { suite, enc: vec![1; 1120], ciphertext: [2; 64], tag: [3; 16] };
         let mut yes = yes.unwrap();
         yes.writes.push(attach_device(&w.ctx(), p.id, r.device, &envelope));
         done(&w, yes).await;
-        assert_eq!(device_envelope(&w.store, p.id, r.device).await, Ok(Some(envelope)), "in the approval's commit");
+        let stored = device_envelope(&w.store, p.id, r.device).await;
+        assert_eq!(stored, Ok(Some(envelope)), "in the approval's commit");
         let gone = device::revoke(&w.ctx(), &w.store, &mut w.draws(), p.id, r.device).await;
         attempt(&w, gone).await.unwrap();
         assert_eq!(device_envelope(&w.store, p.id, r.device).await, Ok(None), "revoking deletes it");
         let rows = w.store.find_by::<Envelope>("user", p.id.store()).await.unwrap();
         assert!(rows.iter().all(|e| !e.row.kid.starts_with("device:")));
         assert_eq!(device_envelope(&w.store, UserId([0; 16]), r.device).await, Ok(None));
+    });
+}
+
+#[test]
+fn an_encryption_key_has_the_length_of_its_suite_and_x25519_ends_at_its_date() {
+    use auth_chad_core::UnixTime;
+    use auth_chad_core::policy::Policy;
+    use auth_chad_core::rows::DeviceSuite;
+    let mut w = World::default();
+    let key = SigningKey::ed25519(&[41; 32]);
+    let proof = proof(&w, &key, None);
+    let ask = |suite, key| Request { enc_key: Some(device::EncKey { suite, key }), ..ASK };
+    let wrong = [(DeviceSuite::XWing, &[7; 32][..]), (DeviceSuite::X25519, &[7; 1216][..]), (DeviceSuite::X25519, &[])];
+    for (suite, bytes) in wrong {
+        let got = device::request(&w.ctx(), &mut w.draws(), &proof, ask(suite, bytes));
+        assert_eq!(code(got), Some(Code::InvalidRequest), "{suite:?} {}", bytes.len());
+    }
+    assert!(device::request(&w.ctx(), &mut w.draws(), &proof, ask(DeviceSuite::X25519, &[7; 32])).is_ok());
+    let lax = w.config.policy.clone();
+    w.config.policy = Policy { x25519_requests_until: Some(w.ctx().now), ..lax.clone() };
+    let late = device::request(&w.ctx(), &mut w.draws(), &proof, ask(DeviceSuite::X25519, &[7; 32]));
+    assert_eq!(code(late), Some(Code::InvalidRequest), "after the end date");
+    assert!(device::request(&w.ctx(), &mut w.draws(), &proof, ask(DeviceSuite::XWing, &[7; 1216])).is_ok());
+    w.config.policy = Policy { x25519_requests_until: Some(UnixTime(w.ctx().now.0 + 1)), ..lax };
+    assert!(device::request(&w.ctx(), &mut w.draws(), &proof, ask(DeviceSuite::X25519, &[7; 32])).is_ok());
+}
+
+#[test]
+fn a_device_is_approved_again_with_a_new_key_and_its_envelope_is_replaced() {
+    use auth_chad_core::Reader;
+    use auth_chad_core::row::Field;
+    use auth_chad_core::rows::{Device, DeviceSuite};
+    use auth_chad_e2ee::{DeviceEnvelope, attach_device, device_envelope, store_device};
+    block_on(async {
+        let w = World::default();
+        let p = Person::join(&w, 1, "jane").await;
+        let key = SigningKey::ed25519(&[42; 32]);
+        let old = Request { enc_key: Some(device::EncKey { suite: DeviceSuite::X25519, key: &[7; 32] }), ..ASK };
+        let r = done(&w, device::request(&w.ctx(), &mut w.draws(), &proof(&w, &key, None), old).unwrap()).await;
+        let waiting = device::find(&w.ctx(), &w.store, &r.user_code).await.unwrap();
+        let fresh = p.fresh(&w).await;
+        let yes = device::approve(&w.ctx(), &w.store, &mut w.draws(), fresh, &waiting, DeviceKind::User).await;
+        let mut yes = yes.unwrap();
+        let first = DeviceEnvelope { suite: DeviceSuite::X25519, enc: vec![1; 32], ciphertext: [2; 64], tag: [3; 16] };
+        yes.writes.push(attach_device(&w.ctx(), p.id, r.device, &first));
+        done(&w, yes).await;
+        let created = w.store.get::<Device>(&[r.device.store()]).await.unwrap().unwrap().row.created;
+
+        let new = Request { enc_key: Some(device::EncKey { suite: DeviceSuite::XWing, key: &[9; 1216] }), ..ASK };
+        let w = &w;
+        let again = |key: &SigningKey, ask: Request<'static>, id| {
+            let proof = proof(w, key, None);
+            async move { device::request_again(&w.ctx(), &w.store, &mut w.draws(), &proof, ask, id).await }
+        };
+        let other = SigningKey::ed25519(&[43; 32]);
+        assert_eq!(code(again(&other, new, r.device).await), Some(Code::InvalidRequest), "only the device's key");
+        assert_eq!(code(again(&key, ASK, r.device).await), Some(Code::InvalidRequest), "a new key is the point");
+        let unknown = auth_chad_core::DeviceId([9; 16]);
+        assert_eq!(code(again(&key, new, unknown).await), Some(Code::InvalidRequest));
+
+        let asked = done(w, again(&key, new, r.device).await.unwrap()).await;
+        assert_eq!(asked.device, r.device, "the same device");
+        let waiting = device::find(&w.ctx(), &w.store, &asked.user_code).await.unwrap();
+        assert!(waiting.again());
+        assert_eq!(waiting.enc_suite(), Some(DeviceSuite::XWing));
+        let stranger = Person::join(w, 2, "john").await;
+        let fresh = stranger.fresh(w).await;
+        let theirs = device::approve(&w.ctx(), &w.store, &mut w.draws(), fresh, &waiting, DeviceKind::User).await;
+        assert_eq!(code(theirs), Some(Code::Forbidden), "only the device's own user");
+        let fresh = p.fresh(w).await;
+        let machine = device::approve(&w.ctx(), &w.store, &mut w.draws(), fresh, &waiting, DeviceKind::Machine).await;
+        assert_eq!(code(machine), Some(Code::Forbidden));
+        let fresh = p.fresh(w).await;
+        let yes = device::approve(&w.ctx(), &w.store, &mut w.draws(), fresh, &waiting, DeviceKind::User).await;
+        let mut yes = yes.unwrap();
+        let next = DeviceEnvelope { suite: DeviceSuite::XWing, enc: vec![4; 1120], ciphertext: [5; 64], tag: [6; 16] };
+        yes.writes.push(store_device(&w.ctx(), &w.store, p.id, r.device, &next).await.unwrap());
+        done(w, yes).await;
+        assert_eq!(device_envelope(&w.store, p.id, r.device).await, Ok(Some(next)), "the old envelope is gone");
+        let device = w.store.get::<Device>(&[r.device.store()]).await.unwrap().unwrap().row;
+        assert_eq!((device.created, device.revoked), (created, false));
+        let got = device::poll(&w.ctx(), &w.store, &mut w.draws(), &asked.device_code, &proof(w, &key, None)).await;
+        assert!(matches!(attempt(w, got).await.unwrap(), Poll::Issued(i) if i.device == r.device));
     });
 }

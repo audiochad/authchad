@@ -249,7 +249,7 @@ async fn without_the_feature_the_identity_key_flows_are_refused() {
 #[cfg(feature = "e2ee")]
 #[tokio::test]
 async fn an_approved_user_device_opens_the_identity_key_after_each_token() {
-    use auth_chad_client::DeviceKey;
+    use auth_chad_client::{DeviceKey, DeviceSuite};
     let (store, clock) = (MemStore::default(), FakeClock::default());
     let router = server(&store, &clock);
     let keys = Soft::default();
@@ -259,10 +259,10 @@ async fn an_approved_user_device_opens_the_identity_key_after_each_token() {
     let secret = made.unwrap().secret.unwrap();
 
     let mut laptop = client(&router, &clock, 5);
-    let enc = DeviceKey::from_bytes([21; 32]);
+    let enc = DeviceKey::from_bytes(DeviceSuite::XWing, [21; 32]);
     let waiting = laptop.request_device_sealed("laptop", "user", "", &enc).await.unwrap();
     let seen = jane.waiting_device(&waiting.user_code).await.unwrap();
-    assert_eq!(seen.enc_key, Some(enc.public().unwrap()));
+    assert_eq!((seen.enc_key.clone(), seen.enc_suite), (Some(enc.public().unwrap()), Some(DeviceSuite::XWing)));
     let both = auth_chad_device::fingerprint_of(&laptop.key().public(), Some(&enc.public().unwrap()));
     assert_eq!(seen.fingerprint, both, "the person compares both keys");
     let plain = jane.approve_device(&waiting.user_code, false, &serde_json::Value::Null).await;
@@ -271,7 +271,10 @@ async fn an_approved_user_device_opens_the_identity_key_after_each_token() {
     clock.advance(6);
     assert_eq!(laptop.poll(&waiting).await.unwrap(), Poll::Approved);
     assert_eq!(*laptop.device_secret(&enc).await.unwrap().unwrap(), *secret, "the device opens it");
-    assert_eq!(laptop.device_secret(&DeviceKey::from_bytes([22; 32])).await.err(), Some(Error::Key));
+    let wrong = DeviceKey::from_bytes(DeviceSuite::XWing, [22; 32]);
+    assert_eq!(laptop.device_secret(&wrong).await.err(), Some(Error::Key));
+    let x25519 = DeviceKey::from_bytes(DeviceSuite::X25519, [21; 32]);
+    assert_eq!(laptop.device_secret(&x25519).await.err(), Some(Error::Key), "the suite of the envelope");
 
     let draws = SeqDraws::default();
     for _ in 0..1000 {
@@ -288,4 +291,39 @@ async fn an_approved_user_device_opens_the_identity_key_after_each_token() {
     clock.advance(6);
     assert_eq!(ci.poll(&waiting).await.unwrap(), Poll::Approved);
     assert!(ci.device_secret(&enc).await.unwrap().is_none(), "a device without an encryption key gets none");
+}
+
+#[cfg(feature = "e2ee")]
+#[tokio::test]
+async fn an_x25519_device_is_approved_again_and_moves_to_xwing() {
+    use auth_chad_client::{DeviceKey, DeviceSuite};
+    let (store, clock) = (MemStore::default(), FakeClock::default());
+    let router = server(&store, &clock);
+    let keys = Soft::default();
+    let mut jane = client(&router, &clock, 1);
+    let ask = Signup { identifier: Some("jane"), display_name: "Jane", ..Signup::default() };
+    let (session, made) = jane.signup(&keys, ask, true).await.unwrap();
+    let secret = made.unwrap().secret.unwrap();
+    let mut laptop = client(&router, &clock, 5);
+    let old = DeviceKey::from_bytes(DeviceSuite::X25519, [31; 32]);
+    let waiting = laptop.request_device_sealed("laptop", "user", "", &old).await.unwrap();
+    let seen = jane.waiting_device(&waiting.user_code).await.unwrap();
+    assert_eq!((seen.enc_suite, seen.again), (Some(DeviceSuite::X25519), false));
+    jane.approve_user_device(&waiting.user_code, &seen, session.user, &secret, &serde_json::Value::Null).await.unwrap();
+    clock.advance(6);
+    assert_eq!(laptop.poll(&waiting).await.unwrap(), Poll::Approved);
+    assert_eq!(*laptop.device_secret(&old).await.unwrap().unwrap(), *secret);
+
+    let new = DeviceKey::from_bytes(DeviceSuite::XWing, [32; 32]);
+    let again = laptop.request_device_again("laptop", "user", "", &new).await.unwrap();
+    assert_eq!(again.device_id, waiting.device_id, "the same device");
+    let seen = jane.waiting_device(&again.user_code).await.unwrap();
+    assert_eq!((seen.enc_suite, seen.again), (Some(DeviceSuite::XWing), true));
+    let both = auth_chad_device::fingerprint_of(&laptop.key().public(), Some(&new.public().unwrap()));
+    assert_eq!(seen.fingerprint, both);
+    jane.approve_user_device(&again.user_code, &seen, session.user, &secret, &serde_json::Value::Null).await.unwrap();
+    clock.advance(6);
+    assert_eq!(laptop.poll(&again).await.unwrap(), Poll::Approved);
+    assert_eq!(*laptop.device_secret(&new).await.unwrap().unwrap(), *secret, "the new key opens it");
+    assert_eq!(laptop.device_secret(&old).await.err(), Some(Error::Key), "the old envelope is gone");
 }

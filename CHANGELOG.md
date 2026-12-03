@@ -8,6 +8,20 @@ a git tag `vX.Y.Z`. Depend on a tag:
 auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.4.0", features = ["axum", "sqlite"] }
 ```
 
+## Unreleased
+
+- **Device envelopes with the hybrid KEM X-Wing** (spec 12, decision 006): a new user device seals its identity key
+  with HPKE and X-Wing (ML-KEM-768 and X25519, KEM `0x647a`, non-contributory results refused), so that a copy stays
+  closed to a future quantum computer. The device request and the envelope name their suite (`enc_suite`, `suite`):
+  `xwing`, or `x25519` for devices from before, which still work. A device moves by asking to be approved again
+  (`device_id`); the new envelope replaces the old one. `Policy::x25519_requests_until` and
+  `x25519_envelopes_until` set end dates. Schema version 8 adds `device_requests.enc_suite` and `envelopes.suite` and
+  marks existing rows `x25519`: run the migration. `hpke` 0.15.2 with the `mlkem` feature. **API changes:**
+  `DeviceKey::{generate, from_bytes}`, `seal_to_device` and `open_on_device` take the suite and the `DeviceKey`;
+  `DeviceEnvelope` has `suite` and a `Vec<u8>` `enc`; `device::Request::enc_key` is an `EncKey`; the TypeScript
+  `devicePublicKey` makes an `xwing` key by default. Update the server before the clients: an older server refuses an
+  `xwing` key, and an older approving client refuses to seal to one.
+
 ## 0.4.0 (2026-11-29)
 
 - **TypeScript client `@auth-chad/client`** (`js/client`, not on npm yet; install from a tarball, see

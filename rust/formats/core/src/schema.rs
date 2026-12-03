@@ -4,24 +4,48 @@ use core::fmt::Write as _;
 
 use crate::row::Row as _;
 use crate::row::{Kind, Table};
-use crate::rows::{CORE, DeviceRequest, FeatureRow, Lease, Limit, Membership, Place, TenantRow};
+use crate::rows::{CORE, DeviceRequest, Envelope, FeatureRow, Lease, Limit, Membership, Place, TenantRow};
 
 /// Version of the core schema.
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 
-/// A migration of the core: from a version to [`VERSION`], the tables and the nullable columns that it adds.
+/// A migration of the core: from a version to [`VERSION`], the tables and the nullable columns that it adds, then the
+/// values that it sets in existing rows.
 struct Migration {
     from: u32,
     tables: &'static [&'static Table],
     columns: &'static [(&'static Table, &'static str)],
+    marks: &'static [Mark],
+}
+
+/// `UPDATE table SET column = 'value' WHERE filter`. `filter` is fixed SQL text with quoted column names.
+struct Mark {
+    table: &'static Table,
+    column: &'static str,
+    value: &'static str,
+    filter: &'static str,
 }
 
 const ENC_KEY: (&Table, &str) = (DeviceRequest::TABLE, "enc_key");
+const ENC_SUITE: (&Table, &str) = (DeviceRequest::TABLE, "enc_suite");
+const SUITE: (&Table, &str) = (Envelope::TABLE, "suite");
+
+/// The device keys and envelopes from before version 8 are X25519.
+const OLD_SUITES: &[Mark] = &[
+    Mark { table: DeviceRequest::TABLE, column: "enc_suite", value: "x25519", filter: "\"enc_key\" IS NOT NULL" },
+    Mark { table: Envelope::TABLE, column: "suite", value: "x25519", filter: "\"method\" = 'device'" },
+];
 
 /// Migrations only add. Version 5 existed only before a release, and has no migration.
 const MIGRATIONS: &[Migration] = &[
-    Migration { from: 4, tables: &[Limit::TABLE, Lease::TABLE, FeatureRow::TABLE], columns: &[ENC_KEY] },
-    Migration { from: 6, tables: &[], columns: &[ENC_KEY] },
+    Migration {
+        from: 4,
+        tables: &[Limit::TABLE, Lease::TABLE, FeatureRow::TABLE],
+        columns: &[ENC_KEY, ENC_SUITE, SUITE],
+        marks: OLD_SUITES,
+    },
+    Migration { from: 6, tables: &[], columns: &[ENC_KEY, ENC_SUITE, SUITE], marks: OLD_SUITES },
+    Migration { from: 7, tables: &[], columns: &[ENC_SUITE, SUITE], marks: OLD_SUITES },
 ];
 
 /// An optional group of tables. An application adds it when it uses it, and never removes it.
@@ -184,6 +208,10 @@ pub fn upgrade(dialect: Dialect, place: &str, prefix: &Prefix, from: u32) -> Opt
         let kind = dialect.kind(column.kind);
         writeln!(out, "ALTER TABLE {place}\"{}\" ADD COLUMN \"{name}\" {kind};", prefix.name(table.name)).ok();
     }
+    for m in step.marks {
+        let (table, column, value, filter) = (prefix.name(m.table.name), m.column, m.value, m.filter);
+        writeln!(out, "UPDATE {place}\"{table}\" SET \"{column}\" = '{value}' WHERE {filter};").ok();
+    }
     writeln!(out, "UPDATE {place}\"{}\" SET \"version\" = {VERSION};", prefix.name("meta")).ok();
     Some(out)
 }
@@ -229,13 +257,18 @@ mod tests {
                 && up.contains("\"auth_leases\"")
                 && up.contains("\"auth_features\"")
         );
-        assert!(!up.contains("\"auth_tenants\"") && !up.contains("\"auth_users\"") && up.ends_with("= 7;\n"));
+        assert!(!up.contains("\"auth_tenants\"") && !up.contains("\"auth_users\"") && up.ends_with("= 8;\n"));
         let column = "ALTER TABLE \"auth_device_requests\" ADD COLUMN \"enc_key\" BLOB;";
         assert!(up.contains(column));
         let six = upgrade(Dialect::Postgres, "\"s\".", &Prefix::default(), 6).unwrap_or_default();
         assert!(six.contains("ALTER TABLE \"s\".\"auth_device_requests\" ADD COLUMN \"enc_key\" BYTEA;"));
-        assert!(!six.contains("CREATE TABLE") && six.ends_with("= 7;\n"));
-        for none in [0, 3, 5, 7, 8] {
+        assert!(!six.contains("CREATE TABLE") && six.ends_with("= 8;\n"));
+        let seven = upgrade(Dialect::Sqlite, "", &Prefix::default(), 7).unwrap_or_default();
+        assert!(!seven.contains("\"enc_key\" BLOB") && seven.contains("ADD COLUMN \"enc_suite\" TEXT;"));
+        assert!(seven.contains("ALTER TABLE \"auth_envelopes\" ADD COLUMN \"suite\" TEXT;"));
+        let mark = "UPDATE \"auth_envelopes\" SET \"suite\" = 'x25519' WHERE \"method\" = 'device';";
+        assert!(seven.contains(mark) && up.contains(mark) && six.contains("\"enc_key\" IS NOT NULL;"));
+        for none in [0, 3, 5, 8, 9] {
             assert_eq!(upgrade(Dialect::Postgres, "", &Prefix::default(), none), None, "{none}");
         }
     }

@@ -25,8 +25,8 @@ fn signature(namespace: &str, key: &RecoveryKey, challenge: &[u8; 32], user: Use
 }
 
 fn fingerprint(key: &str, enc: Option<&str>) -> String {
-    let enc = enc.map(|e| unb64_array::<32>(e).unwrap());
-    auth_chad_device::fingerprint_of(&auth_chad_keys::from_canonical(key).unwrap(), enc.as_ref())
+    let enc = enc.map(|e| unb64(e).unwrap());
+    auth_chad_device::fingerprint_of(&auth_chad_keys::from_canonical(key).unwrap(), enc.as_deref())
 }
 
 fn generated() -> Value {
@@ -37,7 +37,11 @@ fn generated() -> Value {
     let es256 = canonical(&SigningKey::es256(&seq(0x01)).unwrap().public());
     let ed25519 = canonical(&SigningKey::ed25519(&seq(0x02)).public());
     let enc = b64(&seq::<32>(0x70));
-    let print = |key: &str, enc: Option<&str>| json!({ "public_key": key, "enc_key": enc, "fingerprint": fingerprint(key, enc) });
+    let xwing = b64(&seq::<1216>(0x70));
+    let print = |key: &str, enc: Option<&str>| {
+        let suite = enc.map(|e| if unb64(e).unwrap().len() == 32 { "x25519" } else { "xwing" });
+        json!({ "public_key": key, "enc_key": enc, "enc_suite": suite, "fingerprint": fingerprint(key, enc) })
+    };
     json!({
         "recovery_key": {
             "namespace": namespace,
@@ -48,7 +52,7 @@ fn generated() -> Value {
             "user": user.to_string(),
             "signature": signature(namespace, &key, &challenge, user),
         },
-        "fingerprints": [print(&es256, None), print(&es256, Some(&enc)), print(&ed25519, None), print(&ed25519, Some(&enc))],
+        "fingerprints": [print(&es256, None), print(&es256, Some(&enc)), print(&ed25519, None), print(&ed25519, Some(&enc)), print(&es256, Some(&xwing)), print(&ed25519, Some(&xwing))],
     })
 }
 

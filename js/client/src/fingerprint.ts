@@ -32,11 +32,19 @@ async function check(jwk: JsonWebKey, algorithm: EcKeyImportParams | Algorithm):
   }
 }
 
+/** The suite of a user device's encryption key and of its envelope (spec 12): `xwing` (X-Wing, ML-KEM-768 with X25519)
+ * for new devices, `x25519` for devices from before. */
+export type DeviceSuite = "x25519" | "xwing";
+
+/** The length of a device's public encryption key of each suite. */
+export const DEVICE_KEY_LENGTH: Record<DeviceSuite, number> = { x25519: 32, xwing: 1216 };
+
 /** The fingerprint of a device's keys (spec 07): the first 80 bits of SHA-256 over the canonical JWK, followed by the
- * X25519 key if the device sent one, as upper-case hex in groups of four. */
-export async function deviceFingerprint(publicKey: string, encKey?: string | null): Promise<string> {
+ * encryption key if the device sent one, as upper-case hex in groups of four. A key without a suite is `x25519`. */
+export async function deviceFingerprint(publicKey: string, encKey?: string | null, encSuite?: DeviceSuite | null): Promise<string> {
   const enc: Bytes = encKey ? unb64(encKey) : new Uint8Array();
-  if (encKey && enc.length !== 32) throw new AuthError("malformed");
+  const suite = encSuite ?? "x25519";
+  if (!(suite in DEVICE_KEY_LENGTH) || (encKey && enc.length !== DEVICE_KEY_LENGTH[suite])) throw new AuthError("malformed");
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", concat(utf8(await canonical(publicKey)), enc)));
   const hex = Array.from(hash.slice(0, 10), (b) => b.toString(16).padStart(2, "0").toUpperCase());
   return [0, 2, 4, 6, 8].map((i) => `${hex[i]}${hex[i + 1]}`).join("-");

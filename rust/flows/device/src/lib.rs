@@ -9,7 +9,9 @@ use core::fmt::Write as _;
 
 use auth_chad_core::crypto::sha256;
 use auth_chad_core::row::Field;
-use auth_chad_core::rows::{Device, DeviceKind, DeviceRequest, Envelope, RequestState, Token, TokenKind, User};
+use auth_chad_core::rows::{
+    Device, DeviceKind, DeviceRequest, DeviceSuite, Envelope, RequestState, Token, TokenKind, User,
+};
 use auth_chad_core::{
     Code, Ctx, Decision, DeviceId, Draws, Error, Fresh, Reader, Store, Stored, UserId, Write, token_hash,
 };
@@ -31,9 +33,16 @@ pub struct Request<'a> {
     pub name: &'a str,
     pub scope: &'a str,
     pub data: &'a str,
-    /// With end-to-end encryption: the device's X25519 public key. An approval as a user device seals the identity key
-    /// to it.
-    pub enc_key: Option<[u8; 32]>,
+    /// With end-to-end encryption: the device's public encryption key. An approval as a user device seals the identity
+    /// key to it.
+    pub enc_key: Option<EncKey<'a>>,
+}
+
+/// A device's public encryption key and its suite. New devices send `xwing`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct EncKey<'a> {
+    pub suite: DeviceSuite,
+    pub key: &'a [u8],
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -69,10 +78,11 @@ pub fn fingerprint(key: &PublicKey) -> String {
 }
 
 /// The text that a person compares for a device with both keys: 80 bits of the hash of the canonical key, followed by
-/// the encryption key if the device has one. The person compares both keys at once.
-pub fn fingerprint_of(key: &PublicKey, enc_key: Option<&[u8; 32]>) -> String {
+/// the encryption key if the device has one (32 bytes for `x25519`, 1,216 for `xwing`). The person compares both keys
+/// at once.
+pub fn fingerprint_of(key: &PublicKey, enc_key: Option<&[u8]>) -> String {
     let canonical = canonical(key);
-    let hash = sha256(&[canonical.as_bytes(), enc_key.map_or(&[][..], |k| &k[..])].concat());
+    let hash = sha256(&[canonical.as_bytes(), enc_key.unwrap_or_default()].concat());
     let mut out = String::with_capacity(24);
     for (i, b) in hash.iter().take(10).enumerate() {
         if i > 0 && i % 2 == 0 {
@@ -115,6 +125,16 @@ fn plain(text: &str, max: usize) -> bool {
     text.chars().count() <= max && !text.chars().any(char::is_control)
 }
 
+/// The encryption key fits its suite, and an `x25519` key comes before the policy's end date.
+fn check_enc_key(ctx: &Ctx<'_>, enc_key: Option<EncKey<'_>>) -> Result<(), Error> {
+    let Some(k) = enc_key else { return Ok(()) };
+    let ended = k.suite == DeviceSuite::X25519 && !ctx.config.policy.allows_x25519_request(ctx.now);
+    if k.key.len() != k.suite.key_len() || ended {
+        return Err(Code::InvalidRequest.into());
+    }
+    Ok(())
+}
+
 /// RFC 8628, step 1. The proof shows that the device has its key.
 pub fn request(
     ctx: &Ctx<'_>,
@@ -122,17 +142,48 @@ pub fn request(
     proof: &Proof,
     request: Request<'_>,
 ) -> Result<Decision<Requested>, Error> {
+    let device = DeviceId(draws.bytes("device"));
+    new_request(ctx, draws, proof, request, device)
+}
+
+/// RFC 8628, step 1, for an approved user device that asks to be approved again with a new encryption key, for example
+/// to move from `x25519` to `xwing`. The proof shows that it holds the device's key. The approval replaces the
+/// device's envelope in its commit; the device keeps its ID and its tokens.
+pub async fn request_again(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    proof: &Proof,
+    request: Request<'_>,
+    device: DeviceId,
+) -> Result<Decision<Requested>, Error> {
+    let found = reader.get::<Device>(&[device.store()]).await?;
+    let same = |d: &Device| !d.revoked && d.tenant == ctx.tenant && d.kind == DeviceKind::User && d.jkt == proof.jkt;
+    if request.enc_key.is_none() || !found.is_some_and(|d| same(&d.row)) {
+        return Err(Code::InvalidRequest.into());
+    }
+    new_request(ctx, draws, proof, request, device)
+}
+
+fn new_request(
+    ctx: &Ctx<'_>,
+    draws: &mut impl Draws,
+    proof: &Proof,
+    request: Request<'_>,
+    device: DeviceId,
+) -> Result<Decision<Requested>, Error> {
     let name_ok = !request.name.trim().is_empty() && plain(request.name, MAX_NAME);
     if !name_ok || request.scope.len() > MAX_TEXT || request.data.len() > MAX_TEXT {
         return Err(Code::InvalidRequest.into());
     }
+    check_enc_key(ctx, request.enc_key)?;
     let device_code = draws.token("device_code");
     let code = user_code(draws);
     let row = DeviceRequest {
         hash: token_hash(&device_code),
         user_code: code_hash(ctx, &code),
         tenant: ctx.tenant,
-        device: DeviceId(draws.bytes("device")),
+        device,
         name: request.name.into(),
         public_key: canonical(&proof.key),
         jkt: proof.jkt,
@@ -143,7 +194,8 @@ pub fn request(
         expires: ctx.now.plus(ctx.config.limits.device_code),
         state: RequestState::Pending,
         last_poll: None,
-        enc_key: request.enc_key,
+        enc_key: request.enc_key.map(|k| k.key.into()),
+        enc_suite: request.enc_key.map(|k| k.suite),
     };
     let (head, tail) = code.split_at(CODE_LEN / 2);
     let out = Requested {
@@ -161,6 +213,8 @@ pub fn request(
 pub struct Waiting {
     stored: Stored<DeviceRequest>,
     key: PublicKey,
+    /// The device that the request approves again, if it is one.
+    again: Option<Stored<Device>>,
 }
 
 impl Waiting {
@@ -169,7 +223,17 @@ impl Waiting {
     }
 
     pub fn fingerprint(&self) -> String {
-        fingerprint_of(&self.key, self.stored.row.enc_key.as_ref())
+        fingerprint_of(&self.key, self.stored.row.enc_key.as_deref())
+    }
+
+    /// The suite of the device's encryption key, if it sent one.
+    pub fn enc_suite(&self) -> Option<DeviceSuite> {
+        self.stored.row.enc_key.as_ref().map(|_| DeviceSuite::or_old(self.stored.row.enc_suite))
+    }
+
+    /// The request approves an existing device again: its envelope is replaced.
+    pub const fn again(&self) -> bool {
+        self.again.is_some()
     }
 }
 
@@ -184,7 +248,8 @@ pub async fn find(ctx: &Ctx<'_>, reader: &impl Reader, code: &str) -> Result<Wai
     let open = |r: &DeviceRequest| r.state == RequestState::Pending && r.expires > ctx.now && r.tenant == ctx.tenant;
     let stored = found.into_iter().find(|r| open(&r.row)).ok_or(Code::NotFound)?;
     let key = parse_key(&stored.row.public_key)?;
-    Ok(Waiting { stored, key })
+    let again = reader.get::<Device>(&[stored.row.device.store()]).await?;
+    Ok(Waiting { stored, key, again })
 }
 
 /// Approves. The application checks the scope first, and can add its own writes.
@@ -199,6 +264,13 @@ pub async fn approve<const S: u64>(
     let user = fresh.user();
     let owner = reader.get::<User>(&[user.store()]).await?.filter(|u| !u.row.disabled).ok_or(Code::Forbidden)?;
     let r = waiting.request();
+    if let Some(old) = &waiting.again {
+        let o = &old.row;
+        let same = o.user == user && o.jkt == r.jkt && o.tenant == ctx.tenant && o.kind == DeviceKind::User;
+        if !same || o.revoked || kind != DeviceKind::User {
+            return Err(Code::Forbidden.into());
+        }
+    }
     let device = Device {
         id: r.device,
         tenant: ctx.tenant,
@@ -212,11 +284,17 @@ pub async fn approve<const S: u64>(
         created: ctx.now,
         revoked: false,
     };
-    let mut event = ctx.event(draws, Some(user), "device_approve");
+    let (action, device, stored) = match &waiting.again {
+        Some(old) => {
+            let device = Device { created: old.row.created, ..device };
+            ("device_approve_again", device.clone(), old.replace(device))
+        }
+        None => ("device_approve", device.clone(), Write::insert(device)),
+    };
+    let mut event = ctx.event(draws, Some(user), action);
     event.target = Some(device.id.to_string());
     let next = DeviceRequest { state: RequestState::Approved, ..r.clone() };
-    let mut writes =
-        Vec::from([owner.require(), waiting.stored.replace(next), Write::insert(device.clone()), Write::insert(event)]);
+    let mut writes = Vec::from([owner.require(), waiting.stored.replace(next), stored, Write::insert(event)]);
     writes.extend(auth_chad_core::member::active(ctx, reader, user).await?.map(|m| m.require()));
     Ok(Decision { out: device, writes })
 }
