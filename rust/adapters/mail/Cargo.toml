@@ -10,11 +10,13 @@ publish.workspace = true
 
 [features]
 # Sends mail over SMTP with TLS (lettre, rustls).
-smtp = ["dep:lettre", "dep:tokio"]
+smtp = ["dep:lettre", "dep:rustls", "dep:tokio"]
 
 [dependencies]
 auth-chad-core.workspace = true
 lettre = { workspace = true, optional = true }
+# Only for its features: lettre takes the default aws-lc-rs provider, with X25519MLKEM768 first.
+rustls = { workspace = true, optional = true }
 thiserror.workspace = true
 tokio = { workspace = true, optional = true, features = ["time"] }
 

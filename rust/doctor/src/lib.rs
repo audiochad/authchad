@@ -1,5 +1,6 @@
 //! Checks a deployment from the outside: the page, the account API below `/auth`, HTTPS, headers and the clock.
 
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
@@ -26,8 +27,19 @@ impl Page {
     }
 }
 
+/// aws-lc-rs offers the hybrid key exchange X25519MLKEM768 first, so that a recorded session stays secret against a
+/// future quantum computer. X25519 and the NIST curves are the fallback.
+fn tls_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+}
+
 fn get(url: &str) -> Option<Page> {
+    let tls = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::Rustls)
+        .unversioned_rustls_crypto_provider(tls_provider())
+        .build();
     let agent: ureq::Agent = ureq::Agent::config_builder()
+        .tls_config(tls)
         .timeout_global(Some(Duration::from_secs(10)))
         .http_status_as_error(false)
         .max_redirects(0)
@@ -133,6 +145,13 @@ pub fn json(checks: &[Check]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tls_offers_the_hybrid_key_exchange_first() {
+        use rustls::NamedGroup;
+        let names: Vec<NamedGroup> = tls_provider().kx_groups.iter().map(|g| g.name()).collect();
+        assert_eq!(names[..2], [NamedGroup::X25519MLKEM768, NamedGroup::X25519]);
+    }
 
     #[test]
     fn dates() {
