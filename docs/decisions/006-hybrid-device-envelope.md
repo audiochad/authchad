@@ -1,10 +1,10 @@
-# 006 Hybrid post-quantum device envelope
+# 006 Post-quantum plan: hybrid device envelope, ML-DSA signatures
 
-> **Summary:** plan to seal the device envelope with the hybrid KEM X-Wing (ML-KEM-768 and X25519), so that a copy of it taken today stays closed to a future quantum computer.\
-> **Key terms:** device envelope, device encryption key, KEM, ML-KEM-768, X25519, X-Wing, harvest now, decrypt later, suite.\
+> **Summary:** plan to seal the device envelope with the hybrid KEM X-Wing (ML-KEM-768 and X25519), so that a copy of it taken today stays closed to a future quantum computer; and the order in which signatures move to ML-DSA.\
+> **Key terms:** device envelope, device encryption key, KEM, ML-KEM-768, X25519, X-Wing, harvest now, decrypt later, suite, ML-DSA, composite signature, recovery key verifier.\
 > **Related:** [spec 12](../../spec/12-e2ee.md#user-devices) · [Keys](../wiki/keys.md) · [005](005-e2ee-routes.md) · [Threats](../../THREATS.md)
 
-**Date:** 2026-12-02. **State:** proposed, not built. This page is the plan for future work.
+**Date:** 2026-12-02, signatures added 2026-12-03. **State:** proposed, not built. This page is the plan for future work.
 
 ## Decided
 
@@ -16,7 +16,7 @@
 - **The fingerprint covers the X-Wing public key**, the same way it covers the X25519 key now.
 - **Non-contributory X25519 results are refused** (`XWingRejectNonContrib` in the `hpke` crate), the behavior that
   CFRG chose for the X-Wing standard.
-- **Signatures do not change** (passkeys, DPoP, device keys, ID tokens). See "Not now".
+- **Signatures move to ML-DSA in steps**, the recovery key verifier first. See "Signatures".
 
 ## Why
 
@@ -67,6 +67,64 @@ The device request and each token answer grow by about 2.3 KB. The upper limits 
 6. An end date: after it, a server refuses new `x25519` device requests. Later it refuses to return `x25519` envelopes.
 7. Wiki: `keys.md` (device encryption key and device envelope rows), `THREATS.md`.
 
+## Signatures
+
+A signature is at risk only when a quantum computer exists: a recorded signature cannot be forged after the fact. A
+stored public key is different. Once a quantum computer exists, it gives the private key. So the order of the work
+follows how long each migration takes to finish.
+
+### The keys
+
+| Key | Who makes it | Plan |
+|---|---|---|
+| Recovery key verifier | authchad's client, from the recovery key | **First.** See below |
+| Device key (CLI, app, machine) | authchad's client, in Rust | **Next:** ML-DSA-44 as a device key algorithm, after the header limits are checked |
+| DPoP session key in a browser | WebCrypto, non-extractable P-256 | **Wait** for ML-DSA in WebCrypto. A wasm key can be copied by a script on the page, which is worse today |
+| Passkey | The authenticator | **Wait** for authenticators and WebAuthn. Then accept the COSE algorithm |
+| ID token signing key | The application | **Wait** until relying parties accept ML-DSA. Keep ES256 |
+
+### The recovery key verifier first
+
+The verifier is an Ed25519 public key, derived from the recovery key with HKDF-SHA256 (`<namespace>/recovery-key`) and
+stored in `recovery_keys` ([spec 06](../../spec/06-recovery.md#recovery-key)). A quantum computer gives the private key
+from it, and with that key a recovery: a new passkey for the account. The verifier changes only when the person types
+the recovery key or sets a new one. Many people never do, so a late migration leaves many accounts open. Starting early
+gives the long tail time.
+
+- **Algorithm:** a composite of ML-DSA-65 and Ed25519. Both signatures must verify, so a flaw in ML-DSA leaves Ed25519.
+- **Key:** the ML-DSA key pair comes from a 32-byte seed (FIPS 204 key generation from a seed), derived from the
+  recovery key with HKDF-SHA256 and the new label `<namespace>/recovery-key-mldsa`. The Ed25519 part stays as it is.
+- **Stored:** both public keys, about 2 KB. A recovery signs once, so the 3.3 KB signature costs nothing.
+- **Moving:** a server accepts the old verifier until an end date. When a person types the recovery key or sets a new
+  one, the client sends the composite verifier, and it replaces the old one in the same commit. A signed-in client can
+  ask the person to type the recovery key once to move it.
+- **Clients:** WebCrypto has no ML-DSA, so the JS client needs a library for this one signature (for example
+  `@noble/post-quantum`). This key is derived from text that the person types, so a non-extractable key gives nothing
+  here. The Rust client uses `ml-dsa` (RustCrypto, 0.1.2 on 2026-10-31, pre-1.0). Each new dependency needs its reason
+  in the pull request.
+
+### Size limits the rest
+
+| | Ed25519 | ML-DSA-44 | ML-DSA-65 |
+|---|---|---|---|
+| Public key | 32 bytes | 1,312 bytes | 1,952 bytes |
+| Signature | 64 bytes | 2,420 bytes | 3,309 bytes |
+
+A DPoP proof carries the public key (JWK) and a signature in the `DPoP` header of every request: about 5 KB with
+ML-DSA-44 and 7 KB with ML-DSA-65, in base64url. Many proxies and servers limit one header to 8 KB (nginx by default).
+Check the edge and the origin before a device key algorithm is chosen. ML-DSA-44 is the first choice for device keys.
+
+### Format work for each signature algorithm
+
+- `rust/formats/keys`: a variant in `Algorithm` (`jose`, `cose`), the verifying key, the JWK form and its thumbprint.
+  The JOSE draft uses the key type `AKP`, with its own thumbprint members. The COSE IDs come from the draft
+  (draft-ietf-cose-dilithium); check them before use, because the drafts can still change.
+- Spec 00: the algorithm table and the upper limits. Spec 06 or 07 for the key that uses it.
+- Test vectors, the Rust and JS clients, the Loco crate and the wiki (`keys.md`).
+- Composite signatures in JOSE and COSE are also drafts (draft-ietf-lamps-pq-composite-sigs and the JOSE/COSE work).
+  Until one is final, the recovery verifier uses our own composite: two public keys and two signatures over the same
+  challenge, each checked by its own algorithm.
+
 ## secretschad
 
 secretschad receives the identity key through this envelope, so step 1 to 5 cover that path. secretschad also wraps
@@ -76,10 +134,6 @@ at its next rotation. The stored wraps hold every secret value, so this is the l
 
 ## Not now
 
-- **Post-quantum signatures** (ML-DSA). A recorded signature cannot be forged after the fact, so the risk starts only
-  when a quantum computer exists. Passkeys depend on browsers and authenticators, which do not offer ML-DSA yet. The
-  key already fixes the algorithm ([spec 00](../../spec/00-conventions.md)), so a new signature algorithm fits later.
-  Device and DPoP keys, which authchad makes itself, can move first.
 - **Pure ML-KEM** (`0x0041`). The hybrid keeps the protection of X25519 while ML-KEM is new.
 - **TLS.** Hybrid key exchange (X25519MLKEM768) on every connection that carries envelopes is a separate check: the
   edge, the origin, the CLI and the mail client (`lettre` uses the `ring` provider, which has no hybrid group).
