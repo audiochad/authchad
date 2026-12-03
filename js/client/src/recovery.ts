@@ -47,24 +47,82 @@ export async function parseRecoveryKey(text: string): Promise<Bytes> {
 
 const PKCS8_ED25519 = Uint8Array.from([48, 46, 2, 1, 0, 48, 5, 6, 3, 43, 101, 112, 4, 34, 4, 32]);
 
-/** The Ed25519 key of a recovery key: HKDF-SHA256 with the info `<namespace>/recovery-key` (spec 06). */
-async function signer(namespace: string, key: Bytes): Promise<CryptoKey> {
+async function derive(namespace: string, key: Bytes, purpose: string): Promise<Bytes> {
   const ikm = await crypto.subtle.importKey("raw", key, "HKDF", false, ["deriveBits"]);
-  const info = labelled([namespace, "/recovery-key"], []);
-  const seed = await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(), info }, ikm, 256);
-  return crypto.subtle.importKey("pkcs8", concat(PKCS8_ED25519, new Uint8Array(seed)), "Ed25519", true, ["sign"]);
+  const info = labelled([namespace, purpose], []);
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(), info }, ikm, 256));
 }
 
-/** The verifier of a recovery key, as the server stores it: the signer's public key, base64url. */
+/** The Ed25519 key of a recovery key: HKDF-SHA256 with the info `<namespace>/recovery-key` (spec 06). */
+async function signer(namespace: string, key: Bytes): Promise<CryptoKey> {
+  const seed = await derive(namespace, key, "/recovery-key");
+  return crypto.subtle.importKey("pkcs8", concat(PKCS8_ED25519, seed), "Ed25519", true, ["sign"]);
+}
+
+/** The ML-DSA-65 key pair of a recovery key: FIPS 204 key generation from the seed HKDF-SHA256 with the info
+ * `<namespace>/recovery-key-mldsa` (spec 06). WebCrypto has no ML-DSA: `@noble/post-quantum` does it, loaded on first
+ * use. */
+async function mldsaKeys(namespace: string, key: Bytes): Promise<{ publicKey: Uint8Array; secretKey: Uint8Array }> {
+  const seed = await derive(namespace, key, "/recovery-key-mldsa");
+  const { ml_dsa65 } = await import("@noble/post-quantum/ml-dsa.js");
+  try {
+    return ml_dsa65.keygen(seed);
+  } finally {
+    seed.fill(0);
+  }
+}
+
+/** The verifier of a recovery key, as the server stores it: the signer's Ed25519 public key, base64url. */
 export async function recoveryVerifier(namespace: string, key: Bytes): Promise<string> {
   const jwk = await crypto.subtle.exportKey("jwk", await signer(namespace, key));
   if (!jwk.x) throw new AuthError("key");
   return jwk.x;
 }
 
-/** The signature of a recovery with the key, over `<namespace>/recovery-proof`, the challenge and the user ID. */
-export async function recoverySignature(namespace: string, key: Bytes, challenge: string, user: string): Promise<string> {
-  const message = labelled([namespace, "/recovery-proof"], [unb64(challenge), unb64(user)]);
+/** The ML-DSA-65 public key of the composite verifier, base64url. */
+export async function recoveryVerifierMldsa(namespace: string, key: Bytes): Promise<string> {
+  return b64((await mldsaKeys(namespace, key)).publicKey);
+}
+
+/** What a recovery with the key signs: `<namespace>/recovery-proof`, the challenge and the user ID. */
+export const recoveryMessage = (namespace: string, challenge: string, user: string): Bytes =>
+  labelled([namespace, "/recovery-proof"], [unb64(challenge), unb64(user)]);
+
+/** What a signed-in client signs to make the verifier composite: `<namespace>/recovery-upgrade`. */
+export const upgradeMessage = (namespace: string, challenge: string, user: string): Bytes =>
+  labelled([namespace, "/recovery-upgrade"], [unb64(challenge), unb64(user)]);
+
+/** The Ed25519 signature of a recovery key over `message`. */
+export async function ed25519Signature(namespace: string, key: Bytes, message: Bytes): Promise<string> {
   return b64(await crypto.subtle.sign("Ed25519", await signer(namespace, key), message));
 }
 
+/** The signature of a recovery with the key: Ed25519 over {@link recoveryMessage}. */
+export async function recoverySignature(namespace: string, key: Bytes, challenge: string, user: string): Promise<string> {
+  return ed25519Signature(namespace, key, recoveryMessage(namespace, challenge, user));
+}
+
+/** The ML-DSA-65 signature of a recovery key over `message`: pure ML-DSA, empty context, hedged unless
+ * `deterministic` (for test vectors). */
+export async function mldsaSignature(namespace: string, key: Bytes, message: Bytes, deterministic = false): Promise<string> {
+  const { ml_dsa65 } = await import("@noble/post-quantum/ml-dsa.js");
+  const { secretKey } = await mldsaKeys(namespace, key);
+  try {
+    return b64(ml_dsa65.sign(message, secretKey, deterministic ? { extraEntropy: false } : {}));
+  } finally {
+    secretKey.fill(0);
+  }
+}
+
+/** The fields of a composite proof with the recovery key over `message`: both signatures and the ML-DSA-65 key. */
+export async function compositeProof(
+  namespace: string,
+  key: Bytes,
+  message: Bytes,
+): Promise<{ signature: string; verifier_mldsa: string; signature_mldsa: string }> {
+  return {
+    signature: await ed25519Signature(namespace, key, message),
+    verifier_mldsa: await recoveryVerifierMldsa(namespace, key),
+    signature_mldsa: await mldsaSignature(namespace, key, message),
+  };
+}

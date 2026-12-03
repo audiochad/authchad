@@ -24,6 +24,7 @@ the users' identity keys.
 | Cross-site page | Send requests with cookies | Change state | Origin and `Sec-Fetch-Site` checks, `SameSite` |
 | Bot | Send many requests | Lock out users, enumerate accounts at scale | Rate limits; discoverable login needs no identifier |
 | Collector for a future quantum computer ("harvest now, decrypt later") | Copy device envelopes today, from the database, a backup or token answers, and keep them | Open them later with a quantum computer | New device envelopes use the hybrid KEM X-Wing (ML-KEM-768 and X25519): both must break. An `x25519` envelope from before stays at risk until the device is approved again; the policy's end dates refuse new `x25519` requests and stop returning `x25519` envelopes. Signatures are not at risk this way: a recorded signature cannot be forged later |
+| Holder of a quantum computer, with a database copy | Compute an Ed25519 private key from a stored public key | Recover an account with a stored recovery key verifier | The composite verifier (ML-DSA-65 and Ed25519): both signatures must verify. A verifier of Ed25519 only stays open to this until the person types the key once, or the end date of `Config::ed25519_verifier_until` |
 
 ## What the design does not protect against
 

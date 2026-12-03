@@ -30,7 +30,7 @@ erDiagram
 |---|---|---|
 | `users` | A user | ID (16 bytes), optional handle or address, `disabled`, recovery hold. Names and profiles belong in your tables |
 | `passkeys` | A passkey | Public key (COSE), sign counter, last use |
-| `recovery_keys` | A recovery key | Only the public verifier derived from the key |
+| `recovery_keys` | A recovery key | Only the public verifier derived from the key: the Ed25519 key, and the ML-DSA-65 key (`mldsa`, with `mldsa_added` when a recovery or an upgrade added it) |
 | `identities` | An account at another provider | Proof of identity; it cannot log in |
 | `envelopes` | An encrypted copy of the e2ee secret | One per passkey (PRF), one for the recovery key, one per approved user device (HPKE, key ID `device:<id>`, with its `suite`: `xwing` or `x25519`) |
 

@@ -1,5 +1,5 @@
-//! Vectors for clients in other languages, in `tests/vectors/client.json`: the recovery key's text, verifier and
-//! signature, and device fingerprints. `AUTH_CHAD_BLESS=1` writes the file again.
+//! Vectors for clients in other languages, in `tests/vectors/client.json`: the recovery key's text, composite verifier
+//! and signatures, and device fingerprints. `AUTH_CHAD_BLESS=1` writes the file again.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
 use auth_chad_core::UserId;
@@ -22,6 +22,21 @@ fn verifier(namespace: &str, key: &RecoveryKey) -> String {
 fn signature(namespace: &str, key: &RecoveryKey, challenge: &[u8; 32], user: UserId) -> String {
     let signer = auth_chad_recovery::recovery_signer(namespace, key.as_bytes()).unwrap();
     b64(&signer.sign(&auth_chad_recovery::recovery_message(namespace, challenge, user)))
+}
+
+fn upgrade_signature(namespace: &str, key: &RecoveryKey, challenge: &[u8; 32], user: UserId) -> String {
+    let signer = auth_chad_recovery::recovery_signer(namespace, key.as_bytes()).unwrap();
+    b64(&signer.sign(&auth_chad_recovery::upgrade_message(namespace, challenge, user)))
+}
+
+fn verifier_mldsa(namespace: &str, key: &RecoveryKey) -> String {
+    b64(&auth_chad_recovery::recovery_mldsa_signer(namespace, key.as_bytes()).unwrap().public().to_bytes())
+}
+
+/// ML-DSA-65 over the recovery proof, deterministic so that every client can compare. Clients sign hedged.
+fn signature_mldsa(namespace: &str, key: &RecoveryKey, challenge: &[u8; 32], user: UserId) -> String {
+    let signer = auth_chad_recovery::recovery_mldsa_signer(namespace, key.as_bytes()).unwrap();
+    b64(&signer.sign_deterministic(&auth_chad_recovery::recovery_message(namespace, challenge, user)).unwrap())
 }
 
 fn fingerprint(key: &str, enc: Option<&str>) -> String {
@@ -51,6 +66,9 @@ fn generated() -> Value {
             "challenge": b64(&challenge),
             "user": user.to_string(),
             "signature": signature(namespace, &key, &challenge, user),
+            "verifier_mldsa": verifier_mldsa(namespace, &key),
+            "signature_mldsa": signature_mldsa(namespace, &key, &challenge, user),
+            "upgrade_signature": upgrade_signature(namespace, &key, &challenge, user),
         },
         "fingerprints": [print(&es256, None), print(&es256, Some(&enc)), print(&ed25519, None), print(&ed25519, Some(&enc)), print(&es256, Some(&xwing)), print(&ed25519, Some(&xwing))],
     })
@@ -77,6 +95,18 @@ fn client_vectors() {
     let signer = auth_chad_recovery::recovery_signer(namespace, key.as_bytes()).unwrap();
     let message = auth_chad_recovery::recovery_message(namespace, &challenge, user);
     signer.public().verify(&message, &unb64(r["signature"].as_str().unwrap()).unwrap()).unwrap();
+    let mldsa = auth_chad_keys::MlDsa65Key::from_bytes(&unb64(r["verifier_mldsa"].as_str().unwrap()).unwrap()).unwrap();
+    let signature = unb64(r["signature_mldsa"].as_str().unwrap()).unwrap();
+    assert_eq!(signature.len(), auth_chad_keys::MLDSA65_SIGNATURE_LEN);
+    mldsa.verify(&message, &signature).unwrap();
+    assert!(mldsa.verify(&auth_chad_recovery::upgrade_message(namespace, &challenge, user), &signature).is_err());
+    let hedged = auth_chad_recovery::recovery_mldsa_signer(namespace, key.as_bytes())
+        .unwrap()
+        .sign(&message, &mut auth_chad_testing::SeqDraws::default())
+        .unwrap();
+    assert_ne!(b64(&hedged), r["signature_mldsa"].as_str().unwrap(), "hedged signatures differ");
+    mldsa.verify(&message, &hedged).unwrap();
+    assert_eq!(upgrade_signature(namespace, &key, &challenge, user), r["upgrade_signature"].as_str().unwrap());
     for f in file["fingerprints"].as_array().unwrap() {
         let got = fingerprint(f["public_key"].as_str().unwrap(), f["enc_key"].as_str());
         assert_eq!(got, f["fingerprint"].as_str().unwrap());

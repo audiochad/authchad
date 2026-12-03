@@ -129,7 +129,8 @@ with a fake clock and fake random bytes.
 | **Harvest now, decrypt later** | Copying encrypted data today to open it once a quantum computer can break its key exchange | THREATS.md |
 | **Approval again** | A new device request of an approved user device, with a new encryption key; its approval replaces the device's envelope | `device::request_again`, `again` |
 | **Recovery key** | A long random key that the person stores, used to regain access. By default every signup makes one (`Policy::recovery_key_required`) | `RecoveryKey` |
-| **Verifier** | The Ed25519 public key that the client derives from the recovery key. The server stores only this | `RecoveryKey.verifier`, `recovery_signer` |
+| **Verifier** | The public keys that the client derives from the recovery key: Ed25519 and ML-DSA-65. The server stores only these | `RecoveryKey.verifier`, `RecoveryKey.mldsa`, `recovery_signer` |
+| **Composite verifier** | A verifier of two algorithms, ML-DSA-65 and Ed25519. A proof needs both signatures over the same message | `recovery::Verifier`, `MlDsaProof` |
 | **Email identity** | An optional mode where the identifier is an email address, with an ASCII lower-case lookup key | `with_email_identity`, `core::email` |
 | **Emailed code** | Six digits that prove an address once, for 10 minutes; a wrong code uses its state up | `email` flow, `wrong_code` |
 | **Account deletion** | One commit that removes the library's rows of an account and the application's rows, after a fresh login and the typed identifier | `account::delete`, `commit_delete` |

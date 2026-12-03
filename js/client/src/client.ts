@@ -3,7 +3,7 @@ import { type Bytes, random } from "./encoding.js";
 import { AuthError, refusal } from "./errors.js";
 import { type DeviceSuite, deviceFingerprint } from "./fingerprint.js";
 import { browserPasskeys, type CreationOptions, type Passkeys, type RequestOptions } from "./passkeys.js";
-import { newRecoveryKeyBytes, parseRecoveryKey, recoveryKeyText, recoverySignature, recoveryVerifier } from "./recovery.js";
+import { compositeProof, newRecoveryKeyBytes, parseRecoveryKey, recoveryKeyText, recoveryMessage, recoveryVerifier, recoveryVerifierMldsa, upgradeMessage } from "./recovery.js";
 import { type KeyValueStore, memoryStore } from "./store.js";
 
 /** How the browser proves its session (spec 04). */
@@ -354,6 +354,7 @@ export class AuthClient {
       if (!namespace) throw new AuthError("malformed");
       const key = newRecoveryKeyBytes();
       body.recovery_verifier = await recoveryVerifier(namespace, key);
+      body.recovery_verifier_mldsa = await recoveryVerifierMldsa(namespace, key);
       recoveryKey = await recoveryKeyText(key);
     }
     const opened = await this.adopt(await this.publicCall<SessionBody>("POST", "/signup/finish", body));
@@ -470,8 +471,19 @@ export class AuthClient {
     const namespace = this.namespace ?? (await this.recovery()).namespace;
     if (typeof namespace !== "string") throw new AuthError("malformed");
     const key = newRecoveryKeyBytes();
-    await this.call("PUT", "/recovery/key", { verifier: await recoveryVerifier(namespace, key) });
+    await this.call("PUT", "/recovery/key", { verifier: await recoveryVerifier(namespace, key), verifier_mldsa: await recoveryVerifierMldsa(namespace, key) });
     return recoveryKeyText(key);
+  }
+
+  /** Makes the verifier of the recovery key the composite of ML-DSA-65 and Ed25519: the person types the key once.
+   * Needs a fresh login. Ask for it when `recovery()` answers `has_key` and not `key_composite`. */
+  async upgradeRecoveryKey(text: string): Promise<null> {
+    const key = await parseRecoveryKey(text);
+    const namespace = this.namespace ?? (await this.recovery()).namespace;
+    if (typeof namespace !== "string") throw new AuthError("malformed");
+    const started = await this.call<{ ceremony: string; challenge: string; user: string }>("POST", "/recovery/key/upgrade/start");
+    const proof = await compositeProof(namespace, key, upgradeMessage(namespace, started.challenge, started.user));
+    return this.call("POST", "/recovery/key/upgrade/finish", { ceremony: started.ceremony, ...proof });
   }
 
   /** Makes a new passkey with the recovery key, and logs in. All other sessions end. Call it from a click. */
@@ -480,8 +492,8 @@ export class AuthClient {
     const options = await this.publicCall<CreationOptions & { namespace: string; envelope?: Json }>("POST", "/recovery/key/start", { identifier: ask.identifier, display_name: ask.displayName });
     if (options.envelope) throw new AuthError("unsupported");
     const made = await this.passkeys.create(options);
-    const signature = await recoverySignature(options.namespace, key, options.challenge, options.user_id);
-    return this.adopt(await this.publicCall<SessionBody>("POST", "/recovery/key/finish", { ceremony: options.ceremony, credential: made.credential, signature }));
+    const proof = await compositeProof(options.namespace, key, recoveryMessage(options.namespace, options.challenge, options.user_id));
+    return this.adopt(await this.publicCall<SessionBody>("POST", "/recovery/key/finish", { ceremony: options.ceremony, credential: made.credential, ...proof }));
   }
 
   /** Asks for a recovery link by email. The answer is the same if there is no account. */

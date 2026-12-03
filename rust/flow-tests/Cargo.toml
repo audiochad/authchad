@@ -13,6 +13,7 @@ auth-chad-core.workspace = true
 auth-chad-dpop.workspace = true
 auth-chad-keys.workspace = true
 auth-chad-passkey.workspace = true
+auth-chad-recovery.workspace = true
 auth-chad-session.workspace = true
 auth-chad-signup.workspace = true
 auth-chad-testing.workspace = true
@@ -27,7 +28,6 @@ auth-chad-jose.workspace = true
 auth-chad-keys = { workspace = true, features = ["rs256-sign"] }
 auth-chad-oidc.workspace = true
 auth-chad-provider.workspace = true
-auth-chad-recovery.workspace = true
 auth-chad-tenant.workspace = true
 auth-chad-place.workspace = true
 serde_json = { workspace = true, features = ["std"] }

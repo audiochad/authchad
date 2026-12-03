@@ -6,6 +6,8 @@ extern crate alloc;
 extern crate std;
 
 mod jwk;
+#[cfg(feature = "ml-dsa")]
+mod mldsa;
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -16,6 +18,8 @@ use p256::ecdsa::signature::Verifier as _;
 use zeroize::Zeroizing;
 
 pub use jwk::{Jwk, thumbprint_text};
+#[cfg(feature = "ml-dsa")]
+pub use mldsa::{MLDSA65_PUBLIC_LEN, MLDSA65_SIGNATURE_LEN, MlDsa65Key, MlDsa65Signer};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, thiserror::Error)]
 pub enum KeyError {

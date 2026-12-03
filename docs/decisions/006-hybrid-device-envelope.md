@@ -5,7 +5,8 @@
 > **Related:** [spec 12](../../spec/12-e2ee.md#user-devices) · [Keys](../wiki/keys.md) · [005](005-e2ee-routes.md) · [Threats](../../THREATS.md)
 
 **Date:** 2026-12-02, signatures added 2026-12-03. **State:** device envelope steps 1 to 7 built (2026-12-03, see
-"Built"); signatures proposed, not built.
+"Built"); the recovery key verifier step built (2026-12-03, [spec 06](../../spec/06-recovery.md#verifier)); the other
+signature steps proposed, not built.
 
 ## Decided
 
@@ -106,6 +107,12 @@ follows how long each migration takes to finish.
 | ID token signing key | The application | **Wait** until relying parties accept ML-DSA. Keep ES256 |
 
 ### The recovery key verifier first
+
+**Built** on 2026-12-03. As built: pure ML-DSA-65 with an empty context (the message carries the label
+`<namespace>/recovery-proof`); clients sign hedged; `ml-dsa` is pinned at `=0.1.2`; the JS client loads
+`@noble/post-quantum` at the first recovery-key call. The end date is `Config::ed25519_verifier_until`, none by
+default. Vectors: `rust/client/tests/vectors/client.json`. Not yet built: the composite in the bundled script
+`auth-chad.js` of the axum adapter (it still sends Ed25519 only).
 
 The verifier is an Ed25519 public key, derived from the recovery key with HKDF-SHA256 (`<namespace>/recovery-key`) and
 stored in `recovery_keys` ([spec 06](../../spec/06-recovery.md#recovery-key)). A quantum computer gives the private key

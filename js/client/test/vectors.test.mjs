@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { b64, deviceFingerprint, parseRecoveryKey, recoveryKeyText, unb64 } from "../dist/index.js";
-import { recoverySignature, recoveryVerifier } from "../dist/recovery.js";
+import { ed25519Signature, mldsaSignature, recoveryMessage, recoverySignature, recoveryVerifier, recoveryVerifierMldsa, upgradeMessage } from "../dist/recovery.js";
+import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import * as e2ee from "../dist/e2ee/index.js";
 
 const rust = new URL("../../../rust/", import.meta.url);
@@ -29,6 +30,19 @@ test("recovery key: text, verifier and signature", async () => {
   await assert.rejects(parseRecoveryKey(v.text.slice(0, -1) + (v.text.endsWith("0") ? "1" : "0")), { code: "recovery_key_invalid" });
   assert.equal(await recoveryVerifier(v.namespace, key), v.verifier);
   assert.equal(await recoverySignature(v.namespace, key, v.challenge, v.user), v.signature);
+});
+
+test("recovery key: the composite verifier of ML-DSA-65 and Ed25519 matches the Rust side", async () => {
+  const v = read("client/tests/vectors/client.json").recovery_key;
+  const key = unb64(v.key);
+  const message = recoveryMessage(v.namespace, v.challenge, v.user);
+  assert.equal(await recoveryVerifierMldsa(v.namespace, key), v.verifier_mldsa);
+  assert.equal(await mldsaSignature(v.namespace, key, message, true), v.signature_mldsa, "deterministic: the same bytes");
+  assert.ok(ml_dsa65.verify(unb64(v.signature_mldsa), message, unb64(v.verifier_mldsa)), "noble verifies the Rust signature");
+  const hedged = await mldsaSignature(v.namespace, key, message);
+  assert.notEqual(hedged, v.signature_mldsa, "hedged by default");
+  assert.ok(ml_dsa65.verify(unb64(hedged), message, unb64(v.verifier_mldsa)));
+  assert.equal(await ed25519Signature(v.namespace, key, upgradeMessage(v.namespace, v.challenge, v.user)), v.upgrade_signature);
 });
 
 test("device fingerprints", async () => {

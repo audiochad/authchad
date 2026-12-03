@@ -11,7 +11,7 @@ import { b64, type Bytes, concat, random, unb64, utf8 } from "../encoding.js";
 import { AuthError } from "../errors.js";
 import type { DeviceSuite } from "../fingerprint.js";
 import type { CreationOptions, RequestOptions } from "../passkeys.js";
-import { newRecoveryKeyBytes, parseRecoveryKey, recoveryKeyText, recoverySignature, recoveryVerifier } from "../recovery.js";
+import { compositeProof, newRecoveryKeyBytes, parseRecoveryKey, recoveryKeyText, recoveryMessage, recoveryVerifier, recoveryVerifierMldsa } from "../recovery.js";
 import type { KeyValueStore } from "../store.js";
 
 /** Where the module's `.wasm` file comes from: a URL, a `Response`, its bytes, or a compiled module. */
@@ -274,7 +274,12 @@ export async function signup(client: AuthClient, ask: SignupAsk & { secret?: Uin
       credential: made.credential,
       app: ask.app ?? null,
       tenant: ask.tenant,
-      e2ee: { envelope, recovery_envelope: recoveryEnvelope, recovery_verifier: await recoveryVerifier(namespace, recovery) },
+      e2ee: {
+        envelope,
+        recovery_envelope: recoveryEnvelope,
+        recovery_verifier: await recoveryVerifier(namespace, recovery),
+        recovery_verifier_mldsa: await recoveryVerifierMldsa(namespace, recovery),
+      },
     };
     const session = await client.adopt(await client.publicCall<SessionBody>("POST", "/signup/finish", body));
     const unlocked = Identity.adopt(secret, session.user, namespace, label, session.session);
@@ -330,7 +335,8 @@ export async function newRecoveryKey(client: AuthClient, identity: Identity): Pr
   try {
     const sealed = run(() => wasm.sealWithRecovery(recovery, identity.namespace, identity.label, handle(identity)));
     const verifier = await recoveryVerifier(identity.namespace, recovery);
-    await client.call("PUT", "/recovery/key", { verifier, envelope: toJson(sealed, SIZES) });
+    const verifier_mldsa = await recoveryVerifierMldsa(identity.namespace, recovery);
+    await client.call("PUT", "/recovery/key", { verifier, verifier_mldsa, envelope: toJson(sealed, SIZES) });
     return await recoveryKeyText(recovery);
   } finally {
     recovery.fill(0);
@@ -356,10 +362,10 @@ export async function recoverWithKey(
     const secret = run(() => wasm.openWithRecovery(key, namespace, label, toBytes(options.envelope, SIZES)));
     identity = Identity.adopt(secret, options.user_id, namespace, label);
     const made = await client.passkeys.create(options, prfInput(namespace));
-    const signature = await recoverySignature(namespace, key, options.challenge, options.user_id);
+    const proof = await compositeProof(namespace, key, recoveryMessage(namespace, options.challenge, options.user_id));
     const prf = await prfOf(client, made.credential.id, made.prf, options.rp_id);
     const envelope = sealPasskey(prf, identity, made.credential.id);
-    const body = { ceremony: options.ceremony, credential: made.credential, signature, envelope };
+    const body = { ceremony: options.ceremony, credential: made.credential, ...proof, envelope };
     const session = await client.adopt(await client.publicCall<SessionBody>("POST", "/recovery/key/finish", body));
     handles.delete(identity);
     return { session, identity: Identity.adopt(secret, session.user, namespace, label, session.session) };

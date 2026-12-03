@@ -7,12 +7,13 @@ use alloc::vec::Vec;
 
 use auth_chad_core::ceremony;
 use auth_chad_core::row::{Field, Row};
-use auth_chad_core::rows::{ExternalIdentity, Invite, MemberState, Membership, RecoveryKey, User};
+use auth_chad_core::rows::{ExternalIdentity, Invite, MemberState, Membership, User};
 use auth_chad_core::store::Query;
 use auth_chad_core::{
     Code, Ctx, Decision, Draws, Error, Proved, Reader, SignupMode, Stored, Tenant, UnixTime, UserId, Write, token_hash,
 };
 use auth_chad_passkey::{CreationOptions, Names, NewCredential, check_new, creation_options};
+use auth_chad_recovery::Verifier;
 use serde::{Deserialize, Serialize};
 
 const MAX_IDENTIFIER: usize = 254;
@@ -221,7 +222,7 @@ pub async fn finish(
     draws: &mut impl Draws,
     ceremony: &str,
     credential: &NewCredential,
-    recovery: Option<[u8; 32]>,
+    recovery: Option<&Verifier>,
 ) -> Result<Decision<Created>, Error> {
     let state = ceremony::finish::<Data>(ctx, "signup", ceremony)?;
     let data = state.data;
@@ -270,8 +271,7 @@ pub async fn finish(
     }
     writes.push(Write::insert(passkey));
     if let Some(verifier) = recovery {
-        auth_chad_keys::PublicKey::ed25519(&verifier).map_err(|_| Code::InvalidRequest)?;
-        writes.push(Write::insert(RecoveryKey { user: user.id, verifier, created: ctx.now }));
+        writes.push(auth_chad_recovery::first_key(ctx, user.id, verifier)?);
     }
     writes.push(Write::insert(ctx.event(draws, Some(user.id), "signup")));
     Ok(Decision { out: Created { user, display_name: data.display_name, proved, invite: used }, writes })

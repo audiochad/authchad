@@ -56,7 +56,7 @@ flowchart TB
 | Crate | Layer | Job |
 |---|---|---|
 | `auth-chad-core` | format | Shared types: IDs, rows and tables, writes and decisions, `Authenticated`, policies, errors, shared state (single-use marks, limits, leases), SQL text |
-| `auth-chad-keys` | format | ES256, Ed25519 and RS256 keys, JWK, thumbprints |
+| `auth-chad-keys` | format | ES256, Ed25519 and RS256 keys, JWK, thumbprints; ML-DSA-65 for the recovery key (feature `ml-dsa`) |
 | `auth-chad-webauthn` | format | Verifies passkey registrations and assertions |
 | `auth-chad-jose` | format | A strict subset of JWS, JWK and JWT |
 | `auth-chad-dpop` | format | DPoP proofs and nonces |

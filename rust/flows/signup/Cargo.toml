@@ -10,8 +10,8 @@ publish.workspace = true
 
 [dependencies]
 auth-chad-core.workspace = true
-auth-chad-keys.workspace = true
 auth-chad-passkey.workspace = true
+auth-chad-recovery.workspace = true
 serde.workspace = true
 
 [lints]

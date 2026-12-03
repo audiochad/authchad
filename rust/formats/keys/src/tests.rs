@@ -105,3 +105,39 @@ proptest! {
         }
     }
 }
+
+#[cfg(feature = "ml-dsa")]
+#[test]
+fn ml_dsa_65_signs_hedged_and_refuses_changes() {
+    use crate::{MLDSA65_PUBLIC_LEN, MLDSA65_SIGNATURE_LEN, MlDsa65Key, MlDsa65Signer};
+
+    #[derive(Default)]
+    struct Count(u8);
+    impl auth_chad_core::Draws for Count {
+        fn fill(&mut self, _: &'static str, out: &mut [u8]) {
+            self.0 += 1;
+            out.fill(self.0);
+        }
+    }
+
+    let signer = MlDsa65Signer::from_seed(&[7; 32]);
+    let public = signer.public().to_bytes();
+    assert_eq!(public.len(), MLDSA65_PUBLIC_LEN);
+    assert_eq!(MlDsa65Signer::from_seed(&[7; 32]).public().to_bytes(), public, "the seed fixes the key");
+    let key = MlDsa65Key::from_bytes(&public).unwrap();
+    let mut draws = Count::default();
+    let (a, b) = (signer.sign(b"m", &mut draws).unwrap(), signer.sign(b"m", &mut draws).unwrap());
+    assert_eq!(a.len(), MLDSA65_SIGNATURE_LEN);
+    assert_ne!(a, b, "hedged");
+    key.verify(b"m", &a).unwrap();
+    key.verify(b"m", &b).unwrap();
+    key.verify(b"m", &signer.sign_deterministic(b"m").unwrap()).unwrap();
+    assert_eq!(key.verify(b"n", &a), Err(KeyError::Signature));
+    let mut changed = a.clone();
+    changed[100] ^= 1;
+    assert_eq!(key.verify(b"m", &changed), Err(KeyError::Signature));
+    assert_eq!(key.verify(b"m", &a[..a.len() - 1]), Err(KeyError::Signature));
+    assert_eq!(MlDsa65Key::from_bytes(&public[1..]).err(), Some(KeyError::Key));
+    let other = MlDsa65Signer::from_seed(&[8; 32]).public();
+    assert_eq!(other.verify(b"m", &a), Err(KeyError::Signature));
+}

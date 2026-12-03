@@ -40,7 +40,13 @@ async fn furnished(w: &World, seed: u8, name: &str, e2ee: bool) -> Person {
             suite: None,
         };
         writes.extend([Write::insert(envelope("a")), Write::insert(envelope("recovery"))]);
-        writes.push(Write::insert(RecoveryKey { user: p.id, verifier: [seed; 32], created: w.ctx().now }));
+        writes.push(Write::insert(RecoveryKey {
+            user: p.id,
+            verifier: [seed; 32],
+            created: w.ctx().now,
+            mldsa: None,
+            mldsa_added: None,
+        }));
     }
     w.store.commit(writes).await.unwrap();
     done(w, signup::create_invite(&w.ctx(), &mut w.draws(), Some(p.id), None, "")).await;

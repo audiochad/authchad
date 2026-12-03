@@ -36,6 +36,47 @@ A tenant with stricter rules can require a longer wait or an owner's approval in
 A user signs a server challenge with a key from the recovery key, or opens an envelope with it (`e2ee`). The server
 never sees the recovery key. It can be replaced after a fresh login.
 
+### Verifier
+
+The verifier is a composite of two public keys, derived from the 32-byte recovery key `k` with HKDF-SHA256 without
+salt:
+
+| Part | Derivation | Size |
+|---|---|---|
+| Ed25519 | Private key = HKDF(`k`, info `<namespace>/recovery-key`) | 32 bytes |
+| ML-DSA-65 (FIPS 204) | Seed `xi` of `ML-DSA.KeyGen_internal` = HKDF(`k`, info `<namespace>/recovery-key-mldsa`) | 1,952 bytes (`pkEncode`) |
+
+This is authchad's own composite until the JOSE and COSE composite drafts are final: two public keys and two
+signatures over the same message, each checked by its own algorithm. A proof is valid only if both signatures verify.
+ML-DSA is the pure form (no pre-hash) with an empty context: the message carries the label. The signer MAY sign
+hedged or deterministic; a client signs hedged.
+
+| Message | Use |
+|---|---|
+| `input("<namespace>/recovery-proof", challenge, user ID)` | A recovery with the key |
+| `input("<namespace>/recovery-upgrade", challenge, user ID)` | A signed-in client adds the ML-DSA-65 key |
+
+On the wire, binary values are base64url. A verifier is `verifier` (or `recovery_verifier` in a signup) and
+`verifier_mldsa` (`recovery_verifier_mldsa`). A proof is `signature` (Ed25519), `verifier_mldsa` and `signature_mldsa`.
+A verifier or proof that has one of the two ML-DSA fields without the other is refused with `invalid_request`.
+
+### Verifiers of Ed25519 only
+
+Clients of earlier versions send the Ed25519 part only. A server stores what the client sends. Until the configured
+end date (`Config::ed25519_verifier_until`, none by default):
+
+- A new verifier of Ed25519 only is accepted. After the end date it is refused with `invalid_request`.
+- A recovery with a stored verifier of Ed25519 only needs the Ed25519 signature. If the proof also has the ML-DSA
+  part, and its signature verifies with the ML-DSA key of the proof, the stored verifier becomes the composite in the
+  commit of the recovery. After the end date, such a recovery is refused with `forbidden`.
+- A signed-in client with a fresh login can make the verifier composite: the person types the recovery key once, the
+  server gives a challenge (`POST recovery/key/upgrade/start`), and the client sends the composite proof over the
+  upgrade message (`POST recovery/key/upgrade/finish`). The stored Ed25519 key must verify, so a stolen session alone
+  cannot replace the verifier.
+
+A stored composite verifier needs both signatures. The recovery status says `key_composite`. An undo of a recovery
+([All methods](#all-methods)) removes an ML-DSA-65 key that was added since the recovery.
+
 The policy `recovery_key_required` is on by default. Then a signup is complete only with the verifier of a recovery key
 in its commit, and a signup without one is refused with `recovery_key_required`. The client makes the key, sends only
 the verifier (with `e2ee` also the identity key sealed with it, [12](12-e2ee.md)), and shows the key to the person

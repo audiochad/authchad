@@ -18,11 +18,14 @@ pub(crate) struct SignupKeys {
     /// The public key of the recovery key's signer.
     #[serde(default, with = "auth_chad_core::encoding::serde_b64::option_array")]
     recovery_verifier: Option<[u8; 32]>,
+    /// The ML-DSA-65 public key of the composite verifier.
+    #[serde(default)]
+    recovery_verifier_mldsa: Option<String>,
 }
 
 impl SignupKeys {
-    pub(crate) const fn recovery_verifier(&self) -> Option<[u8; 32]> {
-        self.recovery_verifier
+    pub(crate) fn recovery_verifier(&self) -> Option<([u8; 32], Option<&str>)> {
+        self.recovery_verifier.map(|ed25519| (ed25519, self.recovery_verifier_mldsa.as_deref()))
     }
 }
 

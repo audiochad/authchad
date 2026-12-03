@@ -21,7 +21,7 @@ The routes then keep each envelope in the commit that adds, uses or removes its 
 
 | Call | Adds | Gets |
 |---|---|---|
-| `POST /auth/signup/finish` | `"e2ee": { "envelope", "recovery_envelope", "recovery_verifier" }` | |
+| `POST /auth/signup/finish` | `"e2ee": { "envelope", "recovery_envelope", "recovery_verifier", "recovery_verifier_mldsa" }` | |
 | `POST /auth/login/finish` | | `"envelope"`: the one of the passkey that was used |
 | `POST /auth/passkeys` | `"envelope"` for the new passkey | |
 | `DELETE /auth/passkeys/{id}` | | its envelope goes too |
@@ -36,8 +36,8 @@ The routes then keep each envelope in the commit that adds, uses or removes its 
 
 - A call without its envelope, or with one when the mode is off, gets `400 invalid_request`.
 - A passkey from before the mode logs in without an envelope. Give it one by adding a new passkey with the secret.
-- `recovery_verifier` is the public key of `recovery::recovery_signer(namespace, key)`: the recovery key both opens its
-  envelope and proves the recovery.
+- `recovery_verifier` and `recovery_verifier_mldsa` are the composite verifier, `recovery::Verifier::of(namespace, key)`
+  ([spec 06](../../spec/06-recovery.md#verifier)): the recovery key both opens its envelope and proves the recovery.
 - Recovery by email, by a link or by an owner gets `403`: it cannot restore the key.
 - Ask for the PRF extension with `e2ee::prf_input(namespace)` in `create` and `get`. Never send its output.
 - Without the routes: add `e2ee::attach_passkey` and `attach_recovery` to the signup's commit, and `e2ee::detach` to a

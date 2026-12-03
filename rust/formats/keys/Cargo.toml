@@ -1,6 +1,6 @@
 [package]
 name = "auth-chad-keys"
-description = "Public keys and signatures of the profile: ES256, Ed25519, RS256 (verification)"
+description = "Public keys and signatures of the profile: ES256, Ed25519, RS256 (verification), ML-DSA-65 (recovery key)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,11 +10,14 @@ publish.workspace = true
 
 [features]
 rs256-sign = ["rsa/encoding"]
+ml-dsa = ["dep:ml-dsa", "dep:rand_core"]
 
 [dependencies]
 auth-chad-core.workspace = true
 ed25519-dalek.workspace = true
+ml-dsa = { workspace = true, optional = true }
 p256.workspace = true
+rand_core = { workspace = true, optional = true }
 rsa.workspace = true
 serde.workspace = true
 serde_json.workspace = true
