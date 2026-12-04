@@ -265,34 +265,34 @@ impl SigningKey {
     pub fn sign_with(&self, message: &[u8], draws: &mut impl Draws) -> Result<Vec<u8>, KeyError> {
         match &self.0 {
             Secret::MlDsa44(k) => k.sign(message, draws),
-            _ => Ok(self.sign(message)),
+            _ => self.sign(message),
         }
     }
 
     /// A deterministic signature. ML-DSA-44 uses the deterministic variant of FIPS 204 here, for test vectors;
-    /// JOSE signatures of a device use [`SigningKey::sign_with`]. If its rejection loop ends without a signature (after
-    /// 16,384 tries, a negligible chance), it gives an empty signature, which no key accepts.
-    pub fn sign(&self, message: &[u8]) -> Vec<u8> {
+    /// JOSE signatures of a device use [`SigningKey::sign_with`]. Fails only for ML-DSA-44, if its rejection loop ends
+    /// without a signature (after 16,384 tries, a negligible chance).
+    pub fn sign(&self, message: &[u8]) -> Result<Vec<u8>, KeyError> {
         match &self.0 {
             Secret::Es256(k) => {
                 let sig: p256::ecdsa::Signature = k.sign(message);
-                sig.to_bytes().to_vec()
+                Ok(sig.to_bytes().to_vec())
             }
-            Secret::Ed25519(k) => k.sign(message).to_bytes().to_vec(),
+            Secret::Ed25519(k) => Ok(k.sign(message).to_bytes().to_vec()),
             #[cfg(feature = "rs256-sign")]
             Secret::Rs256(k) => {
                 let key = rsa::pkcs1v15::SigningKey::<sha2::Sha256>::new((**k).clone());
-                rsa::signature::SignatureEncoding::to_vec(&key.sign(message))
+                Ok(rsa::signature::SignatureEncoding::to_vec(&key.sign(message)))
             }
-            Secret::MlDsa44(k) => k.sign_deterministic(message).unwrap_or_default(),
+            Secret::MlDsa44(k) => k.sign_deterministic(message),
         }
     }
 
-    pub fn sign_der(&self, message: &[u8]) -> Vec<u8> {
+    pub fn sign_der(&self, message: &[u8]) -> Result<Vec<u8>, KeyError> {
         match &self.0 {
             Secret::Es256(k) => {
                 let sig: p256::ecdsa::Signature = k.sign(message);
-                sig.to_der().as_bytes().to_vec()
+                Ok(sig.to_der().as_bytes().to_vec())
             }
             Secret::Ed25519(_) | Secret::MlDsa44(_) => self.sign(message),
             #[cfg(feature = "rs256-sign")]

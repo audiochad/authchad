@@ -23,12 +23,12 @@ fn verifier(namespace: &str, key: &RecoveryKey) -> String {
 
 fn signature(namespace: &str, key: &RecoveryKey, challenge: &[u8; 32], user: UserId) -> String {
     let signer = auth_chad_recovery::recovery_signer(namespace, key.as_bytes()).unwrap();
-    b64(&signer.sign(&auth_chad_recovery::recovery_message(namespace, challenge, user)))
+    b64(&signer.sign(&auth_chad_recovery::recovery_message(namespace, challenge, user)).unwrap())
 }
 
 fn upgrade_signature(namespace: &str, key: &RecoveryKey, challenge: &[u8; 32], user: UserId) -> String {
     let signer = auth_chad_recovery::recovery_signer(namespace, key.as_bytes()).unwrap();
-    b64(&signer.sign(&auth_chad_recovery::upgrade_message(namespace, challenge, user)))
+    b64(&signer.sign(&auth_chad_recovery::upgrade_message(namespace, challenge, user)).unwrap())
 }
 
 fn verifier_mldsa(namespace: &str, key: &RecoveryKey) -> String {

@@ -139,7 +139,7 @@ fn forge(key: &SigningKey, edit: impl Fn(&mut Value, &mut Value), w: &World) -> 
         "ath": ath("tok"), "nonce": nonce(&w.keys, NOW).unwrap() });
     edit(&mut header, &mut claims);
     let input = format!("{}.{}", b64(header.to_string().as_bytes()), b64(claims.to_string().as_bytes()));
-    format!("{input}.{}", b64(&key.sign(input.as_bytes())))
+    format!("{input}.{}", b64(&key.sign(input.as_bytes()).unwrap()))
 }
 
 #[test]

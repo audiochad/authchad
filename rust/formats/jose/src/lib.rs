@@ -113,7 +113,7 @@ impl<'a> Unverified<'a> {
 
 /// A compact JWS with a deterministic signature, for keys of the server.
 pub fn sign<T: Serialize>(key: &SigningKey, header: &Header, payload: &T) -> Result<String, JoseError> {
-    signed(header, payload, |input| Ok(key.sign(input)))
+    signed(header, payload, |input| key.sign(input).map_err(|_| JoseError::Signature))
 }
 
 /// A compact JWS whose signature takes randomness from `draws` where the algorithm uses it (hedged ML-DSA-44).
@@ -202,7 +202,7 @@ mod tests {
 
     fn forge(header: &Value, payload: &Value) -> String {
         let input = format!("{}.{}", b64(header.to_string().as_bytes()), b64(payload.to_string().as_bytes()));
-        format!("{input}.{}", b64(&key().sign(input.as_bytes())))
+        format!("{input}.{}", b64(&key().sign(input.as_bytes()).unwrap()))
     }
 
     #[test]

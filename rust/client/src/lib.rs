@@ -743,7 +743,7 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         let mldsa =
             auth_chad_recovery::recovery_mldsa_signer(&self.namespace, key.as_bytes()).map_err(|_| Error::Key)?;
         let signature = mldsa.sign(message, &mut self.draws.clone()).map_err(|_| Error::Key)?;
-        put(body, "signature", json!(b64(&ed25519.sign(message))));
+        put(body, "signature", json!(b64(&ed25519.sign(message).map_err(|_| Error::Key)?)));
         put(body, "verifier_mldsa", json!(b64(&mldsa.public().to_bytes())));
         put(body, "signature_mldsa", json!(b64(&signature)));
         Ok(())

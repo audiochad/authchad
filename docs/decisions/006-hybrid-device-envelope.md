@@ -147,8 +147,8 @@ gives the long tail time.
   `provider::configured`), `KeySet::find` (ID tokens) and passkeys refuse it. The verifier takes the algorithm from the
   key: `Jwk::device_key` accepts `AKP`, `Jwk::key` does not.
 - **Clients:** `auth_chad_client::new_key(Algorithm::MlDsa44, draws)` makes one; signatures are hedged with the
-  client's `Draws` (`SigningKey::sign_with`, `jose::sign_with`). The JS client is unchanged: its sessions use WebCrypto
-  P-256.
+  client's `Draws` (`SigningKey::sign_with`, `jose::sign_with`). The JS client computes the fingerprint of an
+  ML-DSA-44 device key, so a person approves the device from the browser; its own session keys stay WebCrypto P-256.
 - **Limits:** the `DPoP` proof limit rose from 4,096 to 8,192 bytes (`auth_chad_dpop::MAX_PROOF`). A proof is about
   6 KB, an assertion about 3.5 KB. The production path (Cloudflare Worker, cloudflared, axum) passes it.
 - **Dependency:** `ml-dsa` is no longer optional in `auth-chad-keys` (the feature `ml-dsa` is gone): every server

@@ -94,11 +94,16 @@ impl SoftAuthenticator {
         Created { client_data_json: self.client_data("webauthn.create", challenge), attestation_object }
     }
 
+    /// The soft authenticator's key is ES256, which always signs.
     pub fn sign_assertion(&self, client_data_json: &[u8], flags: u8, count: u32, tail: &[u8]) -> Asserted {
         let authenticator_data = self.auth_data(flags, count, tail);
         let mut msg = authenticator_data.clone();
         msg.extend_from_slice(&sha256(client_data_json));
-        Asserted { client_data_json: client_data_json.to_vec(), authenticator_data, signature: self.key.sign_der(&msg) }
+        Asserted {
+            client_data_json: client_data_json.to_vec(),
+            authenticator_data,
+            signature: self.key.sign_der(&msg).unwrap_or_default(),
+        }
     }
 
     pub fn get(&self, challenge: &[u8], count: u32) -> Asserted {

@@ -95,21 +95,21 @@ fn jwks_are_strict() {
 #[test]
 fn a_key_never_accepts_another_algorithm() {
     let (ec, ed) = (SigningKey::es256(&[7; 32]).unwrap(), SigningKey::ed25519(&[7; 32]));
-    assert!(ec.public().verify(b"m", &ed.sign(b"m")).is_err());
-    assert!(ed.public().verify(b"m", &ec.sign(b"m")).is_err());
-    assert!(ec.public().verify_der(b"m", &ec.sign(b"m")).is_err());
-    assert!(ec.public().verify(b"m", &ec.sign_der(b"m")).is_err());
+    assert!(ec.public().verify(b"m", &ed.sign(b"m").unwrap()).is_err());
+    assert!(ed.public().verify(b"m", &ec.sign(b"m").unwrap()).is_err());
+    assert!(ec.public().verify_der(b"m", &ec.sign(b"m").unwrap()).is_err());
+    assert!(ec.public().verify(b"m", &ec.sign_der(b"m").unwrap()).is_err());
 }
 
 proptest! {
     #[test]
     fn signatures_round_trip(seed in any::<[u8; 32]>(), message in proptest::collection::vec(any::<u8>(), 0..64)) {
         let ed = SigningKey::ed25519(&seed);
-        prop_assert!(ed.public().verify(&message, &ed.sign(&message)).is_ok());
+        prop_assert!(ed.public().verify(&message, &ed.sign(&message).unwrap()).is_ok());
         prop_assert_eq!(ed.public().jwk().key(), Ok(ed.public()));
         if let Ok(ec) = SigningKey::es256(&seed) {
-            prop_assert!(ec.public().verify(&message, &ec.sign(&message)).is_ok());
-            prop_assert!(ec.public().verify_der(&message, &ec.sign_der(&message)).is_ok());
+            prop_assert!(ec.public().verify(&message, &ec.sign(&message).unwrap()).is_ok());
+            prop_assert!(ec.public().verify_der(&message, &ec.sign_der(&message).unwrap()).is_ok());
             prop_assert_eq!(ec.public().jwk().key(), Ok(ec.public()));
             prop_assert_eq!(&*ec.seed().unwrap(), &seed);
         }
@@ -170,13 +170,13 @@ fn ml_dsa_44_device_keys() {
     assert_eq!(a.len(), MLDSA44_SIGNATURE_LEN);
     assert_ne!(a, b, "hedged");
     assert_eq!((key.verify(b"m", &a), key.verify(b"m", &b)), (Ok(()), Ok(())));
-    assert_eq!(signer.sign(b"m"), signer.sign(b"m"), "deterministic");
-    assert_eq!(key.verify(b"m", &signer.sign(b"m")), Ok(()));
-    assert_eq!(key.verify_der(b"m", &signer.sign_der(b"m")), Ok(()));
+    assert_eq!(signer.sign(b"m").unwrap(), signer.sign(b"m").unwrap(), "deterministic");
+    assert_eq!(key.verify(b"m", &signer.sign(b"m").unwrap()), Ok(()));
+    assert_eq!(key.verify_der(b"m", &signer.sign_der(b"m").unwrap()), Ok(()));
     assert_eq!(key.verify(b"n", &a), Err(KeyError::Signature));
     assert_eq!(SigningKey::mldsa44(&[8; 32]).public().verify(b"m", &a), Err(KeyError::Signature));
     let ed = SigningKey::ed25519(&[7; 32]);
-    assert_eq!(key.verify(b"m", &ed.sign(b"m")), Err(KeyError::Signature));
+    assert_eq!(key.verify(b"m", &ed.sign(b"m").unwrap()), Err(KeyError::Signature));
     assert_eq!(ed.public().verify(b"m", &a), Err(KeyError::Signature));
     for len in [0, 64, MLDSA44_SIGNATURE_LEN - 1, MLDSA44_SIGNATURE_LEN + 1, MLDSA65_SIGNATURE_LEN] {
         let mut sig = a.clone();

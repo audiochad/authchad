@@ -1,7 +1,11 @@
 import { type Bytes, concat, unb64, utf8 } from "./encoding.js";
 import { AuthError } from "./errors.js";
 
-/** The canonical JWK of a public key (RFC 7638 members, sorted, no spaces), or an error if `text` is not one. */
+/** The length of an ML-DSA-44 public key (FIPS 204), the device keys of kty `AKP`. */
+const ML_DSA_44_PUBLIC_LENGTH = 1312;
+
+/** The canonical JWK of a public key (RFC 7638 members, sorted, no spaces), or an error if `text` is not one. An
+ * ML-DSA-44 device key is `{"alg":"ML-DSA-44","kty":"AKP","pub":…}` (draft-ietf-cose-dilithium, spec 00). */
 async function canonical(text: string): Promise<string> {
   let jwk: Record<string, unknown>;
   try {
@@ -17,6 +21,15 @@ async function canonical(text: string): Promise<string> {
   } else if (jwk.kty === "OKP" && jwk.crv === "Ed25519") {
     made = JSON.stringify({ crv: "Ed25519", kty: "OKP", x: str("x") });
     await check({ kty: "OKP", crv: "Ed25519", x: str("x") }, { name: "Ed25519" });
+  } else if (jwk.kty === "AKP" && jwk.alg === "ML-DSA-44") {
+    made = JSON.stringify({ alg: "ML-DSA-44", kty: "AKP", pub: str("pub") });
+    let key: Bytes;
+    try {
+      key = unb64(str("pub"));
+    } catch {
+      throw new AuthError("malformed");
+    }
+    if (key.length !== ML_DSA_44_PUBLIC_LENGTH) throw new AuthError("malformed");
   } else {
     throw new AuthError("malformed");
   }
