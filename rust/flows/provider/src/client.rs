@@ -152,14 +152,14 @@ pub fn register(ctx: &Ctx<'_>, draws: &mut impl Draws, document: &str) -> Result
     Ok(Decision { out: row.clone(), writes: [Write::insert(row)].into() })
 }
 
-/// A first-party client, from the application's configuration. Without keys it is a public client. Its keys are of
-/// ES256, Ed25519 or RS256: a device-only key (ML-DSA-44) is refused.
+/// A first-party client, from the application's configuration. Without keys it is a public client. Keys that no
+/// assertion can use (for example a device-only key, ML-DSA-44) are skipped; a key set without a usable key is refused.
 pub fn configured(id: &str, name: &str, redirect_uris: &[&str], jwks: Option<&KeySet>) -> Result<Client, Error> {
     let refused = Error(Code::InvalidClient);
     if redirect_uris.is_empty() || !redirect_uris.iter().all(|u| redirect_ok(u)) || id.contains("://") {
         return Err(refused);
     }
-    if jwks.is_some_and(|k| k.keys.is_empty() || k.keys.iter().any(|j| j.key().is_err())) {
+    if jwks.is_some_and(|k| !k.keys.iter().any(|j| j.key().is_ok())) {
         return Err(refused);
     }
     Ok(Client {

@@ -203,7 +203,7 @@ async fn enter<A: Service>(
     let t = named(&p, &name).await?;
     let bind = match crate::Caller::of(&parts)?.proof() {
         Some(proof) if who.0.binding() == Binding::Key(proof.jkt) => {
-            Bind::Key { jkt: proof.jkt, native: !headers.contains_key(header::ORIGIN) }
+            Bind::key(proof, !headers.contains_key(header::ORIGIN))?
         }
         Some(_) => return Err(Refused(Code::Forbidden)),
         None if matches!(p.tenancy, Tenancy::Path { .. }) => {

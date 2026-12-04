@@ -38,9 +38,10 @@ auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.4.0", fe
   hedged. The `DPoP` proof limit is now 8,192 bytes: proxies in front of the server must pass an 8 KB header.
   **API changes:** `Algorithm::MlDsa44`; `Algorithm::cose` returns `Option<i64>`; `Jwk::key` refuses ML-DSA-44 and
   `Jwk::device_key` accepts it; `from_canonical` accepts it; `Jwk::public` (`pub`); `SigningKey::{mldsa44, sign_with}`,
-  `jose::sign_with`, `session::Bind::key`, `Proof::device_only`; `SigningKey::{sign, sign_der}` return a `Result`; `provider::configured` refuses an empty key set or a
-  key it cannot use; the `ml-dsa` feature of `auth-chad-keys` is gone (always on). The TypeScript client shows the
-  fingerprint of an ML-DSA-44 device, so a person approves it from the browser; its own keys stay WebCrypto P-256.
+  `jose::sign_with`, `session::Bind::key`, `Proof::device_only`; `SigningKey::{sign, sign_der}` return a `Result`;
+  `provider::configured` refuses a key set without a usable key; the `ml-dsa` feature of `auth-chad-keys` is gone
+  (always on). The TypeScript client shows the fingerprint of an ML-DSA-44 device, so a person approves it from the
+  browser; its own keys stay WebCrypto P-256.
 
 ## 0.4.0 (2026-11-29)
 

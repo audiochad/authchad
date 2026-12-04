@@ -17,7 +17,8 @@ An OAuth 2.1 authorization server with two fixed levels ([decision 001](../docs/
 
 Registered by the application in its configuration. They use pushed requests (RFC 9126) and DPoP. Confidential clients
 use `private_key_jwt`. This is the base for login on tenant domains. Their client keys are ES256, Ed25519 or RS256: a
-configuration with a device-only key (ML-DSA-44, [00](00-conventions.md#profile-ac1)) is refused.
+device-only key (ML-DSA-44, [00](00-conventions.md#profile-ac1)) is never used, and a configuration without a usable
+key is refused.
 
 ## Connected apps
 

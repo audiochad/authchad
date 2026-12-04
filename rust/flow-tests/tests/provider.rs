@@ -345,6 +345,26 @@ fn connected_apps_cannot_use_device_only_keys() {
         assert!(provider::from_document(&s.w.ctx(), DOC, &doc).is_err(), "a client key");
         let keys: KeySet = serde_json::from_value(jwks(&device)).unwrap();
         assert!(provider::configured("app", "App", &["https://app.example/cb"], Some(&keys)).is_err());
+        let es = SigningKey::es256(&[73; 32]).unwrap();
+        let both = KeySet { keys: [device.public().jwk().named("d"), es.public().jwk().named("e")].into() };
+        let c = provider::configured("app", "App", &["https://app.example/cb"], Some(&both)).unwrap();
+        let none = KeySet { keys: Vec::new() };
+        assert!(provider::configured("app", "App", &["https://app.example/cb"], Some(&none)).is_err());
+        s.w.store.commit([Write::insert(c.clone())].into()).await.unwrap();
+        let make = |k: &SigningKey, kid: &str| {
+            let now = s.w.ctx().now;
+            let claims = serde_json::json!({ "iss": "app", "sub": "app", "aud": ISSUER, "iat": now.0, "exp": now.0 + 60, "jti": kid });
+            let header = auth_chad_jose::Header::new(k, "JWT").with_kid(kid);
+            auth_chad_jose::sign_with(k, &header, &claims, &mut s.w.draws()).unwrap()
+        };
+        let check = |text: String| {
+            let c = c.clone();
+            let w = &s.w;
+            async move { provider::check_client(&w.ctx(), &w.store, &c, Some(&text), &[ISSUER]).await }
+        };
+        let skipped = check(make(&device, "d")).await.map_err(auth_chad_core::Error::code);
+        assert_eq!(skipped, Err(Code::InvalidClient), "the device-only key is skipped");
+        assert!(check(make(&es, "e")).await.is_ok());
     });
 }
 
