@@ -458,6 +458,7 @@ dependencies = [
  "rustls",
  "serde_json",
  "ureq",
+ "webpki-roots",
 ]
 
 [[package]]

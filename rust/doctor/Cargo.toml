@@ -12,6 +12,7 @@ publish.workspace = true
 rustls.workspace = true
 serde_json = { workspace = true, features = ["std"] }
 ureq.workspace = true
+webpki-roots.workspace = true
 
 [lints]
 workspace = true

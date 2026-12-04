@@ -161,7 +161,7 @@ pub fn doctor(ctx: &AppContext, vars: &Vars) -> Result<(String, bool)> {
     let site = vars.cli.get("site").map(String::as_str).or(first).ok_or_else(|| message("site: an address"))?;
     let api = vars.cli.get("api").map_or(settings.issuer.as_str(), String::as_str);
     let checks = auth_chad_doctor::run(site.trim_end_matches('/'), api.trim_end_matches('/'));
-    Ok((auth_chad_doctor::text(&checks), checks.iter().all(|c| c.ok)))
+    Ok((auth_chad_doctor::text(&checks), auth_chad_doctor::passed(&checks)))
 }
 
 /// What an after-restore does, or did: the rows of each table.
