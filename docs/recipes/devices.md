@@ -38,6 +38,9 @@ impl<S: Store> Hooks<S> for App {
 
 - `commit_approve` gets the approval's own `"app"` field and the writes: add your rows, for example a key sealed to the
   device, in the same commit. `commit_revoke` does the same for a revocation, and can refuse it.
+- An approval again (a device that moves to a new encryption key) also reaches `commit_approve`: `request.device` is
+  an approved device. It is no new device, so send no new-device notice for it. A notice for it says that the device
+  got a new encryption key.
 - These hooks get `By { who, ip }`: who acts, and the address of the request, for your own audit rows. `ip` is `None`
   with `without_addresses`.
 - A hook refuses with a `Refusal`: a library code, or your own status and code (`Refusal::App`).

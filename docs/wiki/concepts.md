@@ -93,7 +93,7 @@ with a fake clock and fake random bytes.
 | Term | Meaning | In the code |
 |---|---|---|
 | **Library** | An implementation of the spec that an application includes in its own code. On these pages it means any implementation; the Rust crates are the first | `auth-chad` crate |
-| **Hybrid key exchange** | The TLS key exchange X25519MLKEM768: X25519 and ML-KEM-768 together. A recorded session stays secret while one of the two is unbroken. The doctor and the SMTP sender offer it first, with X25519 as fallback | rustls with `aws-lc-rs` and `prefer-post-quantum` |
+| **Hybrid key exchange** | The TLS key exchange X25519MLKEM768: X25519 and ML-KEM-768 together. A recorded session stays secret while one of the two is unbroken. The doctor and the SMTP sender offer it first, with X25519 as fallback. The doctor warns when the API does not choose it | rustls with `aws-lc-rs` and `prefer-post-quantum` |
 | **Realm** | One set of users, one passkey domain (RP ID), one login origin | `Config` |
 | **Tenant** | An organization or customer inside a realm. Each session belongs to one tenant. Without tenants, everything is in the root tenant | `Tenant`, `Tenant::ROOT` |
 | **Membership** | Permission for a user to enter a tenant, with your own columns such as a role | `Membership`, `Member` |
@@ -128,7 +128,7 @@ with a fake clock and fake random bytes.
 | **Suite (device)** | The HPKE KEM of a device encryption key and its envelope: `xwing` or `x25519`. A reader opens both; a writer makes `xwing` | `DeviceSuite`, `enc_suite` |
 | **X-Wing** | A hybrid KEM of ML-KEM-768 (post-quantum) and X25519. An attacker must break both. HPKE KEM ID `0x647a` | `DeviceSuite::XWing` |
 | **Harvest now, decrypt later** | Copying encrypted data today to open it once a quantum computer can break its key exchange | THREATS.md |
-| **Approval again** | A new device request of an approved user device, with a new encryption key; its approval replaces the device's envelope | `device::request_again`, `again` |
+| **Approval again** | A new device request of an approved user device, with a new encryption key; its approval replaces the device's envelope. It is no new device: the event is `device_approve_again`, and a new-device notice is wrong for it | `device::request_again`, `again` |
 | **Recovery key** | A long random key that the person stores, used to regain access. By default every signup makes one (`Policy::recovery_key_required`) | `RecoveryKey` |
 | **Verifier** | The public keys that the client derives from the recovery key: Ed25519 and ML-DSA-65. The server stores only these | `RecoveryKey.verifier`, `RecoveryKey.mldsa`, `recovery_signer` |
 | **ML-DSA-44** | A post-quantum signature algorithm (FIPS 204), with a 1,312-byte public key and a 2,420-byte signature. authchad accepts it for device keys only; its JWK has `kty` `AKP` | `Algorithm::MlDsa44`, `SigningKey::mldsa44`, `Jwk::device_key` |
