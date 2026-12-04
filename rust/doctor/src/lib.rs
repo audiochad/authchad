@@ -109,8 +109,8 @@ fn interleave(addresses: &[SocketAddr]) -> Vec<SocketAddr> {
 }
 
 /// Happy Eyeballs (RFC 8305): one attempt per address in the order of [`interleave`], each in its own thread. An
-/// attempt starts [`ATTEMPT_DELAY`] after the previous one, or at once when all attempts that run have failed. The first
-/// attempt that succeeds wins; the others end in their threads. `connect` gets the address and the deadline.
+/// attempt starts [`ATTEMPT_DELAY`] after the previous one, or at once when an attempt fails. The first attempt that
+/// succeeds wins; the others end in their threads. `connect` gets the address and the deadline.
 fn race<T, F>(addresses: &[SocketAddr], delay: Duration, deadline: Instant, connect: F) -> Option<T>
 where
     T: Send + 'static,
@@ -150,24 +150,31 @@ where
     }
 }
 
-fn tcp(address: SocketAddr, deadline: Instant) -> Option<TcpStream> {
-    let left = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())?;
-    TcpStream::connect_timeout(&address, left).ok()
+fn left(deadline: Instant) -> Option<Duration> {
+    deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())
 }
 
-fn handshake(config: &Arc<ClientConfig>, name: &ServerName<'static>, mut socket: TcpStream) -> Option<Tls> {
+/// A TCP connection and a complete TLS handshake with `address`, before `deadline`.
+fn handshake(
+    config: &Arc<ClientConfig>,
+    name: &ServerName<'static>,
+    address: SocketAddr,
+    deadline: Instant,
+) -> Option<Tls> {
     let mut conn = ClientConnection::new(Arc::clone(config), name.clone()).ok()?;
-    socket.set_read_timeout(Some(TIMEOUT)).ok()?;
-    socket.set_write_timeout(Some(TIMEOUT)).ok()?;
+    let mut socket = TcpStream::connect_timeout(&address, left(deadline)?).ok()?;
     while conn.is_handshaking() {
+        socket.set_read_timeout(Some(left(deadline)?)).ok()?;
+        socket.set_write_timeout(Some(left(deadline)?)).ok()?;
         conn.complete_io(&mut socket).ok()?;
     }
     Some(Tls::Chose(conn.negotiated_key_exchange_group().map(rustls::crypto::SupportedKxGroup::name)))
 }
 
 /// The key exchange group that the HTTPS endpoint chooses from the doctor's offer (X25519MLKEM768 first), after a
-/// complete handshake with a verified certificate. The handshake uses the first TCP connection of [`race`] over the
-/// addresses of the host, so a host with a slow or broken IPv6 (or IPv4) path is still checked.
+/// complete handshake with a verified certificate. Each attempt of [`race`] is a TCP connection and a handshake, so a
+/// failed or slow handshake on one address starts the next: a host with a broken IPv6 (or IPv4) path is still checked.
+/// A handshake that chooses a classical group is an answer, and it wins.
 fn key_exchange(url: &str) -> Tls {
     let Some((host, port)) = endpoint(url) else { return Tls::Unchecked };
     let roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
@@ -177,9 +184,8 @@ fn key_exchange(url: &str) -> Tls {
     let config = Arc::new(builder.with_root_certificates(roots).with_no_client_auth());
     let Ok(name) = ServerName::try_from(host.to_owned()) else { return Tls::Unchecked };
     let addresses = resolve(host, port);
-    race(&addresses, ATTEMPT_DELAY, Instant::now() + TIMEOUT, tcp)
-        .and_then(|socket| handshake(&config, &name, socket))
-        .unwrap_or(Tls::Unchecked)
+    let attempt = move |address, deadline| handshake(&config, &name, address, deadline);
+    race(&addresses, ATTEMPT_DELAY, Instant::now() + TIMEOUT, attempt).unwrap_or(Tls::Unchecked)
 }
 
 const HYBRID: &str = "api uses the hybrid TLS key exchange X25519MLKEM768";
@@ -433,6 +439,23 @@ mod tests {
             None
         );
         assert_eq!(race(&[], DELAY, Instant::now() + Duration::from_secs(20), none), None);
+    }
+
+    #[test]
+    fn a_failed_handshake_falls_back_to_the_next_address() {
+        let tried = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&tried);
+        // The IPv6 connections open, and their handshakes fail after 20 ms; IPv4 completes with a classical group.
+        let attempt = move |address: SocketAddr, _| {
+            seen.lock().map(|mut t| t.push(address)).ok()?;
+            thread::sleep(Duration::from_millis(20));
+            address.is_ipv4().then_some(Tls::Chose(Some(NamedGroup::X25519)))
+        };
+        let start = Instant::now();
+        let won = race(&[v6(1), v6(2), v4(1)], Duration::from_secs(10), start + Duration::from_secs(20), attempt);
+        assert_eq!(won, Some(Tls::Chose(Some(NamedGroup::X25519))), "a classical group is an answer");
+        assert_eq!(*tried.lock().unwrap(), [v6(1), v4(1)], "the next family after the failed handshake");
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
     }
 
     #[test]
