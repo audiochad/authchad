@@ -4,13 +4,15 @@ use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, NamedGroup, RootCertStore};
 use serde_json::json;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// The time between the starts of two connection attempts (RFC 8305, "Connection Attempt Delay").
+const ATTEMPT_DELAY: Duration = Duration::from_millis(250);
 
 pub struct Check {
     pub name: &'static str,
@@ -91,19 +93,88 @@ fn resolve(host: &str, port: u16) -> Vec<SocketAddr> {
     receive.recv_timeout(TIMEOUT).ok().and_then(Result::ok).unwrap_or_default()
 }
 
-fn handshake(config: &Arc<ClientConfig>, name: &ServerName<'static>, address: &SocketAddr) -> Option<Tls> {
+/// The addresses in the order of the attempts (RFC 8305, section 4): the family of the first address, then the other
+/// family, in turns. The order in a family is the order of the resolver.
+fn interleave(addresses: &[SocketAddr]) -> Vec<SocketAddr> {
+    let first = addresses.first().map(SocketAddr::is_ipv6);
+    let (same, other): (Vec<_>, Vec<_>) = addresses.iter().partition(|a| Some(a.is_ipv6()) == first);
+    let (mut same, mut other) = (same.into_iter(), other.into_iter());
+    let mut order = Vec::with_capacity(addresses.len());
+    loop {
+        match (same.next(), other.next()) {
+            (None, None) => return order,
+            (a, b) => order.extend(a.into_iter().chain(b).copied()),
+        }
+    }
+}
+
+/// Happy Eyeballs (RFC 8305): one attempt per address in the order of [`interleave`], each in its own thread. An
+/// attempt starts [`ATTEMPT_DELAY`] after the previous one, or at once when an attempt fails. The first attempt that
+/// succeeds wins; the others end in their threads. `connect` gets the address and the deadline.
+fn race<T, F>(addresses: &[SocketAddr], delay: Duration, deadline: Instant, connect: F) -> Option<T>
+where
+    T: Send + 'static,
+    F: Fn(SocketAddr, Instant) -> Option<T> + Send + Sync + 'static,
+{
+    let connect = Arc::new(connect);
+    let (send, receive) = mpsc::channel();
+    let mut waiting = interleave(addresses).into_iter();
+    let mut running = 0_usize;
+    let mut next_start = Instant::now();
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            return None;
+        }
+        if now >= next_start
+            && let Some(address) = waiting.next()
+        {
+            let (send, connect) = (send.clone(), Arc::clone(&connect));
+            thread::spawn(move || send.send(connect(address, deadline)));
+            running += 1;
+            next_start = now + delay;
+        }
+        if running == 0 {
+            return None;
+        }
+        let wake = if waiting.len() > 0 { next_start.min(deadline) } else { deadline };
+        match receive.recv_timeout(wake.saturating_duration_since(Instant::now())) {
+            Ok(Some(winner)) => return Some(winner),
+            Ok(None) => {
+                running -= 1;
+                next_start = Instant::now();
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+}
+
+fn left(deadline: Instant) -> Option<Duration> {
+    deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())
+}
+
+/// A TCP connection and a complete TLS handshake with `address`, before `deadline`.
+fn handshake(
+    config: &Arc<ClientConfig>,
+    name: &ServerName<'static>,
+    address: SocketAddr,
+    deadline: Instant,
+) -> Option<Tls> {
     let mut conn = ClientConnection::new(Arc::clone(config), name.clone()).ok()?;
-    let mut socket = TcpStream::connect_timeout(address, TIMEOUT).ok()?;
-    socket.set_read_timeout(Some(TIMEOUT)).ok()?;
-    socket.set_write_timeout(Some(TIMEOUT)).ok()?;
+    let mut socket = TcpStream::connect_timeout(&address, left(deadline)?).ok()?;
     while conn.is_handshaking() {
+        socket.set_read_timeout(Some(left(deadline)?)).ok()?;
+        socket.set_write_timeout(Some(left(deadline)?)).ok()?;
         conn.complete_io(&mut socket).ok()?;
     }
     Some(Tls::Chose(conn.negotiated_key_exchange_group().map(rustls::crypto::SupportedKxGroup::name)))
 }
 
 /// The key exchange group that the HTTPS endpoint chooses from the doctor's offer (X25519MLKEM768 first), after a
-/// complete handshake with a verified certificate. It tries every address of the host.
+/// complete handshake with a verified certificate. Each attempt of [`race`] is a TCP connection and a handshake, so a
+/// failed or slow handshake on one address starts the next: a host with a broken IPv6 (or IPv4) path is still checked.
+/// A handshake that chooses a classical group is an answer, and it wins.
 fn key_exchange(url: &str) -> Tls {
     let Some((host, port)) = endpoint(url) else { return Tls::Unchecked };
     let roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
@@ -112,7 +183,9 @@ fn key_exchange(url: &str) -> Tls {
     };
     let config = Arc::new(builder.with_root_certificates(roots).with_no_client_auth());
     let Ok(name) = ServerName::try_from(host.to_owned()) else { return Tls::Unchecked };
-    resolve(host, port).iter().find_map(|a| handshake(&config, &name, a)).unwrap_or(Tls::Unchecked)
+    let addresses = resolve(host, port);
+    let attempt = move |address, deadline| handshake(&config, &name, address, deadline);
+    race(&addresses, ATTEMPT_DELAY, Instant::now() + TIMEOUT, attempt).unwrap_or(Tls::Unchecked)
 }
 
 const HYBRID: &str = "api uses the hybrid TLS key exchange X25519MLKEM768";
@@ -301,6 +374,97 @@ mod tests {
         assert_eq!(key_exchange("https://127.0.0.1:9"), Tls::Unchecked, "connection refused");
         assert_eq!(key_exchange("https://name.invalid"), Tls::Unchecked, "no address");
         assert_eq!(key_exchange("http://example.com"), Tls::Unchecked);
+    }
+
+    fn v6(n: u16) -> SocketAddr {
+        SocketAddr::from(([0x2001, 0xdb8, 0, 0, 0, 0, 0, n], 443))
+    }
+
+    fn v4(n: u8) -> SocketAddr {
+        SocketAddr::from(([192, 0, 2, n], 443))
+    }
+
+    #[test]
+    fn attempts_alternate_the_families() {
+        assert_eq!(interleave(&[v6(1), v6(2), v6(3), v4(1), v4(2)]), [v6(1), v4(1), v6(2), v4(2), v6(3)]);
+        assert_eq!(interleave(&[v4(1), v4(2), v6(1)]), [v4(1), v6(1), v4(2)], "the first family starts");
+        assert_eq!(interleave(&[v6(1), v6(2)]), [v6(1), v6(2)]);
+        assert_eq!(interleave(&[]), []);
+    }
+
+    /// A fake connection: each address answers after its time, or never (`None`).
+    fn fake(plan: Vec<(SocketAddr, Option<u64>)>) -> impl Fn(SocketAddr, Instant) -> Option<SocketAddr> {
+        move |address, deadline| {
+            let after = plan.iter().find(|(a, _)| *a == address).and_then(|(_, after)| *after);
+            let Some(ms) = after else {
+                thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                return None;
+            };
+            thread::sleep(Duration::from_millis(ms));
+            Some(address)
+        }
+    }
+
+    const DELAY: Duration = Duration::from_millis(100);
+
+    #[test]
+    fn a_hanging_ipv6_address_loses_to_ipv4() {
+        let start = Instant::now();
+        let won = race(&[v6(1), v6(2), v4(1)], DELAY, start + Duration::from_secs(5), fake(vec![(v4(1), Some(0))]));
+        assert_eq!(won, Some(v4(1)));
+        let took = start.elapsed();
+        assert!(took >= DELAY && took < Duration::from_secs(2), "the second attempt starts after the delay: {took:?}");
+    }
+
+    #[test]
+    fn the_first_connection_wins() {
+        let plan = vec![(v6(1), Some(400)), (v4(1), Some(0))];
+        let won = race(&[v6(1), v4(1)], DELAY, Instant::now() + Duration::from_secs(5), fake(plan));
+        assert_eq!(won, Some(v4(1)), "a later attempt that connects first wins");
+        let plan = vec![(v6(1), Some(0)), (v4(1), Some(0))];
+        let won = race(&[v6(1), v4(1)], DELAY, Instant::now() + Duration::from_secs(5), fake(plan));
+        assert_eq!(won, Some(v6(1)), "the next attempt waits for the delay");
+    }
+
+    #[test]
+    fn a_failed_attempt_starts_the_next_at_once() {
+        let failed = |address: SocketAddr, _| (address == v4(1)).then_some(address);
+        let start = Instant::now();
+        let won = race(&[v6(1), v6(2), v6(3), v4(1)], Duration::from_secs(10), start + Duration::from_secs(20), failed);
+        assert_eq!(won, Some(v4(1)));
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+        let none = |_: SocketAddr, _| None::<()>;
+        assert_eq!(
+            race(&[v6(1), v4(1)], Duration::from_secs(10), Instant::now() + Duration::from_secs(20), none),
+            None
+        );
+        assert_eq!(race(&[], DELAY, Instant::now() + Duration::from_secs(20), none), None);
+    }
+
+    #[test]
+    fn a_failed_handshake_falls_back_to_the_next_address() {
+        let tried = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&tried);
+        // The IPv6 connections open, and their handshakes fail after 20 ms; IPv4 completes with a classical group.
+        let attempt = move |address: SocketAddr, _| {
+            seen.lock().map(|mut t| t.push(address)).ok()?;
+            thread::sleep(Duration::from_millis(20));
+            address.is_ipv4().then_some(Tls::Chose(Some(NamedGroup::X25519)))
+        };
+        let start = Instant::now();
+        let won = race(&[v6(1), v6(2), v4(1)], Duration::from_secs(10), start + Duration::from_secs(20), attempt);
+        assert_eq!(won, Some(Tls::Chose(Some(NamedGroup::X25519))), "a classical group is an answer");
+        assert_eq!(*tried.lock().unwrap(), [v6(1), v4(1)], "the next family after the failed handshake");
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn the_deadline_ends_the_race() {
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(300);
+        assert_eq!(race(&[v6(1), v4(1), v6(2)], DELAY, deadline, fake(vec![])), None);
+        let took = start.elapsed();
+        assert!(took >= Duration::from_millis(300) && took < Duration::from_secs(2), "{took:?}");
     }
 
     #[test]

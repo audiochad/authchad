@@ -2,34 +2,55 @@
 // page of the TypeScript client (build `js/client` first) with cookies, DPoP and end-to-end encryption. Needs no packages.
 import { spawn } from "node:child_process";
 import { cpSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-const dir = mkdtempSync(join(tmpdir(), "auth-chad-"));
 const loco = process.argv[2] === "loco";
 const js = process.argv[2] === "js";
-const url = loco ? "http://localhost:5150/" : "http://localhost:3000/";
 const children = [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// A server that stops when the run did not stop it ends the run: the page would talk to nothing, or to the server of
+// another run on the same port.
+let died = null;
 async function until(what, f, seconds = 15) {
-  for (let i = 0; i < seconds * 20; i++) {
-    try { const v = await f(); if (v) return v; } catch {}
-    await sleep(50);
+  let last;
+  for (const end = Date.now() + seconds * 1000; Date.now() < end; await sleep(50)) {
+    if (died) throw died;
+    try { const v = await f(); if (v) return v; last = v; } catch (e) { last = e; }
   }
-  throw new Error("timeout: " + what);
+  throw new Error(`timeout: ${what} (last: ${last})`);
 }
+
+/** Port 0 gives a free port; another port must be free. Two runs at the same time each get their own server. */
+const free = (port) => new Promise((r, x) => {
+  const s = createServer().once("error", (e) => x(new Error(`port ${port} is in use: ${e.code}`)));
+  s.listen(port, "127.0.0.1", () => { const { port } = s.address(); s.close(() => r(port)); });
+});
+const port = await free(loco ? 5150 : 0);
+const url = `http://localhost:${port}/`;
+const dir = mkdtempSync(join(tmpdir(), "auth-chad-"));
 
 function server(extra = {}) {
   const cwd = mkdtempSync(join(dir, "server-"));
   if (loco) cpSync(join(root, "loco/example/config"), join(cwd, "config"), { recursive: true });
-  const env = { ...process.env, AUTH_CHAD_MASTER: Buffer.alloc(32, 1).toString("base64url"), ...extra };
+  const env = { ...process.env, AUTH_CHAD_MASTER: Buffer.alloc(32, 1).toString("base64url"), MINIMAL_PORT: String(port), ...extra };
   const [bin, args] = loco ? ["loco/target/debug/example-loco", ["start"]] : ["target/debug/example-minimal", []];
   const child = spawn(join(root, bin), args, { cwd, env, stdio: "inherit" });
+  child.once("exit", (code, signal) => { if (!child.stopping) died = new Error(`the server stopped: ${signal ?? code}`); });
   children.push(child);
   return child;
+}
+
+async function stop(child) {
+  child.stopping = true;
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const stopped = new Promise((r) => child.once("exit", r));
+  child.kill();
+  await stopped;
 }
 
 try {
@@ -55,13 +76,15 @@ try {
   let { authenticatorId } = await send("WebAuthn.addVirtualAuthenticator", { options });
   const out = () => evaluate("document.querySelector('#out')?.textContent");
   const click = (id) => evaluate(`document.querySelector("${id}").click()`);
-  const shows = (text) => until(text, async () => (await out())?.includes(text));
+  const shows = (text) => until(text, async () => {
+    const now = await out();
+    if (now?.includes(text)) return true;
+    throw new Error(`the page shows ${JSON.stringify(now)}`);
+  });
   const cookies = async () => (await send("Network.getAllCookies")).cookies.length;
   if (js) {
     for (const [query, e2ee] of [["", false], ["binding=dpop", false], ["e2ee=1", true], ["binding=dpop&e2ee=1", true]]) {
-      const stopped = new Promise((r) => running.once("exit", r));
-      running.kill();
-      await stopped;
+      await stop(running);
       running = server({ MINIMAL_JS: join(root, "../js"), ...(e2ee ? { MINIMAL_E2EE: "1" } : {}) });
       await until("server", async () => (await fetch(url)).ok);
       await send("WebAuthn.removeVirtualAuthenticator", { authenticatorId });
@@ -134,7 +157,7 @@ try {
   console.log("all ok");
   }
 } finally {
-  for (const c of children) c.kill();
+  for (const c of children) { c.stopping = true; c.kill(); }
   await sleep(300);
   rmSync(dir, { recursive: true, force: true });
 }
