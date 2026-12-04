@@ -223,19 +223,21 @@ mod sealing {
         Ok(K::sk_to_pk(&secret).to_bytes().to_vec())
     }
 
+    /// HPKE base mode, single shot: seals `buffer` in place with `aad` and returns `enc` and the tag.
     fn seal<K: Kem>(
         draws: &mut impl Draws,
         recipient: &[u8],
         info: &[u8],
-        ciphertext: &mut [u8; SECRET_LEN],
+        aad: &[u8],
+        buffer: &mut [u8],
     ) -> Result<(Vec<u8>, [u8; 16]), OpenError> {
         let key = K::PublicKey::from_bytes(recipient).map_err(|_| OpenError)?;
         let (encapped, tag) = hpke::single_shot_seal_inout_detached_with_rng::<Aead, Kdf, K>(
             &OpModeS::Base,
             &key,
             info,
-            ciphertext.as_mut_slice().into(),
-            &[],
+            buffer.into(),
+            aad,
             &mut Rng(draws),
         )
         .map_err(|_| OpenError)?;
@@ -244,22 +246,25 @@ mod sealing {
         Ok((encapped.to_bytes().to_vec(), tag_bytes))
     }
 
+    /// HPKE base mode, single shot: opens `buffer` in place with `aad`.
     fn open<K: Kem>(
         key: &[u8; 32],
         info: &[u8],
-        envelope: &DeviceEnvelope,
-        out: &mut [u8; SECRET_LEN],
+        aad: &[u8],
+        enc: &[u8],
+        tag: &[u8; 16],
+        buffer: &mut [u8],
     ) -> Result<(), OpenError> {
         let secret = K::PrivateKey::from_bytes(key).map_err(|_| OpenError)?;
-        let encapped = K::EncappedKey::from_bytes(&envelope.enc).map_err(|_| OpenError)?;
-        let tag = hpke::aead::AeadTag::<Aead>::from_bytes(&envelope.tag).map_err(|_| OpenError)?;
+        let encapped = K::EncappedKey::from_bytes(enc).map_err(|_| OpenError)?;
+        let tag = hpke::aead::AeadTag::<Aead>::from_bytes(tag).map_err(|_| OpenError)?;
         hpke::single_shot_open_inout_detached::<Aead, Kdf, K>(
             &OpModeR::Base,
             &secret,
             &encapped,
             info,
-            out.as_mut_slice().into(),
-            &[],
+            buffer.into(),
+            aad,
             &tag,
         )
         .map_err(|_| OpenError)
@@ -277,8 +282,8 @@ mod sealing {
         let mut ciphertext = *secret;
         let info = context.info();
         let sealed = match suite {
-            DeviceSuite::X25519 => seal::<X25519HkdfSha256>(draws, recipient, &info, &mut ciphertext),
-            DeviceSuite::XWing => seal::<XWingRejectNonContrib>(draws, recipient, &info, &mut ciphertext),
+            DeviceSuite::X25519 => seal::<X25519HkdfSha256>(draws, recipient, &info, &[], &mut ciphertext),
+            DeviceSuite::XWing => seal::<XWingRejectNonContrib>(draws, recipient, &info, &[], &mut ciphertext),
         };
         let Ok((enc, tag)) = sealed else {
             ciphertext.zeroize();
@@ -298,11 +303,132 @@ mod sealing {
         }
         let mut out = Zeroizing::new(envelope.ciphertext);
         let info = context.info();
+        let (enc, tag) = (&envelope.enc, &envelope.tag);
         match envelope.suite {
-            DeviceSuite::X25519 => open::<X25519HkdfSha256>(&key.secret, &info, envelope, &mut out)?,
-            DeviceSuite::XWing => open::<XWingRejectNonContrib>(&key.secret, &info, envelope, &mut out)?,
+            DeviceSuite::X25519 => open::<X25519HkdfSha256>(&key.secret, &info, &[], enc, tag, out.as_mut_slice())?,
+            DeviceSuite::XWing => open::<XWingRejectNonContrib>(&key.secret, &info, &[], enc, tag, out.as_mut_slice())?,
         }
         Ok(out)
+    }
+
+    /// The official vectors (`tests/vectors/official/hpke.json`) on the private `seal` and `open` that the public
+    /// functions call, with the vectors' ephemeral input as the draws.
+    #[cfg(test)]
+    mod conformance {
+        #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, clippy::panic)]
+
+        use alloc::vec::Vec;
+
+        use auth_chad_core::Draws;
+        use hpke::aead::Aead as _;
+        use hpke::kdf::Kdf as _;
+        use hpke::kem::{X25519HkdfSha256, XWingRejectNonContrib};
+        use hpke::{Deserializable, Kem};
+        use serde_json::Value;
+
+        use super::{Aead, Kdf, open, public, seal};
+
+        const FILE: &str = include_str!("../tests/vectors/official/hpke.json");
+
+        /// Gives the vector's bytes in order, once. A draw past the end or a byte left over fails the test.
+        struct Exact(Vec<u8>, usize);
+
+        impl Exact {
+            fn new(bytes: Vec<u8>) -> Self {
+                Self(bytes, 0)
+            }
+
+            fn used_all(&self) -> bool {
+                self.1 == self.0.len()
+            }
+        }
+
+        impl Draws for Exact {
+            fn fill(&mut self, _: &'static str, out: &mut [u8]) {
+                let end = self.1 + out.len();
+                out.copy_from_slice(self.0.get(self.1..end).expect("more draws than the vector has"));
+                self.1 = end;
+            }
+        }
+
+        fn unhex(v: &Value) -> Vec<u8> {
+            let text = v.as_str().unwrap();
+            (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect()
+        }
+
+        fn file() -> Value {
+            serde_json::from_str(FILE).unwrap()
+        }
+
+        /// One HPKE vector of base mode, encryption 0: the recipient's public key, the sealed bytes from the
+        /// vector's `ikmE`, and opening them. Both with the vector's `aad`.
+        fn hpke_vector<K: Kem>(v: &Value) {
+            assert_eq!(v["mode"], 0);
+            assert_eq!(v["kem_id"], K::KEM_ID);
+            assert_eq!(v["kdf_id"], Kdf::KDF_ID);
+            assert_eq!(v["aead_id"], Aead::AEAD_ID);
+            let sk: [u8; 32] = unhex(&v["skRm"]).try_into().unwrap();
+            let (pk, info, enc) = (unhex(&v["pkRm"]), unhex(&v["info"]), unhex(&v["enc"]));
+            assert_eq!(public::<K>(&sk).unwrap(), pk);
+            let e = &v["encryptions"][0];
+            let (aad, pt, ct) = (unhex(&e["aad"]), unhex(&e["pt"]), unhex(&e["ct"]));
+            let (body, tag) = ct.split_at(ct.len() - 16);
+            let tag: [u8; 16] = tag.try_into().unwrap();
+
+            let mut draws = Exact::new(unhex(&v["ikmE"]));
+            let mut buffer = pt.clone();
+            let (sealed_enc, sealed_tag) = seal::<K>(&mut draws, &pk, &info, &aad, &mut buffer).unwrap();
+            assert!(draws.used_all(), "ikmE is the whole ephemeral input");
+            assert_eq!(sealed_enc, enc);
+            assert_eq!(buffer, body);
+            assert_eq!(sealed_tag, tag);
+
+            let mut buffer = body.to_vec();
+            open::<K>(&sk, &info, &aad, &enc, &tag, &mut buffer).unwrap();
+            assert_eq!(buffer, pt);
+            let mut buffer = body.to_vec();
+            assert!(open::<K>(&sk, &info, &[], &enc, &tag, &mut buffer).is_err(), "the aad is bound");
+        }
+
+        #[test]
+        fn rfc9180_a_2_1_x25519() {
+            let f = file();
+            assert_eq!(f["rfc9180"]["vector"]["kem_id"], 0x0020);
+            hpke_vector::<X25519HkdfSha256>(&f["rfc9180"]["vector"]);
+        }
+
+        #[test]
+        fn hpke_pq_a_5_xwing() {
+            let f = file();
+            assert_eq!(f["hpke_pq"]["vector"]["kem_id"], 0x647a);
+            hpke_vector::<XWingRejectNonContrib>(&f["hpke_pq"]["vector"]);
+        }
+
+        /// X-Wing draft 11: key generation from the seed (`public`), encapsulation from `eseed` (the `enc` of `seal`)
+        /// and decapsulation by the same KEM type.
+        #[test]
+        fn xwing_kem() {
+            type K = XWingRejectNonContrib;
+            let f = file();
+            let vectors = f["xwing_kem"]["vectors"].as_array().unwrap();
+            assert_eq!(vectors.len(), 3);
+            for v in vectors {
+                let sk: [u8; 32] = unhex(&v["sk"]).try_into().unwrap();
+                assert_eq!(unhex(&v["seed"]), sk);
+                let (pk, ct) = (unhex(&v["pk"]), unhex(&v["ct"]));
+                assert_eq!(public::<K>(&sk).unwrap(), pk);
+
+                let mut draws = Exact::new(unhex(&v["eseed"]));
+                let (enc, _) = seal::<K>(&mut draws, &pk, &[], &[], &mut []).unwrap();
+                assert!(draws.used_all(), "eseed is the whole ephemeral input");
+                assert_eq!(enc, ct);
+
+                let secret = <K as Kem>::PrivateKey::from_bytes(&sk).unwrap();
+                let encapped = <K as Kem>::EncappedKey::from_bytes(&ct).unwrap();
+                let shared = K::decap(&secret, None, &encapped).unwrap();
+                assert_eq!(shared.0.as_slice(), unhex(&v["ss"]).as_slice());
+            }
+        }
     }
 }
 
