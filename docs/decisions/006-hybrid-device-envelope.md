@@ -46,6 +46,16 @@ no change. Token hashes, MACs and HKDF use SHA-256 with 256-bit secrets and also
   labels and the vectors can still change. Pin the version, and check the vectors against the RFC when it is published.
 - The crate is `no_std` with `alloc`, so the e2ee flow and the wasm client can use it.
 
+## Draft tracking
+
+- X-Wing (draft-connolly-cfrg-xwing-kem) and HPKE-PQ (draft-ietf-hpke-pq) are drafts. The KEM ID `0x647a`, the
+  labels and the vectors can still change.
+- The conformance tests run the official vectors of draft-connolly-cfrg-xwing-kem-11 and draft-ietf-hpke-pq-05 on our
+  `seal` and `open` ([spec 12](../../spec/12-e2ee.md#hpke-profile)).
+- When the RFCs are published, fetch the final vectors and run them on the same code.
+- If the KEM ID or the construction changes, add a new suite tag (for example `xwing2`). Do not change `xwing` in
+  place: stored `xwing` envelopes and device keys must still open.
+
 ## Sizes
 
 | Part | `x25519` | `xwing` |
