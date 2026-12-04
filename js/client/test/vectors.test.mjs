@@ -70,9 +70,23 @@ test("device envelope: a server from before the suites sends none, and it is x25
   const v = read("flows/e2ee/tests/vectors/device-envelope.json").x25519.valid;
   const { suite, ...old } = v.envelope_json;
   assert.equal(suite, "x25519");
-  const ask = { namespace: v.namespace, user: v.user, device: v.device_id };
+  const ask = { namespace: v.namespace, user: v.user, device: v.device_id, suite: "x25519" };
   assert.equal(hex(await e2ee.openOnDevice(unhex(v.skRm), old, ask)), v.secret);
   await assert.rejects(e2ee.openOnDevice(unhex(v.skRm), { ...old, suite: "kyber" }, ask), { code: "malformed" });
+});
+
+test("device envelope: the suite comes from the device's key, never from the server", async () => {
+  const file = read("flows/e2ee/tests/vectors/device-envelope.json");
+  const v = file.xwing.valid;
+  const ask = { namespace: v.namespace, user: v.user, device: v.device_id };
+  await assert.rejects(e2ee.openOnDevice(unhex(v.skRm), v.envelope_json, ask), { code: "key" }, "the caller names the suite");
+  const { suite, ...unnamed } = v.envelope_json;
+  assert.equal(suite, "xwing");
+  await assert.rejects(e2ee.openOnDevice(unhex(v.skRm), unnamed, { ...ask, suite: "xwing" }), { code: "key" }, "no suite is x25519");
+  const x = file.x25519.valid;
+  const relabelled = { ...x.envelope_json, suite: "xwing" };
+  const xAsk = { namespace: x.namespace, user: x.user, device: x.device_id, suite: "x25519" };
+  await assert.rejects(e2ee.openOnDevice(unhex(x.skRm), relabelled, xAsk), { code: "key" }, "a server cannot change the suite");
 });
 
 // An independent X-Wing HPKE implementation (@hpke/core with @hpke/hybridkem-x-wing, test only) opens the Rust vector,

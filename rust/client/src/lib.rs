@@ -735,7 +735,8 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
     }
 
     /// Asks that a person approve this device again, with a new encryption key `key`, for example to move from
-    /// `x25519` to `xwing`. The device keeps its ID; the approval replaces its envelope. Poll as for a new device, then
+    /// `x25519` to `xwing`. `scope` is the device's own (another gets `invalid_scope`); the server keeps its name and
+    /// data. The device keeps its ID; the approval replaces its envelope. Poll as for a new device, then
     /// keep `key` and forget the old one.
     #[cfg(feature = "e2ee")]
     pub async fn request_device_again(

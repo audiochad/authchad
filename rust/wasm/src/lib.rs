@@ -74,9 +74,11 @@ fn suite(text: &str) -> Result<DeviceSuite, JsError> {
     DeviceSuite::parse(text).ok_or_else(|| fail("malformed"))
 }
 
+/// The key bytes are zeroed on every path: they are owned before the suite is parsed.
 fn private_key(suite_text: &str, key: Vec<u8>) -> Result<DeviceKey, JsError> {
+    let bytes = owned::<32>(key, "a device's private key has 32 bytes")?;
     let suite = suite(suite_text)?;
-    Ok(DeviceKey::from_bytes(suite, *owned::<32>(key, "a device's private key has 32 bytes")?))
+    Ok(DeviceKey::from_bytes(suite, *bytes))
 }
 
 fn device(id: &str) -> Result<DeviceId, JsError> {

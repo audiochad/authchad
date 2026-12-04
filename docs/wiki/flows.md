@@ -167,7 +167,8 @@ sequenceDiagram
   the approval's commit and in each token answer; revoking the device deletes it. A machine never gets one. See
   [spec 12](../../spec/12-e2ee.md#user-devices).
 - **Approving a device again:** an approved user device sends a new request with its `device_id`, a new encryption key
-  and a DPoP proof of its own key (`device::request_again`). The page shows `again`; the device's own user approves it,
+  and a DPoP proof of its own key (`device::request_again`). It moves the key only: another scope gets
+  `invalid_scope`, and the name and data stay. The page shows `again`; the device's own user approves it,
   and the new envelope replaces the old one in the same commit. This moves an `x25519` device to `xwing`.
 - **End dates:** `Policy::x25519_requests_until` refuses new `x25519` requests; `Policy::x25519_envelopes_until` leaves
   `x25519` envelopes out of token answers.

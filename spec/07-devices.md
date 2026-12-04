@@ -12,7 +12,8 @@ is shown on the device: 80 bits of the SHA-256 of the canonical JWK, followed by
 one.
 
 An approved user device can ask to be approved again with a new encryption key, for example to move to `xwing`: its
-request names its device ID and has a DPoP proof of its device key ([12](12-e2ee.md#user-devices)).
+request names its device ID and has a DPoP proof of its device key ([12](12-e2ee.md#user-devices)). It moves the key
+only: a scope other than the device's is refused (`invalid_scope`), and the device's stored name and data stay.
 
 ## Approval
 
@@ -27,7 +28,7 @@ request names its device ID and has a DPoP proof of its device key ([12](12-e2ee
 - With end-to-end encryption, the approval of a user device that sent an encryption key carries the identity key
   sealed to it with the key's suite, and stores it in the approval's commit. A machine never gets one.
 - An approval again is shown as one. Only the device's own user approves it, as a user device. It replaces the device's
-  envelope and keeps its ID and tokens.
+  envelope and keeps its ID, tokens, name, scope and data.
 
 ## Tokens
 

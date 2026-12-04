@@ -152,6 +152,10 @@ await auth.approveDevice(code);                     // after a fresh login
 The client computes the fingerprint from the device's canonical JWK and its encryption key, of the suite that the
 server names (`xwing`, or `x25519` for devices from before) ([spec 07](../../spec/07-devices.md)). `waiting.again` is
 true for a device that asks to be approved again; `approveUserDevice` seals with `waiting.encSuite`.
+
+A user device that opens its envelope with `openOnDevice(key, envelope, { namespace, user, device, suite })` names the
+suite that its key was made with (`devicePublicKey(key, suite)`), and keeps it with the key. The suite never comes
+from the server: an envelope of another suite, or one without a suite for an `xwing` key, gets `key`.
 A server that sends a different fingerprint gets `fingerprint_mismatch`.
 
 ## Errors

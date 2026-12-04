@@ -251,12 +251,17 @@ fn a_device_is_approved_again_with_a_new_key_and_its_envelope_is_replaced() {
         assert_eq!(code(again(&key, ASK, r.device).await), Some(Code::InvalidRequest), "a new key is the point");
         let unknown = auth_chad_core::DeviceId([9; 16]);
         assert_eq!(code(again(&key, new, unknown).await), Some(Code::InvalidRequest));
+        let wider = Request { scope: "user admin", ..new };
+        assert_eq!(code(again(&key, wider, r.device).await), Some(Code::InvalidScope), "a key move keeps the scope");
 
-        let asked = done(w, again(&key, new, r.device).await.unwrap()).await;
+        let renamed = Request { name: "other", data: "{\"admin\":true}", ..new };
+        let asked = done(w, again(&key, renamed, r.device).await.unwrap()).await;
         assert_eq!(asked.device, r.device, "the same device");
         let waiting = device::find(&w.ctx(), &w.store, &asked.user_code).await.unwrap();
         assert!(waiting.again());
         assert_eq!(waiting.enc_suite(), Some(DeviceSuite::XWing));
+        let shown = waiting.request();
+        assert_eq!((shown.name.as_str(), shown.scope.as_str(), shown.data.as_str()), ("laptop", "user", "{}"));
         let stranger = Person::join(w, 2, "john").await;
         let fresh = stranger.fresh(w).await;
         let theirs = device::approve(&w.ctx(), &w.store, &mut w.draws(), fresh, &waiting, DeviceKind::User).await;
@@ -273,7 +278,30 @@ fn a_device_is_approved_again_with_a_new_key_and_its_envelope_is_replaced() {
         assert_eq!(device_envelope(&w.store, p.id, r.device).await, Ok(Some(next)), "the old envelope is gone");
         let device = w.store.get::<Device>(&[r.device.store()]).await.unwrap().unwrap().row;
         assert_eq!((device.created, device.revoked), (created, false));
+        assert_eq!((device.name.as_str(), device.scope.as_str(), device.data.as_str()), ("laptop", "user", "{}"));
         let got = device::poll(&w.ctx(), &w.store, &mut w.draws(), &asked.device_code, &proof(w, &key, None)).await;
         assert!(matches!(attempt(w, got).await.unwrap(), Poll::Issued(i) if i.device == r.device));
+    });
+}
+
+#[test]
+fn a_revocation_while_asking_again_wins() {
+    use auth_chad_core::Store;
+    use auth_chad_core::rows::DeviceSuite;
+    block_on(async {
+        let w = World::default();
+        let p = Person::join(&w, 1, "jane").await;
+        let key = SigningKey::ed25519(&[44; 32]);
+        let r = done(&w, device::request(&w.ctx(), &mut w.draws(), &proof(&w, &key, None), ASK).unwrap()).await;
+        let waiting = device::find(&w.ctx(), &w.store, &r.user_code).await.unwrap();
+        let fresh = p.fresh(&w).await;
+        let yes = device::approve(&w.ctx(), &w.store, &mut w.draws(), fresh, &waiting, DeviceKind::User).await;
+        done(&w, yes.unwrap()).await;
+        let new = Request { enc_key: Some(device::EncKey { suite: DeviceSuite::XWing, key: &[9; 1216] }), ..ASK };
+        let proof = proof(&w, &key, None);
+        let asked = device::request_again(&w.ctx(), &w.store, &mut w.draws(), &proof, new, r.device).await.unwrap();
+        let gone = device::revoke(&w.ctx(), &w.store, &mut w.draws(), p.id, r.device).await;
+        attempt(&w, gone).await.unwrap();
+        assert!(w.store.commit(asked.writes).await.is_err(), "the request read the device before it was revoked");
     });
 }

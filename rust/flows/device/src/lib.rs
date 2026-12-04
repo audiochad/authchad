@@ -147,8 +147,9 @@ pub fn request(
 }
 
 /// RFC 8628, step 1, for an approved user device that asks to be approved again with a new encryption key, for example
-/// to move from `x25519` to `xwing`. The proof shows that it holds the device's key. The approval replaces the
-/// device's envelope in its commit; the device keeps its ID and its tokens.
+/// to move from `x25519` to `xwing`. The proof shows that it holds the device's key. It moves the key only: a scope
+/// other than the device's is refused (`invalid_scope`), and the request keeps the device's stored name and data, not
+/// the ones sent. The approval replaces the device's envelope in its commit; the device keeps its ID and its tokens.
 pub async fn request_again(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
@@ -159,10 +160,17 @@ pub async fn request_again(
 ) -> Result<Decision<Requested>, Error> {
     let found = reader.get::<Device>(&[device.store()]).await?;
     let same = |d: &Device| !d.revoked && d.tenant == ctx.tenant && d.kind == DeviceKind::User && d.jkt == proof.jkt;
-    if request.enc_key.is_none() || !found.is_some_and(|d| same(&d.row)) {
+    let found = found.filter(|d| same(&d.row)).ok_or(Code::InvalidRequest)?;
+    if request.enc_key.is_none() {
         return Err(Code::InvalidRequest.into());
     }
-    new_request(ctx, draws, proof, request, device)
+    let d = &found.row;
+    if request.scope != d.scope {
+        return Err(Code::InvalidScope.into());
+    }
+    let kept = Request { name: &d.name, scope: &d.scope, data: &d.data, enc_key: request.enc_key };
+    let asked = new_request(ctx, draws, proof, kept, device)?;
+    Ok(asked.and([found.require()]))
 }
 
 fn new_request(
@@ -286,7 +294,9 @@ pub async fn approve<const S: u64>(
     };
     let (action, device, stored) = match &waiting.again {
         Some(old) => {
-            let device = Device { created: old.row.created, ..device };
+            let o = &old.row;
+            let (name, scope, data) = (o.name.clone(), o.scope.clone(), o.data.clone());
+            let device = Device { created: o.created, name, scope, data, ..device };
             ("device_approve_again", device.clone(), old.replace(device))
         }
         None => ("device_approve", device.clone(), Write::insert(device)),

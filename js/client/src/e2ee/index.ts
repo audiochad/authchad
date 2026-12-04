@@ -393,17 +393,17 @@ export async function approveUserDevice(
 }
 
 /** Opens a device envelope with the device's private key (32 bytes: an X25519 key, or the seed of an X-Wing key):
- * what a user device does with its token answer. `ask.suite` is the suite of the key; an envelope of another suite is
- * refused. Without it, the envelope's suite is used. The answer is the secret's bytes, for a device that keeps it in its
- * own way; the caller zeroes them. */
+ * what a user device does with its token answer. `ask.suite` is the suite that the key was made with, kept by the
+ * device: the suite never comes from the server. An envelope of another suite (an envelope without one is `x25519`) is
+ * refused. The answer is the secret's bytes, for a device that keeps it in its own way; the caller zeroes them. */
 export async function openOnDevice(
   deviceKey: Uint8Array,
   envelope: DeviceEnvelopeJson,
-  ask: { namespace: string; user: string; device: string; suite?: DeviceSuite },
+  ask: { namespace: string; user: string; device: string; suite: DeviceSuite },
 ): Promise<Bytes> {
   await loadE2ee();
-  const suite = suiteOf(envelope.suite);
-  if (ask.suite !== undefined && ask.suite !== suite) throw new AuthError("key");
+  const suite = suiteOf(ask.suite);
+  if (ask.suite === undefined || suiteOf(envelope.suite) !== suite) throw new AuthError("key");
   const sealed = toBytes(envelope, DEVICE_SIZES[suite]);
   const secret = run(() => wasm.openOnDevice(suite, deviceKey, ask.namespace, ask.user, ask.device, sealed));
   try {
