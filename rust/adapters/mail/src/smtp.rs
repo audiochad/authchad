@@ -208,6 +208,14 @@ mod tests {
     }
 
     #[test]
+    fn tls_offers_the_hybrid_key_exchange_first() {
+        use rustls::NamedGroup;
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        let names: Vec<NamedGroup> = provider.kx_groups.iter().map(|g| g.name()).collect();
+        assert_eq!(names[..2], [NamedGroup::X25519MLKEM768, NamedGroup::X25519]);
+    }
+
+    #[test]
     fn a_sender_needs_valid_addresses() {
         let from = Mailbox::parse("app@example.com").unwrap();
         let config = SmtpConfig {

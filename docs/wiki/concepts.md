@@ -93,6 +93,7 @@ with a fake clock and fake random bytes.
 | Term | Meaning | In the code |
 |---|---|---|
 | **Library** | An implementation of the spec that an application includes in its own code. On these pages it means any implementation; the Rust crates are the first | `auth-chad` crate |
+| **Hybrid key exchange** | The TLS key exchange X25519MLKEM768: X25519 and ML-KEM-768 together. A recorded session stays secret while one of the two is unbroken. The doctor and the SMTP sender offer it first, with X25519 as fallback | rustls with `aws-lc-rs` and `prefer-post-quantum` |
 | **Realm** | One set of users, one passkey domain (RP ID), one login origin | `Config` |
 | **Tenant** | An organization or customer inside a realm. Each session belongs to one tenant. Without tenants, everything is in the root tenant | `Tenant`, `Tenant::ROOT` |
 | **Membership** | Permission for a user to enter a tenant, with your own columns such as a role | `Membership`, `Member` |

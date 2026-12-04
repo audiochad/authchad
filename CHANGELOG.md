@@ -28,6 +28,9 @@ auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.4.0", fe
   end date. A composite verifier is never replaced by one of Ed25519 only. `signup::finish`, `recovery::set_key`,
   `first_key` and `key_finish` take the new `recovery::Verifier` and `MlDsaProof`. The TypeScript client depends on
   `@noble/post-quantum`.
+- **Post-quantum TLS**: `auth-chad doctor` and the SMTP sender of `auth-chad-mail` (feature `smtp`) use rustls with
+  `aws-lc-rs` in place of `ring`. They offer the hybrid key exchange X25519MLKEM768 first, with X25519 as fallback, so
+  that a recorded session stays secret against a future quantum computer.
 
 ## 0.4.0 (2026-11-29)
 

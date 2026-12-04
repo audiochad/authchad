@@ -77,12 +77,12 @@ flowchart TB
 | `auth-chad-postgres` | adapter | Store on PostgreSQL |
 | `auth-chad-sea-orm` | adapter | Store on the application's SeaORM connection |
 | `auth-chad-axum` | adapter | The HTTP API, extractors, hooks, the worker, the browser script |
-| `auth-chad-mail` | adapter | Branded mail from templates (plain text and HTML); an SMTP sender with TLS (feature `smtp`) |
+| `auth-chad-mail` | adapter | Branded mail from templates (plain text and HTML); an SMTP sender with TLS (feature `smtp`), which offers the hybrid key exchange first |
 | `auth-chad` | facade | Re-exports the crates by feature. Applications depend on this crate |
 | `auth-chad-client` | client | The account API from a CLI, or from wasm in a browser (feature `browser`) |
 | `auth-chad-wasm` | client | The end-to-end encryption of `auth-chad-e2ee`, compiled with `wasm-bindgen` for the TypeScript client's `e2ee` entry point |
 | `auth-chad-cli` | tool | The `auth-chad` command: new application, schema, features, memberships, after-restore, doctor, docs |
-| `auth-chad-doctor` | tool | The checks of `auth-chad doctor`, also for the Loco task `auth_chad:doctor` |
+| `auth-chad-doctor` | tool | The checks of `auth-chad doctor`, also for the Loco task `auth_chad:doctor`. Its TLS offers the hybrid key exchange first |
 | `auth-chad-testing` | test | A memory store, a fake clock, fake random bytes, a software authenticator, storage tests |
 | `auth-chad-flow-tests` | test | All flows together |
 | `auth-chad-recipes` | test | Compiles the Rust code in the recipes and in this wiki |
