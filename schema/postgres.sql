@@ -1,5 +1,5 @@
 CREATE TABLE "public"."auth_meta" ("version" BIGINT NOT NULL);
-INSERT INTO "public"."auth_meta" VALUES (8);
+INSERT INTO "public"."auth_meta" VALUES (9);
 
 CREATE TABLE "public"."auth_users" (
     "id" BYTEA NOT NULL,
@@ -166,6 +166,8 @@ CREATE TABLE "public"."auth_recovery_keys" (
     "user" BYTEA NOT NULL,
     "verifier" BYTEA NOT NULL,
     "created" BIGINT NOT NULL,
+    "mldsa" BYTEA,
+    "mldsa_added" BIGINT,
     "version" BIGINT NOT NULL,
     PRIMARY KEY ("user")
 );

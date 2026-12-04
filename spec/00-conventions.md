@@ -20,6 +20,7 @@ A profile is a fixed set. A deployment runs one profile. There is no negotiation
 | ID tokens of other providers, client assertions | ES256, Ed25519, RS256 |
 | ID tokens of this provider | ES256, or RS256 if the application adds an RSA key |
 | Hash of tokens at rest | SHA-256 over 256 bits of entropy |
+| Recovery key verifier | Ed25519 and ML-DSA-65, both ([06](06-recovery.md#verifier)) |
 | Derivation | HKDF-SHA256 |
 | MAC | HMAC-SHA256 |
 | Encryption (`e2ee`) | XChaCha20-Poly1305; HPKE with X-Wing (ML-KEM-768 and X25519, `0x647a`) for new user devices, or DHKEM(X25519) for older ones, HKDF-SHA256, ChaCha20-Poly1305 |

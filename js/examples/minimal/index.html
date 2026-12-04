@@ -9,6 +9,14 @@
 <button id="key">Recovery key</button> <input id="text"> <button id="recover">Recover</button>
 <button id="note">Seal a note</button>
 <pre id="out"></pre>
+<!-- The client loads @noble/post-quantum (ML-DSA-65 of the recovery key) on first use; a bundler does this mapping. -->
+<script type="importmap">
+  { "imports": {
+    "@noble/post-quantum/": "/js/client/node_modules/@noble/post-quantum/",
+    "@noble/hashes/": "/js/client/node_modules/@noble/hashes/",
+    "@noble/curves/": "/js/client/node_modules/@noble/curves/"
+  } }
+</script>
 <script type="module">
   import { AuthClient, isAuthError } from "/js/client/dist/index.js";
 

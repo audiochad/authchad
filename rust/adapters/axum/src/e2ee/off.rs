@@ -35,7 +35,7 @@ impl<'de> Deserialize<'de> for SignupKeys {
 }
 
 impl SignupKeys {
-    pub(crate) const fn recovery_verifier(&self) -> Option<[u8; 32]> {
+    pub(crate) const fn recovery_verifier(&self) -> Option<([u8; 32], Option<&str>)> {
         None
     }
 }

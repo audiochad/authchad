@@ -213,7 +213,7 @@ fn signup_rules() {
             &mut draws,
             &options.ceremony,
             &credential,
-            auth_chad_flow_tests::RECOVERY,
+            auth_chad_flow_tests::RECOVERY.as_ref(),
         )
         .await;
         assert_eq!(ready.as_ref().unwrap().out.invite.as_ref().unwrap().data, "x");
@@ -227,7 +227,7 @@ fn signup_rules() {
             &mut draws,
             &options.ceremony,
             &credential,
-            auth_chad_flow_tests::RECOVERY,
+            auth_chad_flow_tests::RECOVERY.as_ref(),
         )
         .await;
         assert_eq!(code(late), Some(Code::NotFound));
@@ -236,9 +236,15 @@ fn signup_rules() {
         w.config.policy = Policy::invite_only();
         assert_eq!(code(start(&w, Permission::Open, "erin").await), Some(Code::SignupClosed));
         let credential = new_credential(&World::passkey(6), &open);
-        let closed =
-            signup::finish(&w.ctx(), &w.store, &mut draws, &open.ceremony, &credential, auth_chad_flow_tests::RECOVERY)
-                .await;
+        let closed = signup::finish(
+            &w.ctx(),
+            &w.store,
+            &mut draws,
+            &open.ceremony,
+            &credential,
+            auth_chad_flow_tests::RECOVERY.as_ref(),
+        )
+        .await;
         assert_eq!(code(closed), Some(Code::SignupClosed), "closed while the signup ran");
         w.config.policy = Policy { signup: [SignupMode::External].into(), ..Policy::default() };
         assert_eq!(code(start(&w, permission, "bob").await), Some(Code::SignupClosed));
@@ -269,7 +275,7 @@ fn an_invite_for_an_identifier_gives_it_to_the_signup() {
             &mut draws,
             &options.ceremony,
             &credential,
-            auth_chad_flow_tests::RECOVERY,
+            auth_chad_flow_tests::RECOVERY.as_ref(),
         )
         .await
         .unwrap();
@@ -313,7 +319,7 @@ fn invites_work_once_for_one_tenant_and_seven_days() {
                     &mut draws,
                     &options.ceremony,
                     &credential,
-                    auth_chad_flow_tests::RECOVERY,
+                    auth_chad_flow_tests::RECOVERY.as_ref(),
                 )
                 .await,
             );
@@ -329,12 +335,13 @@ async fn signup_with(
     w: &World,
     seed: u8,
     name: &str,
-    recovery: Option<[u8; 32]>,
+    recovery: Option<auth_chad_recovery::Verifier>,
 ) -> Result<signup::Created, auth_chad_core::Error> {
     let (ctx, mut draws) = (w.ctx(), w.draws());
     let options = signup::start(&ctx, &w.store, &mut draws, Permission::Open, Some(name), NAMES).await.unwrap();
     let credential = new_credential(&World::passkey(seed), &options);
-    attempt(w, signup::finish(&ctx, &w.store, &mut draws, &options.ceremony, &credential, recovery).await).await
+    attempt(w, signup::finish(&ctx, &w.store, &mut draws, &options.ceremony, &credential, recovery.as_ref()).await)
+        .await
 }
 
 #[test]
@@ -344,7 +351,13 @@ fn the_policy_needs_a_recovery_key_in_the_signup_flow() {
         assert!(auth_chad_core::policy::Policy::default().recovery_key_required, "on by default");
         w.config.policy.recovery_key_required = true;
         assert_eq!(code(signup_with(&w, 1, "jane", None).await), Some(Code::RecoveryKeyRequired));
-        assert_eq!(code(signup_with(&w, 1, "jane", Some([0; 32])).await), Some(Code::InvalidRequest), "not a key");
+        assert_eq!(
+            code(
+                signup_with(&w, 1, "jane", Some(auth_chad_recovery::Verifier { ed25519: [0; 32], mldsa: None })).await
+            ),
+            Some(Code::InvalidRequest),
+            "not a key"
+        );
         assert_eq!(w.store.count("users"), 0);
         signup_with(&w, 1, "jane", auth_chad_flow_tests::RECOVERY).await.unwrap();
         assert_eq!(w.store.count("recovery_keys"), 1);

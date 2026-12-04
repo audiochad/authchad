@@ -2,6 +2,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::UnixTime;
 use crate::policy::Policy;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, serde::Serialize, serde::Deserialize)]
@@ -101,6 +102,9 @@ pub struct Config {
     pub policy: Policy,
     /// Recovery by email is off unless the application turns it on.
     pub email_recovery: bool,
+    /// From then on, a recovery key verifier of Ed25519 only is refused: a new one, and a stored one in a recovery.
+    /// `None`: no end date yet.
+    pub ed25519_verifier_until: Option<UnixTime>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, thiserror::Error)]
@@ -160,6 +164,7 @@ impl Config {
             limits: Limits::PROFILE,
             policy: Policy::default(),
             email_recovery: false,
+            ed25519_verifier_until: None,
         })
     }
 
@@ -180,6 +185,18 @@ impl Config {
     pub const fn with_email_recovery(mut self) -> Self {
         self.email_recovery = true;
         self
+    }
+
+    /// The end date of recovery key verifiers of Ed25519 only ([`Config::ed25519_verifier_until`]).
+    #[must_use]
+    pub const fn with_ed25519_verifier_until(mut self, end: UnixTime) -> Self {
+        self.ed25519_verifier_until = Some(end);
+        self
+    }
+
+    /// Whether a verifier of Ed25519 only is still accepted at `now`.
+    pub fn accepts_ed25519_verifier(&self, now: UnixTime) -> bool {
+        self.ed25519_verifier_until.is_none_or(|end| now < end)
     }
 }
 

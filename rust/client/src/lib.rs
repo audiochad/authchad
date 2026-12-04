@@ -8,7 +8,7 @@ pub mod browser;
 use core::fmt::Write as _;
 use core::future::Future;
 
-use auth_chad_core::encoding::{b64, unb64_array};
+use auth_chad_core::encoding::b64;
 use auth_chad_core::{Clock, DeviceId, Draws, SessionId, UnixTime, UserId};
 use auth_chad_dpop::{Target, assertion, prove};
 pub use auth_chad_e2ee::DeviceSuite;
@@ -552,20 +552,23 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
                 self.context(&user, RECOVERY_KID, Method::Recovery),
                 &secret,
             );
-            let verifier = verifier(&self.namespace, &recovery)?;
+            let (ed25519, mldsa) = verifier(&self.namespace, &recovery)?;
             put(
                 &mut body,
                 "e2ee",
                 json!({
                     "envelope": envelope.map_err(|_| Error::Key)?,
                     "recovery_envelope": sealed.map_err(|_| Error::Key)?,
-                    "recovery_verifier": verifier,
+                    "recovery_verifier": ed25519,
+                    "recovery_verifier_mldsa": mldsa,
                 }),
             );
             keys = Some(Keys { secret: Some(secret), recovery });
         } else if started.recovery_key {
             let recovery = RecoveryKey::generate(&mut self.draws.clone());
-            put(&mut body, "recovery_verifier", json!(verifier(&self.namespace, &recovery)?));
+            let (ed25519, mldsa) = verifier(&self.namespace, &recovery)?;
+            put(&mut body, "recovery_verifier", json!(ed25519));
+            put(&mut body, "recovery_verifier_mldsa", json!(mldsa));
             keys = Some(Keys { secret: None, recovery });
         }
         let session: Session = self.public("POST", &self.account("/signup/finish"), Body::Json(body)).await?;
@@ -646,7 +649,8 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         }
         let mut draws = self.draws.clone();
         let recovery = RecoveryKey::generate(&mut draws);
-        let mut body = json!({ "verifier": verifier(&self.namespace, &recovery)? });
+        let (ed25519, mldsa) = verifier(&self.namespace, &recovery)?;
+        let mut body = json!({ "verifier": ed25519, "verifier_mldsa": mldsa });
         if let Some((user, secret)) = sealed_for {
             let user = (self.label)(user);
             let context = self.context(&user, RECOVERY_KID, Method::Recovery);
@@ -683,10 +687,10 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         };
         let input = self.prf_input();
         let made = passkeys.create(&got.options, secret.is_some().then_some(input.as_slice())).await?;
-        let signer = auth_chad_recovery::recovery_signer(&self.namespace, key.as_bytes()).map_err(|_| Error::Key)?;
         let message =
             auth_chad_recovery::recovery_message(&self.namespace, &got.options.challenge, got.options.user_id);
-        let mut body = json!({ "ceremony": got.options.ceremony, "credential": made.credential, "signature": b64(&signer.sign(&message)) });
+        let mut body = json!({ "ceremony": got.options.ceremony, "credential": made.credential });
+        self.sign_composite(&mut body, key, &message)?;
         if let Some(secret) = &secret {
             let prf = self.prf_of(passkeys, &made.credential.id, made.prf).await?;
             let kid = e2ee::passkey_kid(&made.credential.id);
@@ -702,6 +706,30 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         }
         let session: Session = self.public("POST", &self.account("/recovery/key/finish"), Body::Json(body)).await?;
         Ok(LoggedIn { session: self.opened(session), secret })
+    }
+
+    /// Makes the verifier of the recovery key the composite of ML-DSA-65 and Ed25519. The person types the key once.
+    /// Needs a fresh login; the stored verifier signs the server's challenge.
+    pub async fn upgrade_recovery_key(&mut self, key: &RecoveryKey) -> Result<(), Error> {
+        let path = self.account("/recovery/key/upgrade/start");
+        let started: UpgradeStarted = parse(&self.call("POST", &path, Some(&json!({}))).await?)?;
+        let message = auth_chad_recovery::upgrade_message(&self.namespace, &started.challenge, started.user);
+        let mut body = json!({ "ceremony": started.ceremony });
+        self.sign_composite(&mut body, key, &message)?;
+        let path = self.account("/recovery/key/upgrade/finish");
+        self.call("POST", &path, Some(&body)).await.map(|_| ())
+    }
+
+    /// Both signatures of the recovery key over `message`, and its ML-DSA-65 public key. ML-DSA signing is hedged.
+    fn sign_composite(&self, body: &mut Value, key: &RecoveryKey, message: &[u8]) -> Result<(), Error> {
+        let ed25519 = auth_chad_recovery::recovery_signer(&self.namespace, key.as_bytes()).map_err(|_| Error::Key)?;
+        let mldsa =
+            auth_chad_recovery::recovery_mldsa_signer(&self.namespace, key.as_bytes()).map_err(|_| Error::Key)?;
+        let signature = mldsa.sign(message, &mut self.draws.clone()).map_err(|_| Error::Key)?;
+        put(body, "signature", json!(b64(&ed25519.sign(message))));
+        put(body, "verifier_mldsa", json!(b64(&mldsa.public().to_bytes())));
+        put(body, "signature_mldsa", json!(b64(&signature)));
+        Ok(())
     }
 
     pub async fn logout(&mut self) -> Result<(), Error> {
@@ -854,11 +882,19 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
     }
 }
 
-/// The public key of a recovery key's signer, as the server stores it.
-fn verifier(namespace: &str, key: &RecoveryKey) -> Result<String, Error> {
-    let signer = auth_chad_recovery::recovery_signer(namespace, key.as_bytes()).map_err(|_| Error::Key)?;
-    let x = signer.public().jwk().x.ok_or(Error::Key)?;
-    unb64_array::<32>(&x).map(|raw| b64(&raw)).map_err(|_| Error::Key)
+/// The composite verifier of a recovery key, as the server stores it: the Ed25519 and the ML-DSA-65 public key.
+fn verifier(namespace: &str, key: &RecoveryKey) -> Result<(String, String), Error> {
+    let verifier = auth_chad_recovery::Verifier::of(namespace, key.as_bytes()).map_err(|_| Error::Key)?;
+    let mldsa = verifier.mldsa.as_deref().map(b64).ok_or(Error::Key)?;
+    Ok((b64(&verifier.ed25519), mldsa))
+}
+
+#[derive(Deserialize)]
+struct UpgradeStarted {
+    ceremony: String,
+    #[serde(with = "auth_chad_core::encoding::serde_b64::array")]
+    challenge: [u8; 32],
+    user: UserId,
 }
 
 fn put(body: &mut Value, key: &str, value: Value) {

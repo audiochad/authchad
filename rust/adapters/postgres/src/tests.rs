@@ -99,6 +99,8 @@ async fn version_4_gets_the_core_tables_then_a_feature_and_memberships_keep_the_
              ALTER TABLE {schema}.auth_device_requests DROP COLUMN enc_key;
              ALTER TABLE {schema}.auth_device_requests DROP COLUMN enc_suite;
              ALTER TABLE {schema}.auth_envelopes DROP COLUMN suite;
+             ALTER TABLE {schema}.auth_recovery_keys DROP COLUMN mldsa;
+             ALTER TABLE {schema}.auth_recovery_keys DROP COLUMN mldsa_added;
              UPDATE {schema}.auth_meta SET version = 4;"
         ))
         .await
@@ -115,6 +117,8 @@ async fn version_4_gets_the_core_tables_then_a_feature_and_memberships_keep_the_
         "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = '{schema}' AND table_name = 'auth_device_requests' AND column_name = 'enc_key')"
     );
     assert!(has(first.query_one(&column, &[]).await.unwrap()), "the column of version 7");
+    let mldsa = column.replace("auth_device_requests", "auth_recovery_keys").replace("'enc_key'", "'mldsa'");
+    assert!(has(first.query_one(&mldsa, &[]).await.unwrap()), "the column of version 9");
     assert!(!has(first.query_one(&exists("auth_memberships"), &[]).await.unwrap()), "no feature, no tables");
     let store = PostgresStore::new(vec![connect(&url).await], &schema, &prefix).await.unwrap();
     assert_eq!(auth_chad_core::store::missing(&store, &[Feature::Tenants]).await, Ok(Some(Feature::Tenants)));

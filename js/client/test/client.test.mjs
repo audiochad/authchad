@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { AuthClient, AuthError, b64, browserPasskeys, memoryStore, parseRecoveryKey, unb64 } from "../dist/index.js";
-import { recoveryVerifier } from "../dist/recovery.js";
+import { recoveryMessage, recoveryVerifier, recoveryVerifierMldsa, upgradeMessage } from "../dist/recovery.js";
+import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import * as e2ee from "../dist/e2ee/index.js";
 
 e2ee.loadE2eeSync(readFileSync(new URL("../wasm/auth_chad_wasm_bg.wasm", import.meta.url)));
@@ -90,6 +91,8 @@ test("cookie signup sends a recovery verifier and returns the key once", async (
   assert.equal(finish.ceremony, "c1");
   assert.deepEqual(finish.app, { plan: "free" });
   assert.equal(finish.recovery_verifier, await recoveryVerifier(NAMESPACE, await parseRecoveryKey(recoveryKey)));
+  assert.equal(finish.recovery_verifier_mldsa, await recoveryVerifierMldsa(NAMESPACE, await parseRecoveryKey(recoveryKey)));
+  assert.equal(unb64(finish.recovery_verifier_mldsa).length, 1952);
   for (const r of s.seen) {
     assert.equal(r.init.credentials, "same-origin");
     assert.equal(r.headers.has("dpop"), false);
@@ -233,6 +236,7 @@ test("e2ee: signup seals, login opens, recovery opens and seals again", async ()
   const client = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: s.fetch, passkeys: keys, namespace: NAMESPACE });
   const up = await e2ee.signup(client, { displayName: "Jane Doe", identifier: "jane" });
   assert.equal(stored.recovery_verifier, await recoveryVerifier(NAMESPACE, await parseRecoveryKey(up.recoveryKey)));
+  assert.equal(stored.recovery_verifier_mldsa, await recoveryVerifierMldsa(NAMESPACE, await parseRecoveryKey(up.recoveryKey)));
   assert.deepEqual(keys.calls.map((c) => c[0]), ["create", "prf"], "a second prompt when creation gave no PRF output");
   assert.equal(keys.calls[1][3], creation.rp_id, "the second prompt has the ceremony's RP ID");
   assert.equal(keys.calls[0][2], `${NAMESPACE}/passkey-prf`);
@@ -244,6 +248,9 @@ test("e2ee: signup seals, login opens, recovery opens and seals again", async ()
   const back = await e2ee.recoverWithKey(client, { identifier: "jane", displayName: "Jane Doe", key: up.recoveryKey });
   assert.equal(await back.identity.openText("notes", note, "n1"), "only mine");
   assert.ok(stored.after.signature && stored.after.envelope.salt);
+  const message = recoveryMessage(NAMESPACE, creation.challenge, USER);
+  assert.equal(stored.after.verifier_mldsa, stored.recovery_verifier_mldsa, "the composite's key");
+  assert.ok(ml_dsa65.verify(unb64(stored.after.signature_mldsa), message, unb64(stored.after.verifier_mldsa)));
   stored.envelope = stored.after.envelope;
   const again = await e2ee.login(client);
   assert.equal(await again.identity.openText("notes", note, "n1"), "only mine");
@@ -345,4 +352,24 @@ test("a saved identity lives only as long as its session", async () => {
   await identity.save(client);
   await client.logout();
   assert.equal(await store.get(key), undefined, "logout deletes it");
+});
+
+test("a signed-in person makes the recovery key's verifier composite", async () => {
+  const challenge = b64(new Uint8Array(32).fill(9));
+  let finish;
+  const s = server({
+    "POST /auth/recovery/key/upgrade/start": () => ({ ceremony: "u1", challenge, user: USER }),
+    "POST /auth/recovery/key/upgrade/finish": (r) => ((finish = r.body), new Response(null, { status: 204 })),
+  });
+  const client = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: s.fetch, passkeys: passkeys(), namespace: NAMESPACE });
+  const text = vectors.recovery_key.text;
+  await client.upgradeRecoveryKey(text);
+  const key = await parseRecoveryKey(text);
+  assert.equal(finish.ceremony, "u1");
+  assert.equal(finish.verifier_mldsa, vectors.recovery_key.verifier_mldsa);
+  const message = upgradeMessage(NAMESPACE, challenge, USER);
+  assert.ok(ml_dsa65.verify(unb64(finish.signature_mldsa), message, unb64(finish.verifier_mldsa)));
+  const ed = await crypto.subtle.importKey("raw", unb64(await recoveryVerifier(NAMESPACE, key)), "Ed25519", false, ["verify"]);
+  assert.ok(await crypto.subtle.verify("Ed25519", ed, unb64(finish.signature), message));
+  await assert.rejects(client.upgradeRecoveryKey("nope"), { code: "recovery_key_invalid" });
 });

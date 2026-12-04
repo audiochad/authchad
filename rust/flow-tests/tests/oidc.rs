@@ -216,7 +216,7 @@ fn external_signup() {
             &mut draws,
             &options.ceremony,
             &credential,
-            auth_chad_flow_tests::RECOVERY,
+            auth_chad_flow_tests::RECOVERY.as_ref(),
         )
         .await;
         let made = attempt(&w, made).await.unwrap();

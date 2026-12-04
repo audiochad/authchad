@@ -185,6 +185,13 @@ After a recovery, the account is on **hold**: old passkeys cannot be removed for
 owner can **undo** a recovery that a thief started. Undo removes everything added since the recovery: passkeys,
 sessions, devices, connected-app grants and API keys.
 
+The recovery key's verifier is a composite of ML-DSA-65 and Ed25519, so that a quantum computer cannot derive a
+signing key from the stored verifier. A verifier of Ed25519 only, from an older client, becomes the composite when the
+person types the key in a recovery, or with a fresh login on `recovery/key/upgrade/{start,finish}`. There the stored
+Ed25519 key signs the server's challenge, which shows that the person typed the same key; the fresh login protects the
+route. A composite verifier never goes back to Ed25519 only. After `Config::ed25519_verifier_until`, a verifier of
+Ed25519 only is refused, except on the upgrade route.
+
 ## Connected apps (OAuth, MCP)
 
 1. The app sends the person to the login origin with a pushed authorization request.

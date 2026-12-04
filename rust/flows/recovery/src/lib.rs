@@ -18,7 +18,7 @@ use auth_chad_core::{
     Authenticated, Clock, Code, CommitError, Ctx, Decision, Draws, Error, Fresh, Proved, Reader, Store, Stored,
     UnixTime, UserId, Write, shared, token_hash,
 };
-use auth_chad_keys::{PublicKey, SigningKey};
+use auth_chad_keys::{MlDsa65Key, MlDsa65Signer, PublicKey, SigningKey};
 use auth_chad_passkey::{CreationOptions, Names, NewCredential, check_new, creation_options};
 use auth_chad_session::end_everything;
 use serde::{Deserialize, Serialize};
@@ -127,16 +127,21 @@ pub struct Status {
     /// The account was recovered. Until then, an older passkey can undo it.
     pub hold_until: Option<UnixTime>,
     pub has_key: bool,
+    /// The recovery key's verifier is the composite of ML-DSA-65 and Ed25519. When it is not, a client can ask the
+    /// person to type the key once ([`upgrade_finish`]).
+    pub key_composite: bool,
 }
 
 pub async fn status(ctx: &Ctx<'_>, reader: &impl Reader, who: &Authenticated) -> Result<Status, Error> {
     let user = who.in_person()?;
     let owner = active(reader, user).await?;
     let open = reader.find_by::<Recovery>("user", user.store()).await?;
+    let key = reader.get::<RecoveryKey>(&[user.store()]).await?;
     Ok(Status {
         ready_at: open.iter().filter(|r| r.row.expires > ctx.now).map(|r| r.row.ready_at).min(),
         hold_until: owner.row.hold_until.filter(|until| ctx.now < *until),
-        has_key: reader.get::<RecoveryKey>(&[user.store()]).await?.is_some(),
+        has_key: key.is_some(),
+        key_composite: key.is_some_and(|k| k.row.mldsa.is_some()),
     })
 }
 
@@ -337,8 +342,14 @@ pub async fn undo(
     }
     let identities = reader.find_by::<ExternalIdentity>("user", user.store()).await?;
     writes.extend(identities.iter().filter(|i| i.row.linked >= at).map(Stored::delete));
-    let key = reader.get::<RecoveryKey>(&[user.store()]).await?;
-    writes.extend(key.filter(|k| k.row.created >= at).map(|k| k.delete()));
+    match reader.get::<RecoveryKey>(&[user.store()]).await? {
+        Some(key) if key.row.created >= at => writes.push(key.delete()),
+        Some(key) if key.row.mldsa_added.is_some_and(|added| added >= at) => {
+            writes.push(key.replace(RecoveryKey { mldsa: None, mldsa_added: None, ..key.row.clone() }));
+        }
+        Some(key) => writes.push(key.require()),
+        None => writes.push(Write::delete_where::<RecoveryKey>("user", user.store())),
+    }
     let envelopes = reader.find_by::<Envelope>("user", user.store()).await?;
     writes.extend(envelopes.iter().filter(|e| e.row.created >= at).map(Stored::delete));
     writes.push(Write::delete_where::<Grant>("user", user.store()));
@@ -349,10 +360,58 @@ pub async fn undo(
     Ok(Decision { out: revoked, writes })
 }
 
-/// The signing key of a recovery key. The client derives it; the server sees only its public part.
+/// The Ed25519 signing key of a recovery key: HKDF-SHA256, info `<namespace>/recovery-key`. The client derives it; the
+/// server sees only its public part.
 pub fn recovery_signer(namespace: &str, recovery_key: &[u8; 32]) -> Result<SigningKey, Error> {
     let seed = hkdf(recovery_key, None, &labelled(&[namespace, "/recovery-key"], &[]))?;
     Ok(SigningKey::ed25519(&seed))
+}
+
+/// The ML-DSA-65 signing key of a recovery key: the seed `xi` of FIPS 204 key generation is HKDF-SHA256 with the info
+/// `<namespace>/recovery-key-mldsa`.
+pub fn recovery_mldsa_signer(namespace: &str, recovery_key: &[u8; 32]) -> Result<MlDsa65Signer, Error> {
+    let seed = hkdf(recovery_key, None, &labelled(&[namespace, "/recovery-key-mldsa"], &[]))?;
+    Ok(MlDsa65Signer::from_seed(&seed))
+}
+
+/// The verifier of a recovery key, as a client sends it: the Ed25519 public key, and the ML-DSA-65 public key of the
+/// composite. A client of an older version sends the Ed25519 key only.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Verifier {
+    pub ed25519: [u8; 32],
+    pub mldsa: Option<Vec<u8>>,
+}
+
+impl Verifier {
+    /// The composite verifier of a recovery key, for a client.
+    pub fn of(namespace: &str, recovery_key: &[u8; 32]) -> Result<Self, Error> {
+        let ed25519 = recovery_signer(namespace, recovery_key)?.public().jwk().x.ok_or(Code::Backend)?;
+        let ed25519 = auth_chad_core::encoding::unb64_array(&ed25519)?;
+        let mldsa = recovery_mldsa_signer(namespace, recovery_key)?.public().to_bytes();
+        Ok(Self { ed25519, mldsa: Some(mldsa) })
+    }
+
+    /// Checks both keys, and refuses a verifier of Ed25519 only after the end date of the configuration.
+    fn check(&self, ctx: &Ctx<'_>) -> Result<(), Error> {
+        PublicKey::ed25519(&self.ed25519).map_err(|_| Code::InvalidRequest)?;
+        match &self.mldsa {
+            Some(key) => MlDsa65Key::from_bytes(key).map(|_| ()).map_err(|_| Code::InvalidRequest.into()),
+            None if ctx.config.accepts_ed25519_verifier(ctx.now) => Ok(()),
+            None => Err(Code::InvalidRequest.into()),
+        }
+    }
+
+    fn row(&self, ctx: &Ctx<'_>, user: UserId) -> RecoveryKey {
+        RecoveryKey { user, verifier: self.ed25519, created: ctx.now, mldsa: self.mldsa.clone(), mldsa_added: None }
+    }
+}
+
+/// The ML-DSA-65 part of a proof with the recovery key: the client's public key and its signature over the same
+/// message as the Ed25519 signature.
+#[derive(Clone, Copy, Debug)]
+pub struct MlDsaProof<'a> {
+    pub key: &'a [u8],
+    pub signature: &'a [u8],
 }
 
 /// What the client signs to use a recovery key.
@@ -360,32 +419,40 @@ pub fn recovery_message(namespace: &str, challenge: &[u8; 32], user: UserId) -> 
     labelled(&[namespace, "/recovery-proof"], &[challenge, &user.0])
 }
 
-/// Sets or replaces the recovery key.
+/// What a signed-in client signs to add the ML-DSA-65 key to the verifier.
+pub fn upgrade_message(namespace: &str, challenge: &[u8; 32], user: UserId) -> Vec<u8> {
+    labelled(&[namespace, "/recovery-upgrade"], &[challenge, &user.0])
+}
+
+/// Sets or replaces the recovery key. A composite verifier is never replaced by one of Ed25519 only.
 pub async fn set_key<const S: u64>(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
     draws: &mut impl Draws,
     fresh: Fresh<S>,
-    verifier: [u8; 32],
+    verifier: &Verifier,
 ) -> Result<Decision<()>, Error> {
     let user = fresh.user();
     let owner = active(reader, user).await?;
-    PublicKey::ed25519(&verifier).map_err(|_| Code::InvalidRequest)?;
+    verifier.check(ctx)?;
     let stored = reader.get::<RecoveryKey>(&[user.store()]).await?;
     let held = owner.row.hold_until.is_some_and(|until| ctx.now < until);
     if held && stored.is_some() {
         return Err(Code::OnHold.into());
     }
-    let row = RecoveryKey { user, verifier, created: ctx.now };
+    if verifier.mldsa.is_none() && stored.as_ref().is_some_and(|s| s.row.mldsa.is_some()) {
+        return Err(Code::InvalidRequest.into());
+    }
+    let row = verifier.row(ctx, user);
     let change = stored.map_or_else(|| Write::insert(row.clone()), |s| s.replace(row.clone()));
     let event = ctx.event(draws, Some(user), "recovery_key_set");
     Ok(Decision { out: (), writes: [owner.require(), change, Write::insert(event)].into() })
 }
 
 /// For a signup: the row of a recovery key, for the same commit.
-pub fn first_key(ctx: &Ctx<'_>, user: UserId, verifier: [u8; 32]) -> Result<Write, Error> {
-    PublicKey::ed25519(&verifier).map_err(|_| Code::InvalidRequest)?;
-    Ok(Write::insert(RecoveryKey { user, verifier, created: ctx.now }))
+pub fn first_key(ctx: &Ctx<'_>, user: UserId, verifier: &Verifier) -> Result<Write, Error> {
+    verifier.check(ctx)?;
+    Ok(Write::insert(verifier.row(ctx, user)))
 }
 
 /// Starts a recovery with the recovery key. For an unknown user, pass `None` and the typed name: the answer has the same
@@ -406,21 +473,95 @@ pub async fn key_start(
     Ok(creation_options(ctx, started, user, names, &[]))
 }
 
+/// Checks a proof with the stored verifier. A composite verifier needs both signatures. A verifier of Ed25519 only
+/// needs the Ed25519 signature, in a recovery until the end date (`recovery`); with `mldsa` the answer is the row with
+/// the client's ML-DSA-65 key added. The upgrade has no end date: it is the way off Ed25519 only.
+fn prove(
+    ctx: &Ctx<'_>,
+    stored: &RecoveryKey,
+    message: &[u8],
+    signature: &[u8],
+    mldsa: Option<MlDsaProof<'_>>,
+    recovery: bool,
+) -> Result<Option<RecoveryKey>, Error> {
+    let refused = Error(Code::Forbidden);
+    PublicKey::ed25519(&stored.verifier).and_then(|key| key.verify(message, signature)).map_err(|_| refused)?;
+    let check = |key: &[u8], signature: &[u8]| {
+        MlDsa65Key::from_bytes(key).and_then(|key| key.verify(message, signature)).map_err(|_| refused)
+    };
+    match (&stored.mldsa, mldsa) {
+        (Some(key), Some(proof)) => check(key, proof.signature).map(|()| None),
+        (Some(_), None) => Err(refused),
+        (None, _) if recovery && !ctx.config.accepts_ed25519_verifier(ctx.now) => Err(refused),
+        (None, Some(proof)) => {
+            check(proof.key, proof.signature)?;
+            let added = Some(ctx.now);
+            Ok(Some(RecoveryKey { mldsa: Some(proof.key.to_vec()), mldsa_added: added, ..stored.clone() }))
+        }
+        (None, None) => Ok(None),
+    }
+}
+
+/// Finishes a recovery with the recovery key. `mldsa` is the composite's part: a verifier of Ed25519 only becomes the
+/// composite in the same commit.
 pub async fn key_finish(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
     draws: &mut impl Draws,
     ceremony: &str,
     signature: &[u8],
+    mldsa: Option<MlDsaProof<'_>>,
     credential: &NewCredential,
 ) -> Result<Decision<Proved>, Error> {
     let state = ceremony::finish::<Data>(ctx, "recovery_key", ceremony)?;
     let user = state.data.user;
-    let refused = Error(Code::Forbidden);
-    let stored = reader.get::<RecoveryKey>(&[user.store()]).await?.ok_or(refused)?;
-    let key = PublicKey::ed25519(&stored.row.verifier).map_err(|_| refused)?;
+    let stored = reader.get::<RecoveryKey>(&[user.store()]).await?.ok_or(Error(Code::Forbidden))?;
     let message = recovery_message(&ctx.config.namespace, &state.challenge, user);
-    key.verify(&message, signature).map_err(|_| refused)?;
+    let upgraded = prove(ctx, &stored.row, &message, signature, mldsa, true)?;
     let done = complete(ctx, reader, draws, user, &state.challenge, credential).await?;
-    Ok(done.and([state.used, stored.require(), Write::delete_where::<Recovery>("user", user.store())]))
+    let key = upgraded.map_or_else(|| stored.require(), |row| stored.replace(row));
+    Ok(done.and([state.used, key, Write::delete_where::<Recovery>("user", user.store())]))
+}
+
+/// A challenge for the client to sign, with the user ID that the message names.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize)]
+pub struct Challenge {
+    pub ceremony: String,
+    #[serde(with = "auth_chad_core::encoding::serde_b64::array")]
+    pub challenge: [u8; 32],
+    pub user: UserId,
+}
+
+/// Starts adding the ML-DSA-65 key to a verifier of Ed25519 only. The person types the recovery key once.
+pub fn upgrade_start<const S: u64>(ctx: &Ctx<'_>, draws: &mut impl Draws, fresh: Fresh<S>) -> Result<Challenge, Error> {
+    let user = fresh.user();
+    let started = ceremony::start(ctx, draws, "recovery_upgrade", Data { user, hash: [0; 32] })?;
+    Ok(Challenge { ceremony: started.ceremony, challenge: started.challenge, user })
+}
+
+/// Adds the ML-DSA-65 key to the verifier. The fresh login protects the route, as it protects [`set_key`]. The
+/// signature by the stored Ed25519 key shows that the person typed the same recovery key, so the upgrade keeps the key
+/// that the person already stored. It works after the end date. A composite verifier stays as it is.
+pub async fn upgrade_finish<const S: u64>(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    fresh: Fresh<S>,
+    ceremony: &str,
+    signature: &[u8],
+    mldsa: MlDsaProof<'_>,
+) -> Result<Decision<()>, Error> {
+    let state = ceremony::finish::<Data>(ctx, "recovery_upgrade", ceremony)?;
+    let user = fresh.user();
+    if state.data.user != user {
+        return Err(Code::Ceremony.into());
+    }
+    let owner = active(reader, user).await?;
+    let stored = reader.get::<RecoveryKey>(&[user.store()]).await?.ok_or(Code::NotFound)?;
+    let message = upgrade_message(&ctx.config.namespace, &state.challenge, user);
+    let Some(row) = prove(ctx, &stored.row, &message, signature, Some(mldsa), false)? else {
+        return Ok(Decision { out: (), writes: [state.used, stored.require()].into() });
+    };
+    let event = ctx.event(draws, Some(user), "recovery_key_upgrade");
+    Ok(Decision { out: (), writes: [state.used, owner.require(), stored.replace(row), Write::insert(event)].into() })
 }

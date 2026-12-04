@@ -224,6 +224,10 @@ table! {
         /// Ed25519 public key that comes from the recovery key.
         verifier: [u8; 32],
         created: UnixTime,
+        /// ML-DSA-65 public key of the composite verifier (1,952 bytes). `None`: the verifier is Ed25519 only.
+        mldsa: Option<Vec<u8>>,
+        /// When `mldsa` was added to a verifier that was Ed25519 only.
+        mldsa_added: Option<UnixTime>,
     }
 }
 

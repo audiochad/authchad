@@ -117,7 +117,8 @@ async fn version_4_gets_the_core_tables_then_features_and_keeps_its_rows() {
     conn.execute_batch(
         "DROP TABLE auth_limits; DROP TABLE auth_leases; DROP TABLE auth_features;
          ALTER TABLE auth_device_requests DROP COLUMN enc_key; ALTER TABLE auth_device_requests DROP COLUMN enc_suite;
-         ALTER TABLE auth_envelopes DROP COLUMN suite; UPDATE auth_meta SET version = 4;",
+         ALTER TABLE auth_envelopes DROP COLUMN suite; ALTER TABLE auth_recovery_keys DROP COLUMN mldsa; ALTER TABLE auth_recovery_keys DROP COLUMN mldsa_added;
+         UPDATE auth_meta SET version = 4;",
     )
     .unwrap();
     drop(conn);
@@ -155,7 +156,8 @@ async fn version_6_gets_the_encryption_key_of_device_requests() {
     let conn = Connection::open(&path).unwrap();
     conn.execute_batch(
         "ALTER TABLE auth_device_requests DROP COLUMN enc_key; ALTER TABLE auth_device_requests DROP COLUMN enc_suite;
-         ALTER TABLE auth_envelopes DROP COLUMN suite; UPDATE auth_meta SET version = 6;",
+         ALTER TABLE auth_envelopes DROP COLUMN suite; ALTER TABLE auth_recovery_keys DROP COLUMN mldsa; ALTER TABLE auth_recovery_keys DROP COLUMN mldsa_added;
+         UPDATE auth_meta SET version = 6;",
     )
     .unwrap();
     drop(conn);
@@ -194,6 +196,7 @@ async fn version_7_marks_the_device_keys_and_envelopes_x25519() {
     let conn = Connection::open(&path).unwrap();
     conn.execute_batch(
         "ALTER TABLE auth_device_requests DROP COLUMN enc_suite; ALTER TABLE auth_envelopes DROP COLUMN suite;
+         ALTER TABLE auth_recovery_keys DROP COLUMN mldsa; ALTER TABLE auth_recovery_keys DROP COLUMN mldsa_added;
          INSERT INTO auth_device_requests VALUES (x'01', x'02', x'00000000000000000000000000000000', x'03', 'laptop',
            '{}', x'04', '', '', NULL, 1, 2, 'pending', NULL, x'05', 1);
          INSERT INTO auth_device_requests VALUES (x'11', x'12', x'00000000000000000000000000000000', x'13', 'ci',
@@ -220,6 +223,33 @@ async fn version_7_marks_the_device_keys_and_envelopes_x25519() {
     assert_eq!(device.row.suite, Some(DeviceSuite::X25519));
     let passkey = store.get::<Envelope>(&key("abc")).await.unwrap().unwrap();
     assert_eq!(passkey.row.suite, None, "a passkey's envelope has no suite");
+}
+
+#[tokio::test]
+async fn version_8_gets_the_ml_dsa_key_of_recovery_keys() {
+    use auth_chad_core::rows::RecoveryKey;
+    let dir = dir("upgrade8");
+    let path = dir.join("a.db");
+    let prefix = Prefix::default();
+    let old =
+        RecoveryKey { user: UserId([1; 16]), verifier: [2; 32], created: UnixTime(1), mldsa: None, mldsa_added: None };
+    let store = SqliteStore::create(&path, &prefix, 1, &[]).unwrap();
+    store.commit(vec![Write::insert(old.clone())]).await.unwrap();
+    drop(store);
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "ALTER TABLE auth_recovery_keys DROP COLUMN mldsa; ALTER TABLE auth_recovery_keys DROP COLUMN mldsa_added;
+         UPDATE auth_meta SET version = 8;",
+    )
+    .unwrap();
+    drop(conn);
+    assert!(matches!(SqliteStore::open(&path, &prefix, 1), Err(OpenError::Version(8))));
+    let store = SqliteStore::create(&path, &prefix, 1, &[]).unwrap();
+    let got = store.get::<RecoveryKey>(&[UserId([1; 16]).store()]).await.unwrap().unwrap();
+    assert_eq!(got.row, old, "a verifier of Ed25519 only");
+    let composite = RecoveryKey { mldsa: Some(vec![3; 1952]), mldsa_added: Some(UnixTime(2)), ..old };
+    store.commit(vec![got.replace(composite.clone())]).await.unwrap();
+    assert_eq!(store.get::<RecoveryKey>(&[UserId([1; 16]).store()]).await.unwrap().unwrap().row, composite);
 }
 
 #[tokio::test]

@@ -906,6 +906,59 @@ async fn recovery_with_a_key_or_an_owner() {
     assert_eq!((done.status, &done.body["user"]), (StatusCode::OK, &json!(j.user)));
 }
 
+#[tokio::test]
+async fn the_recovery_key_verifier_becomes_composite_over_http() {
+    let s = site();
+    let j = named(&s, 1, "jane").await;
+    let ed25519 = auth_chad_recovery::recovery_signer("test/v1", &[5; 32]).unwrap();
+    let mldsa = auth_chad_recovery::recovery_mldsa_signer("test/v1", &[5; 32]).unwrap();
+    let x = serde_json::to_value(ed25519.public().jwk()).unwrap()["x"].clone();
+    let set = s.call("PUT", "/auth/recovery/key", &j.cookie, json!({ "verifier": x })).await;
+    assert_eq!(set.status, StatusCode::NO_CONTENT, "an older client's verifier: {}", set.body);
+    let status = s.call("GET", "/auth/recovery", &j.cookie, json!(null)).await.body;
+    assert_eq!((&status["has_key"], &status["key_composite"]), (&json!(true), &json!(false)));
+    let sign = |message: &[u8]| {
+        let signature = mldsa.sign(message, &mut auth_chad_testing::SeqDraws::default()).unwrap();
+        json!({
+            "signature": b64(&ed25519.sign(message)),
+            "verifier_mldsa": b64(&mldsa.public().to_bytes()),
+            "signature_mldsa": b64(&signature),
+        })
+    };
+    let started = s.call("POST", "/auth/recovery/key/upgrade/start", &j.cookie, json!({})).await.body;
+    assert_eq!(started["user"], json!(j.user));
+    let challenge = unb64_array::<32>(started["challenge"].as_str().unwrap()).unwrap();
+    let mut body = sign(&auth_chad_recovery::upgrade_message("test/v1", &challenge, UserId::parse(&j.user).unwrap()));
+    body["ceremony"] = started["ceremony"].clone();
+    let half = json!({ "ceremony": body["ceremony"], "signature": body["signature"], "verifier_mldsa": body["verifier_mldsa"] });
+    let refused = s.call("POST", "/auth/recovery/key/upgrade/finish", &j.cookie, half).await;
+    assert_eq!(refused.body["error"], "invalid_request", "both parts of the composite or neither");
+    let done = s.call("POST", "/auth/recovery/key/upgrade/finish", &j.cookie, body).await;
+    assert_eq!(done.status, StatusCode::NO_CONTENT, "{}", done.body);
+    let status = s.call("GET", "/auth/recovery", &j.cookie, json!(null)).await.body;
+    assert_eq!(status["key_composite"], json!(true));
+
+    let options =
+        s.call("POST", "/auth/recovery/key/start", "", json!({ "identifier": "jane", "display_name": "J" })).await.body;
+    let challenge = unb64_array::<32>(options["challenge"].as_str().unwrap()).unwrap();
+    let message = auth_chad_recovery::recovery_message("test/v1", &challenge, UserId::parse(&j.user).unwrap());
+    let soft = World::passkey(2);
+    let mut body = created(&soft, &options);
+    body["signature"] = json!(b64(&ed25519.sign(&message)));
+    let alone = s.call("POST", "/auth/recovery/key/finish", "", body.clone()).await;
+    assert_eq!(alone.status, StatusCode::FORBIDDEN, "Ed25519 alone no longer opens the account");
+    let options =
+        s.call("POST", "/auth/recovery/key/start", "", json!({ "identifier": "jane", "display_name": "J" })).await.body;
+    let challenge = unb64_array::<32>(options["challenge"].as_str().unwrap()).unwrap();
+    let message = auth_chad_recovery::recovery_message("test/v1", &challenge, UserId::parse(&j.user).unwrap());
+    let mut body = created(&soft, &options);
+    for (k, v) in sign(&message).as_object().unwrap() {
+        body[k] = v.clone();
+    }
+    let back = s.call("POST", "/auth/recovery/key/finish", "", body).await;
+    assert_eq!((back.status, &back.body["user"]), (StatusCode::OK, &json!(j.user)), "{}", back.body);
+}
+
 struct Trip {
     back: Answer,
     cookie: String,

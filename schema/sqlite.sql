@@ -1,5 +1,5 @@
 CREATE TABLE "auth_meta" ("version" INTEGER NOT NULL);
-INSERT INTO "auth_meta" VALUES (8);
+INSERT INTO "auth_meta" VALUES (9);
 
 CREATE TABLE "auth_users" (
     "id" BLOB NOT NULL,
@@ -166,6 +166,8 @@ CREATE TABLE "auth_recovery_keys" (
     "user" BLOB NOT NULL,
     "verifier" BLOB NOT NULL,
     "created" INTEGER NOT NULL,
+    "mldsa" BLOB,
+    "mldsa_added" INTEGER,
     "version" INTEGER NOT NULL,
     PRIMARY KEY ("user")
 ) STRICT, WITHOUT ROWID;

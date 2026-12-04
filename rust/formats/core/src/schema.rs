@@ -4,10 +4,10 @@ use core::fmt::Write as _;
 
 use crate::row::Row as _;
 use crate::row::{Kind, Table};
-use crate::rows::{CORE, DeviceRequest, Envelope, FeatureRow, Lease, Limit, Membership, Place, TenantRow};
+use crate::rows::{CORE, DeviceRequest, Envelope, FeatureRow, Lease, Limit, Membership, Place, RecoveryKey, TenantRow};
 
 /// Version of the core schema.
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 
 /// A migration of the core: from a version to [`VERSION`], the tables and the nullable columns that it adds, then the
 /// values that it sets in existing rows.
@@ -29,6 +29,8 @@ struct Mark {
 const ENC_KEY: (&Table, &str) = (DeviceRequest::TABLE, "enc_key");
 const ENC_SUITE: (&Table, &str) = (DeviceRequest::TABLE, "enc_suite");
 const SUITE: (&Table, &str) = (Envelope::TABLE, "suite");
+const MLDSA: (&Table, &str) = (RecoveryKey::TABLE, "mldsa");
+const MLDSA_ADDED: (&Table, &str) = (RecoveryKey::TABLE, "mldsa_added");
 
 /// The device keys and envelopes from before version 8 are X25519.
 const OLD_SUITES: &[Mark] = &[
@@ -41,11 +43,12 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         from: 4,
         tables: &[Limit::TABLE, Lease::TABLE, FeatureRow::TABLE],
-        columns: &[ENC_KEY, ENC_SUITE, SUITE],
+        columns: &[ENC_KEY, ENC_SUITE, SUITE, MLDSA, MLDSA_ADDED],
         marks: OLD_SUITES,
     },
-    Migration { from: 6, tables: &[], columns: &[ENC_KEY, ENC_SUITE, SUITE], marks: OLD_SUITES },
-    Migration { from: 7, tables: &[], columns: &[ENC_SUITE, SUITE], marks: OLD_SUITES },
+    Migration { from: 6, tables: &[], columns: &[ENC_KEY, ENC_SUITE, SUITE, MLDSA, MLDSA_ADDED], marks: OLD_SUITES },
+    Migration { from: 7, tables: &[], columns: &[ENC_SUITE, SUITE, MLDSA, MLDSA_ADDED], marks: OLD_SUITES },
+    Migration { from: 8, tables: &[], columns: &[MLDSA, MLDSA_ADDED], marks: &[] },
 ];
 
 /// An optional group of tables. An application adds it when it uses it, and never removes it.
@@ -257,18 +260,25 @@ mod tests {
                 && up.contains("\"auth_leases\"")
                 && up.contains("\"auth_features\"")
         );
-        assert!(!up.contains("\"auth_tenants\"") && !up.contains("\"auth_users\"") && up.ends_with("= 8;\n"));
+        assert!(!up.contains("\"auth_tenants\"") && !up.contains("\"auth_users\"") && up.ends_with("= 9;\n"));
         let column = "ALTER TABLE \"auth_device_requests\" ADD COLUMN \"enc_key\" BLOB;";
         assert!(up.contains(column));
         let six = upgrade(Dialect::Postgres, "\"s\".", &Prefix::default(), 6).unwrap_or_default();
         assert!(six.contains("ALTER TABLE \"s\".\"auth_device_requests\" ADD COLUMN \"enc_key\" BYTEA;"));
-        assert!(!six.contains("CREATE TABLE") && six.ends_with("= 8;\n"));
+        assert!(!six.contains("CREATE TABLE") && six.ends_with("= 9;\n"));
         let seven = upgrade(Dialect::Sqlite, "", &Prefix::default(), 7).unwrap_or_default();
         assert!(!seven.contains("\"enc_key\" BLOB") && seven.contains("ADD COLUMN \"enc_suite\" TEXT;"));
         assert!(seven.contains("ALTER TABLE \"auth_envelopes\" ADD COLUMN \"suite\" TEXT;"));
         let mark = "UPDATE \"auth_envelopes\" SET \"suite\" = 'x25519' WHERE \"method\" = 'device';";
         assert!(seven.contains(mark) && up.contains(mark) && six.contains("\"enc_key\" IS NOT NULL;"));
-        for none in [0, 3, 5, 8, 9] {
+        for from in [&up, &six, &seven] {
+            assert!(from.contains("ADD COLUMN \"mldsa\"") && from.contains("ADD COLUMN \"mldsa_added\""));
+        }
+        let eight = upgrade(Dialect::Sqlite, "", &Prefix::default(), 8).unwrap_or_default();
+        assert!(eight.contains("ALTER TABLE \"auth_recovery_keys\" ADD COLUMN \"mldsa\" BLOB;"));
+        assert!(eight.contains("ADD COLUMN \"mldsa_added\" INTEGER;") && eight.ends_with("= 9;\n"));
+        assert!(!eight.contains("suite") && !eight.contains("enc_key"), "only the columns of version 9");
+        for none in [0, 3, 5, 9, 10] {
             assert_eq!(upgrade(Dialect::Postgres, "", &Prefix::default(), none), None, "{none}");
         }
     }

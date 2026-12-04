@@ -205,9 +205,9 @@ async fn link(w: &World, p: &Person, subject: &str) {
     w.store.commit([Write::insert(row)].into()).await.unwrap();
 }
 
-fn verifier(seed: u8) -> [u8; 32] {
-    let signer = recovery::recovery_signer("test/v1", &[seed; 32]).unwrap();
-    auth_chad_core::encoding::unb64_array(&signer.public().jwk().x.unwrap()).unwrap()
+/// The verifier of a client from before the composite: Ed25519 only.
+fn verifier(seed: u8) -> recovery::Verifier {
+    recovery::Verifier { mldsa: None, ..recovery::Verifier::of("test/v1", &[seed; 32]).unwrap() }
 }
 
 async fn key_made(w: &World, p: &Person) -> Option<UnixTime> {
@@ -215,7 +215,7 @@ async fn key_made(w: &World, p: &Person) -> Option<UnixTime> {
 }
 
 async fn set_key(w: &World, fresh: Fresh<900>, seed: u8) -> Result<(), auth_chad_core::Error> {
-    attempt(w, recovery::set_key(&w.ctx(), &w.store, &mut w.draws(), fresh, verifier(seed)).await).await
+    attempt(w, recovery::set_key(&w.ctx(), &w.store, &mut w.draws(), fresh, &verifier(seed)).await).await
 }
 
 #[test]
@@ -322,12 +322,8 @@ fn recovery_key() {
         let w = World::default();
         let p = Person::join(&w, 1, "jane").await;
         let signer = recovery::recovery_signer("test/v1", &[5; 32]).unwrap();
-        let verifier: [u8; 32] = {
-            let x = signer.public().jwk().x.unwrap();
-            auth_chad_core::encoding::unb64_array(&x).unwrap()
-        };
         let mut draws = w.draws();
-        let set = recovery::set_key(&w.ctx(), &w.store, &mut draws, p.fresh(&w).await, verifier).await;
+        let set = recovery::set_key(&w.ctx(), &w.store, &mut draws, p.fresh(&w).await, &verifier(5)).await;
         attempt(&w, set).await.unwrap();
         let run = async |key: &auth_chad_keys::SigningKey, seed: u8| {
             let mut draws = w.draws();
@@ -335,7 +331,8 @@ fn recovery_key() {
             let soft = World::passkey(seed);
             let new = new_credential(&soft, &options);
             let signature = key.sign(&recovery::recovery_message("test/v1", &options.challenge, p.id));
-            let got = recovery::key_finish(&w.ctx(), &w.store, &mut draws, &options.ceremony, &signature, &new).await;
+            let got =
+                recovery::key_finish(&w.ctx(), &w.store, &mut draws, &options.ceremony, &signature, None, &new).await;
             attempt(&w, got).await.map(|_| soft)
         };
         let wrong = recovery::recovery_signer("test/v1", &[6; 32]).unwrap();
@@ -352,6 +349,172 @@ fn recovery_key() {
         let again = recovery::key_start(&w.ctx(), &w.store, &mut draws, None, NAMES).await.unwrap();
         assert_eq!(unknown.user_id, again.user_id, "asking twice shows nothing");
         assert_eq!(Outbox::TABLE.name, "outbox");
+    });
+}
+
+/// The ML-DSA-65 public key of the recovery key `seed` and its hedged signature over `message`.
+fn mldsa_sign(seed: u8, message: &[u8], draws: &mut impl auth_chad_core::Draws) -> (Vec<u8>, Vec<u8>) {
+    let signer = recovery::recovery_mldsa_signer("test/v1", &[seed; 32]).unwrap();
+    (signer.public().to_bytes(), signer.sign(message, draws).unwrap())
+}
+
+/// A recovery with the key of `seed`: the Ed25519 signature, and with `composite` the ML-DSA-65 part.
+async fn key_recovery(
+    w: &World,
+    p: &Person,
+    seed: u8,
+    composite: bool,
+    passkey: u8,
+) -> Result<SoftAuthenticator, auth_chad_core::Error> {
+    let mut draws = w.draws();
+    let options = recovery::key_start(&w.ctx(), &w.store, &mut draws, Some(p.id), NAMES).await.unwrap();
+    let new = new_credential(&World::passkey(passkey), &options);
+    let message = recovery::recovery_message("test/v1", &options.challenge, p.id);
+    let signature = recovery::recovery_signer("test/v1", &[seed; 32]).unwrap().sign(&message);
+    let (key, mldsa_signature) = mldsa_sign(seed, &message, &mut draws);
+    let proof = composite.then_some(recovery::MlDsaProof { key: &key, signature: &mldsa_signature });
+    let got = recovery::key_finish(&w.ctx(), &w.store, &mut draws, &options.ceremony, &signature, proof, &new).await;
+    attempt(w, got).await.map(|_| World::passkey(passkey))
+}
+
+async fn stored_key(w: &World, p: &Person) -> RecoveryKey {
+    w.store.get::<RecoveryKey>(&[p.id.store()]).await.unwrap().unwrap().row
+}
+
+#[test]
+fn a_recovery_makes_the_verifier_composite_and_then_needs_both_signatures() {
+    block_on(async {
+        let w = World::default();
+        let p = Person::join(&w, 1, "jane").await;
+        set_key(&w, p.fresh(&w).await, 5).await.unwrap();
+        let made = stored_key(&w, &p).await;
+        assert_eq!(made.mldsa, None, "an older client's verifier");
+        w.clock.advance(1);
+        key_recovery(&w, &p, 5, true, 2).await.unwrap();
+        let now = stored_key(&w, &p).await;
+        let mldsa = recovery::recovery_mldsa_signer("test/v1", &[5; 32]).unwrap().public().to_bytes();
+        assert_eq!((now.mldsa.as_deref(), now.mldsa_added), (Some(mldsa.as_slice()), Some(w.ctx().now)));
+        assert_eq!((now.verifier, now.created), (made.verifier, made.created), "the Ed25519 part stays");
+        assert_eq!(code(key_recovery(&w, &p, 5, false, 3).await), Some(Code::Forbidden), "Ed25519 alone");
+        assert!(key_recovery(&w, &p, 5, true, 4).await.is_ok());
+        assert_eq!(code(key_recovery(&w, &p, 6, true, 5).await), Some(Code::Forbidden), "another key");
+    });
+}
+
+#[test]
+fn the_undo_of_a_recovery_removes_the_ml_dsa_key_that_it_added() {
+    block_on(async {
+        let w = World::default();
+        let p = Person::join(&w, 1, "jane").await;
+        set_key(&w, p.fresh(&w).await, 5).await.unwrap();
+        w.clock.advance(1);
+        key_recovery(&w, &p, 5, true, 2).await.unwrap();
+        let me = cookie_login(&w, &p, &p.soft, 1).await;
+        attempt(&w, recovery::undo(&w.ctx(), &w.store, &mut w.draws(), &me).await).await.unwrap();
+        let key = stored_key(&w, &p).await;
+        assert_eq!((key.mldsa, key.mldsa_added), (None, None), "the owner's key works again as it was");
+        assert!(key_recovery(&w, &p, 5, false, 3).await.is_ok());
+    });
+}
+
+#[test]
+fn an_upgrade_between_the_read_and_the_commit_of_an_undo_makes_the_undo_stale() {
+    block_on(async {
+        let w = World::default();
+        let p = Person::join(&w, 1, "jane").await;
+        set_key(&w, p.fresh(&w).await, 5).await.unwrap();
+        w.clock.advance(1);
+        let thief = key_recovery(&w, &p, 5, false, 2).await.unwrap();
+        let theirs = cookie_login(&w, &p, &thief, 1).await.fresh::<900>(w.ctx().now).unwrap();
+        let me = cookie_login(&w, &p, &p.soft, 1).await;
+        let undo = recovery::undo(&w.ctx(), &w.store, &mut w.draws(), &me).await.unwrap();
+        upgrade(&w, theirs, p.id, 5).await.unwrap();
+        assert!(w.store.commit(undo.writes).await.is_err(), "the undo read the key before the upgrade");
+        let undo = recovery::undo(&w.ctx(), &w.store, &mut w.draws(), &me).await;
+        attempt(&w, undo).await.unwrap();
+        assert_eq!(stored_key(&w, &p).await.mldsa, None, "the second undo removes the key that the upgrade added");
+    });
+}
+
+#[test]
+fn after_the_end_date_a_verifier_of_ed25519_only_is_refused() {
+    block_on(async {
+        let mut w = World::default();
+        let p = Person::join(&w, 1, "jane").await;
+        let fresh = p.fresh(&w).await;
+        set_key(&w, fresh, 5).await.unwrap();
+        w.config.ed25519_verifier_until = Some(w.ctx().now);
+        assert_eq!(code(key_recovery(&w, &p, 5, true, 2).await), Some(Code::Forbidden), "a stored old verifier");
+        assert_eq!(code(set_key(&w, fresh, 6).await), Some(Code::InvalidRequest), "a new old verifier");
+        let composite = recovery::Verifier::of("test/v1", &[6; 32]).unwrap();
+        let set = recovery::set_key(&w.ctx(), &w.store, &mut w.draws(), fresh, &composite).await;
+        attempt(&w, set).await.unwrap();
+        assert!(key_recovery(&w, &p, 6, true, 3).await.is_ok());
+        let bad = recovery::Verifier { mldsa: Some(vec![0; 12]), ..composite };
+        let set = recovery::set_key(&w.ctx(), &w.store, &mut w.draws(), fresh, &bad).await;
+        assert_eq!(code(set), Some(Code::InvalidRequest), "an ML-DSA-65 key has 1,952 bytes");
+    });
+}
+
+async fn upgrade(
+    w: &World,
+    fresh: Fresh<900>,
+    user: auth_chad_core::UserId,
+    seed: u8,
+) -> Result<(), auth_chad_core::Error> {
+    let mut draws = w.draws();
+    let started = recovery::upgrade_start(&w.ctx(), &mut draws, fresh).unwrap();
+    let message = recovery::upgrade_message("test/v1", &started.challenge, user);
+    let signature = recovery::recovery_signer("test/v1", &[seed; 32]).unwrap().sign(&message);
+    let (key, mldsa_signature) = mldsa_sign(seed, &message, &mut draws);
+    let proof = recovery::MlDsaProof { key: &key, signature: &mldsa_signature };
+    let ceremony = &started.ceremony;
+    attempt(w, recovery::upgrade_finish(&w.ctx(), &w.store, &mut draws, fresh, ceremony, &signature, proof).await).await
+}
+
+#[test]
+fn after_the_end_date_the_upgrade_still_works() {
+    block_on(async {
+        let mut w = World::default();
+        let p = Person::join(&w, 1, "jane").await;
+        let fresh = p.fresh(&w).await;
+        set_key(&w, fresh, 5).await.unwrap();
+        w.config.ed25519_verifier_until = Some(w.ctx().now);
+        assert_eq!(code(key_recovery(&w, &p, 5, false, 2).await), Some(Code::Forbidden), "Ed25519 alone");
+        upgrade(&w, fresh, p.id, 5).await.unwrap();
+        assert!(stored_key(&w, &p).await.mldsa.is_some(), "the way off Ed25519 only");
+        assert_eq!(code(key_recovery(&w, &p, 5, false, 3).await), Some(Code::Forbidden));
+        assert!(key_recovery(&w, &p, 5, true, 4).await.is_ok());
+    });
+}
+
+#[test]
+fn a_signed_in_person_types_the_key_once_to_make_it_composite() {
+    block_on(async {
+        let w = World::default();
+        let p = Person::join(&w, 1, "jane").await;
+        let fresh = p.fresh(&w).await;
+        assert_eq!(code(upgrade(&w, fresh, p.id, 5).await), Some(Code::NotFound), "no key yet");
+        set_key(&w, fresh, 5).await.unwrap();
+        assert_eq!(code(upgrade(&w, fresh, p.id, 6).await), Some(Code::Forbidden), "the stored verifier must sign");
+        assert_eq!(stored_key(&w, &p).await.mldsa, None);
+        let me = cookie_login(&w, &p, &p.soft, 1).await;
+        assert!(!recovery::status(&w.ctx(), &w.store, &me).await.unwrap().key_composite);
+        upgrade(&w, fresh, p.id, 5).await.unwrap();
+        assert!(stored_key(&w, &p).await.mldsa.is_some());
+        assert!(recovery::status(&w.ctx(), &w.store, &me).await.unwrap().key_composite);
+        assert_eq!(code(set_key(&w, fresh, 6).await), Some(Code::InvalidRequest), "no way back to Ed25519 only");
+        let composite = recovery::Verifier::of("test/v1", &[6; 32]).unwrap();
+        attempt(&w, recovery::set_key(&w.ctx(), &w.store, &mut w.draws(), fresh, &composite).await).await.unwrap();
+        assert!(actions(&w.store, p.id).await.contains(&"recovery_key_upgrade".into()));
+        upgrade(&w, fresh, p.id, 6).await.unwrap();
+        let other = Person::join(&w, 2, "john").await;
+        let theirs = other.fresh(&w).await;
+        let started = recovery::upgrade_start(&w.ctx(), &mut w.draws(), fresh).unwrap();
+        let proof = recovery::MlDsaProof { key: &[], signature: &[] };
+        let (ctx, mut draws) = (w.ctx(), w.draws());
+        let got = recovery::upgrade_finish(&ctx, &w.store, &mut draws, theirs, &started.ceremony, &[], proof).await;
+        assert_eq!(code(got), Some(Code::Ceremony), "the challenge of another person");
     });
 }
 

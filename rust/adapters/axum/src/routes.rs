@@ -255,6 +255,9 @@ struct SignupFinish {
     /// The public key of the recovery key's signer, without end-to-end encryption.
     #[serde(default, with = "auth_chad_core::encoding::serde_b64::option_array")]
     recovery_verifier: Option<[u8; 32]>,
+    /// The ML-DSA-65 public key of the composite verifier, with `recovery_verifier`.
+    #[serde(default)]
+    recovery_verifier_mldsa: Option<String>,
     /// The application's own data, for [`Hooks::commit_signup`].
     #[serde(default)]
     app: serde_json::Value,
@@ -275,11 +278,13 @@ async fn signup_finish<A: Service>(
     let root = p.ctx(Tenant::ROOT, ip.as_deref());
     let mut draws = p.draws();
     let verifier = match (&body.e2ee, body.recovery_verifier) {
-        (Some(keys), None) => keys.recovery_verifier(),
-        (None, verifier) => verifier,
-        (Some(_), Some(_)) => return Err(Code::InvalidRequest.into()),
+        (Some(keys), None) if body.recovery_verifier_mldsa.is_none() => keys.recovery_verifier(),
+        (None, Some(ed25519)) => Some((ed25519, body.recovery_verifier_mldsa.as_deref())),
+        (None, None) if body.recovery_verifier_mldsa.is_none() => None,
+        _ => return Err(Code::InvalidRequest.into()),
     };
-    let made = signup::finish(&ctx, p.store, &mut draws, &body.ceremony, &body.credential, verifier).await?;
+    let verifier = verifier.map(|(ed25519, mldsa)| crate::recover::verifier(ed25519, mldsa)).transpose()?;
+    let made = signup::finish(&ctx, p.store, &mut draws, &body.ceremony, &body.credential, verifier.as_ref()).await?;
     let session = session::open(&root, p.store, &mut draws, &made.out.proved, bind).await?;
     let mut writes = made.writes;
     writes.extend(session.writes);

@@ -5,8 +5,10 @@
 > **Related:** [Keys](keys.md) · [Flows](flows.md) · [spec 04](../../spec/04-sessions.md) · [spec 12](../../spec/12-e2ee.md) · [Rust client](../recipes/client.md)
 
 `@auth-chad/client` calls the account API of an authchad server from a browser page. It is written in TypeScript, ships
-as ES modules, and has no runtime dependencies: it uses WebAuthn, WebCrypto and `fetch`. It works with any framework,
-or with none. The optional entry point `@auth-chad/client/e2ee` seals and opens the identity key with WebAssembly that
+as ES modules, and uses WebAuthn, WebCrypto and `fetch`. Its one runtime dependency is `@noble/post-quantum`, for the
+ML-DSA-65 key of the recovery key, which WebCrypto does not have. It loads at the first recovery-key call; a page
+without a bundler maps `@noble/post-quantum/`, `@noble/hashes/` and `@noble/curves/` with an import map
+(`js/examples/minimal/index.html`). It works with any framework, or with none. The optional entry point `@auth-chad/client/e2ee` seals and opens the identity key with WebAssembly that
 is compiled from the Rust crate `auth-chad-e2ee`, so the encryption code is the same in both languages. The default
 entry point never loads that module.
 
@@ -33,7 +35,7 @@ target, and the `wasm-bindgen` command of the version that `rust/wasm/Cargo.toml
 
 | Entry point | Size with gzip, before minification | Loads |
 |---|---|---|
-| `@auth-chad/client` | 11 KB of JS | Nothing more |
+| `@auth-chad/client` | 11 KB of JS | `@noble/post-quantum` (about 50 KB of JS with gzip), at the first recovery-key call |
 | `@auth-chad/client/e2ee` | 8 KB of JS, and a 106 KB `.wasm` file (42 KB with gzip) | The `.wasm` file, at the first e2ee call |
 
 ## Configure
@@ -107,6 +109,7 @@ await auth.logout();
 | A fresh login for one action | `stepUp(action)`, `withStepUp(action, f)` |
 | Passkeys | `passkeyList()`, `addPasskey({ userName, displayName })`, `removePasskey(id)` |
 | A new recovery key | `newRecoveryKey()`: the text to show once |
+| Make an older recovery key's verifier composite | `upgradeRecoveryKey(text)`: the person types the key once; ask when `recovery()` has `has_key` and not `key_composite`. Needs a fresh login |
 | Recovery with the key | `recoverWithKey({ identifier, displayName, key })` |
 | Recovery by email | `recoverByEmail(address)`, `recoverWithLink({ token, userName, displayName })`, `recovery()`, `cancelRecovery()`, `undoRecovery()` |
 | Approve a device | `waitingDevice(userCode)`, then `approveDevice(userCode, { machine?, app? })` or `denyDevice(userCode)` |
@@ -231,7 +234,8 @@ const text = await identity.openText("notes", sealed, noteId);
 | Keep the identity for the session | `identity.save(auth, store?)`, `Identity.restore(auth, store?)`, `identity.forget(auth?)` |
 
 - The WebAssembly module seals and opens. The TypeScript code runs the flows, the passkey prompts and the HTTP calls.
-  The recovery key's verifier and signature use WebCrypto Ed25519 and match the Rust vectors.
+  The recovery key's verifier and signatures use WebCrypto Ed25519 and ML-DSA-65 from `@noble/post-quantum`
+  (WebCrypto has no ML-DSA), and match the Rust vectors.
 - While it is unlocked, the identity secret stays in the WebAssembly module's memory. `Identity` holds a handle to it,
   and JavaScript never gets its bytes. `forget()` zeroes it, and the garbage collector zeroes a lost handle later. The
   module also zeroes the PRF output, the recovery key and device keys that it receives. This does not protect against

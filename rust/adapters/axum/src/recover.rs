@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use auth_chad_core::encoding::{serde_b64, unb64_array};
+use auth_chad_core::encoding::{serde_b64, unb64, unb64_array};
 use auth_chad_core::{Code, Decision, Proved, Store, Tenant, UserId};
 use auth_chad_passkey::{CreationOptions, Names, NewCredential};
-use auth_chad_recovery::{self as recovery, Account, Status};
+use auth_chad_recovery::{self as recovery, Account, Challenge, MlDsaProof, Status};
 use auth_chad_session as session;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -35,6 +35,8 @@ pub(crate) fn routes<A: Service>(router: Router<Arc<A>>) -> Router<Arc<A>> {
         .route("/recovery/key", put(set_key::<A>))
         .route("/recovery/key/start", post(key_start::<A>))
         .route("/recovery/key/finish", post(key_finish::<A>))
+        .route("/recovery/key/upgrade/start", post(upgrade_start::<A>))
+        .route("/recovery/key/upgrade/finish", post(upgrade_finish::<A>))
         .route("/recovery/owner", post(owner::<A>))
         .route("/recovery/cancel", post(cancel::<A>))
         .route("/recovery/undo", post(undo::<A>))
@@ -133,9 +135,18 @@ async fn link_finish<A: Service>(
     finish(&p, ip.as_deref(), bind, done).await
 }
 
+/// A recovery key's verifier from its base64url parts. The ML-DSA-65 key is absent in an older client's verifier.
+pub(crate) fn verifier(ed25519: [u8; 32], mldsa: Option<&str>) -> Result<recovery::Verifier> {
+    let mldsa = mldsa.map(unb64).transpose().map_err(|_| Code::InvalidRequest)?;
+    Ok(recovery::Verifier { ed25519, mldsa })
+}
+
 #[derive(Deserialize)]
-struct Verifier {
+struct NewKey {
     verifier: String,
+    /// The ML-DSA-65 public key of the composite verifier.
+    #[serde(default)]
+    verifier_mldsa: Option<String>,
     /// With end-to-end encryption: the identity key, sealed with the new recovery key.
     #[serde(default)]
     envelope: Option<Envelope>,
@@ -145,14 +156,15 @@ async fn set_key<A: Service>(
     seen: Seen,
     fresh: FreshLogin<SENSITIVE>,
     State(auth): St<A>,
-    Json(b): Json<Verifier>,
+    Json(b): Json<NewKey>,
 ) -> Result<StatusCode> {
     let p = auth.auth();
     e2ee::expect(p.e2ee, b.envelope.as_ref())?;
-    let verifier = unb64_array(&b.verifier).map_err(|_| Code::InvalidRequest)?;
+    let ed25519 = unb64_array(&b.verifier).map_err(|_| Code::InvalidRequest)?;
+    let verifier = verifier(ed25519, b.verifier_mldsa.as_deref())?;
     let ctx = seen.ctx(&p, Tenant::ROOT);
     let user = fresh.0.user();
-    let mut done = recovery::set_key(&ctx, p.store, &mut p.draws(), fresh.0, verifier).await?;
+    let mut done = recovery::set_key(&ctx, p.store, &mut p.draws(), fresh.0, &verifier).await?;
     if let Some(envelope) = &b.envelope {
         done.writes.push(e2ee::recovery(&ctx, p.store, user, envelope).await?);
     }
@@ -200,9 +212,35 @@ struct KeyFinish {
     credential: NewCredential,
     #[serde(with = "serde_b64")]
     signature: Vec<u8>,
+    #[serde(flatten)]
+    mldsa: Composite,
     /// With end-to-end encryption: the identity key, sealed for the new passkey.
     #[serde(default)]
     envelope: Option<Envelope>,
+}
+
+/// The ML-DSA-65 part of a proof with the recovery key. A client of an older version sends neither.
+#[derive(Deserialize)]
+struct Composite {
+    #[serde(default)]
+    verifier_mldsa: Option<String>,
+    #[serde(default)]
+    signature_mldsa: Option<String>,
+}
+
+impl Composite {
+    fn decode(&self) -> Result<Option<(Vec<u8>, Vec<u8>)>> {
+        let bad = |_| Refused(Code::InvalidRequest);
+        match (&self.verifier_mldsa, &self.signature_mldsa) {
+            (Some(key), Some(signature)) => Ok(Some((unb64(key).map_err(bad)?, unb64(signature).map_err(bad)?))),
+            (None, None) => Ok(None),
+            _ => Err(Refused(Code::InvalidRequest)),
+        }
+    }
+}
+
+fn mldsa_proof(parts: Option<&(Vec<u8>, Vec<u8>)>) -> Option<MlDsaProof<'_>> {
+    parts.map(|(key, signature)| MlDsaProof { key, signature })
 }
 
 async fn key_finish<A: Service>(
@@ -216,12 +254,55 @@ async fn key_finish<A: Service>(
     e2ee::expect(p.e2ee, b.envelope.as_ref())?;
     let bind = page(&p, &headers, &proof)?;
     let ctx = p.ctx(Tenant::ROOT, ip.as_deref());
-    let mut done =
-        recovery::key_finish(&ctx, p.store, &mut p.draws(), &b.ceremony, &b.signature, &b.credential).await?;
+    let mldsa = b.mldsa.decode()?;
+    let mut done = recovery::key_finish(
+        &ctx,
+        p.store,
+        &mut p.draws(),
+        &b.ceremony,
+        &b.signature,
+        mldsa_proof(mldsa.as_ref()),
+        &b.credential,
+    )
+    .await?;
     if let Some(envelope) = &b.envelope {
         done.writes.push(e2ee::passkey(&ctx, done.out.user(), &b.credential.id, envelope)?);
     }
     finish(&p, ip.as_deref(), bind, done).await
+}
+
+async fn upgrade_start<A: Service>(
+    seen: Seen,
+    fresh: FreshLogin<SENSITIVE>,
+    State(auth): St<A>,
+) -> Result<Json<Challenge>> {
+    let p = auth.auth();
+    Ok(Json(recovery::upgrade_start(&seen.ctx(&p, Tenant::ROOT), &mut p.draws(), fresh.0)?))
+}
+
+#[derive(Deserialize)]
+struct UpgradeFinish {
+    ceremony: String,
+    #[serde(with = "serde_b64")]
+    signature: Vec<u8>,
+    #[serde(flatten)]
+    mldsa: Composite,
+}
+
+async fn upgrade_finish<A: Service>(
+    seen: Seen,
+    fresh: FreshLogin<SENSITIVE>,
+    State(auth): St<A>,
+    Json(b): Json<UpgradeFinish>,
+) -> Result<StatusCode> {
+    let p = auth.auth();
+    let mldsa = b.mldsa.decode()?.ok_or(Refused(Code::InvalidRequest))?;
+    let ctx = seen.ctx(&p, Tenant::ROOT);
+    let proof = MlDsaProof { key: &mldsa.0, signature: &mldsa.1 };
+    let done =
+        recovery::upgrade_finish(&ctx, p.store, &mut p.draws(), fresh.0, &b.ceremony, &b.signature, proof).await?;
+    p.store.commit(done.writes).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
