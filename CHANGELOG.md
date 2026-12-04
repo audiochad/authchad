@@ -8,7 +8,7 @@ a git tag `vX.Y.Z`. Depend on a tag:
 auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.4.0", features = ["axum", "sqlite"] }
 ```
 
-## Unreleased
+## 0.5.0 (2026-12-03)
 
 - **Device envelopes with the hybrid KEM X-Wing** (spec 12, decision 006): a new user device seals its identity key
   with HPKE and X-Wing (ML-KEM-768 and X25519, KEM `0x647a`, non-contributory results refused), so that a copy stays
