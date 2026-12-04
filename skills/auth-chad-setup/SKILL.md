@@ -16,7 +16,7 @@ person before you choose the values that never change (step 2).
 `--postgres` uses PostgreSQL instead of SQLite. It refuses a directory that is not empty.
 
 ```sh
-cargo install --git https://github.com/audiochad/auth-chad --tag v0.5.0 auth-chad-cli
+cargo install --git https://github.com/audiochad/auth-chad --tag v0.6.0 auth-chad-cli
 auth-chad new shop            # or: auth-chad new shop --postgres
 ```
 
@@ -26,7 +26,7 @@ Then continue at step 8. For an existing application, follow all the steps.
 
 ```toml
 [dependencies]
-auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.5.0", features = ["axum", "sqlite"] }
+auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.6.0", features = ["axum", "sqlite"] }
 ```
 
 Use `postgres` instead of `sqlite` for PostgreSQL, and `sea-orm` for an application with SeaORM. Never depend on a
