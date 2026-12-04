@@ -13,6 +13,8 @@ For JavaScript clients, native apps and CLIs. The client makes a key pair for th
 - The access token is opaque: 256 random bits. The server stores its hash.
 - A renewal needs a proof with the session's key. It gives a new token and does not extend the absolute limit.
 - Platform hardware keys SHOULD be used where they exist. That is why the profile has ES256.
+- The session key is ES256 or Ed25519. A login with a proof of a device-only key (ML-DSA-44,
+  [00](00-conventions.md#profile-ac1)) is refused with `invalid_dpop_proof`, and a token of a session never accepts one.
 
 ## Cookie sessions
 

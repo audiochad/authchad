@@ -12,6 +12,16 @@ const RFC7515_N: &str = "ofgWCuLjybRlzo0tZWJjNiuSfb4p4fAkd_wWJcyQoTbji9k0l8W26mP
 const RFC7515_INPUT: &str = "eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ";
 const RFC7515_SIG: &str = "cC4hiUPoj9Eetdgtv3hF80EGrhuB__dzERat0XF9g2VtQgr9PJbu3XOiZj5RZmh7AAuHIm4Bh-0Qc_lF5YKt_O8W2Fp5jujGbds9uJdbF9CUAr7t1dnZcAcQjbKBYNX4BAynRFdiuB--f_nZLgrnbyTyWzO75vRK5h6xBArLIARNPvkSjtQBMHlb1L07Qe7K0GarZRmB_eSN9383LcOLn6_dO--xi12jzDwusC-eOkHWEsqtFZESc6BfI7noOPqvhJ1phCnvWh6IeYI2w9QOYEUipUTI8np6LbgGY9Fs98rqVt5AXLIhWkWywlVmtVrBp0igcN_IoypGlUPQGe77Rw";
 
+#[derive(Default)]
+struct Count(u8);
+
+impl auth_chad_core::Draws for Count {
+    fn fill(&mut self, _: &'static str, out: &mut [u8]) {
+        self.0 = self.0.wrapping_add(1);
+        out.fill(self.0);
+    }
+}
+
 fn rsa(n: &str) -> PublicKey {
     PublicKey::rs256(&unb64(n).unwrap(), &[1, 0, 1]).unwrap()
 }
@@ -106,19 +116,9 @@ proptest! {
     }
 }
 
-#[cfg(feature = "ml-dsa")]
 #[test]
 fn ml_dsa_65_signs_hedged_and_refuses_changes() {
     use crate::{MLDSA65_PUBLIC_LEN, MLDSA65_SIGNATURE_LEN, MlDsa65Key, MlDsa65Signer};
-
-    #[derive(Default)]
-    struct Count(u8);
-    impl auth_chad_core::Draws for Count {
-        fn fill(&mut self, _: &'static str, out: &mut [u8]) {
-            self.0 += 1;
-            out.fill(self.0);
-        }
-    }
 
     let signer = MlDsa65Signer::from_seed(&[7; 32]);
     let public = signer.public().to_bytes();
@@ -140,4 +140,96 @@ fn ml_dsa_65_signs_hedged_and_refuses_changes() {
     assert_eq!(MlDsa65Key::from_bytes(&public[1..]).err(), Some(KeyError::Key));
     let other = MlDsa65Signer::from_seed(&[8; 32]).public();
     assert_eq!(other.verify(b"m", &a), Err(KeyError::Signature));
+}
+
+#[test]
+fn ml_dsa_44_device_keys() {
+    use crate::{MLDSA44_PUBLIC_LEN, MLDSA44_SIGNATURE_LEN};
+
+    let signer = SigningKey::mldsa44(&[7; 32]);
+    assert_eq!(signer.algorithm(), Algorithm::MlDsa44);
+    assert_eq!((signer.algorithm().jose(), signer.algorithm().cose()), ("ML-DSA-44", None));
+    assert!(signer.algorithm().device_only() && !Algorithm::Ed25519.device_only());
+    assert_eq!(&*signer.seed().unwrap(), &[7; 32]);
+    let key = signer.public();
+    assert_eq!(key, SigningKey::mldsa44(&[7; 32]).public(), "the seed fixes the key");
+    assert_ne!(key, SigningKey::mldsa44(&[8; 32]).public());
+    let jwk = key.jwk();
+    let public = unb64(jwk.public.as_deref().unwrap()).unwrap();
+    assert_eq!((jwk.kty.as_str(), jwk.alg.as_deref(), public.len()), ("AKP", Some("ML-DSA-44"), MLDSA44_PUBLIC_LEN));
+    let text = thumbprint_text(&key);
+    assert_eq!(text, std::format!(r#"{{"alg":"ML-DSA-44","kty":"AKP","pub":"{}"}}"#, b64(&public)));
+    assert_eq!(serde_json::from_str::<Jwk>(&text).unwrap(), jwk);
+    assert_eq!(key.thumbprint(), auth_chad_core::crypto::sha256(text.as_bytes()));
+    assert_eq!(jwk.device_key(), Ok(key.clone()));
+    assert_eq!(jwk.key(), Err(KeyError::Key), "only where device keys are allowed");
+    assert_eq!(from_canonical(&canonical(&key)), Ok(key.clone()));
+
+    let mut draws = Count::default();
+    let (a, b) = (signer.sign_with(b"m", &mut draws).unwrap(), signer.sign_with(b"m", &mut draws).unwrap());
+    assert_eq!(a.len(), MLDSA44_SIGNATURE_LEN);
+    assert_ne!(a, b, "hedged");
+    assert_eq!((key.verify(b"m", &a), key.verify(b"m", &b)), (Ok(()), Ok(())));
+    assert_eq!(signer.sign(b"m"), signer.sign(b"m"), "deterministic");
+    assert_eq!(key.verify(b"m", &signer.sign(b"m")), Ok(()));
+    assert_eq!(key.verify_der(b"m", &signer.sign_der(b"m")), Ok(()));
+    assert_eq!(key.verify(b"n", &a), Err(KeyError::Signature));
+    assert_eq!(SigningKey::mldsa44(&[8; 32]).public().verify(b"m", &a), Err(KeyError::Signature));
+    let ed = SigningKey::ed25519(&[7; 32]);
+    assert_eq!(key.verify(b"m", &ed.sign(b"m")), Err(KeyError::Signature));
+    assert_eq!(ed.public().verify(b"m", &a), Err(KeyError::Signature));
+    for len in [0, 64, MLDSA44_SIGNATURE_LEN - 1, MLDSA44_SIGNATURE_LEN + 1, MLDSA65_SIGNATURE_LEN] {
+        let mut sig = a.clone();
+        sig.resize(len, 0);
+        assert_eq!(key.verify(b"m", &sig), Err(KeyError::Signature), "{len}");
+    }
+    for len in [0, 32, MLDSA44_PUBLIC_LEN - 1, MLDSA44_PUBLIC_LEN + 1, MLDSA65_PUBLIC_LEN] {
+        let mut bytes = public.clone();
+        bytes.resize(len, 0);
+        assert_eq!(PublicKey::mldsa44(&bytes).err(), Some(KeyError::Key), "{len}");
+    }
+}
+
+#[test]
+fn ml_dsa_44_jwks_are_strict() {
+    let key = SigningKey::mldsa44(&[7; 32]).public();
+    let good = serde_json::to_value(key.jwk()).unwrap();
+    let edits: [fn(&mut serde_json::Value); 9] = [
+        |j| j["alg"] = "ML-DSA-65".into(),
+        |j| j["alg"] = "EdDSA".into(),
+        |j| drop(j.as_object_mut().unwrap().remove("alg")),
+        |j| j["priv"] = "AA".into(),
+        |j| j["crv"] = "Ed25519".into(),
+        |j| j["x"] = "AA".into(),
+        |j| j["use"] = "enc".into(),
+        |j| j["pub"] = b64(&[1; 1311]).into(),
+        |j| j["kty"] = "OKP".into(),
+    ];
+    for (i, edit) in edits.iter().enumerate() {
+        let mut bad = good.clone();
+        edit(&mut bad);
+        let jwk: Jwk = serde_json::from_value(bad).unwrap();
+        assert_eq!(jwk.device_key(), Err(KeyError::Key), "edit {i}");
+    }
+    let mut named = good;
+    named["kid"] = "d1".into();
+    named["use"] = "sig".into();
+    assert_eq!(serde_json::from_value::<Jwk>(named).unwrap().device_key(), Ok(key));
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(16))]
+    #[test]
+    fn ml_dsa_44_signs_any_message(
+        seed in any::<[u8; 32]>(),
+        message in proptest::collection::vec(any::<u8>(), 0..512),
+    ) {
+        let signer = SigningKey::mldsa44(&seed);
+        let sig = signer.sign_with(&message, &mut Count::default()).unwrap();
+        prop_assert!(signer.public().verify(&message, &sig).is_ok());
+        prop_assert_eq!(SigningKey::mldsa44(&signer.seed().unwrap()).public(), signer.public());
+        let mut changed = message;
+        changed.push(0);
+        prop_assert!(signer.public().verify(&changed, &sig).is_err());
+    }
 }

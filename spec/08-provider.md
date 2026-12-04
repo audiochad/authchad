@@ -16,7 +16,8 @@ An OAuth 2.1 authorization server with two fixed levels ([decision 001](../docs/
 ## First-party clients
 
 Registered by the application in its configuration. They use pushed requests (RFC 9126) and DPoP. Confidential clients
-use `private_key_jwt`. This is the base for login on tenant domains.
+use `private_key_jwt`. This is the base for login on tenant domains. Their client keys are ES256, Ed25519 or RS256: a
+configuration with a device-only key (ML-DSA-44, [00](00-conventions.md#profile-ac1)) is refused.
 
 ## Connected apps
 
@@ -26,7 +27,7 @@ Apps by others, for example agents that connect through a protocol with public c
 |---|---|
 | Registration | Client ID Metadata Documents first; RFC 7591 where a protocol needs it, rate-limited, removed when unused |
 | Client authentication | `private_key_jwt` if the client offers it, else public with PKCE. No client secrets |
-| Token | Bearer, or DPoP if the client offers it. Once a grant used DPoP, it stays with DPoP |
+| Token | Bearer, or DPoP if the client offers it, with an ES256 or Ed25519 key (a device-only key is refused). Once a grant used DPoP, it stays with DPoP |
 | Access token | At most 1 hour |
 | Refresh token | One use. Reuse of an old one revokes the grant |
 | Scope | From a list that the application marks as allowed for connected apps |

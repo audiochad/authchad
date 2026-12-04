@@ -329,6 +329,25 @@ fn a_grant_with_a_key_stays_with_it() {
     });
 }
 
+#[test]
+fn connected_apps_cannot_use_device_only_keys() {
+    block_on(async {
+        let s = set().await;
+        let device = SigningKey::mldsa44(&[72; 32]);
+        let code = s.code(&ask()).await;
+        let request = TokenRequest::Code { code: &code, verifier: VERIFIER, redirect_uri: CB };
+        let refused = s.exchange(AUTH, request, Some(&proof(&s.w, &device, None))).await;
+        assert_eq!(refused, Err(Code::DpopProof), "a DPoP key");
+        let doc = document(|v| {
+            v["token_endpoint_auth_method"] = "private_key_jwt".into();
+            v["jwks"] = jwks(&device);
+        });
+        assert!(provider::from_document(&s.w.ctx(), DOC, &doc).is_err(), "a client key");
+        let keys: KeySet = serde_json::from_value(jwks(&device)).unwrap();
+        assert!(provider::configured("app", "App", &["https://app.example/cb"], Some(&keys)).is_err());
+    });
+}
+
 fn jwks(key: &SigningKey) -> Value {
     serde_json::to_value(KeySet { keys: [key.public().jwk().named("c1")].into() }).unwrap()
 }

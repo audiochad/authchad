@@ -37,6 +37,13 @@ pub enum Bind {
     Cookie,
 }
 
+impl Bind {
+    /// The binding to the key of a proof. A device-only key (ML-DSA-44) is refused: only device keys use it.
+    pub fn key(proof: &Proof, native: bool) -> Result<Self, Error> {
+        if proof.device_only() { Err(Code::DpopProof.into()) } else { Ok(Self::Key { jkt: proof.jkt, native }) }
+    }
+}
+
 /// A new session. `token` is an access token, or the value of the cookie.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Opened {
@@ -376,7 +383,8 @@ pub async fn authenticate_key(
     proof: &Proof,
 ) -> Result<Authenticated, Error> {
     let t = load_token(ctx, reader, token, &[TokenKind::Access, TokenKind::Connected]).await?.row;
-    if t.expires <= ctx.now || t.jkt != Some(proof.jkt) {
+    let device_token = t.kind == TokenKind::Access && t.session.is_none() && t.device.is_some();
+    if t.expires <= ctx.now || t.jkt != Some(proof.jkt) || (proof.device_only() && !device_token) {
         return Err(Code::Unauthenticated.into());
     }
     let binding = Binding::Key(proof.jkt);

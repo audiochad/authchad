@@ -3,6 +3,7 @@
 | File | What it checks |
 |---|---|
 | `client.json` | The recovery key's text, composite verifier (Ed25519 and ML-DSA-65), and its signatures: the recovery proof with both algorithms (ML-DSA-65 deterministic), the upgrade with Ed25519 ([spec 06](../../../../spec/06-recovery.md#recovery-key)), and device fingerprints without an encryption key, with an `x25519` key (32 bytes) and with an `xwing` key (1,216 bytes) ([spec 07](../../../../spec/07-devices.md#request)) |
+| `client.json`, `device_key_mldsa44` | An ML-DSA-44 device key from a seed (FIPS 204 key generation): its canonical JWK (`AKP`), RFC 7638 thumbprint and fingerprint, a `DPoP` proof of a device request with its nonce, and an assertion (RFC 7523). Both are hedged, so another client compares the key, the thumbprint and the fingerprint, and verifies the two signatures ([spec 00](../../../../spec/00-conventions.md#profile-ac1)) |
 
 Binary values are base64url. The Rust test `vectors.rs` generates the file and checks it; `AUTH_CHAD_BLESS=1` writes it
 again. The TypeScript client checks itself against it (`js/client/test/vectors.test.mjs`).

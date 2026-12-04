@@ -1,9 +1,11 @@
 //! Vectors for clients in other languages, in `tests/vectors/client.json`: the recovery key's text, composite verifier
-//! and signatures, and device fingerprints. `AUTH_CHAD_BLESS=1` writes the file again.
+//! and signatures, device fingerprints, and an ML-DSA-44 device key with a `DPoP` proof and an assertion.
+//! `AUTH_CHAD_BLESS=1` writes the file again.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
-use auth_chad_core::UserId;
 use auth_chad_core::encoding::{b64, unb64, unb64_array};
+use auth_chad_core::{UnixTime, UserId};
+use auth_chad_dpop::Target;
 use auth_chad_e2ee::RecoveryKey;
 use auth_chad_keys::{SigningKey, canonical};
 use serde_json::{Value, json};
@@ -44,6 +46,62 @@ fn fingerprint(key: &str, enc: Option<&str>) -> String {
     auth_chad_device::fingerprint_of(&auth_chad_keys::from_canonical(key).unwrap(), enc.as_deref())
 }
 
+const NOW: UnixTime = UnixTime(1_795_464_840);
+const DEVICE_PATH: &str = "/oauth/device_authorization";
+
+/// An ML-DSA-44 device key from a fixed seed: its canonical JWK, thumbprint and fingerprint, a `DPoP` proof of a device
+/// request and an assertion (RFC 7523), both signed hedged with fixed draws.
+fn mldsa44_device() -> Value {
+    let w = auth_chad_testing::World::default();
+    let seed: [u8; 32] = seq(0x03);
+    let key = SigningKey::mldsa44(&seed);
+    let public_key = canonical(&key.public());
+    let nonce = auth_chad_dpop::nonce(&w.keys, NOW).unwrap();
+    let target = Target { method: "POST", path: DEVICE_PATH, token: None };
+    let mut draws = auth_chad_testing::SeqDraws::default();
+    let issuer = auth_chad_testing::ISSUER;
+    let proof = auth_chad_dpop::prove(&key, NOW, &mut draws, issuer, target, Some(&nonce)).unwrap();
+    let audience = format!("{issuer}/oauth/token");
+    let subject = "AQIDBAUGBwgJCgsMDQ4PEA";
+    let assertion = auth_chad_dpop::assertion(&key, NOW, &mut draws, subject, &audience).unwrap();
+    json!({
+        "seed": b64(&seed),
+        "public_key": public_key,
+        "thumbprint": b64(&key.public().thumbprint()),
+        "fingerprint": fingerprint(&public_key, None),
+        "issuer": issuer,
+        "now": NOW.0,
+        "dpop": { "method": "POST", "path": DEVICE_PATH, "nonce": nonce, "proof": proof },
+        "assertion": { "subject": subject, "audience": audience, "text": assertion },
+    })
+}
+
+/// The vector verifies as a server checks it: the key from the proof, the stored key, the signatures.
+fn check_mldsa44(v: &Value) {
+    let w = auth_chad_testing::World::default();
+    let mut ctx = w.ctx();
+    ctx.now = UnixTime(v["now"].as_u64().unwrap());
+    let seed = unb64_array(v["seed"].as_str().unwrap()).unwrap();
+    let key = SigningKey::mldsa44(&seed).public();
+    let stored = auth_chad_keys::from_canonical(v["public_key"].as_str().unwrap()).unwrap();
+    assert_eq!(stored, key);
+    assert!(auth_chad_keys::Jwk::key(&key.jwk()).is_err(), "not a key for any other use");
+    assert_eq!(b64(&key.thumbprint()), v["thumbprint"].as_str().unwrap());
+    let d = &v["dpop"];
+    let target = Target { method: d["method"].as_str().unwrap(), path: d["path"].as_str().unwrap(), token: None };
+    let proof = d["proof"].as_str().unwrap();
+    assert!(proof.len() <= auth_chad_dpop::MAX_PROOF);
+    let once = auth_chad_dpop::verify(&ctx, proof, target).unwrap();
+    let checked = auth_chad_testing::block_on(once.first_use(&w.store)).unwrap();
+    assert_eq!((checked.key, b64(&checked.jkt)), (key.clone(), v["thumbprint"].as_str().unwrap().to_owned()));
+    let a = &v["assertion"];
+    let (sub, aud) = (a["subject"].as_str().unwrap(), a["audience"].as_str().unwrap());
+    let once = auth_chad_dpop::verify_assertion(&ctx, a["text"].as_str().unwrap(), &key, sub, aud).unwrap();
+    auth_chad_testing::block_on(once.first_use(&w.store)).unwrap();
+    let other = SigningKey::mldsa44(&seq(0x04)).public();
+    assert!(auth_chad_dpop::verify_assertion(&ctx, a["text"].as_str().unwrap(), &other, sub, aud).is_err());
+}
+
 fn generated() -> Value {
     let namespace = "example/v1";
     let key = RecoveryKey::from_bytes(seq(0x20));
@@ -70,6 +128,7 @@ fn generated() -> Value {
             "signature_mldsa": signature_mldsa(namespace, &key, &challenge, user),
             "upgrade_signature": upgrade_signature(namespace, &key, &challenge, user),
         },
+        "device_key_mldsa44": mldsa44_device(),
         "fingerprints": [print(&es256, None), print(&es256, Some(&enc)), print(&ed25519, None), print(&ed25519, Some(&enc)), print(&es256, Some(&xwing)), print(&ed25519, Some(&xwing))],
     })
 }
@@ -107,6 +166,7 @@ fn client_vectors() {
     assert_ne!(b64(&hedged), r["signature_mldsa"].as_str().unwrap(), "hedged signatures differ");
     mldsa.verify(&message, &hedged).unwrap();
     assert_eq!(upgrade_signature(namespace, &key, &challenge, user), r["upgrade_signature"].as_str().unwrap());
+    check_mldsa44(&file["device_key_mldsa44"]);
     for f in file["fingerprints"].as_array().unwrap() {
         let got = fingerprint(f["public_key"].as_str().unwrap(), f["enc_key"].as_str());
         assert_eq!(got, f["fingerprint"].as_str().unwrap());

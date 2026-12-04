@@ -131,6 +131,8 @@ with a fake clock and fake random bytes.
 | **Approval again** | A new device request of an approved user device, with a new encryption key; its approval replaces the device's envelope | `device::request_again`, `again` |
 | **Recovery key** | A long random key that the person stores, used to regain access. By default every signup makes one (`Policy::recovery_key_required`) | `RecoveryKey` |
 | **Verifier** | The public keys that the client derives from the recovery key: Ed25519 and ML-DSA-65. The server stores only these | `RecoveryKey.verifier`, `RecoveryKey.mldsa`, `recovery_signer` |
+| **ML-DSA-44** | A post-quantum signature algorithm (FIPS 204), with a 1,312-byte public key and a 2,420-byte signature. authchad accepts it for device keys only; its JWK has `kty` `AKP` | `Algorithm::MlDsa44`, `SigningKey::mldsa44`, `Jwk::device_key` |
+| **Device-only algorithm** | A signature algorithm that only device flows accept: a session, a passkey, a connected app or a client key refuses it. ML-DSA-44 is the only one | `Algorithm::device_only`, `Proof::device_only`, `Bind::key` |
 | **Composite verifier** | A verifier of two algorithms, ML-DSA-65 and Ed25519. A proof needs both signatures over the same message | `recovery::Verifier`, `MlDsaProof` |
 | **Email identity** | An optional mode where the identifier is an email address, with an ASCII lower-case lookup key | `with_email_identity`, `core::email` |
 | **Emailed code** | Six digits that prove an address once, for 10 minutes; a wrong code uses its state up | `email` flow, `wrong_code` |

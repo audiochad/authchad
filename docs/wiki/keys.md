@@ -1,7 +1,7 @@
 # Keys
 
 > **Summary:** every key and secret in authchad: who makes it, who holds it, what it proves, what the server stores, and what a leak gives an attacker.\
-> **Key terms:** passkey, session key, DPoP proof, device key, device encryption key, suite, X-Wing, master key, ceremony key, nonce key, link key, token hash, recovery key, verifier, identity secret, PRF output, envelope, device envelope, API key.\
+> **Key terms:** passkey, session key, DPoP proof, device key, ML-DSA-44, device encryption key, suite, X-Wing, master key, ceremony key, nonce key, link key, token hash, recovery key, verifier, identity secret, PRF output, envelope, device envelope, API key.\
 > **Related:** [How passkeys work](passkeys.md) · [Data](data.md) · [spec 00](../../spec/00-conventions.md#server-keys) · [Threats](../../THREATS.md)
 
 authchad uses a small set of keys and secrets. Private keys stay with the person, the client or the device that made
@@ -14,7 +14,7 @@ tables mark them **e2ee only**. The last section shows which keys take part in e
 | Key or secret | Made by | Held by, stored where | Proves or protects | On the server | If it leaks | Rules |
 |---|---|---|---|---|---|---|
 | Passkey key pair | The authenticator, at signup or when a passkey is added | The private key stays on the authenticator: a secure chip, or a password manager that syncs it end-to-end encrypted | That the person was present and verified, for this RP ID | Public key (COSE), counter, backup flag, AAGUID in `passkeys` | The public key gives nothing. The private key logs in as the user until the passkey is removed | [03](../../spec/03-passkeys.md) |
-| Session key (DPoP key pair) | The client, for each session: ES256 or Ed25519 | The client: a browser script, an app or a CLI. Spec 04 asks for platform hardware keys where they exist | That each request comes from the client that logged in | The key's thumbprint (`jkt`) in `sessions` and `tokens` | Together with the access token: the session, until it ends or logs out | [04](../../spec/04-sessions.md#key-bound-sessions) |
+| Session key (DPoP key pair) | The client, for each session: ES256 or Ed25519. ML-DSA-44 is refused here | The client: a browser script, an app or a CLI. Spec 04 asks for platform hardware keys where they exist | That each request comes from the client that logged in | The key's thumbprint (`jkt`) in `sessions` and `tokens` | Together with the access token: the session, until it ends or logs out | [04](../../spec/04-sessions.md#key-bound-sessions) |
 | DPoP proof | The client, for each request, signed with the session key or the device key | Sent once in the `DPoP` header | The method, URL, time, server nonce and access token (`ath`) of one request | The `jti` as a single-use mark in `used`, for the proof's window | Nothing: it works once, for one method and URL, for a few minutes | [04](../../spec/04-sessions.md#key-bound-sessions), [RFC 9449](https://www.rfc-editor.org/rfc/rfc9449) |
 | Access token of a session or device | The server: 256 random bits | The client, for at most 15 minutes | That a request belongs to a session or a device | SHA-256 hash in `tokens`, with the key's thumbprint | Nothing without the private key that it is bound to | [04](../../spec/04-sessions.md#key-bound-sessions) |
 | Session cookie | The server: 256 random bits | The browser, in a `__Host-` cookie with `Secure`, `HttpOnly`, `SameSite` | A page load of a cookie session | SHA-256 hash in `tokens` | The session until it ends (1 day idle, 7 days at most). No sensitive action without a fresh login | [04](../../spec/04-sessions.md#cookie-sessions) |
@@ -24,9 +24,19 @@ tables mark them **e2ee only**. The last section shows which keys take part in e
 
 | Key or secret | Made by | Held by, stored where | Proves or protects | On the server | If it leaks | Rules |
 |---|---|---|---|---|---|---|
-| Device key | The CLI, app or machine, before its first request: ES256 or Ed25519 | The device | Its token requests (signed assertions, RFC 7523) and its DPoP proofs. A user device acts as its user, a machine as itself | Public key (canonical JWK) and thumbprint in `devices` | The device's access (the user, or the machine's scope) until the device is revoked | [07](../../spec/07-devices.md) |
+| Device key | The CLI, app or machine, before its first request: Ed25519 by default, ES256, or ML-DSA-44 when the application asks (`new_key(Algorithm::MlDsa44, ..)`; hedged signatures) | The device | Its token requests (signed assertions, RFC 7523) and its DPoP proofs. A user device acts as its user, a machine as itself | Public key (canonical JWK; `AKP` for ML-DSA-44, about 1.8 KB) and thumbprint in `devices` | The device's access (the user, or the machine's scope) until the device is revoked | [07](../../spec/07-devices.md) |
 | Device code | The server | The device, for at most 15 minutes | Which device request a token request polls | SHA-256 hash, as the key of `device_requests` | Nothing without the device key, which signs each token request | [07](../../spec/07-devices.md#request) |
 | User code | The server: 8 characters | Shown on the device, typed by the person | Which request the person approves | A MAC under the link key, in `device_requests` | Nothing alone: approval needs a fresh login, and the person compares the fingerprint of the device keys | [07](../../spec/07-devices.md#approval) |
+
+### ML-DSA-44 device keys
+
+A device key can be ML-DSA-44 (FIPS 204), a post-quantum signature. Its JWK has `kty` `AKP` (draft-ietf-cose-dilithium),
+and its thumbprint covers `alg`, `kty` and `pub`. Its `DPoP` proof is about 6 KB, so every proxy in front of the server
+must pass an 8 KB header. Only device flows accept it: a session, a passkey, a connected app, a client key and an ID
+token refuse it ([spec 00](../../spec/00-conventions.md#profile-ac1)). Ed25519 stays the default. A signature is at risk
+only once a quantum computer exists, and a device moves to a new key quickly when the person approves it again. The
+default changes when ML-DSA is mature and composite signatures in JOSE are settled ([decision
+006](../decisions/006-hybrid-device-envelope.md#signatures)).
 
 ## Server keys
 

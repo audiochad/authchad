@@ -2,6 +2,13 @@
 
 CLIs and machines use RFC 8628, with a key from the first request.
 
+## Keys
+
+A device key is ES256, Ed25519 or ML-DSA-44 ([00](00-conventions.md#profile-ac1)). It signs the device request (its
+`DPoP` proof), the assertions of its token requests and the `DPoP` proofs of its tokens. The key fixes the algorithm.
+ML-DSA-44 is accepted for device keys only: a passkey login, a session and a connected app refuse it. A client makes
+Ed25519 by default and ML-DSA-44 when the application asks for it.
+
 ## Request
 
 The device makes its keys and sends the public key, a name and a requested scope with a DPoP proof. With end-to-end
