@@ -36,6 +36,10 @@ only: a scope other than the device's is refused (`invalid_scope`), and the devi
   sealed to it with the key's suite, and stores it in the approval's commit. A machine never gets one.
 - An approval again is shown as one. Only the device's own user approves it, as a user device. It replaces the device's
   envelope and keeps its ID, tokens, name, scope and data.
+- An approval again is recorded as `device_approve_again`, and a first approval as `device_approve`. An approval again
+  is not a new device: an application that sends a new-device notice does not send it for an approval again. The
+  approval gives the identity key to a new encryption key, so a notice for it names the device and says that it got
+  a new key. authchad sends no device notice itself.
 
 ## Tokens
 

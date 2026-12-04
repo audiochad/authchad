@@ -100,6 +100,11 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
     }
 
     /// Commits the approval of a device. `app` is the approval's own `app` field, `null` without one.
+    ///
+    /// An approval again ([`device::request_again`](auth_chad_device::request_again)) also comes here: then
+    /// `request.device` names a device that is already approved, and the event is `device_approve_again`. It is not a
+    /// new device, so do not send a new-device notice for it. Its result is a new encryption key for an existing
+    /// device: a notice for it names the device and says that it got a new key.
     fn commit_approve(
         &self,
         store: &S,

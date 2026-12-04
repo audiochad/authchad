@@ -1733,6 +1733,12 @@ async fn an_old_x25519_device_works_and_moves_to_xwing_when_approved_again() {
     let devices: Vec<_> = mine.iter().filter(|e| e.row.method == "device").collect();
     assert_eq!(devices.len(), 1, "the x25519 envelope is gone");
     assert_eq!(devices[0].row.suite, Some(DeviceSuite::XWing));
+    let events = s.call("GET", "/auth/events", &fresh, json!(null)).await.body;
+    let on_device = |action: &str| {
+        let hit = |e: &&Value| e["action"] == action && e["target"] == json!(id);
+        events.as_array().unwrap().iter().filter(hit).count()
+    };
+    assert_eq!((on_device("device_approve"), on_device("device_approve_again")), (1, 1), "a move is no new device");
 }
 
 #[cfg(feature = "e2ee")]
