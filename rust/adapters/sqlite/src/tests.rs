@@ -116,7 +116,8 @@ async fn version_4_gets_the_core_tables_then_features_and_keeps_its_rows() {
     let conn = Connection::open(&path).unwrap();
     conn.execute_batch(
         "DROP TABLE auth_limits; DROP TABLE auth_leases; DROP TABLE auth_features;
-         ALTER TABLE auth_device_requests DROP COLUMN enc_key; UPDATE auth_meta SET version = 4;",
+         ALTER TABLE auth_device_requests DROP COLUMN enc_key; ALTER TABLE auth_device_requests DROP COLUMN enc_suite;
+         ALTER TABLE auth_envelopes DROP COLUMN suite; UPDATE auth_meta SET version = 4;",
     )
     .unwrap();
     drop(conn);
@@ -152,8 +153,11 @@ async fn version_6_gets_the_encryption_key_of_device_requests() {
     let prefix = Prefix::default();
     SqliteStore::create(&path, &prefix, 1, &[]).unwrap();
     let conn = Connection::open(&path).unwrap();
-    conn.execute_batch("ALTER TABLE auth_device_requests DROP COLUMN enc_key; UPDATE auth_meta SET version = 6;")
-        .unwrap();
+    conn.execute_batch(
+        "ALTER TABLE auth_device_requests DROP COLUMN enc_key; ALTER TABLE auth_device_requests DROP COLUMN enc_suite;
+         ALTER TABLE auth_envelopes DROP COLUMN suite; UPDATE auth_meta SET version = 6;",
+    )
+    .unwrap();
     drop(conn);
     assert!(matches!(SqliteStore::open(&path, &prefix, 1), Err(OpenError::Version(6))));
     let store = SqliteStore::create(&path, &prefix, 1, &[]).unwrap();
@@ -172,11 +176,50 @@ async fn version_6_gets_the_encryption_key_of_device_requests() {
         expires: UnixTime(2),
         state: RequestState::Pending,
         last_poll: None,
-        enc_key: Some([5; 32]),
+        enc_key: Some(vec![5; 32]),
+        enc_suite: Some(auth_chad_core::rows::DeviceSuite::X25519),
     };
     store.commit(vec![Write::insert(request.clone())]).await.unwrap();
     let got = store.get::<DeviceRequest>(&[[1u8; 32].store()]).await.unwrap().unwrap();
     assert_eq!(got.row, request);
+}
+
+#[tokio::test]
+async fn version_7_marks_the_device_keys_and_envelopes_x25519() {
+    use auth_chad_core::rows::{DeviceSuite, Envelope};
+    let dir = dir("upgrade7");
+    let path = dir.join("a.db");
+    let prefix = Prefix::default();
+    SqliteStore::create(&path, &prefix, 1, &[]).unwrap();
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "ALTER TABLE auth_device_requests DROP COLUMN enc_suite; ALTER TABLE auth_envelopes DROP COLUMN suite;
+         INSERT INTO auth_device_requests VALUES (x'01', x'02', x'00000000000000000000000000000000', x'03', 'laptop',
+           '{}', x'04', '', '', NULL, 1, 2, 'pending', NULL, x'05', 1);
+         INSERT INTO auth_device_requests VALUES (x'11', x'12', x'00000000000000000000000000000000', x'13', 'ci',
+           '{}', x'14', '', '', NULL, 1, 2, 'pending', NULL, NULL, 1);
+         INSERT INTO auth_envelopes VALUES (x'01010101010101010101010101010101', 'device:x', 'device', x'00', 1, 1);
+         INSERT INTO auth_envelopes VALUES (x'01010101010101010101010101010101', 'abc', 'prf', x'00', 1, 1);
+         UPDATE auth_meta SET version = 7;",
+    )
+    .unwrap();
+    drop(conn);
+    assert!(matches!(SqliteStore::open(&path, &prefix, 1), Err(OpenError::Version(7))));
+    let store = SqliteStore::create(&path, &prefix, 1, &[]).unwrap();
+    let request = |hash: &[u8]| {
+        let conn = Connection::open(&path).unwrap();
+        conn.query_row("SELECT enc_suite FROM auth_device_requests WHERE hash = ?1", [hash], |r| {
+            r.get::<_, Option<String>>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(request(&[1]).as_deref(), Some("x25519"));
+    assert_eq!(request(&[0x11]), None, "no key, no suite");
+    let key = |kid: &str| [UserId([1; 16]).store(), String::from(kid).store()];
+    let device = store.get::<Envelope>(&key("device:x")).await.unwrap().unwrap();
+    assert_eq!(device.row.suite, Some(DeviceSuite::X25519));
+    let passkey = store.get::<Envelope>(&key("abc")).await.unwrap().unwrap();
+    assert_eq!(passkey.row.suite, None, "a passkey's envelope has no suite");
 }
 
 #[tokio::test]

@@ -22,7 +22,7 @@ A profile is a fixed set. A deployment runs one profile. There is no negotiation
 | Hash of tokens at rest | SHA-256 over 256 bits of entropy |
 | Derivation | HKDF-SHA256 |
 | MAC | HMAC-SHA256 |
-| Encryption (`e2ee`) | XChaCha20-Poly1305; HPKE X25519, HKDF-SHA256, ChaCha20-Poly1305 |
+| Encryption (`e2ee`) | XChaCha20-Poly1305; HPKE with X-Wing (ML-KEM-768 and X25519, `0x647a`) for new user devices, or DHKEM(X25519) for older ones, HKDF-SHA256, ChaCha20-Poly1305 |
 
 The key fixes the algorithm. A verifier MUST NOT take the algorithm from a message: it compares the message's `alg`
 with the key's and rejects a difference. `alg: none` and symmetric `alg` values are always rejected.
@@ -74,3 +74,7 @@ an account exists MUST have the same code, the same shape and comparable work.
 | Fresh login | 15 minutes |
 
 An application MAY set shorter values. It cannot set longer ones.
+
+Sizes that a server and a client MUST accept: a device's encryption key of 1,216 bytes (`xwing`; 1,622 characters of
+base64url) in a device request, and a device envelope with an `enc` of 1,120 bytes in an approval and a token answer
+([12](12-e2ee.md#user-devices)). Each of these bodies grows by about 2.3 KB over `x25519`.

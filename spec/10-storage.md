@@ -56,6 +56,7 @@ from version 4 on.
 |---|---|
 | 6 | `limits`, `leases`, `features` |
 | 7 | The nullable column `device_requests.enc_key` ([12](12-e2ee.md#user-devices)) |
+| 8 | The nullable columns `device_requests.enc_suite` and `envelopes.suite`; existing device keys and device envelopes are marked `x25519` ([12](12-e2ee.md#user-devices)) |
 
 Version 5 existed only before a release, and has no migration.
 

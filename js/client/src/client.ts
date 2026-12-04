@@ -1,7 +1,7 @@
 import { prove, newSessionKey } from "./dpop.js";
 import { type Bytes, random } from "./encoding.js";
 import { AuthError, refusal } from "./errors.js";
-import { deviceFingerprint } from "./fingerprint.js";
+import { type DeviceSuite, deviceFingerprint } from "./fingerprint.js";
 import { browserPasskeys, type CreationOptions, type Passkeys, type RequestOptions } from "./passkeys.js";
 import { newRecoveryKeyBytes, parseRecoveryKey, recoveryKeyText, recoverySignature, recoveryVerifier } from "./recovery.js";
 import { type KeyValueStore, memoryStore } from "./store.js";
@@ -94,8 +94,12 @@ export interface WaitingDevice {
   /** Compare it with the one on the device before approving. */
   fingerprint: string;
   publicKey: string;
-  /** The device's X25519 key, if it asked for the identity key. */
+  /** The device's public encryption key, if it asked for the identity key. */
   encKey?: string;
+  /** The suite of `encKey`. A server from before the suites names none: `x25519`. */
+  encSuite?: DeviceSuite;
+  /** The request approves an existing device again, with a new encryption key: its old envelope is replaced. */
+  again: boolean;
   scope: string;
   data: string;
   ip: string | null;
@@ -498,11 +502,14 @@ export class AuthClient {
   /** A device request by the code that the person typed. The fingerprint is computed here from the device's keys, so
    * that a server cannot show the fingerprint of other keys; a server that sends a different one is refused. */
   async waitingDevice(userCode: string): Promise<WaitingDevice> {
-    const w = await this.call<{ device: string; name: string; fingerprint?: string; public_key: string; enc_key?: string; scope: string; data: string; ip?: string | null; created: number }>("GET", `/device/${encodeURIComponent(userCode)}`);
-    const fingerprint = await deviceFingerprint(w.public_key, w.enc_key);
+    const w = await this.call<{ device: string; name: string; fingerprint?: string; public_key: string; enc_key?: string; enc_suite?: DeviceSuite; again?: boolean; scope: string; data: string; ip?: string | null; created: number }>("GET", `/device/${encodeURIComponent(userCode)}`);
+    const fingerprint = await deviceFingerprint(w.public_key, w.enc_key, w.enc_suite);
     if (w.fingerprint !== undefined && w.fingerprint !== fingerprint) throw new AuthError("fingerprint_mismatch");
-    const out: WaitingDevice = { device: w.device, name: w.name, fingerprint, publicKey: w.public_key, scope: w.scope, data: w.data, ip: w.ip ?? null, created: w.created };
-    if (w.enc_key) out.encKey = w.enc_key;
+    const out: WaitingDevice = { device: w.device, name: w.name, fingerprint, publicKey: w.public_key, scope: w.scope, data: w.data, ip: w.ip ?? null, created: w.created, again: w.again ?? false };
+    if (w.enc_key) {
+      out.encKey = w.enc_key;
+      out.encSuite = w.enc_suite ?? "x25519";
+    }
     return out;
   }
 

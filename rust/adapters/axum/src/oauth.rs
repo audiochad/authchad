@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use auth_chad_core::encoding::unb64_array;
-use auth_chad_core::rows::DeviceKind;
+use auth_chad_core::encoding::unb64;
+use auth_chad_core::rows::{DeviceKind, DeviceSuite};
 use auth_chad_core::{Code, DeviceId, GrantId, Store, Tenant, UnixTime, UserId, Write, shared};
 use auth_chad_device::{self as device, Poll};
 use auth_chad_jose::KeySet;
@@ -313,7 +313,7 @@ struct DeviceToken<'a> {
 /// The token answer, with the device's envelope when it has one.
 async fn device_token<A: Service>(p: &Parts<'_, A>, issued: &device::Issued) -> core::result::Result<Response, Token> {
     let envelope = match issued.user {
-        Some(user) if p.e2ee => e2ee::of_device(p.store, user, issued.device).await?,
+        Some(user) if p.e2ee => e2ee::of_device(p.store, &p.config.policy, p.now, user, issued.device).await?,
         _ => None,
     };
     Ok(Json(DeviceToken {
@@ -439,9 +439,25 @@ struct DeviceForm {
     scope: String,
     #[serde(default)]
     data: String,
-    /// With end-to-end encryption: the device's X25519 public key, base64url.
+    /// With end-to-end encryption: the device's public encryption key, base64url.
     #[serde(default)]
     enc_key: Option<String>,
+    /// The suite of `enc_key`: `xwing`, or `x25519`, which is also the default for a client from before the suites.
+    #[serde(default)]
+    enc_suite: Option<String>,
+    /// An approved user device that asks to be approved again with a new `enc_key`. The `DPoP` proof is of its key.
+    #[serde(default)]
+    device_id: Option<String>,
+}
+
+/// The encryption key of a device request, if it has one. A suite without a key is refused.
+fn enc_key<'a>(f: &DeviceForm, bytes: Option<&'a [u8]>) -> core::result::Result<Option<device::EncKey<'a>>, Code> {
+    let suite = f.enc_suite.as_deref().map(|t| DeviceSuite::parse(t).ok_or(Code::InvalidRequest)).transpose()?;
+    match (bytes, suite) {
+        (Some(key), suite) => Ok(Some(device::EncKey { suite: DeviceSuite::or_old(suite), key })),
+        (None, None) => Ok(None),
+        (None, Some(_)) => Err(Code::InvalidRequest),
+    }
 }
 
 async fn device_authorization<A: Service>(
@@ -456,13 +472,20 @@ async fn device_authorization<A: Service>(
     if !p.hooks.may_request_device(&f.scope, &f.data).await {
         return Err(Code::InvalidScope.into());
     }
-    let enc_key = f.enc_key.as_deref().map(unb64_array::<32>).transpose().map_err(|_| Code::InvalidRequest)?;
+    let bytes = f.enc_key.as_deref().map(unb64).transpose().map_err(|_| Code::InvalidRequest)?;
+    let enc_key = enc_key(&f, bytes.as_deref())?;
     if enc_key.is_some() && !p.e2ee {
         return Err(Code::InvalidRequest.into());
     }
     let ctx = p.ctx(Tenant::ROOT, ip.as_deref());
     let ask = device::Request { name: &f.device_name, scope: &f.scope, data: &f.data, enc_key };
-    let d = device::request(&ctx, &mut p.draws(), &proof, ask)?;
+    let d = match f.device_id.as_deref() {
+        Some(id) => {
+            let id = DeviceId::parse(id).ok_or(Code::InvalidRequest)?;
+            device::request_again(&ctx, p.store, &mut p.draws(), &proof, ask, id).await?
+        }
+        None => device::request(&ctx, &mut p.draws(), &proof, ask)?,
+    };
     p.store.commit(d.writes).await?;
     let origin = p.config.origins.first().map_or("", AsRef::as_ref);
     let page = format!("{origin}{}", p.paths.device);
@@ -579,9 +602,15 @@ struct WaitingBody {
     fingerprint: String,
     /// The device's key, as a canonical JWK, for an application that shows a fingerprint of its own.
     public_key: String,
-    /// With end-to-end encryption: the device's X25519 public key. The approving client seals the identity key to it.
-    #[serde(skip_serializing_if = "Option::is_none", with = "auth_chad_core::encoding::serde_b64::option_array")]
-    enc_key: Option<[u8; 32]>,
+    /// With end-to-end encryption: the device's public encryption key. The approving client seals the identity key to
+    /// it.
+    #[serde(skip_serializing_if = "Option::is_none", with = "auth_chad_core::encoding::serde_b64::option")]
+    enc_key: Option<Vec<u8>>,
+    /// The suite of `enc_key`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    enc_suite: Option<DeviceSuite>,
+    /// The request approves an existing device again, with a new encryption key: its old envelope is replaced.
+    again: bool,
     scope: String,
     data: String,
     ip: Option<String>,
@@ -606,7 +635,9 @@ async fn waiting<A: Service>(
         name: r.name.clone(),
         fingerprint: w.fingerprint(),
         public_key: r.public_key.clone(),
-        enc_key: r.enc_key,
+        enc_key: r.enc_key.clone(),
+        enc_suite: w.enc_suite(),
+        again: w.again(),
         scope: r.scope.clone(),
         data: r.data.clone(),
         ip: r.ip.clone(),
@@ -658,7 +689,7 @@ async fn approve<A: Service>(
     e2ee::expect(sealed, b.envelope.as_ref())?;
     let mut d = device::approve(&ctx, p.store, &mut p.draws(), fresh.0, &w, kind).await?;
     if let Some(envelope) = &b.envelope {
-        d.writes.push(e2ee::device(&ctx, d.out.user, d.out.id, envelope)?);
+        d.writes.push(e2ee::device(&ctx, p.store, d.out.user, d.out.id, w.enc_suite(), envelope).await?);
     }
     p.hooks.commit_approve(p.store, By { who: &who.0, ip: ctx.ip }, w.request(), kind, &b.app, d.writes).await?;
     Ok(StatusCode::NO_CONTENT)

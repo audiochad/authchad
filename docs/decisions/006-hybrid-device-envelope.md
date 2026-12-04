@@ -4,7 +4,8 @@
 > **Key terms:** device envelope, device encryption key, KEM, ML-KEM-768, X25519, X-Wing, harvest now, decrypt later, suite, ML-DSA, composite signature, recovery key verifier.\
 > **Related:** [spec 12](../../spec/12-e2ee.md#user-devices) · [Keys](../wiki/keys.md) · [005](005-e2ee-routes.md) · [Threats](../../THREATS.md)
 
-**Date:** 2026-12-02, signatures added 2026-12-03. **State:** proposed, not built. This page is the plan for future work.
+**Date:** 2026-12-02, signatures added 2026-12-03. **State:** device envelope steps 1 to 7 built (2026-12-03, see
+"Built"); signatures proposed, not built.
 
 ## Decided
 
@@ -66,6 +67,27 @@ The device request and each token answer grow by about 2.3 KB. The upper limits 
    person approves the device again, so it gets an `xwing` envelope, and the old envelope is deleted in the same commit.
 6. An end date: after it, a server refuses new `x25519` device requests. Later it refuses to return `x25519` envelopes.
 7. Wiki: `keys.md` (device encryption key and device envelope rows), `THREATS.md`.
+
+## Built
+
+- Step 1: `DeviceSuite` (`x25519`, `xwing`) in `auth-chad-core`; `seal_to_device` and `open_on_device` by suite with
+  `XWingRejectNonContrib`; vectors for both suites, the `x25519` values unchanged. `hpke` 0.15.2 with `mlkem`.
+- Step 2: spec 12, 07, 00 (algorithms and accepted sizes; the upper limits there are times, so sizes have their own
+  paragraph) and 10.
+- Step 3: schema version 8: `device_requests.enc_suite` and `envelopes.suite`, existing rows marked `x25519`; a row
+  without a suite reads as `x25519`. The form field `enc_suite`, the envelope member `suite` (absent means `x25519`).
+- Step 4: `rust/client` and the wasm module (so the TypeScript client) make, show and seal with `xwing`. The JS client
+  needs no new runtime dependency: it seals in the wasm module built from the same Rust crate. A test opens the Rust
+  vector with an independent X-Wing HPKE implementation (`@hpke/hybridkem-x-wing`, dev only).
+- Step 5: `device::request_again` and `Client::request_device_again`. The approval keeps the device ID and replaces the
+  envelope in its commit (`e2ee::store_device`).
+- Step 6: `Policy::x25519_requests_until` and `x25519_envelopes_until`. The dates themselves are the application's
+  choice; none by default.
+- Step 7: wiki `keys.md`, `data.md`, `flows.md`, `concepts.md`, `js-client.md`, and `THREATS.md`.
+
+Not built: asking the person to move (a notice or a page prompt is the application's), deleting stored `x25519`
+envelopes after the end date (they stay in `envelopes` until the device is approved again or revoked), and
+secretschad's own wrap.
 
 ## Signatures
 

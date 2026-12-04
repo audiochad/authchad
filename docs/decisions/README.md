@@ -14,4 +14,4 @@ decision that changes gets a new page that names the old one.
 | [003](003-tenants-and-places.md) | Tenants as session boundaries; places by tenant or by user | 2026-11-25 |
 | [004](004-optional-tables.md) | Tenants and places are optional table features | 2026-11-25 |
 | [005](005-e2ee-routes.md) | End-to-end encryption and app hooks in the HTTP routes | 2026-11-26 |
-| [006](006-hybrid-device-envelope.md) | Post-quantum plan: hybrid device envelope (X-Wing), ML-DSA signatures; proposed | 2026-12-02 |
+| [006](006-hybrid-device-envelope.md) | Post-quantum plan: hybrid device envelope (X-Wing), built; ML-DSA signatures, proposed | 2026-12-02 |

@@ -1495,7 +1495,7 @@ async fn without_end_to_end_encryption_envelopes_are_refused() {
 #[tokio::test]
 async fn an_approved_user_device_gets_the_identity_key_sealed_to_it() {
     use auth_chad_core::rows::Envelope;
-    use auth_chad_e2ee::{DeviceContext, DeviceEnvelope, DeviceKey, open_on_device, seal_to_device};
+    use auth_chad_e2ee::{DeviceContext, DeviceEnvelope, DeviceKey, DeviceSuite, open_on_device, seal_to_device};
     let store = MemStore::default();
     let s = site_full(store.clone(), |c| c, None, None, true);
     let soft = World::passkey(1);
@@ -1507,17 +1507,26 @@ async fn an_approved_user_device_gets_the_identity_key_sealed_to_it() {
     let (user, fresh) = (done.body["user"].as_str().unwrap().to_owned(), cookie(&done));
 
     let key = SigningKey::ed25519(&[33; 32]);
-    let enc = DeviceKey::from_bytes([21; 32]);
+    let enc = DeviceKey::from_bytes(DeviceSuite::XWing, [21; 32]);
     let public = enc.public().unwrap();
+    let text = b64(&public);
     let bad = [("device_name", "laptop"), ("enc_key", "AAAA")];
     assert_eq!(s.form("/oauth/device_authorization", Some(&key), &bad).await.body["error"], "invalid_request");
-    let fields = [("device_name", "laptop"), ("scope", "user"), ("enc_key", &b64(&public))];
+    for bad in
+        [&[("enc_key", text.as_str())][..], &[("enc_suite", "xwing")], &[("enc_key", &text), ("enc_suite", "kyber")]]
+    {
+        let fields = [&[("device_name", "laptop")][..], bad].concat();
+        let got = s.form("/oauth/device_authorization", Some(&key), &fields).await;
+        assert_eq!(got.body["error"], "invalid_request", "{bad:?}: no suite is x25519, a suite needs a key");
+    }
+    let fields = [("device_name", "laptop"), ("scope", "user"), ("enc_key", &text), ("enc_suite", "xwing")];
     let asked = s.form("/oauth/device_authorization", Some(&key), &fields).await;
     assert_eq!(asked.status, StatusCode::OK, "{}", asked.body);
     let code = asked.body["user_code"].as_str().unwrap().to_owned();
     let device = auth_chad_core::DeviceId::parse(asked.body["device_id"].as_str().unwrap()).unwrap();
     let page = s.call("GET", &format!("/auth/device/{code}"), &fresh, json!(null)).await;
-    assert_eq!(page.body["enc_key"], b64(&public));
+    assert_eq!((&page.body["enc_key"], &page.body["enc_suite"]), (&json!(text), &json!("xwing")));
+    assert_eq!(page.body["again"], false);
     let both = auth_chad_device::fingerprint_of(&key.public(), Some(&public));
     assert_eq!(page.body["fingerprint"], both, "the person compares both keys");
 
@@ -1525,7 +1534,11 @@ async fn an_approved_user_device_gets_the_identity_key_sealed_to_it() {
     let bare = s.call("POST", &approve, &fresh, json!({})).await;
     assert_eq!(bare.body["error"], "invalid_request", "a user device with an encryption key needs its envelope");
     let context = DeviceContext { namespace: "test/v1", user: &user, device };
-    let envelope = seal_to_device(&mut SeqDraws::default(), &public, context, &[9; 64]).unwrap();
+    let x25519 = DeviceKey::from_bytes(DeviceSuite::X25519, [21; 32]).public().unwrap();
+    let old = seal_to_device(&mut SeqDraws::default(), DeviceSuite::X25519, &x25519, context, &[9; 64]).unwrap();
+    let crossed = s.call("POST", &approve, &fresh, json!({ "envelope": old })).await;
+    assert_eq!(crossed.body["error"], "invalid_request", "the envelope has the suite of the device's key");
+    let envelope = seal_to_device(&mut SeqDraws::default(), DeviceSuite::XWing, &public, context, &[9; 64]).unwrap();
     let as_machine = s.call("POST", &approve, &fresh, json!({ "machine": true, "envelope": envelope })).await;
     assert_eq!(as_machine.status, StatusCode::FORBIDDEN, "this scope gives no machine");
     assert_eq!(s.call("POST", &approve, &fresh, json!({ "envelope": envelope })).await.status, 204);
@@ -1535,11 +1548,12 @@ async fn an_approved_user_device_gets_the_identity_key_sealed_to_it() {
     let grant = [("grant_type", auth_chad_device_grant()), ("device_code", device_code.as_str())];
     let got = s.form("/oauth/token", Some(&key), &grant).await;
     assert_eq!((got.status, &got.body["user"]), (StatusCode::OK, &json!(user)), "{}", got.body);
+    assert_eq!(got.body["envelope"]["suite"], "xwing");
     let delivered: DeviceEnvelope = serde_json::from_value(got.body["envelope"].clone()).unwrap();
-    assert_eq!(*open_on_device(enc.as_bytes(), context, &delivered).unwrap(), [9; 64], "the device opens it");
+    assert_eq!(*open_on_device(&enc, context, &delivered).unwrap(), [9; 64], "the device opens it");
 
     let machine_key = SigningKey::ed25519(&[34; 32]);
-    let fields = [("device_name", "ci"), ("scope", "machine"), ("enc_key", &b64(&public))];
+    let fields = [("device_name", "ci"), ("scope", "machine"), ("enc_key", &text), ("enc_suite", "xwing")];
     let asked = s.form("/oauth/device_authorization", Some(&machine_key), &fields).await;
     let path = format!("/auth/device/{}/approve", asked.body["user_code"].as_str().unwrap());
     let sealed = s.call("POST", &path, &fresh, json!({ "envelope": envelope })).await;
@@ -1560,6 +1574,148 @@ async fn an_approved_user_device_gets_the_identity_key_sealed_to_it() {
     let revoke = s.call("DELETE", &format!("/auth/devices/{device}"), &fresh, json!(null)).await;
     assert_eq!(revoke.status, StatusCode::NO_CONTENT);
     assert!(!rows().await.contains(&kid), "revoking the device deletes its envelope");
+}
+
+/// An e2ee site, Jane signed up, and her session with a fresh login.
+#[cfg(feature = "e2ee")]
+async fn e2ee_site(store: &MemStore, policy: Option<Policy>) -> (Site, String, String) {
+    let s = site_full(
+        store.clone(),
+        |c| match policy.clone() {
+            Some(p) => c.with_policy(p),
+            None => c,
+        },
+        None,
+        None,
+        true,
+    );
+    let soft = World::passkey(1);
+    let options = s.call("POST", "/auth/signup/start", "", json!({ "display_name": "Jane" })).await;
+    let mut body = created(&soft, &options.body);
+    body["e2ee"] = json!({ "envelope": sealed(1, "a", auth_chad_e2ee::Method::Prf) });
+    let done = s.call("POST", "/auth/signup/finish", "", body).await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+    (s, done.body["user"].as_str().unwrap().to_owned(), cookie(&done))
+}
+
+/// Asks, approves with an envelope sealed by `seal`, and polls. The token answer.
+#[cfg(feature = "e2ee")]
+async fn sealed_device(
+    s: &Site,
+    fresh: &str,
+    key: &SigningKey,
+    fields: &[(&str, &str)],
+    seal: impl Fn(auth_chad_core::DeviceId) -> Value,
+) -> (auth_chad_core::DeviceId, Value, Answer) {
+    let asked = s.form("/oauth/device_authorization", Some(key), fields).await;
+    assert_eq!(asked.status, StatusCode::OK, "{}", asked.body);
+    let code = asked.body["user_code"].as_str().unwrap().to_owned();
+    let device = auth_chad_core::DeviceId::parse(asked.body["device_id"].as_str().unwrap()).unwrap();
+    let page = s.call("GET", &format!("/auth/device/{code}"), fresh, json!(null)).await;
+    let approved =
+        s.call("POST", &format!("/auth/device/{code}/approve"), fresh, json!({ "envelope": seal(device) })).await;
+    assert_eq!(approved.status, StatusCode::NO_CONTENT, "{}", approved.body);
+    s.clock.advance(5);
+    let grant =
+        [("grant_type", auth_chad_device_grant()), ("device_code", asked.body["device_code"].as_str().unwrap())];
+    let got = s.form("/oauth/token", Some(key), &grant).await;
+    assert_eq!(got.status, StatusCode::OK, "{}", got.body);
+    (device, page.body, got)
+}
+
+#[cfg(feature = "e2ee")]
+#[tokio::test]
+async fn an_old_x25519_device_works_and_moves_to_xwing_when_approved_again() {
+    use auth_chad_core::rows::Envelope;
+    use auth_chad_e2ee::{DeviceContext, DeviceEnvelope, DeviceKey, DeviceSuite, open_on_device, seal_to_device};
+    let store = MemStore::default();
+    let (s, user, fresh) = e2ee_site(&store, None).await;
+    let key = SigningKey::ed25519(&[35; 32]);
+    let old = DeviceKey::from_bytes(DeviceSuite::X25519, [22; 32]);
+    let old_public = b64(&old.public().unwrap());
+    let fields = [("device_name", "laptop"), ("scope", "user"), ("enc_key", old_public.as_str())];
+    let seal_old = |device| {
+        let context = DeviceContext { namespace: "test/v1", user: &user, device };
+        let e =
+            seal_to_device(&mut SeqDraws::default(), DeviceSuite::X25519, &old.public().unwrap(), context, &[9; 64]);
+        let mut json = serde_json::to_value(e.unwrap()).unwrap();
+        json.as_object_mut().unwrap().remove("suite");
+        json
+    };
+    let (device, page, got) = sealed_device(&s, &fresh, &key, &fields, seal_old).await;
+    assert_eq!(page["enc_suite"], "x25519", "a client from before the suites");
+    assert_eq!(got.body["envelope"]["suite"], "x25519");
+    let context = DeviceContext { namespace: "test/v1", user: &user, device };
+    let delivered: DeviceEnvelope = serde_json::from_value(got.body["envelope"].clone()).unwrap();
+    assert_eq!(*open_on_device(&old, context, &delivered).unwrap(), [9; 64]);
+
+    let new = DeviceKey::from_bytes(DeviceSuite::XWing, [23; 32]);
+    let new_public = b64(&new.public().unwrap());
+    let id = device.to_string();
+    let again = [
+        ("device_name", "laptop"),
+        ("scope", "user"),
+        ("enc_key", new_public.as_str()),
+        ("enc_suite", "xwing"),
+        ("device_id", id.as_str()),
+    ];
+    let other = SigningKey::ed25519(&[36; 32]);
+    let stolen = s.form("/oauth/device_authorization", Some(&other), &again).await;
+    assert_eq!(stolen.body["error"], "invalid_request", "only the device's own key asks again");
+    let seal_new = |device| {
+        let context = DeviceContext { namespace: "test/v1", user: &user, device };
+        let e = seal_to_device(&mut SeqDraws::default(), DeviceSuite::XWing, &new.public().unwrap(), context, &[9; 64]);
+        serde_json::to_value(e.unwrap()).unwrap()
+    };
+    let (same, page, got) = sealed_device(&s, &fresh, &key, &again, seal_new).await;
+    assert_eq!((same, &page["again"], &page["enc_suite"]), (device, &json!(true), &json!("xwing")));
+    assert_eq!(got.body["envelope"]["suite"], "xwing");
+    let delivered: DeviceEnvelope = serde_json::from_value(got.body["envelope"].clone()).unwrap();
+    assert_eq!(*open_on_device(&new, context, &delivered).unwrap(), [9; 64]);
+    assert!(open_on_device(&old, context, &delivered).is_err());
+    let owner = auth_chad_core::row::Field::store(UserId::parse(&user).unwrap());
+    let mine = store.find_by::<Envelope>("user", owner).await.unwrap();
+    let devices: Vec<_> = mine.iter().filter(|e| e.row.method == "device").collect();
+    assert_eq!(devices.len(), 1, "the x25519 envelope is gone");
+    assert_eq!(devices[0].row.suite, Some(DeviceSuite::XWing));
+}
+
+#[cfg(feature = "e2ee")]
+#[tokio::test]
+async fn after_the_end_dates_x25519_requests_are_refused_and_envelopes_left_out() {
+    use auth_chad_e2ee::{DeviceContext, DeviceKey, DeviceSuite, seal_to_device};
+    let start = FakeClock::default().now().0;
+    let policy = Policy {
+        recovery_key_required: false,
+        x25519_requests_until: Some(auth_chad_core::UnixTime(start + 100)),
+        x25519_envelopes_until: Some(auth_chad_core::UnixTime(start + 200)),
+        ..Policy::default()
+    };
+    let store = MemStore::default();
+    let (s, user, fresh) = e2ee_site(&store, Some(policy)).await;
+    let key = SigningKey::ed25519(&[37; 32]);
+    let old = DeviceKey::from_bytes(DeviceSuite::X25519, [24; 32]);
+    let public = b64(&old.public().unwrap());
+    let fields = [("device_name", "laptop"), ("scope", "user"), ("enc_key", public.as_str())];
+    let seal = |device| {
+        let context = DeviceContext { namespace: "test/v1", user: &user, device };
+        let e =
+            seal_to_device(&mut SeqDraws::default(), DeviceSuite::X25519, &old.public().unwrap(), context, &[9; 64]);
+        serde_json::to_value(e.unwrap()).unwrap()
+    };
+    let (device, _, got) = sealed_device(&s, &fresh, &key, &fields, seal).await;
+    assert_eq!(got.body["envelope"]["suite"], "x25519", "before the end date");
+    s.clock.advance(100);
+    let late = s.form("/oauth/device_authorization", Some(&key), &fields).await;
+    assert_eq!(late.body["error"], "invalid_request", "no new x25519 device");
+    s.clock.advance(100);
+    let url = format!("{ISSUER}/oauth/token");
+    let text = auth_chad_dpop::assertion(&key, s.clock.now(), &mut s.draws.clone(), &device.to_string(), &url).unwrap();
+    let got = s
+        .form("/oauth/token", Some(&key), &[("grant_type", auth_chad_device::JWT_BEARER_GRANT), ("assertion", &text)])
+        .await;
+    assert_eq!(got.status, StatusCode::OK, "{}", got.body);
+    assert!(got.body.get("envelope").is_none(), "the x25519 envelope is left out: {}", got.body);
 }
 
 #[tokio::test]

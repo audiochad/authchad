@@ -32,7 +32,7 @@ erDiagram
 | `passkeys` | A passkey | Public key (COSE), sign counter, last use |
 | `recovery_keys` | A recovery key | Only the public verifier derived from the key |
 | `identities` | An account at another provider | Proof of identity; it cannot log in |
-| `envelopes` | An encrypted copy of the e2ee secret | One per passkey (PRF), one for the recovery key, one per approved user device (HPKE, key ID `device:<id>`) |
+| `envelopes` | An encrypted copy of the e2ee secret | One per passkey (PRF), one for the recovery key, one per approved user device (HPKE, key ID `device:<id>`, with its `suite`: `xwing` or `x25519`) |
 
 ### Lasting logins
 
@@ -41,7 +41,7 @@ erDiagram
 | `sessions` | A login | Tenant, kind (`browser`, `cookie`, `native`), key thumbprint, last passkey use, expiry |
 | `tokens` | An access, cookie, refresh or connected-app token | Stored as a hash. A used refresh token stays, so reuse is detected |
 | `devices` | An approved CLI, app or machine | Public key, kind (`user` or `machine`), scope, your `data` |
-| `device_requests` | A device waiting for approval | User code (hash), address, state, with e2ee the device's X25519 key (`enc_key`) |
+| `device_requests` | A device waiting for approval, or an approved device that asks to be approved again | User code (hash), address, state, with e2ee the device's encryption key (`enc_key`) and its suite (`enc_suite`: `xwing` or `x25519`) |
 | `api_keys` | An API key | Hash, scopes, expiry (at most 90 days) |
 
 ### Other companies' apps

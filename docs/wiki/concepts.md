@@ -122,8 +122,12 @@ with a fake clock and fake random bytes.
 | **PRF output** | A secret that a passkey gives the client during a prompt (WebAuthn PRF extension). With `e2ee` only, it opens the passkey's envelope | `e2ee::prf_input` |
 | **Envelope** | An encrypted copy of an end-to-end encryption secret that one passkey (PRF) or the recovery key opens | `Envelope` |
 | **Sealed data** | The application's own data, sealed with a key that the client derives from the identity secret for one purpose. Only the user's clients open it | `DataContext`, `seal_data`, `Identity.seal` |
-| **Device envelope** | The end-to-end encryption secret sealed with HPKE to the X25519 key of one approved user device | `DeviceEnvelope`, `seal_to_device` |
-| **Device encryption key** | The X25519 key pair that a user device makes when it needs the identity secret. Its public key goes with the device request | `enc_key`, `DeviceKey` |
+| **Device envelope** | The end-to-end encryption secret sealed with HPKE to the encryption key of one approved user device, with the key's suite | `DeviceEnvelope`, `seal_to_device` |
+| **Device encryption key** | The key pair that a user device makes when it needs the identity secret: X-Wing for new devices, X25519 for devices from before. Its public key and suite go with the device request | `enc_key`, `DeviceKey` |
+| **Suite (device)** | The HPKE KEM of a device encryption key and its envelope: `xwing` or `x25519`. A reader opens both; a writer makes `xwing` | `DeviceSuite`, `enc_suite` |
+| **X-Wing** | A hybrid KEM of ML-KEM-768 (post-quantum) and X25519. An attacker must break both. HPKE KEM ID `0x647a` | `DeviceSuite::XWing` |
+| **Harvest now, decrypt later** | Copying encrypted data today to open it once a quantum computer can break its key exchange | THREATS.md |
+| **Approval again** | A new device request of an approved user device, with a new encryption key; its approval replaces the device's envelope | `device::request_again`, `again` |
 | **Recovery key** | A long random key that the person stores, used to regain access. By default every signup makes one (`Policy::recovery_key_required`) | `RecoveryKey` |
 | **Verifier** | The Ed25519 public key that the client derives from the recovery key. The server stores only this | `RecoveryKey.verifier`, `recovery_signer` |
 | **Email identity** | An optional mode where the identifier is an email address, with an ASCII lower-case lookup key | `with_email_identity`, `core::email` |

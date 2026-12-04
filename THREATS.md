@@ -23,6 +23,7 @@ the users' identity keys.
 | Network attacker | Read and change traffic | Anything | TLS; `iss` checks (RFC 9207); exact origins |
 | Cross-site page | Send requests with cookies | Change state | Origin and `Sec-Fetch-Site` checks, `SameSite` |
 | Bot | Send many requests | Lock out users, enumerate accounts at scale | Rate limits; discoverable login needs no identifier |
+| Collector for a future quantum computer ("harvest now, decrypt later") | Copy device envelopes today, from the database, a backup or token answers, and keep them | Open them later with a quantum computer | New device envelopes use the hybrid KEM X-Wing (ML-KEM-768 and X25519): both must break. An `x25519` envelope from before stays at risk until the device is approved again; the policy's end dates refuse new `x25519` requests and stop returning `x25519` envelopes. Signatures are not at risk this way: a recorded signature cannot be forged later |
 
 ## What the design does not protect against
 
@@ -36,6 +37,9 @@ the users' identity keys.
 - **A user who approves a device that is not theirs.** RFC 8628 can be phished. The approval page shows the device key's
   fingerprint and where the request came from, and the user must compare it.
 - **Denial of service** beyond rate limits.
+- **A quantum computer against a stored `x25519` envelope**, until the device moves to `xwing`, and against the
+  classical signature keys (passkeys, device keys, the recovery key verifier) once such a computer exists. See
+  [decision 006](docs/decisions/006-hybrid-device-envelope.md).
 
 ## Weakest links, in order
 

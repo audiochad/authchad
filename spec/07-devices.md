@@ -5,10 +5,15 @@ CLIs and machines use RFC 8628, with a key from the first request.
 ## Request
 
 The device makes its keys and sends the public key, a name and a requested scope with a DPoP proof. With end-to-end
-encryption ([12](12-e2ee.md#user-devices)) a device that needs the identity key also sends an X25519 public key. A
-request with one when the mode is off is refused. The answer has a device code, a user code and the verification
-address. The **fingerprint** of the device keys is shown on the device: 80 bits of the SHA-256 of the canonical JWK,
-followed by the X25519 key if the device sent one.
+encryption ([12](12-e2ee.md#user-devices)) a device that needs the identity key also sends a public encryption key and
+its suite: `xwing` (1,216 bytes) for a new device, or `x25519` (32 bytes). A request with one when the mode is off is
+refused. The answer has a device code, a user code and the verification address. The **fingerprint** of the device keys
+is shown on the device: 80 bits of the SHA-256 of the canonical JWK, followed by the encryption key if the device sent
+one.
+
+An approved user device can ask to be approved again with a new encryption key, for example to move to `xwing`: its
+request names its device ID and has a DPoP proof of its device key ([12](12-e2ee.md#user-devices)). It moves the key
+only: a scope other than the device's is refused (`invalid_scope`), and the device's stored name and data stay.
 
 ## Approval
 
@@ -20,8 +25,10 @@ followed by the X25519 key if the device sent one.
 - Denying is one click, and ends the request.
 - The application decides which scopes a device may ask for, who may see, approve and deny a request, and the kind of
   the approved device. It can add its own writes to the commits of an approval and a revocation.
-- With end-to-end encryption, the approval of a user device that sent an X25519 key carries the identity key sealed to
-  it, and stores it in the approval's commit. A machine never gets one.
+- With end-to-end encryption, the approval of a user device that sent an encryption key carries the identity key
+  sealed to it with the key's suite, and stores it in the approval's commit. A machine never gets one.
+- An approval again is shown as one. Only the device's own user approves it, as a user device. It replaces the device's
+  envelope and keeps its ID, tokens, name, scope and data.
 
 ## Tokens
 

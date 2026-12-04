@@ -137,6 +137,53 @@ table! {
 
 text_enum! { RequestState { Pending => "pending", Approved => "approved", Denied => "denied" } }
 
+text_enum! {
+    /// The HPKE suite of a user device's encryption key and of the envelope sealed to it.
+    DeviceSuite { X25519 => "x25519", XWing => "xwing" }
+}
+
+impl DeviceSuite {
+    pub const ALL: [Self; 2] = [Self::X25519, Self::XWing];
+
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.as_str() == text)
+    }
+
+    /// The length of the device's public key.
+    pub const fn key_len(self) -> usize {
+        match self {
+            Self::X25519 => 32,
+            Self::XWing => 1216,
+        }
+    }
+
+    /// The length of the encapsulated key (`enc`) of an envelope.
+    pub const fn enc_len(self) -> usize {
+        match self {
+            Self::X25519 => 32,
+            Self::XWing => 1120,
+        }
+    }
+
+    /// A row from before version 8, or one written by an older server, names no suite: it is `x25519`.
+    pub fn or_old(suite: Option<Self>) -> Self {
+        suite.unwrap_or(Self::X25519)
+    }
+}
+
+impl serde::Serialize for DeviceSuite {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for DeviceSuite {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let text: alloc::borrow::Cow<'de, str> = serde::Deserialize::deserialize(d)?;
+        Self::parse(&text).ok_or_else(|| serde::de::Error::custom("unknown suite"))
+    }
+}
+
 table! {
     DeviceRequest = "device_requests", unique(user_code), index(expires) {
         key { hash: [u8; 32] }
@@ -153,8 +200,11 @@ table! {
         expires: UnixTime,
         state: RequestState,
         last_poll: Option<UnixTime>,
-        /// With end-to-end encryption: the device's X25519 public key, for the envelope of the identity key.
-        enc_key: Option<[u8; 32]>,
+        /// With end-to-end encryption: the device's public encryption key, for the envelope of the identity key. Its
+        /// length fits `enc_suite`.
+        enc_key: Option<Vec<u8>>,
+        /// The suite of `enc_key`. Version 8 marked older rows `x25519`; `None` is `x25519` too.
+        enc_suite: Option<DeviceSuite>,
     }
 }
 
@@ -272,6 +322,8 @@ table! {
         method: String,
         envelope: Vec<u8>,
         created: UnixTime,
+        /// The suite of a device envelope. Version 8 marked older ones `x25519`; `None` is `x25519` too.
+        suite: Option<DeviceSuite>,
     }
 }
 

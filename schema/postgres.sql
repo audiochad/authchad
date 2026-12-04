@@ -1,5 +1,5 @@
 CREATE TABLE "public"."auth_meta" ("version" BIGINT NOT NULL);
-INSERT INTO "public"."auth_meta" VALUES (7);
+INSERT INTO "public"."auth_meta" VALUES (8);
 
 CREATE TABLE "public"."auth_users" (
     "id" BYTEA NOT NULL,
@@ -143,6 +143,7 @@ CREATE TABLE "public"."auth_device_requests" (
     "state" TEXT NOT NULL,
     "last_poll" BIGINT,
     "enc_key" BYTEA,
+    "enc_suite" TEXT,
     "version" BIGINT NOT NULL,
     PRIMARY KEY ("hash")
 );
@@ -258,6 +259,7 @@ CREATE TABLE "public"."auth_envelopes" (
     "method" TEXT NOT NULL,
     "envelope" BYTEA NOT NULL,
     "created" BIGINT NOT NULL,
+    "suite" TEXT,
     "version" BIGINT NOT NULL,
     PRIMARY KEY ("user", "kid")
 );

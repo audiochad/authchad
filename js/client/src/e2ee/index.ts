@@ -9,6 +9,7 @@ import init, * as wasm from "../../wasm/auth_chad_wasm.js";
 import type { AuthClient, Json, Session, SessionBody, SignupAsk, WaitingDevice } from "../client.js";
 import { b64, type Bytes, concat, random, unb64, utf8 } from "../encoding.js";
 import { AuthError } from "../errors.js";
+import type { DeviceSuite } from "../fingerprint.js";
 import type { CreationOptions, RequestOptions } from "../passkeys.js";
 import { newRecoveryKeyBytes, parseRecoveryKey, recoveryKeyText, recoverySignature, recoveryVerifier } from "../recovery.js";
 import type { KeyValueStore } from "../store.js";
@@ -40,10 +41,20 @@ export function loadE2eeSync(bytes: BufferSource | WebAssembly.Module): void {
 
 /** An envelope of the identity key, as the server sends it (base64url members). */
 export type EnvelopeJson = { salt: string; nonce: string; ciphertext: string; tag: string };
-export type DeviceEnvelopeJson = { enc: string; ciphertext: string; tag: string };
+/** A device envelope. `suite` is absent in one from a server before the suites: it is `x25519`. */
+export type DeviceEnvelopeJson = { suite?: DeviceSuite; enc: string; ciphertext: string; tag: string };
 
 const SIZES = { salt: 32, nonce: 24, ciphertext: 64, tag: 16 } as const;
-const DEVICE_SIZES = { enc: 32, ciphertext: 64, tag: 16 } as const;
+const DEVICE_SIZES: Record<DeviceSuite, Record<string, number>> = {
+  x25519: { enc: 32, ciphertext: 64, tag: 16 },
+  xwing: { enc: 1120, ciphertext: 64, tag: 16 },
+};
+
+function suiteOf(text: unknown): DeviceSuite {
+  if (text === undefined || text === null) return "x25519";
+  if (text === "x25519" || text === "xwing") return text;
+  throw new AuthError("malformed");
+}
 
 function toBytes(json: Json | undefined, sizes: Record<string, number>): Bytes {
   if (!json) throw new AuthError("malformed");
@@ -360,8 +371,10 @@ export async function recoverWithKey(
   }
 }
 
-/** Approves a user device that sent an X25519 key, and seals the identity key to it. Call it after the person compared
- * `waiting.fingerprint` (from `client.waitingDevice`) with the one on the device. Needs a fresh login. */
+/** Approves a user device that sent an encryption key, and seals the identity key to it with the key's suite (`xwing`
+ * for new devices). Call it after the person compared `waiting.fingerprint` (from `client.waitingDevice`) with the one
+ * on the device. For a request that approves a device again (`waiting.again`), the new envelope replaces the old one.
+ * Needs a fresh login. */
 export async function approveUserDevice(
   client: AuthClient,
   userCode: string,
@@ -372,21 +385,27 @@ export async function approveUserDevice(
   await loadE2ee();
   if (!waiting.encKey) throw new AuthError("key");
   const recipient = unb64(waiting.encKey);
-  const sealed = run(() => wasm.sealToDevice(recipient, identity.namespace, identity.label, waiting.device, handle(identity)));
-  const body = { machine: false, app: app ?? null, envelope: toJson<DeviceEnvelopeJson>(sealed, DEVICE_SIZES) };
+  const suite = suiteOf(waiting.encSuite);
+  const sealed = run(() => wasm.sealToDevice(suite, recipient, identity.namespace, identity.label, waiting.device, handle(identity)));
+  const envelope: DeviceEnvelopeJson = { suite, ...toJson<DeviceEnvelopeJson>(sealed, DEVICE_SIZES[suite]) };
+  const body = { machine: false, app: app ?? null, envelope };
   await client.call("POST", `/device/${encodeURIComponent(userCode)}/approve`, body);
 }
 
-/** Opens a device envelope with the device's X25519 private key: what a user device does with its token answer. The
- * answer is the secret's bytes, for a device that keeps it in its own way; the caller zeroes them. */
+/** Opens a device envelope with the device's private key (32 bytes: an X25519 key, or the seed of an X-Wing key):
+ * what a user device does with its token answer. `ask.suite` is the suite that the key was made with, kept by the
+ * device: the suite never comes from the server. An envelope of another suite (an envelope without one is `x25519`) is
+ * refused. The answer is the secret's bytes, for a device that keeps it in its own way; the caller zeroes them. */
 export async function openOnDevice(
   deviceKey: Uint8Array,
   envelope: DeviceEnvelopeJson,
-  ask: { namespace: string; user: string; device: string },
+  ask: { namespace: string; user: string; device: string; suite: DeviceSuite },
 ): Promise<Bytes> {
   await loadE2ee();
-  const sealed = toBytes(envelope, DEVICE_SIZES);
-  const secret = run(() => wasm.openOnDevice(deviceKey, ask.namespace, ask.user, ask.device, sealed));
+  const suite = suiteOf(ask.suite);
+  if (ask.suite === undefined || suiteOf(envelope.suite) !== suite) throw new AuthError("key");
+  const sealed = toBytes(envelope, DEVICE_SIZES[suite]);
+  const secret = run(() => wasm.openOnDevice(suite, deviceKey, ask.namespace, ask.user, ask.device, sealed));
   try {
     return secret.exportBytes() as Bytes;
   } finally {
@@ -400,8 +419,9 @@ export async function deviceInfo(namespace: string, user: string, device: string
   return run(() => wasm.deviceInfo(namespace, user, device) as Bytes);
 }
 
-/** The X25519 public key of a device's private key. */
-export async function devicePublicKey(deviceKey: Uint8Array): Promise<Bytes> {
+/** The public key of a device's private key of `suite`: 1,216 bytes for `xwing` (the default for a new device), 32
+ * for `x25519`. */
+export async function devicePublicKey(deviceKey: Uint8Array, suite: DeviceSuite = "xwing"): Promise<Bytes> {
   await loadE2ee();
-  return run(() => wasm.devicePublicKey(deviceKey) as Bytes);
+  return run(() => wasm.devicePublicKey(suite, deviceKey) as Bytes);
 }

@@ -11,6 +11,7 @@ use core::future::Future;
 use auth_chad_core::encoding::{b64, unb64_array};
 use auth_chad_core::{Clock, DeviceId, Draws, SessionId, UnixTime, UserId};
 use auth_chad_dpop::{Target, assertion, prove};
+pub use auth_chad_e2ee::DeviceSuite;
 use auth_chad_e2ee::{self as e2ee, Context, Envelope, Method, RECOVERY_KID, RecoveryKey, SECRET_LEN};
 #[cfg(feature = "e2ee")]
 pub use auth_chad_e2ee::{DeviceEnvelope, DeviceKey};
@@ -203,9 +204,15 @@ pub struct WaitingDevice {
     pub name: String,
     /// The device's key, as a canonical JWK.
     pub public_key: String,
-    /// The device's X25519 key, if it sent one for the identity key.
-    #[serde(default, with = "auth_chad_core::encoding::serde_b64::option_array")]
-    pub enc_key: Option<[u8; 32]>,
+    /// The device's public encryption key, if it sent one for the identity key.
+    #[serde(default, with = "auth_chad_core::encoding::serde_b64::option")]
+    pub enc_key: Option<Vec<u8>>,
+    /// The suite of `enc_key`. A server from before the suites names none: `x25519`.
+    #[serde(default)]
+    pub enc_suite: Option<DeviceSuite>,
+    /// The request approves an existing device again: its envelope is replaced.
+    #[serde(default)]
+    pub again: bool,
     pub scope: String,
     pub data: String,
     #[serde(default)]
@@ -710,8 +717,8 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         self.public("POST", "/oauth/device_authorization", body).await
     }
 
-    /// [`Client::request_device`] for a device that holds the identity key: the approval seals it to `key`. Show the
-    /// fingerprint of both keys ([`auth_chad_device::fingerprint_of`]).
+    /// [`Client::request_device`] for a device that holds the identity key: the approval seals it to `key`. Make the
+    /// key with [`DeviceSuite::XWing`]. Show the fingerprint of both keys ([`auth_chad_device::fingerprint_of`]).
     #[cfg(feature = "e2ee")]
     pub async fn request_device_sealed(
         &mut self,
@@ -721,7 +728,35 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         key: &DeviceKey,
     ) -> Result<DeviceCode, Error> {
         let public = b64(&key.public().map_err(|_| Error::Key)?);
-        let pairs = [("device_name", name), ("scope", scope), ("data", data), ("enc_key", public.as_str())];
+        let suite = key.suite().as_str();
+        let pairs =
+            [("device_name", name), ("scope", scope), ("data", data), ("enc_key", &public), ("enc_suite", suite)];
+        self.public("POST", "/oauth/device_authorization", Body::Form(form(&pairs))).await
+    }
+
+    /// Asks that a person approve this device again, with a new encryption key `key`, for example to move from
+    /// `x25519` to `xwing`. `scope` is the device's own (another gets `invalid_scope`); the server keeps its name and
+    /// data. The device keeps its ID; the approval replaces its envelope. Poll as for a new device, then
+    /// keep `key` and forget the old one.
+    #[cfg(feature = "e2ee")]
+    pub async fn request_device_again(
+        &mut self,
+        name: &str,
+        scope: &str,
+        data: &str,
+        key: &DeviceKey,
+    ) -> Result<DeviceCode, Error> {
+        let device = self.device.ok_or(Error::LoggedOut)?.to_string();
+        let public = b64(&key.public().map_err(|_| Error::Key)?);
+        let suite = key.suite().as_str();
+        let pairs = [
+            ("device_name", name),
+            ("scope", scope),
+            ("data", data),
+            ("enc_key", &public),
+            ("enc_suite", suite),
+            ("device_id", &device),
+        ];
         self.public("POST", "/oauth/device_authorization", Body::Form(form(&pairs))).await
     }
 
@@ -737,7 +772,10 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         let path = self.device_path(user_code, "");
         let mut waiting: WaitingDevice = parse(&self.call("GET", &path, None).await?)?;
         let key = auth_chad_keys::from_canonical(&waiting.public_key).map_err(|_| Error::Malformed)?;
-        waiting.fingerprint = auth_chad_device::fingerprint_of(&key, waiting.enc_key.as_ref());
+        if waiting.enc_key.as_ref().is_some_and(|k| k.len() != DeviceSuite::or_old(waiting.enc_suite).key_len()) {
+            return Err(Error::Malformed);
+        }
+        waiting.fingerprint = auth_chad_device::fingerprint_of(&key, waiting.enc_key.as_deref());
         Ok(waiting)
     }
 
@@ -758,11 +796,12 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         secret: &Secret,
         app: &Value,
     ) -> Result<(), Error> {
-        let recipient = waiting.enc_key.ok_or(Error::Key)?;
+        let recipient = waiting.enc_key.as_deref().ok_or(Error::Key)?;
+        let suite = DeviceSuite::or_old(waiting.enc_suite);
         let label = (self.label)(user);
         let context = e2ee::DeviceContext { namespace: &self.namespace, user: &label, device: waiting.device };
         let mut draws = self.draws.clone();
-        let envelope = e2ee::seal_to_device(&mut draws, &recipient, context, secret).map_err(|_| Error::Key)?;
+        let envelope = e2ee::seal_to_device(&mut draws, suite, recipient, context, secret).map_err(|_| Error::Key)?;
         let path = self.device_path(user_code, "/approve");
         let body = json!({ "machine": false, "app": app, "envelope": envelope });
         self.call("POST", &path, Some(&body)).await.map(|_| ())
@@ -776,16 +815,16 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         if self.sealed.is_none() {
             self.renew().await?;
         }
-        let Some((user, envelope)) = self.sealed else { return Ok(None) };
-        let label = (self.label)(user);
+        let Some((user, envelope)) = &self.sealed else { return Ok(None) };
+        let label = (self.label)(*user);
         let context = e2ee::DeviceContext { namespace: &self.namespace, user: &label, device };
-        e2ee::open_on_device(key.as_bytes(), context, &envelope).map(Some).map_err(|_| Error::Key)
+        e2ee::open_on_device(key, context, envelope).map(Some).map_err(|_| Error::Key)
     }
 
     #[cfg(feature = "e2ee")]
-    const fn keep_sealed(&mut self, got: &TokenAnswer) {
-        self.sealed = match (got.user, got.envelope) {
-            (Some(user), Some(envelope)) => Some((user, envelope)),
+    fn keep_sealed(&mut self, got: &TokenAnswer) {
+        self.sealed = match (got.user, &got.envelope) {
+            (Some(user), Some(envelope)) => Some((user, envelope.clone())),
             _ => None,
         };
     }

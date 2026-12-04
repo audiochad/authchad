@@ -23,8 +23,9 @@ use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+pub use auth_chad_core::rows::DeviceSuite;
 pub use data::{DATA_MAX, DATA_VERSION, DataContext, open_data, seal_data};
-pub use device::{DEVICE_METHOD, DeviceContext, DeviceEnvelope, attach_device, device_envelope};
+pub use device::{DEVICE_METHOD, DeviceContext, DeviceEnvelope, attach_device, device_envelope, store_device};
 #[cfg(feature = "hpke")]
 pub use device::{DeviceKey, open_on_device, seal_to_device};
 pub use recovery::{RecoveryError, RecoveryKey, RecoveryText};
@@ -145,7 +146,14 @@ pub fn passkey_kid(credential: &[u8]) -> String {
 }
 
 fn row(ctx: &Ctx<'_>, user: UserId, kid: &str, method: Method, envelope: &Envelope) -> Row {
-    Row { user, kid: kid.into(), method: method.as_str().into(), envelope: envelope.to_bytes(), created: ctx.now }
+    Row {
+        user,
+        kid: kid.into(),
+        method: method.as_str().into(),
+        envelope: envelope.to_bytes(),
+        created: ctx.now,
+        suite: None,
+    }
 }
 
 /// The write that stores a new passkey's envelope. It belongs to the commit that adds the passkey.

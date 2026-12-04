@@ -128,6 +128,7 @@ fn ending_a_membership_ends_everything_in_that_tenant_at_once() {
                         method: "device".into(),
                         envelope: vec![0; 112],
                         created: w.ctx().now,
+                        suite: Some(auth_chad_core::rows::DeviceSuite::X25519),
                     }),
                 ],
             },

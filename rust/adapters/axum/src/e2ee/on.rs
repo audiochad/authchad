@@ -1,7 +1,8 @@
 //! With the `e2ee` feature.
 
-use auth_chad_core::{Code, Ctx, DeviceId, Error, Keys, Reader, UserId, Write};
-use auth_chad_e2ee::{self as e2ee, SECRET_LEN};
+use auth_chad_core::policy::Policy;
+use auth_chad_core::{Code, Ctx, DeviceId, Error, Keys, Reader, UnixTime, UserId, Write};
+use auth_chad_e2ee::{self as e2ee, DeviceSuite, SECRET_LEN};
 use serde::Deserialize;
 
 pub(crate) use auth_chad_e2ee::{DeviceEnvelope, Envelope};
@@ -54,19 +55,33 @@ pub(crate) fn passkey(ctx: &Ctx<'_>, user: UserId, credential: &[u8], envelope: 
     Ok(e2ee::attach_passkey(ctx, user, credential, envelope))
 }
 
-/// The write that stores the envelope that the approval of a user device sealed to it.
-#[allow(clippy::unnecessary_wraps)]
-pub(crate) fn device(ctx: &Ctx<'_>, user: UserId, device: DeviceId, envelope: &DeviceEnvelope) -> Result<Write, Error> {
-    Ok(e2ee::attach_device(ctx, user, device, envelope))
-}
-
-/// The envelope that was sealed to a user device, if it has one.
-pub(crate) async fn of_device(
+/// The write that stores the envelope that the approval of a user device sealed to it, in place of an envelope that
+/// the device had. The envelope has the suite of the device's key.
+pub(crate) async fn device(
+    ctx: &Ctx<'_>,
     reader: &impl Reader,
     user: UserId,
     device: DeviceId,
+    suite: Option<DeviceSuite>,
+    envelope: &DeviceEnvelope,
+) -> Result<Write, Error> {
+    if suite != Some(envelope.suite) {
+        return Err(Code::InvalidRequest.into());
+    }
+    e2ee::store_device(ctx, reader, user, device, envelope).await
+}
+
+/// The envelope that was sealed to a user device, if it has one. After the policy's end date an `x25519` envelope is
+/// left out: the person approves the device again.
+pub(crate) async fn of_device(
+    reader: &impl Reader,
+    policy: &Policy,
+    now: UnixTime,
+    user: UserId,
+    device: DeviceId,
 ) -> Result<Option<DeviceEnvelope>, Error> {
-    e2ee::device_envelope(reader, user, device).await
+    let found = e2ee::device_envelope(reader, user, device).await?;
+    Ok(found.filter(|e| e.suite != DeviceSuite::X25519 || policy.allows_x25519_envelope(now)))
 }
 
 /// The write that sets the recovery envelope.
