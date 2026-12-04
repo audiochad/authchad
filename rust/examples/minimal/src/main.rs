@@ -44,10 +44,15 @@ async fn file(root: &Path, path: &str) -> Response {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let url = "http://localhost:3000";
+    // `MINIMAL_PORT=<port>`: another port than 3000, for tests that run at the same time.
+    let port: u16 = match std::env::var("MINIMAL_PORT") {
+        Ok(port) => port.parse()?,
+        Err(_) => 3000,
+    };
+    let url = format!("http://localhost:{port}");
     // Both clients send the composite recovery key verifier, so the example refuses one of Ed25519 only.
     let config =
-        Config::new("minimal/v1", url, "localhost", "Minimal", &[url])?.with_ed25519_verifier_until(UnixTime(1));
+        Config::new("minimal/v1", &url, "localhost", "Minimal", &[&url])?.with_ed25519_verifier_until(UnixTime(1));
     let store = SqliteStore::create(Path::new("minimal.db"), &Prefix::default(), 4, &[])?;
     let mut master = [0; 32];
     getrandom::fill(&mut master).map_err(|e| e.to_string())?;
@@ -71,6 +76,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .route("/js/{*path}", get(move |UrlPath(path): UrlPath<String>| async move { file(&root, &path).await }));
     }
     let app = auth.layer(app).merge(auth.router());
-    axum::serve(tokio::net::TcpListener::bind("127.0.0.1:3000").await?, app).await?;
+    axum::serve(tokio::net::TcpListener::bind(("127.0.0.1", port)).await?, app).await?;
     Ok(())
 }
