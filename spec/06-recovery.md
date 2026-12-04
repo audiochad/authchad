@@ -65,17 +65,23 @@ A verifier or proof that has one of the two ML-DSA fields without the other is r
 Clients of earlier versions send the Ed25519 part only. A server stores what the client sends. Until the configured
 end date (`Config::ed25519_verifier_until`, none by default):
 
-- A new verifier of Ed25519 only is accepted. After the end date it is refused with `invalid_request`.
+- A new verifier of Ed25519 only is accepted, unless the stored verifier is composite: a verifier never goes back to
+  Ed25519 only. After the end date it is refused with `invalid_request`.
 - A recovery with a stored verifier of Ed25519 only needs the Ed25519 signature. If the proof also has the ML-DSA
   part, and its signature verifies with the ML-DSA key of the proof, the stored verifier becomes the composite in the
   commit of the recovery. After the end date, such a recovery is refused with `forbidden`.
 - A signed-in client with a fresh login can make the verifier composite: the person types the recovery key once, the
   server gives a challenge (`POST recovery/key/upgrade/start`), and the client sends the composite proof over the
-  upgrade message (`POST recovery/key/upgrade/finish`). The stored Ed25519 key must verify, so a stolen session alone
-  cannot replace the verifier.
+  upgrade message (`POST recovery/key/upgrade/finish`). The upgrade works after the end date too: it is the way off
+  Ed25519 only.
+
+The protection of both routes that change a verifier, `PUT recovery/key` and the upgrade, is the fresh login: a passkey
+assertion. The Ed25519 signature on the upgrade route shows that the person typed the same recovery key, so the upgrade
+keeps the key that the person already stored.
 
 A stored composite verifier needs both signatures. The recovery status says `key_composite`. An undo of a recovery
-([All methods](#all-methods)) removes an ML-DSA-65 key that was added since the recovery.
+([All methods](#all-methods)) removes an ML-DSA-65 key that was added since the recovery, also one that the upgrade
+route added during the hold: the verifier is then Ed25519 only again, and the owner upgrades it again.
 
 The policy `recovery_key_required` is on by default. Then a signup is complete only with the verifier of a recovery key
 in its commit, and a signup without one is refused with `recovery_key_required`. The client makes the key, sends only

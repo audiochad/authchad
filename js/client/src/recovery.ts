@@ -81,7 +81,9 @@ export async function recoveryVerifier(namespace: string, key: Bytes): Promise<s
 
 /** The ML-DSA-65 public key of the composite verifier, base64url. */
 export async function recoveryVerifierMldsa(namespace: string, key: Bytes): Promise<string> {
-  return b64((await mldsaKeys(namespace, key)).publicKey);
+  const { publicKey, secretKey } = await mldsaKeys(namespace, key);
+  secretKey.fill(0);
+  return b64(publicKey);
 }
 
 /** What a recovery with the key signs: `<namespace>/recovery-proof`, the challenge and the user ID. */
@@ -102,16 +104,21 @@ export async function recoverySignature(namespace: string, key: Bytes, challenge
   return ed25519Signature(namespace, key, recoveryMessage(namespace, challenge, user));
 }
 
+/** Signs `message` with the ML-DSA-65 key pair: pure ML-DSA, empty context, hedged unless `deterministic`. Zeroes the
+ * secret key. */
+async function mldsaSign(keys: { publicKey: Uint8Array; secretKey: Uint8Array }, message: Bytes, deterministic: boolean): Promise<string> {
+  const { ml_dsa65 } = await import("@noble/post-quantum/ml-dsa.js");
+  try {
+    return b64(ml_dsa65.sign(message, keys.secretKey, deterministic ? { extraEntropy: false } : {}));
+  } finally {
+    keys.secretKey.fill(0);
+  }
+}
+
 /** The ML-DSA-65 signature of a recovery key over `message`: pure ML-DSA, empty context, hedged unless
  * `deterministic` (for test vectors). */
 export async function mldsaSignature(namespace: string, key: Bytes, message: Bytes, deterministic = false): Promise<string> {
-  const { ml_dsa65 } = await import("@noble/post-quantum/ml-dsa.js");
-  const { secretKey } = await mldsaKeys(namespace, key);
-  try {
-    return b64(ml_dsa65.sign(message, secretKey, deterministic ? { extraEntropy: false } : {}));
-  } finally {
-    secretKey.fill(0);
-  }
+  return mldsaSign(await mldsaKeys(namespace, key), message, deterministic);
 }
 
 /** The fields of a composite proof with the recovery key over `message`: both signatures and the ML-DSA-65 key. */
@@ -120,9 +127,10 @@ export async function compositeProof(
   key: Bytes,
   message: Bytes,
 ): Promise<{ signature: string; verifier_mldsa: string; signature_mldsa: string }> {
+  const keys = await mldsaKeys(namespace, key);
   return {
     signature: await ed25519Signature(namespace, key, message),
-    verifier_mldsa: await recoveryVerifierMldsa(namespace, key),
-    signature_mldsa: await mldsaSignature(namespace, key, message),
+    verifier_mldsa: b64(keys.publicKey),
+    signature_mldsa: await mldsaSign(keys, message, false),
   };
 }

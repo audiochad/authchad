@@ -111,7 +111,9 @@ follows how long each migration takes to finish.
 **Built** on 2026-12-03. As built: pure ML-DSA-65 with an empty context (the message carries the label
 `<namespace>/recovery-proof`); clients sign hedged; `ml-dsa` is pinned at `=0.1.2`; the JS client loads
 `@noble/post-quantum` at the first recovery-key call. The end date is `Config::ed25519_verifier_until`, none by
-default. Vectors: `rust/client/tests/vectors/client.json`. Not yet built: the composite in the bundled script
+default; the upgrade route (fresh login, and a signature by the stored Ed25519 key that shows the person typed the
+same key) works after it. A composite verifier is never replaced by one of Ed25519 only. Vectors:
+`rust/client/tests/vectors/client.json`. Not yet built: the composite in the bundled script
 `auth-chad.js` of the axum adapter (it still sends Ed25519 only).
 
 The verifier is an Ed25519 public key, derived from the recovery key with HKDF-SHA256 (`<namespace>/recovery-key`) and

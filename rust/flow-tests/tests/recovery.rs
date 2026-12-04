@@ -418,6 +418,25 @@ fn the_undo_of_a_recovery_removes_the_ml_dsa_key_that_it_added() {
 }
 
 #[test]
+fn an_upgrade_between_the_read_and_the_commit_of_an_undo_makes_the_undo_stale() {
+    block_on(async {
+        let w = World::default();
+        let p = Person::join(&w, 1, "jane").await;
+        set_key(&w, p.fresh(&w).await, 5).await.unwrap();
+        w.clock.advance(1);
+        let thief = key_recovery(&w, &p, 5, false, 2).await.unwrap();
+        let theirs = cookie_login(&w, &p, &thief, 1).await.fresh::<900>(w.ctx().now).unwrap();
+        let me = cookie_login(&w, &p, &p.soft, 1).await;
+        let undo = recovery::undo(&w.ctx(), &w.store, &mut w.draws(), &me).await.unwrap();
+        upgrade(&w, theirs, p.id, 5).await.unwrap();
+        assert!(w.store.commit(undo.writes).await.is_err(), "the undo read the key before the upgrade");
+        let undo = recovery::undo(&w.ctx(), &w.store, &mut w.draws(), &me).await;
+        attempt(&w, undo).await.unwrap();
+        assert_eq!(stored_key(&w, &p).await.mldsa, None, "the second undo removes the key that the upgrade added");
+    });
+}
+
+#[test]
 fn after_the_end_date_a_verifier_of_ed25519_only_is_refused() {
     block_on(async {
         let mut w = World::default();
@@ -454,6 +473,22 @@ async fn upgrade(
 }
 
 #[test]
+fn after_the_end_date_the_upgrade_still_works() {
+    block_on(async {
+        let mut w = World::default();
+        let p = Person::join(&w, 1, "jane").await;
+        let fresh = p.fresh(&w).await;
+        set_key(&w, fresh, 5).await.unwrap();
+        w.config.ed25519_verifier_until = Some(w.ctx().now);
+        assert_eq!(code(key_recovery(&w, &p, 5, false, 2).await), Some(Code::Forbidden), "Ed25519 alone");
+        upgrade(&w, fresh, p.id, 5).await.unwrap();
+        assert!(stored_key(&w, &p).await.mldsa.is_some(), "the way off Ed25519 only");
+        assert_eq!(code(key_recovery(&w, &p, 5, false, 3).await), Some(Code::Forbidden));
+        assert!(key_recovery(&w, &p, 5, true, 4).await.is_ok());
+    });
+}
+
+#[test]
 fn a_signed_in_person_types_the_key_once_to_make_it_composite() {
     block_on(async {
         let w = World::default();
@@ -468,8 +503,11 @@ fn a_signed_in_person_types_the_key_once_to_make_it_composite() {
         upgrade(&w, fresh, p.id, 5).await.unwrap();
         assert!(stored_key(&w, &p).await.mldsa.is_some());
         assert!(recovery::status(&w.ctx(), &w.store, &me).await.unwrap().key_composite);
+        assert_eq!(code(set_key(&w, fresh, 6).await), Some(Code::InvalidRequest), "no way back to Ed25519 only");
+        let composite = recovery::Verifier::of("test/v1", &[6; 32]).unwrap();
+        attempt(&w, recovery::set_key(&w.ctx(), &w.store, &mut w.draws(), fresh, &composite).await).await.unwrap();
         assert!(actions(&w.store, p.id).await.contains(&"recovery_key_upgrade".into()));
-        upgrade(&w, fresh, p.id, 5).await.unwrap();
+        upgrade(&w, fresh, p.id, 6).await.unwrap();
         let other = Person::join(&w, 2, "john").await;
         let theirs = other.fresh(&w).await;
         let started = recovery::upgrade_start(&w.ctx(), &mut w.draws(), fresh).unwrap();

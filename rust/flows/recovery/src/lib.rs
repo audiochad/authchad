@@ -347,7 +347,8 @@ pub async fn undo(
         Some(key) if key.row.mldsa_added.is_some_and(|added| added >= at) => {
             writes.push(key.replace(RecoveryKey { mldsa: None, mldsa_added: None, ..key.row.clone() }));
         }
-        _ => {}
+        Some(key) => writes.push(key.require()),
+        None => writes.push(Write::delete_where::<RecoveryKey>("user", user.store())),
     }
     let envelopes = reader.find_by::<Envelope>("user", user.store()).await?;
     writes.extend(envelopes.iter().filter(|e| e.row.created >= at).map(Stored::delete));
@@ -423,7 +424,7 @@ pub fn upgrade_message(namespace: &str, challenge: &[u8; 32], user: UserId) -> V
     labelled(&[namespace, "/recovery-upgrade"], &[challenge, &user.0])
 }
 
-/// Sets or replaces the recovery key.
+/// Sets or replaces the recovery key. A composite verifier is never replaced by one of Ed25519 only.
 pub async fn set_key<const S: u64>(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
@@ -438,6 +439,9 @@ pub async fn set_key<const S: u64>(
     let held = owner.row.hold_until.is_some_and(|until| ctx.now < until);
     if held && stored.is_some() {
         return Err(Code::OnHold.into());
+    }
+    if verifier.mldsa.is_none() && stored.as_ref().is_some_and(|s| s.row.mldsa.is_some()) {
+        return Err(Code::InvalidRequest.into());
     }
     let row = verifier.row(ctx, user);
     let change = stored.map_or_else(|| Write::insert(row.clone()), |s| s.replace(row.clone()));
@@ -470,14 +474,15 @@ pub async fn key_start(
 }
 
 /// Checks a proof with the stored verifier. A composite verifier needs both signatures. A verifier of Ed25519 only
-/// needs the Ed25519 signature until the end date; with `mldsa` the answer is the row with the client's ML-DSA-65 key
-/// added.
+/// needs the Ed25519 signature, in a recovery until the end date (`recovery`); with `mldsa` the answer is the row with
+/// the client's ML-DSA-65 key added. The upgrade has no end date: it is the way off Ed25519 only.
 fn prove(
     ctx: &Ctx<'_>,
     stored: &RecoveryKey,
     message: &[u8],
     signature: &[u8],
     mldsa: Option<MlDsaProof<'_>>,
+    recovery: bool,
 ) -> Result<Option<RecoveryKey>, Error> {
     let refused = Error(Code::Forbidden);
     PublicKey::ed25519(&stored.verifier).and_then(|key| key.verify(message, signature)).map_err(|_| refused)?;
@@ -487,7 +492,7 @@ fn prove(
     match (&stored.mldsa, mldsa) {
         (Some(key), Some(proof)) => check(key, proof.signature).map(|()| None),
         (Some(_), None) => Err(refused),
-        (None, _) if !ctx.config.accepts_ed25519_verifier(ctx.now) => Err(refused),
+        (None, _) if recovery && !ctx.config.accepts_ed25519_verifier(ctx.now) => Err(refused),
         (None, Some(proof)) => {
             check(proof.key, proof.signature)?;
             let added = Some(ctx.now);
@@ -512,7 +517,7 @@ pub async fn key_finish(
     let user = state.data.user;
     let stored = reader.get::<RecoveryKey>(&[user.store()]).await?.ok_or(Error(Code::Forbidden))?;
     let message = recovery_message(&ctx.config.namespace, &state.challenge, user);
-    let upgraded = prove(ctx, &stored.row, &message, signature, mldsa)?;
+    let upgraded = prove(ctx, &stored.row, &message, signature, mldsa, true)?;
     let done = complete(ctx, reader, draws, user, &state.challenge, credential).await?;
     let key = upgraded.map_or_else(|| stored.require(), |row| stored.replace(row));
     Ok(done.and([state.used, key, Write::delete_where::<Recovery>("user", user.store())]))
@@ -534,8 +539,9 @@ pub fn upgrade_start<const S: u64>(ctx: &Ctx<'_>, draws: &mut impl Draws, fresh:
     Ok(Challenge { ceremony: started.ceremony, challenge: started.challenge, user })
 }
 
-/// Adds the ML-DSA-65 key to the verifier. Needs a fresh login and a signature by the stored Ed25519 key over the
-/// challenge, so that a stolen session cannot replace the verifier. A composite verifier stays as it is.
+/// Adds the ML-DSA-65 key to the verifier. The fresh login protects the route, as it protects [`set_key`]. The
+/// signature by the stored Ed25519 key shows that the person typed the same recovery key, so the upgrade keeps the key
+/// that the person already stored. It works after the end date. A composite verifier stays as it is.
 pub async fn upgrade_finish<const S: u64>(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
@@ -553,7 +559,7 @@ pub async fn upgrade_finish<const S: u64>(
     let owner = active(reader, user).await?;
     let stored = reader.get::<RecoveryKey>(&[user.store()]).await?.ok_or(Code::NotFound)?;
     let message = upgrade_message(&ctx.config.namespace, &state.challenge, user);
-    let Some(row) = prove(ctx, &stored.row, &message, signature, Some(mldsa))? else {
+    let Some(row) = prove(ctx, &stored.row, &message, signature, Some(mldsa), false)? else {
         return Ok(Decision { out: (), writes: [state.used, stored.require()].into() });
     };
     let event = ctx.event(draws, Some(user), "recovery_key_upgrade");

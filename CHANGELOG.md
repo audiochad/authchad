@@ -24,7 +24,8 @@ auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.4.0", fe
 - **Composite recovery key verifier** (decision 006): ML-DSA-65 and Ed25519, both signatures over the same message
   (spec 06). Schema version 9 adds `recovery_keys.mldsa` and `mldsa_added`. A verifier of Ed25519 only still works
   until `Config::ed25519_verifier_until` (no end date by default) and becomes the composite when the person types the
-  key in a recovery or on the new `recovery/key/upgrade/{start,finish}` routes. `signup::finish`, `recovery::set_key`,
+  key in a recovery or on the new fresh-login routes `recovery/key/upgrade/{start,finish}`, which also work after the
+  end date. A composite verifier is never replaced by one of Ed25519 only. `signup::finish`, `recovery::set_key`,
   `first_key` and `key_finish` take the new `recovery::Verifier` and `MlDsaProof`. The TypeScript client depends on
   `@noble/post-quantum`.
 

@@ -7,6 +7,7 @@ use core::convert::Infallible;
 use auth_chad_core::Draws;
 use ml_dsa::signature::RandomizedSigner as _;
 use ml_dsa::{EncodedVerifyingKey, ExpandedSigningKey, MlDsa65, Signature, VerifyingKey};
+use zeroize::Zeroize as _;
 
 use crate::KeyError;
 
@@ -75,8 +76,12 @@ impl<D: Draws> rand_core::TryRng for Rng<'_, D> {
 impl<D: Draws> rand_core::TryCryptoRng for Rng<'_, D> {}
 
 impl MlDsa65Signer {
+    /// The expanded key zeroizes itself on drop (feature `zeroize` of `ml-dsa`); the copy of the seed is zeroized here.
     pub fn from_seed(seed: &[u8; 32]) -> Self {
-        Self(ExpandedSigningKey::from_seed(&(*seed).into()))
+        let mut xi = ml_dsa::Seed::from(*seed);
+        let key = ExpandedSigningKey::from_seed(&xi);
+        xi.zeroize();
+        Self(key)
     }
 
     pub fn public(&self) -> MlDsa65Key {
