@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use auth_chad::axum::{Auth, FirstParty, FreshLogin};
 use auth_chad::sqlite::SqliteStore;
-use auth_chad::{Config, Prefix};
+use auth_chad::{Config, Prefix, UnixTime};
 use axum::extract::Path as UrlPath;
 use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
@@ -45,7 +45,9 @@ async fn file(root: &Path, path: &str) -> Response {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let url = "http://localhost:3000";
-    let config = Config::new("minimal/v1", url, "localhost", "Minimal", &[url])?;
+    // Both clients send the composite recovery key verifier, so the example refuses one of Ed25519 only.
+    let config =
+        Config::new("minimal/v1", url, "localhost", "Minimal", &[url])?.with_ed25519_verifier_until(UnixTime(1));
     let store = SqliteStore::create(Path::new("minimal.db"), &Prefix::default(), 4, &[])?;
     let mut master = [0; 32];
     getrandom::fill(&mut master).map_err(|e| e.to_string())?;

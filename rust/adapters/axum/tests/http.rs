@@ -742,6 +742,8 @@ async fn limits_and_bad_requests() {
     assert_eq!(s.form("/oauth/token", None, &bad).await.body["error"], "unsupported_grant_type");
     let js = s.send(Request::get("/auth/auth-chad.js").body(Body::empty()).unwrap()).await;
     assert!(js.headers["content-type"].to_str().unwrap().starts_with("text/javascript"));
+    let mldsa = s.send(Request::get("/auth/mldsa65.js").body(Body::empty()).unwrap()).await;
+    assert!(mldsa.headers["content-type"].to_str().unwrap().starts_with("text/javascript"));
     assert!(UserId::parse("x").is_none());
 }
 
@@ -1731,6 +1733,16 @@ async fn an_old_x25519_device_works_and_moves_to_xwing_when_approved_again() {
     let devices: Vec<_> = mine.iter().filter(|e| e.row.method == "device").collect();
     assert_eq!(devices.len(), 1, "the x25519 envelope is gone");
     assert_eq!(devices[0].row.suite, Some(DeviceSuite::XWing));
+    let events = s.call("GET", "/auth/events", &fresh, json!(null)).await.body;
+    let on_device = |action: &str| {
+        let hit = |e: &&Value| e["action"] == action && e["target"] == json!(id);
+        events.as_array().unwrap().iter().filter(hit).count()
+    };
+    assert_eq!(
+        (on_device("device_approve"), on_device("device_approve_again")),
+        (1, 1),
+        "the move records device_approve_again and no second device_approve"
+    );
 }
 
 #[cfg(feature = "e2ee")]

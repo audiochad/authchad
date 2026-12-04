@@ -47,11 +47,15 @@ In the browser (`/auth/auth-chad.js`):
 ```js
 const text = await newRecoveryKey();                                  // show it once; needs a recent passkey
 await recoverWithKey({ identifier: "jane", displayName: "Jane", key: text });
+await upgradeRecoveryKey(text);                                       // an older key: the person types it once
 await recoverByEmail("jane@example.com");                             // the same answer if there is no account
 await recoverWithLink({ token, userName: "jane", displayName: "Jane" });
 const { ready_at, hold_until } = await recovery();                    // show it: cancelRecovery(), undoRecovery()
 ```
 
+- The script sends the composite verifier of ML-DSA-65 and Ed25519 (spec 06). It loads `/auth/mldsa65.js` (ML-DSA-65
+  from `@noble/post-quantum`) at the first recovery-key call. Ask for `upgradeRecoveryKey` when `recovery()` has
+  `has_key` and not `key_composite`.
 - Run the worker (`auth_chad::axum::work`, see [load-balancer](load-balancer.md)): it sends a mail that failed again.
 - Show `ready_at` on every page of a logged-in user. A cancel there stops someone who has the mailbox.
 - Use `Hooks::commit_recovery` to add a notice for every other address of the user.

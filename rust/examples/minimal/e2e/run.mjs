@@ -128,6 +128,8 @@ try {
     await click("#recover");
     await shows("hello ");
     assert.equal(await out(), hello, "the same user after a recovery");
+    const status = await evaluate(`import("/auth/auth-chad.js").then((m) => m.recovery())`);
+    assert.equal(status.key_composite, true, "the script sends the composite verifier");
   }
   console.log("all ok");
   }

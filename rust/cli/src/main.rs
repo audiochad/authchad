@@ -75,7 +75,7 @@ fn run(args: &[String]) -> Result<(String, bool), String> {
             let site = site.trim_end_matches('/');
             let api = option(args, "--api").unwrap_or(site).trim_end_matches('/');
             let checks = doctor::run(site, api);
-            let ok = checks.iter().all(|c| c.ok);
+            let ok = doctor::passed(&checks);
             let json = args.iter().any(|a| a == "--json");
             Ok((if json { doctor::json(&checks) } else { doctor::text(&checks) }, ok))
         }

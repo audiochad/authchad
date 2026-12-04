@@ -10,6 +10,23 @@ auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.4.0", fe
 
 ## Unreleased
 
+- **Composite recovery key verifier in the bundled browser script** (decision 006, spec 06): `/auth/auth-chad.js`
+  sends the composite verifier of ML-DSA-65 and Ed25519 on signup and on `PUT recovery/key`, signs a recovery with both
+  keys, and has `upgradeRecoveryKey(text)`. The key text, the derivation and the wire format are the ones of the
+  TypeScript client. ML-DSA-65 comes from `@noble/post-quantum` 0.7.1, vendored as `/auth/mldsa65.js` (about 47 KB,
+  MIT) and loaded at the first recovery-key call; `npm run vendor` in `js/client` makes it again. The script makes no
+  device envelopes. `example-minimal` refuses
+  verifiers of Ed25519 only.
+- **An approval again is no new device** (spec 07): `Hooks::commit_approve` documents that an approval again
+  (`device::request_again`) reaches it with the ID of an approved device and the event `device_approve_again`. An
+  application that sends a new-device notice does not send it then. authchad sends no device notice itself.
+- **Doctor: post-quantum TLS** (decision 006): `auth-chad doctor` and `auth_chad:doctor` make a TLS handshake with
+  the API, with a verified certificate, and check that it negotiates X25519MLKEM768. Another group gives a `warn` line
+  with a fix (a TLS terminator that supports it). A failed handshake on every address of the host (DNS, connection,
+  certificate, 10-second timeouts) gives a `warn` line that says the doctor could not check. A warning does not fail
+  the run. **JSON:** each check has `level` (`ok`, `warn` or `fail`); a check's `ok` is false only for `fail`, and the
+  top-level `ok` is false when a check fails. **API changes:** `auth_chad_doctor::Check::{advice, level}`,
+  `auth_chad_doctor::passed`.
 - **ML-DSA-44 device keys** (decision 006, spec 00 and 07): a CLI, app or machine can use ML-DSA-44 (FIPS 204) for its
   device key, its assertions and the `DPoP` proofs of its tokens. JWK `kty` `AKP` (draft-ietf-cose-dilithium),
   thumbprint over `alg`, `kty`, `pub`. Sessions, passkeys, connected apps, client keys and ID tokens refuse it.

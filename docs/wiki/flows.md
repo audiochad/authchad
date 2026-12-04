@@ -169,7 +169,8 @@ sequenceDiagram
 - **Approving a device again:** an approved user device sends a new request with its `device_id`, a new encryption key
   and a DPoP proof of its own key (`device::request_again`). It moves the key only: another scope gets
   `invalid_scope`, and the name and data stay. The page shows `again`; the device's own user approves it,
-  and the new envelope replaces the old one in the same commit. This moves an `x25519` device to `xwing`.
+  and the new envelope replaces the old one in the same commit. This moves an `x25519` device to `xwing`. The event
+  is `device_approve_again`. It is no new device: an application sends no new-device notice for it.
 - **End dates:** `Policy::x25519_requests_until` refuses new `x25519` requests; `Policy::x25519_envelopes_until` leaves
   `x25519` envelopes out of token answers.
 

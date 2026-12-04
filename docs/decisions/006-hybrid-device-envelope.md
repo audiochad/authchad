@@ -7,7 +7,8 @@
 **Date:** 2026-12-02, signatures added 2026-12-03. **State:** device envelope steps 1 to 7 built (2026-12-03, see
 "Built"); the recovery key verifier step built (2026-12-03, [spec 06](../../spec/06-recovery.md#verifier)); ML-DSA-44
 device keys built as an option (2026-12-03, [spec 00](../../spec/00-conventions.md#profile-ac1),
-[07](../../spec/07-devices.md#keys)); the other signature steps wait.
+[07](../../spec/07-devices.md#keys)); the composite in the bundled browser script and the doctor's TLS check built
+(2026-12-03); the other signature steps wait.
 
 ## Decided
 
@@ -87,6 +88,10 @@ The device request and each token answer grow by about 2.3 KB. The upper limits 
   choice; none by default.
 - Step 7: wiki `keys.md`, `data.md`, `flows.md`, `concepts.md`, `js-client.md`, and `THREATS.md`.
 
+An approval again is no new device: the hook `commit_approve` gets it with the event `device_approve_again`, and an
+application that sends a new-device notice does not send it then (spec 07). A notice for it says that the device got a
+new encryption key, because the approval gives the identity secret to that key.
+
 Not built: asking the person to move (a notice or a page prompt is the application's), deleting stored `x25519`
 envelopes after the end date (they stay in `envelopes` until the device is approved again or revoked), and
 secretschad's own wrap.
@@ -114,8 +119,8 @@ follows how long each migration takes to finish.
 `@noble/post-quantum` at the first recovery-key call. The end date is `Config::ed25519_verifier_until`, none by
 default; the upgrade route (fresh login, and a signature by the stored Ed25519 key that shows the person typed the
 same key) works after it. A composite verifier is never replaced by one of Ed25519 only. Vectors:
-`rust/client/tests/vectors/client.json`. Not yet built: the composite in the bundled script
-`auth-chad.js` of the axum adapter (it still sends Ed25519 only).
+`rust/client/tests/vectors/client.json`. The bundled script `auth-chad.js` of the axum adapter sends and uses the
+composite too (2026-12-03), with a vendored build of `@noble/post-quantum` (`mldsa65.js`) because it has no build step.
 
 The verifier is an Ed25519 public key, derived from the recovery key with HKDF-SHA256 (`<namespace>/recovery-key`) and
 stored in `recovery_keys` ([spec 06](../../spec/06-recovery.md#recovery-key)). A quantum computer gives the private key
@@ -192,4 +197,6 @@ at its next rotation. The stored wraps hold every secret value, so this is the l
 
 - **Pure ML-KEM** (`0x0041`). The hybrid keeps the protection of X25519 while ML-KEM is new.
 - **TLS.** Hybrid key exchange (X25519MLKEM768) on every connection that carries envelopes is a separate check: the
-  edge, the origin, the CLI and the mail client (`lettre` uses the `ring` provider, which has no hybrid group).
+  edge, the origin, the CLI and the mail client. Built on 2026-12-03: the doctor and the SMTP sender offer it first
+  (rustls with `aws-lc-rs`), and the doctor warns when the API does not choose it. The edge and the origin stay the
+  operator's.

@@ -94,6 +94,7 @@ impl Hooks<SqliteStore> for Rules {
   (`Refusal::App(StatusCode::CONFLICT, "name_taken")`).
 - `commit_approve`, `commit_revoke` and `commit_undo` receive `By { who, ip }`: the caller and their address (`None`
   with `without_addresses`).
+- `commit_approve` also receives an approval again: `request.device` names an approved device. It is no new device.
 
 ## Extractors: proof in a handler's signature
 
