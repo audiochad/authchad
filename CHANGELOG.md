@@ -14,7 +14,8 @@ auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.4.0", fe
   `auth-chad-e2ee` on official vectors: RFC 9180 A.2.1 (`x25519`), draft-ietf-hpke-pq-05 A.5 and the
   draft-connolly-cfrg-xwing-kem-11 KEM vectors (`xwing`). The vectors are in
   `rust/flows/e2ee/tests/vectors/official/hpke.json` with their sources. Spec 12 has an "HPKE profile" section, and
-  decision 006 a "Draft tracking" note. No change to the API or the wire format.
+  decision 006 a "Draft tracking" note. Known-answer tests pin `info`, the suite-to-KEM choice of the public
+  functions and the refusal of a non-contributory X-Wing `enc`. No change to the API or the wire format.
 
 ## 0.6.0 (2026-12-03)
 

@@ -151,6 +151,8 @@ mod sealing {
     use super::{DeviceContext, DeviceEnvelope};
     use crate::{OpenError, SECRET_LEN};
 
+    /// The KEM of the suite `xwing`: X-Wing that refuses non-contributory X25519 results.
+    type XWingKem = XWingRejectNonContrib;
     type Kdf = hpke::kdf::HkdfSha256;
     type Aead = hpke::aead::ChaCha20Poly1305;
 
@@ -207,7 +209,7 @@ mod sealing {
         pub fn public(&self) -> Result<Vec<u8>, OpenError> {
             match self.suite {
                 DeviceSuite::X25519 => public::<X25519HkdfSha256>(&self.secret),
-                DeviceSuite::XWing => public::<XWingRejectNonContrib>(&self.secret),
+                DeviceSuite::XWing => public::<XWingKem>(&self.secret),
             }
         }
     }
@@ -283,7 +285,7 @@ mod sealing {
         let info = context.info();
         let sealed = match suite {
             DeviceSuite::X25519 => seal::<X25519HkdfSha256>(draws, recipient, &info, &[], &mut ciphertext),
-            DeviceSuite::XWing => seal::<XWingRejectNonContrib>(draws, recipient, &info, &[], &mut ciphertext),
+            DeviceSuite::XWing => seal::<XWingKem>(draws, recipient, &info, &[], &mut ciphertext),
         };
         let Ok((enc, tag)) = sealed else {
             ciphertext.zeroize();
@@ -306,7 +308,7 @@ mod sealing {
         let (enc, tag) = (&envelope.enc, &envelope.tag);
         match envelope.suite {
             DeviceSuite::X25519 => open::<X25519HkdfSha256>(&key.secret, &info, &[], enc, tag, out.as_mut_slice())?,
-            DeviceSuite::XWing => open::<XWingRejectNonContrib>(&key.secret, &info, &[], enc, tag, out.as_mut_slice())?,
+            DeviceSuite::XWing => open::<XWingKem>(&key.secret, &info, &[], enc, tag, out.as_mut_slice())?,
         }
         Ok(out)
     }
@@ -322,11 +324,17 @@ mod sealing {
         use auth_chad_core::Draws;
         use hpke::aead::Aead as _;
         use hpke::kdf::Kdf as _;
-        use hpke::kem::{X25519HkdfSha256, XWingRejectNonContrib};
+        use hpke::kem::X25519HkdfSha256;
         use hpke::{Deserializable, Kem};
         use serde_json::Value;
 
-        use super::{Aead, Kdf, open, public, seal};
+        use auth_chad_core::DeviceId;
+        use auth_chad_core::rows::DeviceSuite;
+        use hpke::kem::XWing;
+        use sha2::{Digest, Sha256};
+
+        use super::super::{DeviceContext, DeviceEnvelope};
+        use super::{Aead, DeviceKey, Kdf, SECRET_LEN, XWingKem, open, open_on_device, public, seal, seal_to_device};
 
         const FILE: &str = include_str!("../tests/vectors/official/hpke.json");
 
@@ -401,14 +409,14 @@ mod sealing {
         fn hpke_pq_a_5_xwing() {
             let f = file();
             assert_eq!(f["hpke_pq"]["vector"]["kem_id"], 0x647a);
-            hpke_vector::<XWingRejectNonContrib>(&f["hpke_pq"]["vector"]);
+            hpke_vector::<XWingKem>(&f["hpke_pq"]["vector"]);
         }
 
         /// X-Wing draft 11: key generation from the seed (`public`), encapsulation from `eseed` (the `enc` of `seal`)
         /// and decapsulation by the same KEM type.
         #[test]
         fn xwing_kem() {
-            type K = XWingRejectNonContrib;
+            type K = XWingKem;
             let f = file();
             let vectors = f["xwing_kem"]["vectors"].as_array().unwrap();
             assert_eq!(vectors.len(), 3);
@@ -427,6 +435,142 @@ mod sealing {
                 let encapped = <K as Kem>::EncappedKey::from_bytes(&ct).unwrap();
                 let shared = K::decap(&secret, None, &encapped).unwrap();
                 assert_eq!(shared.0.as_slice(), unhex(&v["ss"]).as_slice());
+            }
+        }
+
+        fn unhex_str(text: &str) -> Vec<u8> {
+            unhex(&Value::from(text))
+        }
+
+        const DEVICE: [u8; 16] = [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31];
+        const KEY: &str = "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f";
+        const SECRET: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\
+                              202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f";
+        const IKM_E: &str = "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f\
+                             a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf";
+
+        fn context() -> DeviceContext<'static> {
+            DeviceContext { namespace: "example/v1", user: "user-1", device: DeviceId(DEVICE) }
+        }
+
+        fn key(suite: DeviceSuite) -> DeviceKey {
+            DeviceKey::from_bytes(suite, unhex_str(KEY).try_into().unwrap())
+        }
+
+        /// The envelope of `suite` from the public `seal_to_device`, with `ikm_len` bytes of `IKM_E` as the draws.
+        fn sealed(suite: DeviceSuite, ikm_len: usize) -> DeviceEnvelope {
+            let mut draws = Exact::new(unhex_str(IKM_E)[..ikm_len].to_vec());
+            let secret: [u8; SECRET_LEN] = unhex_str(SECRET).try_into().unwrap();
+            let public = key(suite).public().unwrap();
+            let e = seal_to_device(&mut draws, suite, &public, context(), &secret).unwrap();
+            assert!(draws.used_all());
+            e
+        }
+
+        /// The `info` of the spec 12 profile, written out: namespace, label, then each part with its length.
+        #[test]
+        fn info_is_the_profile() {
+            let spelled =
+                [&b"example/v1"[..], b"/identity-to-device", &[0, 0, 0, 6], b"user-1", &[0, 0, 0, 16], &DEVICE]
+                    .concat();
+            assert_eq!(context().info(), spelled);
+            assert_eq!(
+                spelled,
+                unhex_str(
+                    "6578616d706c652f76312f6964656e746974792d746f2d646576696365\
+                     00000006757365722d3100000010101112131415161718191a1b1c1d1e1f"
+                )
+            );
+        }
+
+        /// Known answers of the public functions for both suites, and the KEM that each suite uses: the private
+        /// `open` with that KEM and the profile's `info` opens the envelope, the other suite's KEM does not.
+        #[test]
+        fn public_functions_known_answers() {
+            let secret = unhex_str(SECRET);
+            let info = context().info();
+            let x = sealed(DeviceSuite::X25519, 32);
+            assert_eq!(x.enc, unhex_str("7af03df159e2d75751c1a88eb5a9e87988f138dce7596ebda3ad7f0bb04a8734"));
+            assert_eq!(
+                x.ciphertext.to_vec(),
+                unhex_str(
+                    "f2d446c57dded7d6f07c3128403779a253fbe756792ab69d6ebfb4567844e928\
+                     bbbc2c0f9f54306223bbe800f21915a19bbf968b7bea6045f9dcb22b25489a67"
+                )
+            );
+            assert_eq!(x.tag.to_vec(), unhex_str("363a02c0249166f750f1ffaf75053e1c"));
+
+            let w = sealed(DeviceSuite::XWing, 64);
+            assert_eq!(
+                Sha256::digest(&w.enc).to_vec(),
+                unhex_str("baebb646becdf855b22c4aefdc7ac346067ea1a61a600ee44768c2b5014d77cd")
+            );
+            assert_eq!(
+                w.ciphertext.to_vec(),
+                unhex_str(
+                    "53420f0c420f6337e7c604ac1ffbf9e014f1082234bca548ba65b30ea1345872\
+                     7f630055e256186557fa4d1f3335504814f5e40e1146b695336c6991d7c1c549"
+                )
+            );
+            assert_eq!(w.tag.to_vec(), unhex_str("cfc8313cf08c45f0f374e62abc77cd6a"));
+
+            for (suite, e) in [(DeviceSuite::X25519, &x), (DeviceSuite::XWing, &w)] {
+                assert_eq!(open_on_device(&key(suite), context(), e).unwrap().to_vec(), secret);
+            }
+            let sk: [u8; 32] = unhex_str(KEY).try_into().unwrap();
+            let try_open = |e: &DeviceEnvelope, xwing: bool| {
+                let mut buffer = e.ciphertext.to_vec();
+                let opened = if xwing {
+                    open::<XWingKem>(&sk, &info, &[], &e.enc, &e.tag, &mut buffer)
+                } else {
+                    open::<X25519HkdfSha256>(&sk, &info, &[], &e.enc, &e.tag, &mut buffer)
+                };
+                opened.is_ok() && buffer == secret
+            };
+            assert!(try_open(&x, false));
+            assert!(!try_open(&x, true), "an x25519 envelope does not open with the X-Wing KEM");
+            assert!(try_open(&w, true));
+            assert!(!try_open(&w, false), "an xwing envelope does not open with the X25519 KEM");
+        }
+
+        /// The low-order X25519 u-coordinates 0, 1 and p - 1: with any clamped scalar, the shared secret is all zeros.
+        fn low_order() -> [[u8; 32]; 3] {
+            let mut minus_one = [0xff; 32];
+            minus_one[0] = 0xec;
+            minus_one[31] = 0x7f;
+            let mut one = [0; 32];
+            one[0] = 1;
+            [[0; 32], one, minus_one]
+        }
+
+        /// `XWingKem` refuses at decapsulation an `enc` whose X25519 part (its last 32 bytes) gives an
+        /// all-zero X25519 shared secret. Plain `XWing` accepts it. The sender does not check the public key.
+        #[test]
+        fn xwing_refuses_non_contributory_enc() {
+            let honest = sealed(DeviceSuite::XWing, 64);
+            let sk: [u8; 32] = unhex_str(KEY).try_into().unwrap();
+            let ml_kem_len = honest.enc.len() - 32;
+            for point in low_order() {
+                let enc = [&honest.enc[..ml_kem_len], &point].concat();
+                let encapped = <XWing as Kem>::EncappedKey::from_bytes(&enc).unwrap();
+                let plain = <XWing as Kem>::PrivateKey::from_bytes(&sk).unwrap();
+                assert!(XWing::decap(&plain, None, &encapped).is_ok(), "plain X-Wing accepts it");
+                let strict = <XWingKem as Kem>::PrivateKey::from_bytes(&sk).unwrap();
+                assert!(XWingKem::decap(&strict, None, &encapped).is_err());
+                let changed = DeviceEnvelope { enc, ..honest.clone() };
+                assert!(open_on_device(&key(DeviceSuite::XWing), context(), &changed).is_err());
+            }
+
+            let public = key(DeviceSuite::XWing).public().unwrap();
+            let ml_kem_key_len = public.len() - 32;
+            let secret: [u8; SECRET_LEN] = unhex_str(SECRET).try_into().unwrap();
+            for point in low_order() {
+                let weak = [&public[..ml_kem_key_len], &point].concat();
+                let mut draws = Exact::new(unhex_str(IKM_E));
+                assert!(
+                    seal_to_device(&mut draws, DeviceSuite::XWing, &weak, context(), &secret).is_ok(),
+                    "the sender does not check the X25519 part of the key"
+                );
             }
         }
     }
