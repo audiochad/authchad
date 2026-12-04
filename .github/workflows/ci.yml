@@ -113,6 +113,20 @@ jobs:
       - run: cargo build -p example-minimal
       - run: CHROMIUM=google-chrome node examples/minimal/e2e/run.mjs js
 
+  vendor:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: js/client
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - run: npm ci --ignore-scripts
+      - name: the vendored ML-DSA-65 is the bundle of package-lock.json, byte for byte
+        run: npm run vendor && git diff --exit-code
+
   loco:
     runs-on: ubuntu-latest
     services:
