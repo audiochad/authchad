@@ -8,7 +8,7 @@ a git tag `vX.Y.Z`. Depend on a tag:
 auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.4.0", features = ["axum", "sqlite"] }
 ```
 
-## Unreleased
+## 0.6.0 (2026-12-03)
 
 - **Composite recovery key verifier in the bundled browser script** (decision 006, spec 06): `/auth/auth-chad.js`
   sends the composite verifier of ML-DSA-65 and Ed25519 on signup and on `PUT recovery/key`, signs a recovery with both
