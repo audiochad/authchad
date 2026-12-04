@@ -26,12 +26,15 @@ type St<A> = State<Arc<A>>;
 type Result<T> = core::result::Result<T, Refused>;
 
 const SCRIPT: &str = include_str!("../js/auth-chad.js");
+/// ML-DSA-65 for the recovery key in `SCRIPT`, from `@noble/post-quantum` (see its header).
+const MLDSA65: &str = include_str!("../js/mldsa65.js");
 /// The longest age of a login for sensitive endpoints, in seconds.
 pub(crate) const SENSITIVE: u64 = 900;
 
 pub(crate) fn router<A: Service, T>(auth: Arc<A>) -> Router<T> {
     let routes = Router::new()
         .route("/auth-chad.js", get(script))
+        .route("/mldsa65.js", get(mldsa65))
         .route("/signup/start", post(signup_start::<A>))
         .route("/signup/finish", post(signup_finish::<A>))
         .route("/login/start", post(login_start::<A>))
@@ -109,6 +112,11 @@ pub(crate) async fn nonce<A: Service>(
 async fn script() -> impl IntoResponse {
     let headers = [(header::CONTENT_TYPE, "text/javascript; charset=utf-8"), (header::CACHE_CONTROL, "no-cache")];
     (headers, SCRIPT)
+}
+
+async fn mldsa65() -> impl IntoResponse {
+    let headers = [(header::CONTENT_TYPE, "text/javascript; charset=utf-8"), (header::CACHE_CONTROL, "no-cache")];
+    (headers, MLDSA65)
 }
 
 /// A page's request. A request without a proof gets a cookie, so it must come from an allowed page.

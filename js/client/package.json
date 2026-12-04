@@ -31,7 +31,8 @@
   "scripts": {
     "build": "node scripts/wasm.mjs && tsc -p tsconfig.json",
     "build:ts": "tsc -p tsconfig.json",
-    "test": "node --test \"test/*.test.mjs\""
+    "test": "node --test \"test/*.test.mjs\"",
+    "vendor": "bun build scripts/mldsa65-entry.mjs --target=browser --format=esm --banner=\"$(cat scripts/mldsa65-banner.txt)\" --outfile=../../rust/adapters/axum/js/mldsa65.js"
   },
   "dependencies": {
     "@noble/post-quantum": "0.7.1"

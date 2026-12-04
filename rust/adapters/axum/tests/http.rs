@@ -742,6 +742,8 @@ async fn limits_and_bad_requests() {
     assert_eq!(s.form("/oauth/token", None, &bad).await.body["error"], "unsupported_grant_type");
     let js = s.send(Request::get("/auth/auth-chad.js").body(Body::empty()).unwrap()).await;
     assert!(js.headers["content-type"].to_str().unwrap().starts_with("text/javascript"));
+    let mldsa = s.send(Request::get("/auth/mldsa65.js").body(Body::empty()).unwrap()).await;
+    assert!(mldsa.headers["content-type"].to_str().unwrap().starts_with("text/javascript"));
     assert!(UserId::parse("x").is_none());
 }
 

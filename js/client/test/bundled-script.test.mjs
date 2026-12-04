@@ -1,0 +1,87 @@
+// The browser script of the axum adapter (`rust/adapters/axum/js/auth-chad.js`) and its vendored ML-DSA-65: the same
+// recovery key verifier and proofs as this client and the Rust vectors.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+
+import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
+import { b64, parseRecoveryKey, unb64 } from "../dist/index.js";
+import { recoveryMessage, recoveryVerifier, recoveryVerifierMldsa, upgradeMessage } from "../dist/recovery.js";
+
+const script = await import("../../../rust/adapters/axum/js/auth-chad.js");
+const vendored = (await import("../../../rust/adapters/axum/js/mldsa65.js")).ml_dsa65;
+const v = JSON.parse(readFileSync(new URL("../../../rust/client/tests/vectors/client.json", import.meta.url), "utf8")).recovery_key;
+
+const BASE = new URL("../../../rust/adapters/axum/js/", import.meta.url).pathname;
+const CREATION = { ceremony: "c", challenge: v.challenge, rp_id: "example.com", rp_name: "Example", user_id: v.user, user_name: "jane", display_name: "Jane Doe", algorithms: [-7], exclude: [] };
+
+/** A fake server for the script: `routes` maps "METHOD path" to an answer. It returns the bodies it received. */
+function serve(routes) {
+  const seen = {};
+  globalThis.fetch = async (url, init) => {
+    const path = String(url).slice(BASE.length);
+    const name = `${init.method} ${path}`;
+    if (!(name in routes)) throw new Error(`unexpected ${name}`);
+    seen[name] = init.body === undefined ? undefined : JSON.parse(init.body);
+    const answer = routes[name];
+    return answer === null ? new Response(null, { status: 204 }) : Response.json(answer);
+  };
+  return seen;
+}
+
+const bytes = (n) => new Uint8Array(n).fill(7).buffer;
+Object.defineProperty(globalThis.navigator, "credentials", {
+  value: { create: async () => ({ rawId: bytes(16), response: { clientDataJSON: bytes(8), attestationObject: bytes(8) } }) },
+});
+
+test("the vendored ML-DSA-65 is the npm package's", () => {
+  const seed = new Uint8Array(32).fill(9);
+  const ours = vendored.keygen(seed);
+  const theirs = ml_dsa65.keygen(seed);
+  assert.deepEqual(ours.publicKey, theirs.publicKey);
+  const message = new Uint8Array([1, 2, 3]);
+  const signature = vendored.sign(message, ours.secretKey, { extraEntropy: false });
+  assert.deepEqual(signature, ml_dsa65.sign(message, theirs.secretKey, { extraEntropy: false }));
+  assert.ok(ml_dsa65.verify(unb64(v.signature_mldsa), recoveryMessage(v.namespace, v.challenge, v.user), unb64(v.verifier_mldsa)));
+  assert.ok(vendored.verify(unb64(v.signature_mldsa), recoveryMessage(v.namespace, v.challenge, v.user), unb64(v.verifier_mldsa)));
+});
+
+test("a recovery with the key sends the composite proof of the Rust vector", async () => {
+  const seen = serve({ "POST recovery/key/start": { ...CREATION, namespace: v.namespace }, "POST recovery/key/finish": { user: "u" } });
+  await script.recoverWithKey({ identifier: "jane", displayName: "Jane Doe", key: v.text.toLowerCase().replaceAll("-", " ") });
+  const body = seen["POST recovery/key/finish"];
+  assert.equal(body.signature, v.signature, "Ed25519: the same bytes");
+  assert.equal(body.verifier_mldsa, v.verifier_mldsa);
+  assert.ok(ml_dsa65.verify(unb64(body.signature_mldsa), recoveryMessage(v.namespace, v.challenge, v.user), unb64(v.verifier_mldsa)));
+  assert.notEqual(body.signature_mldsa, v.signature_mldsa, "hedged");
+  assert.equal(body.ceremony, "c");
+});
+
+test("the upgrade signs the upgrade message with both keys", async () => {
+  const seen = serve({
+    "GET recovery": { namespace: v.namespace, has_key: true, key_composite: false },
+    "POST recovery/key/upgrade/start": { ceremony: "u", challenge: v.challenge, user: v.user },
+    "POST recovery/key/upgrade/finish": null,
+  });
+  await script.upgradeRecoveryKey(v.text);
+  const body = seen["POST recovery/key/upgrade/finish"];
+  assert.equal(body.signature, v.upgrade_signature);
+  assert.equal(body.verifier_mldsa, v.verifier_mldsa);
+  assert.ok(ml_dsa65.verify(unb64(body.signature_mldsa), upgradeMessage(v.namespace, v.challenge, v.user), unb64(v.verifier_mldsa)));
+});
+
+test("a new recovery key and a signup send the composite verifier of the key text", async () => {
+  let seen = serve({ "GET recovery": { namespace: v.namespace }, "PUT recovery/key": null });
+  const text = await script.newRecoveryKey();
+  const key = await parseRecoveryKey(text);
+  assert.deepEqual(seen["PUT recovery/key"], { verifier: await recoveryVerifier(v.namespace, key), verifier_mldsa: await recoveryVerifierMldsa(v.namespace, key) });
+
+  seen = serve({ "POST signup/start": { ...CREATION, recovery_key: true, namespace: v.namespace }, "POST signup/finish": { user: "u" } });
+  const made = await script.signup({ displayName: "Jane Doe", identifier: "jane" });
+  const signed = await parseRecoveryKey(made.recovery_key);
+  const body = seen["POST signup/finish"];
+  assert.equal(body.recovery_verifier, await recoveryVerifier(v.namespace, signed));
+  assert.equal(body.recovery_verifier_mldsa, await recoveryVerifierMldsa(v.namespace, signed));
+  assert.equal(unb64(body.recovery_verifier_mldsa).length, 1952);
+  assert.equal(b64(unb64(body.recovery_verifier)).length, 43);
+});

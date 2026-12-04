@@ -67,9 +67,13 @@ export async function signup({ displayName, identifier, invite, external }) {
   const body = await create(options);
   if (!options.recovery_key) return call("POST", "signup/finish", body);
   const key = crypto.getRandomValues(new Uint8Array(32));
-  const verifier = (await crypto.subtle.exportKey("jwk", await signer(options.namespace, key))).x;
-  const session = await call("POST", "signup/finish", { ...body, recovery_verifier: verifier });
-  return { ...session, recovery_key: await keyText(key) };
+  try {
+    const { verifier, verifier_mldsa } = await verifiers(options.namespace, key);
+    const session = await call("POST", "signup/finish", { ...body, recovery_verifier: verifier, recovery_verifier_mldsa: verifier_mldsa });
+    return { ...session, recovery_key: await keyText(key) };
+  } finally {
+    key.fill(0);
+  }
 }
 
 // Logs in. Call it from a click.
@@ -156,32 +160,116 @@ function joined(...parts) {
 
 const PKCS8 = Uint8Array.from([48, 46, 2, 1, 0, 48, 5, 6, 3, 43, 101, 112, 4, 34, 4, 32]);
 
-async function signer(namespace, key) {
+// `label || for each part: u32_be(len) || part` (spec 00, "Labels").
+function labelled(label, ...parts) {
+  const length = (b) => Uint8Array.from([b.length >>> 24, (b.length >>> 16) & 255, (b.length >>> 8) & 255, b.length & 255]);
+  return joined(utf8(label), ...parts.flatMap((b) => [length(b), b]));
+}
+
+async function derive(namespace, key, purpose) {
   const ikm = await crypto.subtle.importKey("raw", key, "HKDF", false, ["deriveBits"]);
-  const info = utf8(namespace + "/recovery-key");
-  const seed = await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(), info }, ikm, 256);
-  return crypto.subtle.importKey("pkcs8", joined(PKCS8, new Uint8Array(seed)), "Ed25519", true, ["sign"]);
+  const info = utf8(namespace + purpose);
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(), info }, ikm, 256));
+}
+
+// The Ed25519 key of a recovery key: HKDF-SHA256 with the info `<namespace>/recovery-key` (spec 06).
+async function signer(namespace, key) {
+  const seed = await derive(namespace, key, "/recovery-key");
+  const der = joined(PKCS8, seed);
+  try {
+    return await crypto.subtle.importKey("pkcs8", der, "Ed25519", true, ["sign"]);
+  } finally {
+    seed.fill(0);
+    der.fill(0);
+  }
+}
+
+// WebCrypto has no ML-DSA. `mldsa65.js` next to this script is the ML-DSA-65 of `@noble/post-quantum`, loaded on first
+// use (see its header).
+let mldsa;
+function mldsa65() {
+  mldsa ??= import(new URL("mldsa65.js", import.meta.url).href).then(
+    (m) => m.ml_dsa65,
+    () => {
+      mldsa = undefined;
+      throw new AuthError("unavailable");
+    },
+  );
+  return mldsa;
+}
+
+// The ML-DSA-65 key pair of a recovery key: FIPS 204 key generation from the seed HKDF-SHA256 with the info
+// `<namespace>/recovery-key-mldsa` (spec 06).
+async function mldsaKeys(namespace, key) {
+  const ml = await mldsa65();
+  const seed = await derive(namespace, key, "/recovery-key-mldsa");
+  try {
+    return ml.keygen(seed);
+  } finally {
+    seed.fill(0);
+  }
+}
+
+// The composite verifier of a recovery key: the Ed25519 and the ML-DSA-65 public keys, base64url.
+async function verifiers(namespace, key) {
+  const { publicKey, secretKey } = await mldsaKeys(namespace, key);
+  secretKey.fill(0);
+  const verifier = (await crypto.subtle.exportKey("jwk", await signer(namespace, key))).x;
+  return { verifier, verifier_mldsa: enc(publicKey) };
+}
+
+// A composite proof with the recovery key over `message`: both signatures (ML-DSA-65 pure, empty context, hedged) and
+// the ML-DSA-65 public key.
+async function proof(namespace, key, message) {
+  const ml = await mldsa65();
+  const { publicKey, secretKey } = await mldsaKeys(namespace, key);
+  try {
+    const signature = enc(await crypto.subtle.sign("Ed25519", await signer(namespace, key), message));
+    return { signature, verifier_mldsa: enc(publicKey), signature_mldsa: enc(ml.sign(message, secretKey)) };
+  } finally {
+    secretKey.fill(0);
+  }
 }
 
 // Makes a recovery key, and returns its text. Show it once. The server never sees it. Needs a recent passkey.
 export async function newRecoveryKey() {
   const { namespace } = await recovery();
   const key = crypto.getRandomValues(new Uint8Array(32));
-  const verifier = (await crypto.subtle.exportKey("jwk", await signer(namespace, key))).x;
-  await call("PUT", "recovery/key", { verifier });
-  return keyText(key);
+  try {
+    await call("PUT", "recovery/key", await verifiers(namespace, key));
+    return await keyText(key);
+  } finally {
+    key.fill(0);
+  }
 }
 
 const keyText = async (key) => (digits(key) + digits(await checksum(key))).match(/.{4}/g).join("-");
 
+// Makes the stored verifier the composite of ML-DSA-65 and Ed25519: the person types the recovery key once. Needs a
+// recent passkey. Ask for it when `recovery()` answers `has_key` and not `key_composite`.
+export async function upgradeRecoveryKey(text) {
+  const key = await parseKey(text);
+  try {
+    const { namespace } = await recovery();
+    const started = await call("POST", "recovery/key/upgrade/start");
+    const message = labelled(namespace + "/recovery-upgrade", dec(started.challenge), dec(started.user));
+    return await call("POST", "recovery/key/upgrade/finish", { ceremony: started.ceremony, ...(await proof(namespace, key, message)) });
+  } finally {
+    key.fill(0);
+  }
+}
+
 // Makes a new passkey with the recovery key. Call it from a click.
 export async function recoverWithKey({ identifier, displayName, key }) {
   const secret = await parseKey(key);
-  const options = await call("POST", "recovery/key/start", { identifier, display_name: displayName });
-  const part = (b) => joined(new Uint8Array(new Uint32Array([b.length]).buffer).reverse(), b);
-  const message = joined(utf8(options.namespace + "/recovery-proof"), part(dec(options.challenge)), part(dec(options.user_id)));
-  const signature = enc(await crypto.subtle.sign("Ed25519", await signer(options.namespace, secret), message));
-  return call("POST", "recovery/key/finish", { ...(await create(options)), signature });
+  try {
+    const options = await call("POST", "recovery/key/start", { identifier, display_name: displayName });
+    const made = await create(options);
+    const message = labelled(options.namespace + "/recovery-proof", dec(options.challenge), dec(options.user_id));
+    return await call("POST", "recovery/key/finish", { ...made, ...(await proof(options.namespace, secret, message)) });
+  } finally {
+    secret.fill(0);
+  }
 }
 
 // Goes to another provider. `purpose` is "signup", "link" or "refresh". The browser comes back to the page of
