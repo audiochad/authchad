@@ -85,3 +85,20 @@ test("a new recovery key and a signup send the composite verifier of the key tex
   assert.equal(unb64(body.recovery_verifier_mldsa).length, 1952);
   assert.equal(b64(unb64(body.recovery_verifier)).length, 43);
 });
+
+test("the proof and the verifier come before the passkey prompt", async () => {
+  let prompts = 0;
+  const create = navigator.credentials.create;
+  navigator.credentials.create = async (...args) => (prompts++, create(...args));
+  try {
+    serve({ "POST recovery/key/start": { ...CREATION, challenge: "!!", namespace: v.namespace } });
+    await assert.rejects(script.recoverWithKey({ identifier: "jane", displayName: "Jane Doe", key: v.text }));
+    assert.equal(prompts, 0, "a failed proof makes no passkey");
+    const seen = serve({ "POST signup/start": { ...CREATION, recovery_key: true, namespace: v.namespace }, "POST signup/finish": { user: "u" } });
+    await script.signup({ displayName: "Jane Doe", identifier: "jane" });
+    assert.equal(prompts, 1);
+    assert.ok(seen["POST signup/finish"].recovery_verifier_mldsa);
+  } finally {
+    navigator.credentials.create = create;
+  }
+});

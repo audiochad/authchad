@@ -20,9 +20,13 @@ auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.4.0", fe
 - **An approval again is no new device** (spec 07): `Hooks::commit_approve` documents that an approval again
   (`device::request_again`) reaches it with the ID of an approved device and the event `device_approve_again`. An
   application that sends a new-device notice does not send it then. authchad sends no device notice itself.
-- **Doctor: post-quantum TLS** (decision 006): `auth-chad doctor` and `auth_chad:doctor` check that the API negotiates
-  X25519MLKEM768, and print a warning with a fix when it does not. A warning does not fail the run. **API changes:**
-  `auth_chad_doctor::Check::advice`, `auth_chad_doctor::passed`; the JSON output has `advice` for each check.
+- **Doctor: post-quantum TLS** (decision 006): `auth-chad doctor` and `auth_chad:doctor` make a TLS handshake with
+  the API, with a verified certificate, and check that it negotiates X25519MLKEM768. Another group gives a `warn` line
+  with a fix (a TLS terminator that supports it). A failed handshake on every address of the host (DNS, connection,
+  certificate, 10-second timeouts) gives a `warn` line that says the doctor could not check. A warning does not fail
+  the run. **JSON:** each check has `level` (`ok`, `warn` or `fail`); a check's `ok` is false only for `fail`, and the
+  top-level `ok` is false when a check fails. **API changes:** `auth_chad_doctor::Check::{advice, level}`,
+  `auth_chad_doctor::passed`.
 - **ML-DSA-44 device keys** (decision 006, spec 00 and 07): a CLI, app or machine can use ML-DSA-44 (FIPS 204) for its
   device key, its assertions and the `DPoP` proofs of its tokens. JWK `kty` `AKP` (draft-ietf-cose-dilithium),
   thumbprint over `alg`, `kty`, `pub`. Sessions, passkeys, connected apps, client keys and ID tokens refuse it.

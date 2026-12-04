@@ -1738,7 +1738,11 @@ async fn an_old_x25519_device_works_and_moves_to_xwing_when_approved_again() {
         let hit = |e: &&Value| e["action"] == action && e["target"] == json!(id);
         events.as_array().unwrap().iter().filter(hit).count()
     };
-    assert_eq!((on_device("device_approve"), on_device("device_approve_again")), (1, 1), "a move is no new device");
+    assert_eq!(
+        (on_device("device_approve"), on_device("device_approve_again")),
+        (1, 1),
+        "the move records device_approve_again and no second device_approve"
+    );
 }
 
 #[cfg(feature = "e2ee")]

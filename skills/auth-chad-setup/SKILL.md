@@ -143,7 +143,8 @@ auth-chad doctor https://app.example.com
 
 It checks HTTPS, the account API below `/auth`, the headers that a proxy must keep, the clock, and the page's content
 security policy, and says what to fix. A `warn` line is advice: for example a TLS terminator without the hybrid key
-exchange X25519MLKEM768. It does not fail the run. Run the tests with `auth-chad-testing` (recipe: `testing`).
+exchange X25519MLKEM768, or a TLS handshake that the doctor could not make. It does not fail the run. With
+`--json`, each check has `level` (`ok`, `warn` or `fail`), and its `ok` is false only for `fail`. Run the tests with `auth-chad-testing` (recipe: `testing`).
 
 ## Loco
 

@@ -1,7 +1,9 @@
 //! Checks a deployment from the outside: the page, the account API below `/auth`, HTTPS, headers and the clock.
 
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
+use std::sync::mpsc;
+use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rustls::pki_types::ServerName;
@@ -20,6 +22,15 @@ pub struct Check {
 }
 
 impl Check {
+    /// `ok`, `warn` (failed advice) or `fail`.
+    pub const fn level(&self) -> &'static str {
+        match (self.ok, self.advice) {
+            (true, _) => "ok",
+            (false, true) => "warn",
+            (false, false) => "fail",
+        }
+    }
+
     const fn must(name: &'static str, ok: bool, fix: &'static str) -> Self {
         Self { name, ok, fix, advice: false }
     }
@@ -63,37 +74,65 @@ fn endpoint(url: &str) -> Option<(&str, u16)> {
     (!host.is_empty()).then_some((host, port))
 }
 
-/// The key exchange group that the HTTPS endpoint chooses from the doctor's offer (X25519MLKEM768 first), after a
-/// complete handshake with a verified certificate.
-fn key_exchange(url: &str) -> Option<NamedGroup> {
-    let (host, port) = endpoint(url)?;
-    let roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-    let config = ClientConfig::builder_with_provider(tls_provider())
-        .with_safe_default_protocol_versions()
-        .ok()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    let name = ServerName::try_from(host.to_owned()).ok()?;
-    let mut conn = ClientConnection::new(Arc::new(config), name).ok()?;
-    let address = (host, port).to_socket_addrs().ok()?.next()?;
-    let mut socket = TcpStream::connect_timeout(&address, TIMEOUT).ok()?;
+/// The result of the doctor's own TLS handshake with the API.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Tls {
+    /// A complete handshake with a verified certificate: the group that the server chose, if any.
+    Chose(Option<NamedGroup>),
+    /// No address gave a complete handshake: DNS, the connection or the certificate failed, or a timeout.
+    Unchecked,
+}
+
+/// The addresses of `host`, with a timeout: the system resolver has none.
+fn resolve(host: &str, port: u16) -> Vec<SocketAddr> {
+    let (send, receive) = mpsc::channel();
+    let host = host.to_owned();
+    thread::spawn(move || send.send((host.as_str(), port).to_socket_addrs().map(Iterator::collect)));
+    receive.recv_timeout(TIMEOUT).ok().and_then(Result::ok).unwrap_or_default()
+}
+
+fn handshake(config: &Arc<ClientConfig>, name: &ServerName<'static>, address: &SocketAddr) -> Option<Tls> {
+    let mut conn = ClientConnection::new(Arc::clone(config), name.clone()).ok()?;
+    let mut socket = TcpStream::connect_timeout(address, TIMEOUT).ok()?;
     socket.set_read_timeout(Some(TIMEOUT)).ok()?;
     socket.set_write_timeout(Some(TIMEOUT)).ok()?;
     while conn.is_handshaking() {
         conn.complete_io(&mut socket).ok()?;
     }
-    conn.negotiated_key_exchange_group().map(rustls::crypto::SupportedKxGroup::name)
+    Some(Tls::Chose(conn.negotiated_key_exchange_group().map(rustls::crypto::SupportedKxGroup::name)))
 }
+
+/// The key exchange group that the HTTPS endpoint chooses from the doctor's offer (X25519MLKEM768 first), after a
+/// complete handshake with a verified certificate. It tries every address of the host.
+fn key_exchange(url: &str) -> Tls {
+    let Some((host, port)) = endpoint(url) else { return Tls::Unchecked };
+    let roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+    let Ok(builder) = ClientConfig::builder_with_provider(tls_provider()).with_safe_default_protocol_versions() else {
+        return Tls::Unchecked;
+    };
+    let config = Arc::new(builder.with_root_certificates(roots).with_no_client_auth());
+    let Ok(name) = ServerName::try_from(host.to_owned()) else { return Tls::Unchecked };
+    resolve(host, port).iter().find_map(|a| handshake(&config, &name, a)).unwrap_or(Tls::Unchecked)
+}
+
+const HYBRID: &str = "api uses the hybrid TLS key exchange X25519MLKEM768";
 
 /// The post-quantum TLS check: advice, for an `https://` API only. Without it, a recorded session (with its device
 /// envelopes and tokens) opens to a future quantum computer.
-fn hybrid_tls(api: &str, group: Option<NamedGroup>) -> Check {
-    Check {
-        name: "api uses the hybrid TLS key exchange X25519MLKEM768",
-        ok: !api.starts_with("https://") || group == Some(NamedGroup::X25519MLKEM768),
-        fix: "serve the API through a TLS terminator with X25519MLKEM768: Cloudflare, Caddy 2.10, nginx on OpenSSL 3.5",
-        advice: true,
-    }
+fn hybrid_tls(api: &str, tls: Tls) -> Check {
+    let https = api.starts_with("https://");
+    let (ok, fix) = match tls {
+        _ if !https => (true, ""),
+        Tls::Chose(Some(NamedGroup::X25519MLKEM768)) => (true, ""),
+        Tls::Chose(_) => (
+            false,
+            "serve the API through a TLS terminator with X25519MLKEM768: Cloudflare, Caddy 2.10, nginx on OpenSSL 3.5",
+        ),
+        Tls::Unchecked => {
+            (false, "could not check: no TLS handshake with the API (DNS, connection, certificate or timeout)")
+        }
+    };
+    Check { name: HYBRID, ok, fix, advice: true }
 }
 
 fn get(url: &str) -> Option<Page> {
@@ -190,22 +229,24 @@ pub fn run(site: &str, api: &str) -> Vec<Check> {
             local || on_page(&|p| p.has("strict-transport-security", "max-age=")),
             "send Strict-Transport-Security: max-age=31536000",
         ),
-        hybrid_tls(api, if api.starts_with("https://") { key_exchange(api) } else { None }),
+        hybrid_tls(api, if api.starts_with("https://") { key_exchange(api) } else { Tls::Unchecked }),
     ]
 }
 
 pub fn text(checks: &[Check]) -> String {
-    let line = |c: &Check| match (c.ok, c.advice) {
-        (true, _) => format!("ok    {}\n", c.name),
-        (false, true) => format!("warn  {}\n      fix: {}\n", c.name, c.fix),
-        (false, false) => format!("FAIL  {}\n      fix: {}\n", c.name, c.fix),
+    let line = |c: &Check| match c.level() {
+        "ok" => format!("ok    {}\n", c.name),
+        "warn" => format!("warn  {}\n      fix: {}\n", c.name, c.fix),
+        _ => format!("FAIL  {}\n      fix: {}\n", c.name, c.fix),
     };
     checks.iter().map(line).collect()
 }
 
+/// `{"ok", "checks": [{"name", "level", "ok", "fix"}]}`. `level` is `ok`, `warn` or `fail`. A check's `ok` is false
+/// only for `fail`: a warning does not fail the run.
 pub fn json(checks: &[Check]) -> String {
-    let rows: Vec<_> =
-        checks.iter().map(|c| json!({ "name": c.name, "ok": c.ok, "fix": c.fix, "advice": c.advice })).collect();
+    let row = |c: &Check| json!({ "name": c.name, "level": c.level(), "ok": c.level() != "fail", "fix": c.fix });
+    let rows: Vec<_> = checks.iter().map(row).collect();
     json!({ "ok": passed(checks), "checks": rows }).to_string()
 }
 
@@ -234,23 +275,32 @@ mod tests {
     #[test]
     fn the_hybrid_key_exchange_is_advice() {
         let https = "https://api.example.com";
-        assert!(hybrid_tls(https, Some(NamedGroup::X25519MLKEM768)).ok);
-        let classic = hybrid_tls(https, Some(NamedGroup::X25519));
-        assert!(!classic.ok && classic.advice);
-        assert!(!hybrid_tls(https, None).ok, "no handshake: no hybrid key exchange");
-        assert!(hybrid_tls("http://localhost:3000", None).ok, "nothing to check without TLS");
+        assert!(hybrid_tls(https, Tls::Chose(Some(NamedGroup::X25519MLKEM768))).ok);
+        let classic = hybrid_tls(https, Tls::Chose(Some(NamedGroup::X25519)));
+        assert_eq!((classic.ok, classic.level()), (false, "warn"));
+        assert!(classic.fix.starts_with("serve the API through a TLS terminator"));
+        assert!(hybrid_tls(https, Tls::Chose(None)).fix.starts_with("serve the API"), "TLS 1.2 without a group");
+        let unchecked = hybrid_tls(https, Tls::Unchecked);
+        assert_eq!(unchecked.level(), "warn");
+        assert!(unchecked.fix.starts_with("could not check"), "no terminator advice without a handshake");
+        assert!(hybrid_tls("http://localhost:3000", Tls::Unchecked).ok, "nothing to check without TLS");
         let fail = Check::must("clock", false, "use NTP");
-        let ok = Check::must("page answers", true, "");
-        assert!(passed(&[classic, ok]));
-        let classic = hybrid_tls(https, Some(NamedGroup::X25519));
-        let text = text(&[classic]);
-        assert!(
-            text.starts_with("warn  api uses the hybrid TLS key exchange X25519MLKEM768\n      fix: serve the API"),
-            "{text}"
-        );
-        assert!(!passed(&[hybrid_tls(https, None), fail]));
-        let out: serde_json::Value = serde_json::from_str(&json(&[hybrid_tls(https, None)])).unwrap();
-        assert_eq!((&out["ok"], &out["checks"][0]["advice"]), (&json!(true), &json!(true)));
+        assert!(passed(&[hybrid_tls(https, Tls::Unchecked), Check::must("page answers", true, "")]));
+        let text = text(&[hybrid_tls(https, Tls::Chose(Some(NamedGroup::X25519)))]);
+        assert!(text.starts_with(&format!("warn  {HYBRID}\n      fix: serve the API")), "{text}");
+        assert!(!passed(&[hybrid_tls(https, Tls::Unchecked), fail]));
+        let fail = Check::must("clock", false, "use NTP");
+        let out: serde_json::Value = serde_json::from_str(&json(&[hybrid_tls(https, Tls::Unchecked), fail])).unwrap();
+        assert_eq!(out["ok"], json!(false));
+        assert_eq!((&out["checks"][0]["level"], &out["checks"][0]["ok"]), (&json!("warn"), &json!(true)));
+        assert_eq!((&out["checks"][1]["level"], &out["checks"][1]["ok"]), (&json!("fail"), &json!(false)));
+    }
+
+    #[test]
+    fn an_unreachable_api_is_unchecked() {
+        assert_eq!(key_exchange("https://127.0.0.1:9"), Tls::Unchecked, "connection refused");
+        assert_eq!(key_exchange("https://name.invalid"), Tls::Unchecked, "no address");
+        assert_eq!(key_exchange("http://example.com"), Tls::Unchecked);
     }
 
     #[test]

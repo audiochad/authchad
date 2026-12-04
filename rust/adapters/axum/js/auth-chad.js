@@ -64,13 +64,15 @@ async function get(o) {
 // text, which the server never sees. Show it once.
 export async function signup({ displayName, identifier, invite, external }) {
   const options = await call("POST", "signup/start", { display_name: displayName, identifier, invite, external });
-  const body = await create(options);
-  if (!options.recovery_key) return call("POST", "signup/finish", body);
+  if (!options.recovery_key) return call("POST", "signup/finish", await create(options));
+  // The verifier comes before the passkey: a failure here leaves no passkey without an account.
   const key = crypto.getRandomValues(new Uint8Array(32));
   try {
     const { verifier, verifier_mldsa } = await verifiers(options.namespace, key);
+    const text = await keyText(key);
+    const body = await create(options);
     const session = await call("POST", "signup/finish", { ...body, recovery_verifier: verifier, recovery_verifier_mldsa: verifier_mldsa });
-    return { ...session, recovery_key: await keyText(key) };
+    return { ...session, recovery_key: text };
   } finally {
     key.fill(0);
   }
@@ -264,9 +266,10 @@ export async function recoverWithKey({ identifier, displayName, key }) {
   const secret = await parseKey(key);
   try {
     const options = await call("POST", "recovery/key/start", { identifier, display_name: displayName });
-    const made = await create(options);
+    // The proof comes before the passkey: a failure here leaves no passkey that the server never registers.
     const message = labelled(options.namespace + "/recovery-proof", dec(options.challenge), dec(options.user_id));
-    return await call("POST", "recovery/key/finish", { ...made, ...(await proof(options.namespace, secret, message)) });
+    const signed = await proof(options.namespace, secret, message);
+    return await call("POST", "recovery/key/finish", { ...(await create(options)), ...signed });
   } finally {
     secret.fill(0);
   }
