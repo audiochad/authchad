@@ -60,6 +60,22 @@ test("device fingerprints", async () => {
   await assert.rejects(deviceFingerprint(offCurve), { code: "malformed" });
 });
 
+test("an ML-DSA-44 device key has the fingerprint of the Rust vector", async () => {
+  const v = read("client/tests/vectors/client.json").device_key_mldsa44;
+  assert.equal(await deviceFingerprint(v.public_key), v.fingerprint);
+  const jwk = JSON.parse(v.public_key);
+  const bad = [
+    JSON.stringify({ kty: "AKP", alg: "ML-DSA-44", pub: jwk.pub }),
+    JSON.stringify({ alg: "ML-DSA-65", kty: "AKP", pub: jwk.pub }),
+    JSON.stringify({ kty: "AKP", pub: jwk.pub }),
+    JSON.stringify({ alg: "ML-DSA-44", kty: "AKP", pub: jwk.pub, kid: "d" }),
+    JSON.stringify({ alg: "ML-DSA-44", kty: "AKP", pub: b64(unb64(jwk.pub).slice(1)) }),
+    JSON.stringify({ alg: "ML-DSA-44", kty: "AKP", pub: jwk.pub + "A" }),
+    JSON.stringify({ alg: "ML-DSA-44", kty: "AKP", pub: jwk.pub, priv: "AA" }),
+  ];
+  for (const text of bad) await assert.rejects(deviceFingerprint(text), { code: "malformed" }, text.slice(0, 40));
+});
+
 for (const suite of ["x25519", "xwing"]) {
   test(`device envelope: ${suite}`, async () => {
     const file = read("flows/e2ee/tests/vectors/device-envelope.json");

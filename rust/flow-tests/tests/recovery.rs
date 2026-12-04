@@ -330,7 +330,7 @@ fn recovery_key() {
             let options = recovery::key_start(&w.ctx(), &w.store, &mut draws, Some(p.id), NAMES).await.unwrap();
             let soft = World::passkey(seed);
             let new = new_credential(&soft, &options);
-            let signature = key.sign(&recovery::recovery_message("test/v1", &options.challenge, p.id));
+            let signature = key.sign(&recovery::recovery_message("test/v1", &options.challenge, p.id)).unwrap();
             let got =
                 recovery::key_finish(&w.ctx(), &w.store, &mut draws, &options.ceremony, &signature, None, &new).await;
             attempt(&w, got).await.map(|_| soft)
@@ -370,7 +370,7 @@ async fn key_recovery(
     let options = recovery::key_start(&w.ctx(), &w.store, &mut draws, Some(p.id), NAMES).await.unwrap();
     let new = new_credential(&World::passkey(passkey), &options);
     let message = recovery::recovery_message("test/v1", &options.challenge, p.id);
-    let signature = recovery::recovery_signer("test/v1", &[seed; 32]).unwrap().sign(&message);
+    let signature = recovery::recovery_signer("test/v1", &[seed; 32]).unwrap().sign(&message).unwrap();
     let (key, mldsa_signature) = mldsa_sign(seed, &message, &mut draws);
     let proof = composite.then_some(recovery::MlDsaProof { key: &key, signature: &mldsa_signature });
     let got = recovery::key_finish(&w.ctx(), &w.store, &mut draws, &options.ceremony, &signature, proof, &new).await;
@@ -465,7 +465,7 @@ async fn upgrade(
     let mut draws = w.draws();
     let started = recovery::upgrade_start(&w.ctx(), &mut draws, fresh).unwrap();
     let message = recovery::upgrade_message("test/v1", &started.challenge, user);
-    let signature = recovery::recovery_signer("test/v1", &[seed; 32]).unwrap().sign(&message);
+    let signature = recovery::recovery_signer("test/v1", &[seed; 32]).unwrap().sign(&message).unwrap();
     let (key, mldsa_signature) = mldsa_sign(seed, &message, &mut draws);
     let proof = recovery::MlDsaProof { key: &key, signature: &mldsa_signature };
     let ceremony = &started.ceremony;

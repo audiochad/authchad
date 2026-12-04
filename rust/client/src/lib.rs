@@ -15,7 +15,7 @@ pub use auth_chad_e2ee::DeviceSuite;
 use auth_chad_e2ee::{self as e2ee, Context, Envelope, Method, RECOVERY_KID, RecoveryKey, SECRET_LEN};
 #[cfg(feature = "e2ee")]
 pub use auth_chad_e2ee::{DeviceEnvelope, DeviceKey};
-use auth_chad_keys::SigningKey;
+pub use auth_chad_keys::{Algorithm, SigningKey};
 pub use auth_chad_passkey::{Assertion, CreationOptions, NewCredential, RequestOptions};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -301,9 +301,26 @@ fn form(pairs: &[(&str, &str)]) -> Vec<u8> {
     out.into_bytes()
 }
 
+/// A new key for a client, from `draws`: [`Algorithm::Ed25519`] by default, [`Algorithm::Es256`], or
+/// [`Algorithm::MlDsa44`] for a device that asks for it. A server accepts an ML-DSA-44 key for a device only
+/// ([`Client::request_device`] and its tokens): a passkey login with it is refused. Keep its seed
+/// ([`SigningKey::seed`]) as secret as the device's token.
+pub fn new_key(algorithm: Algorithm, draws: &mut impl Draws) -> Result<SigningKey, Error> {
+    let seed = Zeroizing::new(draws.bytes::<32>("client-key"));
+    match algorithm {
+        Algorithm::Ed25519 => Ok(SigningKey::ed25519(&seed)),
+        Algorithm::MlDsa44 => Ok(SigningKey::mldsa44(&seed)),
+        Algorithm::Es256 => SigningKey::es256(&seed)
+            .or_else(|_| SigningKey::es256(&Zeroizing::new(draws.bytes::<32>("client-key"))))
+            .map_err(|_| Error::Key),
+        Algorithm::Rs256 => Err(Error::Key),
+    }
+}
+
 impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
     /// `origin` is the server, for example `https://api.example.com`. `namespace` is the server's `Config` namespace.
-    /// `key` is this client's own key: keep it as long as the session.
+    /// `key` is this client's own key: keep it as long as the session, or as the device. Make it with [`new_key`]; an
+    /// ML-DSA-44 key works for device flows only.
     pub fn new(http: H, clock: C, draws: D, origin: &str, namespace: &str, key: SigningKey) -> Self {
         Self {
             http,
@@ -726,7 +743,7 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         let mldsa =
             auth_chad_recovery::recovery_mldsa_signer(&self.namespace, key.as_bytes()).map_err(|_| Error::Key)?;
         let signature = mldsa.sign(message, &mut self.draws.clone()).map_err(|_| Error::Key)?;
-        put(body, "signature", json!(b64(&ed25519.sign(message))));
+        put(body, "signature", json!(b64(&ed25519.sign(message).map_err(|_| Error::Key)?)));
         put(body, "verifier_mldsa", json!(b64(&mldsa.public().to_bytes())));
         put(body, "signature_mldsa", json!(b64(&signature)));
         Ok(())

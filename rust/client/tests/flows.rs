@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use auth_chad_axum::Auth;
 use auth_chad_client::{
-    Assertion, Client, Created, CreationOptions, Error, Http, NewCredential, Passkeys, Poll, Prf, Request,
+    Algorithm, Assertion, Client, Created, CreationOptions, Error, Http, NewCredential, Passkeys, Poll, Prf, Request,
     RequestOptions, Response, Signup, Used,
 };
 use auth_chad_core::Config;
@@ -232,6 +232,38 @@ async fn a_device_is_approved_with_the_fingerprint_of_its_keys() {
     jane.approve_device(&waiting.user_code, false, &serde_json::Value::Null).await.unwrap();
     clock.advance(6);
     assert_eq!(laptop.poll(&waiting).await.unwrap(), Poll::Approved);
+}
+
+#[tokio::test]
+async fn an_ml_dsa_44_device_key_works_for_a_device_only() {
+    let (store, clock) = (MemStore::default(), FakeClock::default());
+    let router = server_with(&store, &clock, false, None);
+    let keys = Soft::default();
+    let mut jane = client(&router, &clock, 1);
+    let ask = Signup { identifier: Some("jane"), display_name: "Jane", ..Signup::default() };
+    jane.signup(&keys, ask, false).await.unwrap();
+    let mut draws = SeqDraws::default();
+    let key = auth_chad_client::new_key(Algorithm::MlDsa44, &mut draws).unwrap();
+    assert_eq!(key.algorithm(), Algorithm::MlDsa44);
+    assert_eq!(auth_chad_client::new_key(Algorithm::Rs256, &mut draws).err(), Some(Error::Key));
+    let mut ci = Client::new(Local(router.clone()), clock.clone(), draws.clone(), ISSUER, NAMESPACE, key);
+    let waiting = ci.request_device("ci", "user", "").await.unwrap();
+    let seen = jane.waiting_device(&waiting.user_code).await.unwrap();
+    assert_eq!(seen.fingerprint, auth_chad_device::fingerprint(&ci.key().public()), "from the keys");
+    assert!(seen.public_key.starts_with(r#"{"alg":"ML-DSA-44","kty":"AKP""#));
+    jane.approve_device(&waiting.user_code, false, &serde_json::Value::Null).await.unwrap();
+    clock.advance(6);
+    assert_eq!(ci.poll(&waiting).await.unwrap(), Poll::Approved, "a DPoP header of about 6 KB");
+    clock.advance(3600);
+    ci.renew().await.unwrap();
+    assert!(ci.token().is_some(), "an ML-DSA-44 assertion");
+    let devices: serde_json::Value = ci.get("/devices").await.unwrap();
+    assert_eq!(devices.as_array().unwrap().len(), 1, "a call with the device token");
+
+    let key = auth_chad_client::new_key(Algorithm::MlDsa44, &mut draws).unwrap();
+    let mut browser = Client::new(Local(router.clone()), clock.clone(), draws, ISSUER, NAMESPACE, key);
+    let Err(Error::Refused { code, .. }) = browser.login(&keys, false).await else { panic!("a session") };
+    assert_eq!(code, "invalid_dpop_proof");
 }
 
 #[cfg(not(feature = "e2ee"))]

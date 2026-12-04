@@ -6,20 +6,22 @@ extern crate alloc;
 extern crate std;
 
 mod jwk;
-#[cfg(feature = "ml-dsa")]
 mod mldsa;
 
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use auth_chad_core::Draws;
 use auth_chad_core::crypto::sha256;
 use ed25519_dalek::Signer as _;
 use p256::ecdsa::signature::Verifier as _;
 use zeroize::Zeroizing;
 
 pub use jwk::{Jwk, thumbprint_text};
-#[cfg(feature = "ml-dsa")]
-pub use mldsa::{MLDSA65_PUBLIC_LEN, MLDSA65_SIGNATURE_LEN, MlDsa65Key, MlDsa65Signer};
+pub use mldsa::{
+    MLDSA44_PUBLIC_LEN, MLDSA44_SIGNATURE_LEN, MLDSA65_PUBLIC_LEN, MLDSA65_SIGNATURE_LEN, MlDsa65Key, MlDsa65Signer,
+};
+use mldsa::{MlDsa44Public, MlDsa44Secret};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, thiserror::Error)]
 pub enum KeyError {
@@ -34,6 +36,8 @@ pub enum Algorithm {
     Es256,
     Ed25519,
     Rs256,
+    /// ML-DSA-44 (FIPS 204), pure, with an empty context. For device keys only.
+    MlDsa44,
 }
 
 impl Algorithm {
@@ -43,15 +47,23 @@ impl Algorithm {
             Self::Es256 => "ES256",
             Self::Ed25519 => "EdDSA",
             Self::Rs256 => "RS256",
+            Self::MlDsa44 => "ML-DSA-44",
         }
     }
 
-    pub const fn cose(self) -> i64 {
+    /// The COSE algorithm of a passkey. ML-DSA-44 has none here: passkeys cannot use it.
+    pub const fn cose(self) -> Option<i64> {
         match self {
-            Self::Es256 => -7,
-            Self::Ed25519 => -8,
-            Self::Rs256 => -257,
+            Self::Es256 => Some(-7),
+            Self::Ed25519 => Some(-8),
+            Self::Rs256 => Some(-257),
+            Self::MlDsa44 => None,
         }
+    }
+
+    /// Accepted for device keys only: device requests, device assertions and the `DPoP` proofs of device tokens.
+    pub const fn device_only(self) -> bool {
+        matches!(self, Self::MlDsa44)
     }
 }
 
@@ -63,6 +75,7 @@ enum Inner {
     Es256(p256::ecdsa::VerifyingKey),
     Ed25519(ed25519_dalek::VerifyingKey),
     Rs256(rsa::PublicKey),
+    MlDsa44(MlDsa44Public),
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -102,11 +115,17 @@ impl PublicKey {
             .map_err(|_| KeyError::Key)
     }
 
+    /// The encoding of FIPS 204 (`pkEncode`): exactly 1,312 bytes.
+    pub fn mldsa44(bytes: &[u8]) -> Result<Self, KeyError> {
+        MlDsa44Public::from_bytes(bytes).map(|k| Self(Inner::MlDsa44(k)))
+    }
+
     pub const fn algorithm(&self) -> Algorithm {
         match &self.0 {
             Inner::Es256(_) => Algorithm::Es256,
             Inner::Ed25519(_) => Algorithm::Ed25519,
             Inner::Rs256(_) => Algorithm::Rs256,
+            Inner::MlDsa44(_) => Algorithm::MlDsa44,
         }
     }
 
@@ -137,6 +156,7 @@ impl PublicKey {
                 let sig = rsa::pkcs1v15::Signature::try_from(signature).map_err(bad)?;
                 rsa::pkcs1v15::VerifyingKey::<sha2::Sha256>::new(key.clone()).verify(message, &sig).map_err(bad)
             }
+            Inner::MlDsa44(key) => key.verify(message, signature),
         }
     }
 
@@ -161,6 +181,7 @@ impl PublicKey {
                 use rsa::traits::PublicKeyParts;
                 Parts::Rsa(trim(&k.n().to_be_bytes()), trim(&k.e().to_be_bytes()))
             }
+            Inner::MlDsa44(k) => Parts::Akp(k.to_bytes()),
         }
     }
 }
@@ -169,6 +190,8 @@ pub(crate) enum Parts {
     Ec(Vec<u8>, Vec<u8>),
     Okp([u8; 32]),
     Rsa(Vec<u8>, Vec<u8>),
+    /// draft-ietf-cose-dilithium: an ML-DSA-44 public key.
+    Akp(Vec<u8>),
 }
 
 fn trim(bytes: &[u8]) -> Vec<u8> {
@@ -180,9 +203,10 @@ enum Secret {
     Ed25519(ed25519_dalek::SigningKey),
     #[cfg(feature = "rs256-sign")]
     Rs256(alloc::boxed::Box<rsa::PrivateKey>),
+    MlDsa44(MlDsa44Secret),
 }
 
-/// A private key. Signatures are deterministic.
+/// A private key. [`SigningKey::sign`] is deterministic; [`SigningKey::sign_with`] is hedged for ML-DSA-44.
 pub struct SigningKey(Secret);
 
 impl core::fmt::Debug for SigningKey {
@@ -201,6 +225,11 @@ impl SigningKey {
         Self(Secret::Ed25519(ed25519_dalek::SigningKey::from_bytes(seed)))
     }
 
+    /// An ML-DSA-44 device key from a 32-byte seed (`ML-DSA.KeyGen_internal` of FIPS 204).
+    pub fn mldsa44(seed: &[u8; 32]) -> Self {
+        Self(Secret::MlDsa44(MlDsa44Secret::from_seed(seed)))
+    }
+
     /// A PKCS #8 RSA key, for a provider whose clients need RS256.
     #[cfg(feature = "rs256-sign")]
     pub fn rs256(pkcs8: &[u8]) -> Result<Self, KeyError> {
@@ -217,6 +246,7 @@ impl SigningKey {
             Secret::Ed25519(_) => Algorithm::Ed25519,
             #[cfg(feature = "rs256-sign")]
             Secret::Rs256(_) => Algorithm::Rs256,
+            Secret::MlDsa44(_) => Algorithm::MlDsa44,
         }
     }
 
@@ -226,31 +256,45 @@ impl SigningKey {
             Secret::Ed25519(k) => Inner::Ed25519(k.verifying_key()),
             #[cfg(feature = "rs256-sign")]
             Secret::Rs256(k) => Inner::Rs256(k.as_public_key().clone()),
+            Secret::MlDsa44(k) => Inner::MlDsa44(k.public()),
         })
     }
 
-    pub fn sign(&self, message: &[u8]) -> Vec<u8> {
+    /// A signature with randomness from `draws` where the algorithm uses it: hedged ML-DSA-44. The other algorithms
+    /// sign as [`SigningKey::sign`].
+    pub fn sign_with(&self, message: &[u8], draws: &mut impl Draws) -> Result<Vec<u8>, KeyError> {
         match &self.0 {
-            Secret::Es256(k) => {
-                let sig: p256::ecdsa::Signature = k.sign(message);
-                sig.to_bytes().to_vec()
-            }
-            Secret::Ed25519(k) => k.sign(message).to_bytes().to_vec(),
-            #[cfg(feature = "rs256-sign")]
-            Secret::Rs256(k) => {
-                let key = rsa::pkcs1v15::SigningKey::<sha2::Sha256>::new((**k).clone());
-                rsa::signature::SignatureEncoding::to_vec(&key.sign(message))
-            }
+            Secret::MlDsa44(k) => k.sign(message, draws),
+            _ => self.sign(message),
         }
     }
 
-    pub fn sign_der(&self, message: &[u8]) -> Vec<u8> {
+    /// A deterministic signature. ML-DSA-44 uses the deterministic variant of FIPS 204 here, for test vectors;
+    /// JOSE signatures of a device use [`SigningKey::sign_with`]. Fails only for ML-DSA-44, if its rejection loop ends
+    /// without a signature (after 16,384 tries, a negligible chance).
+    pub fn sign(&self, message: &[u8]) -> Result<Vec<u8>, KeyError> {
         match &self.0 {
             Secret::Es256(k) => {
                 let sig: p256::ecdsa::Signature = k.sign(message);
-                sig.to_der().as_bytes().to_vec()
+                Ok(sig.to_bytes().to_vec())
             }
-            Secret::Ed25519(_) => self.sign(message),
+            Secret::Ed25519(k) => Ok(k.sign(message).to_bytes().to_vec()),
+            #[cfg(feature = "rs256-sign")]
+            Secret::Rs256(k) => {
+                let key = rsa::pkcs1v15::SigningKey::<sha2::Sha256>::new((**k).clone());
+                Ok(rsa::signature::SignatureEncoding::to_vec(&key.sign(message)))
+            }
+            Secret::MlDsa44(k) => k.sign_deterministic(message),
+        }
+    }
+
+    pub fn sign_der(&self, message: &[u8]) -> Result<Vec<u8>, KeyError> {
+        match &self.0 {
+            Secret::Es256(k) => {
+                let sig: p256::ecdsa::Signature = k.sign(message);
+                Ok(sig.to_der().as_bytes().to_vec())
+            }
+            Secret::Ed25519(_) | Secret::MlDsa44(_) => self.sign(message),
             #[cfg(feature = "rs256-sign")]
             Secret::Rs256(_) => self.sign(message),
         }
@@ -263,18 +307,20 @@ impl SigningKey {
             Secret::Ed25519(k) => Some(Zeroizing::new(k.to_bytes())),
             #[cfg(feature = "rs256-sign")]
             Secret::Rs256(_) => None,
+            Secret::MlDsa44(k) => Some(k.seed()),
         }
     }
 }
 
-/// The canonical text of a key, for storage.
+/// The canonical text of a key, for storage: the input of its thumbprint.
 pub fn canonical(key: &PublicKey) -> String {
     thumbprint_text(key)
 }
 
+/// A stored device key. It accepts every device key algorithm, ML-DSA-44 included.
 pub fn from_canonical(text: &str) -> Result<PublicKey, KeyError> {
     let jwk: Jwk = serde_json::from_str(text).map_err(|_| KeyError::Key)?;
-    jwk.key().and_then(|k| if canonical(&k) == text { Ok(k) } else { Err(KeyError::Key) })
+    jwk.device_key().and_then(|k| if canonical(&k) == text { Ok(k) } else { Err(KeyError::Key) })
 }
 
 #[cfg(test)]

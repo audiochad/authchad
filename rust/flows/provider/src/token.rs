@@ -104,6 +104,9 @@ pub async fn exchange(
     provider: &Provider,
     call: Exchange<'_>,
 ) -> Result<Answer, Error> {
+    if call.proof.is_some_and(Proof::device_only) {
+        return Err(Code::DpopProof.into());
+    }
     let stored = client(ctx, store, call.auth.client_id).await?;
     let c = stored.row.clone();
     check_client(ctx, store, &c, call.auth.assertion, &[&ctx.config.issuer, call.auth.token_endpoint]).await?;

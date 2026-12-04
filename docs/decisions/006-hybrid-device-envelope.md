@@ -5,8 +5,9 @@
 > **Related:** [spec 12](../../spec/12-e2ee.md#user-devices) · [Keys](../wiki/keys.md) · [005](005-e2ee-routes.md) · [Threats](../../THREATS.md)
 
 **Date:** 2026-12-02, signatures added 2026-12-03. **State:** device envelope steps 1 to 7 built (2026-12-03, see
-"Built"); the recovery key verifier step built (2026-12-03, [spec 06](../../spec/06-recovery.md#verifier)); the other
-signature steps proposed, not built.
+"Built"); the recovery key verifier step built (2026-12-03, [spec 06](../../spec/06-recovery.md#verifier)); ML-DSA-44
+device keys built as an option (2026-12-03, [spec 00](../../spec/00-conventions.md#profile-ac1),
+[07](../../spec/07-devices.md#keys)); the other signature steps wait.
 
 ## Decided
 
@@ -101,7 +102,7 @@ follows how long each migration takes to finish.
 | Key | Who makes it | Plan |
 |---|---|---|
 | Recovery key verifier | authchad's client, from the recovery key | **First.** See below |
-| Device key (CLI, app, machine) | authchad's client, in Rust | **Next:** ML-DSA-44 as a device key algorithm, after the header limits are checked |
+| Device key (CLI, app, machine) | authchad's client, in Rust | **Built as an option** (2026-12-03): ML-DSA-44 as a device key algorithm. Ed25519 stays the default. See below |
 | DPoP session key in a browser | WebCrypto, non-extractable P-256 | **Wait** for ML-DSA in WebCrypto. A wasm key can be copied by a script on the page, which is worse today |
 | Passkey | The authenticator | **Wait** for authenticators and WebAuthn. Then accept the COSE algorithm |
 | ID token signing key | The application | **Wait** until relying parties accept ML-DSA. Keep ES256 |
@@ -133,6 +134,30 @@ gives the long tail time.
   `@noble/post-quantum`). This key is derived from text that the person types, so a non-extractable key gives nothing
   here. The Rust client uses `ml-dsa` (RustCrypto, 0.1.2 on 2026-10-31, pre-1.0). Each new dependency needs its reason
   in the pull request.
+
+### Device keys as an option
+
+**Built** on 2026-12-03. As built:
+
+- **Algorithm:** pure ML-DSA-44 with an empty context; JOSE `alg` `ML-DSA-44`. The JWK follows
+  draft-ietf-cose-dilithium: `kty` `AKP`, `alg`, `pub` (1,312 bytes). The thumbprint (RFC 7638) is over `alg`, `kty`
+  and `pub`. No COSE value is used: passkeys cannot have it.
+- **Where:** device requests, device assertions (RFC 7523) and the `DPoP` proofs of device tokens. A session login
+  (`session::Bind::key`), a session token, a connected app's token request, a client key (`Jwk::key`,
+  `provider::configured`), `KeySet::find` (ID tokens) and passkeys refuse it. The verifier takes the algorithm from the
+  key: `Jwk::device_key` accepts `AKP`, `Jwk::key` does not.
+- **Clients:** `auth_chad_client::new_key(Algorithm::MlDsa44, draws)` makes one; signatures are hedged with the
+  client's `Draws` (`SigningKey::sign_with`, `jose::sign_with`). The JS client computes the fingerprint of an
+  ML-DSA-44 device key, so a person approves the device from the browser; its own session keys stay WebCrypto P-256.
+- **Limits:** the `DPoP` proof limit rose from 4,096 to 8,192 bytes (`auth_chad_dpop::MAX_PROOF`). A proof is about
+  6 KB, an assertion about 3.5 KB. The production path (Cloudflare Worker, cloudflared, axum) passes it.
+- **Dependency:** `ml-dsa` is no longer optional in `auth-chad-keys` (the feature `ml-dsa` is gone): every server
+  verifies device keys.
+- **Vectors:** `rust/client/tests/vectors/client.json`, `device_key_mldsa44`.
+
+Ed25519 stays the default. Device keys move quickly: the person approves the device again with a new key. A
+signature is at risk only once a quantum computer exists. The default changes when ML-DSA is mature and the ecosystem
+settles composite signatures in JOSE.
 
 ### Size limits the rest
 

@@ -16,7 +16,8 @@ A profile is a fixed set. A deployment runs one profile. There is no negotiation
 | Use | Algorithms |
 |---|---|
 | Passkey signatures | ES256, Ed25519, RS256 (COSE -7, -8, -257) |
-| DPoP and device signatures | ES256, Ed25519 |
+| DPoP of sessions and connected apps | ES256, Ed25519 |
+| Device keys: device requests, device assertions, DPoP of device tokens ([07](07-devices.md#keys)) | ES256, Ed25519, ML-DSA-44 |
 | ID tokens of other providers, client assertions | ES256, Ed25519, RS256 |
 | ID tokens of this provider | ES256, or RS256 if the application adds an RSA key |
 | Hash of tokens at rest | SHA-256 over 256 bits of entropy |
@@ -31,6 +32,21 @@ with the key's and rejects a difference. `alg: none` and symmetric `alg` values 
 ECDSA: keys are uncompressed P-256 points on the curve. Ed25519: verification is strict, and small-order keys are
 rejected. RSA: 2048 to 4096 bits, exponent 65537, PKCS #1 v1.5 with SHA-256. Only passkeys and other parties use RSA:
 this profile never makes an RSA key for a user, a device or a session.
+
+ML-DSA-44 (FIPS 204) is pure ML-DSA with an empty context: the signed message is the JWS signing input. The JOSE `alg`
+is `ML-DSA-44`. Its JWK follows draft-ietf-cose-dilithium, which can still change: `kty` `AKP`, `alg` `ML-DSA-44`, and
+`pub`, the base64url of the 1,312-byte public key (`pkEncode`). A JWK without `alg`, with another `alg`, with members of
+another key type (`crv`, `x`, `y`, `n`, `e`) or with `priv` is rejected. Its thumbprint (RFC 7638) is over the required
+members `alg`, `kty` and `pub`, in this order:
+
+```
+{"alg":"ML-DSA-44","kty":"AKP","pub":"<base64url>"}
+```
+
+A signature is 2,420 bytes. A client SHOULD sign hedged (with fresh randomness); a verifier cannot tell. ML-DSA-44 is
+accepted for device keys only. A server MUST refuse it for passkeys (it has no COSE algorithm in this profile), for the
+key of a session or a connected app (`invalid_dpop_proof`), for client keys and for ID tokens. The provider metadata
+(`dpop_signing_alg_values_supported`) does not list it, because connected apps cannot use it.
 
 ## Labels
 
@@ -79,3 +95,9 @@ An application MAY set shorter values. It cannot set longer ones.
 Sizes that a server and a client MUST accept: a device's encryption key of 1,216 bytes (`xwing`; 1,622 characters of
 base64url) in a device request, and a device envelope with an `enc` of 1,120 bytes in an approval and a token answer
 ([12](12-e2ee.md#user-devices)). Each of these bodies grows by about 2.3 KB over `x25519`.
+
+A `DPoP` header of up to 8,192 bytes, and a JWS of up to 16,384 bytes. A proof of an ML-DSA-44 device key is about
+6 KB (5,879 bytes in the vector): the JWK (1,790 characters as canonical text) and the signature (3,227 characters).
+An assertion of that key is about 3.5 KB, and its canonical JWK in `devices` and `device_requests` is 1,790
+characters. A proof of ES256 or Ed25519 stays below 1 KB. Every proxy in front of the server MUST pass a request
+header of 8 KB.

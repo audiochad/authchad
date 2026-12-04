@@ -153,7 +153,8 @@ await auth.approveDevice(code);                     // after a fresh login
 ```
 
 The client computes the fingerprint from the device's canonical JWK and its encryption key, of the suite that the
-server names (`xwing`, or `x25519` for devices from before) ([spec 07](../../spec/07-devices.md)). `waiting.again` is
+server names (`xwing`, or `x25519` for devices from before) ([spec 07](../../spec/07-devices.md)). The device key
+can be ES256, Ed25519 or ML-DSA-44 (`kty` `AKP`, a 1,312-byte `pub`). `waiting.again` is
 true for a device that asks to be approved again; `approveUserDevice` seals with `waiting.encSuite`.
 
 A user device that opens its envelope with `openOnDevice(key, envelope, { namespace, user, device, suite })` names the

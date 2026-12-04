@@ -10,8 +10,8 @@ use auth_chad_session as session;
 const ASK: Request<'static> = Request { name: "laptop", scope: "user", data: "{}", enc_key: None };
 const TOKEN_URL: &str = "https://api.example.com/oauth/token";
 
-fn keys() -> [SigningKey; 2] {
-    [SigningKey::ed25519(&[40; 32]), SigningKey::es256(&[41; 32]).unwrap()]
+fn keys() -> [SigningKey; 3] {
+    [SigningKey::ed25519(&[40; 32]), SigningKey::es256(&[41; 32]).unwrap(), SigningKey::mldsa44(&[42; 32])]
 }
 
 async fn requested(w: &World, key: &SigningKey) -> device::Requested {
@@ -25,7 +25,7 @@ async fn poll(w: &World, key: &SigningKey, code: &str) -> Result<Poll, auth_chad
 }
 
 #[test]
-fn the_whole_way_with_both_key_types() {
+fn the_whole_way_with_every_key_type() {
     block_on(async {
         for key in keys() {
             let w = World::default();
@@ -63,7 +63,7 @@ fn assertions_renew_and_revocation_ends() {
     block_on(async {
         let w = World::default();
         let p = Person::join(&w, 1, "jane").await;
-        let [key, _] = keys();
+        let [key, ..] = keys();
         let r = requested(&w, &key).await;
         let waiting = device::find(&w.ctx(), &w.store, &r.user_code).await.unwrap();
         let fresh = p.fresh(&w).await;
@@ -101,7 +101,7 @@ fn denied_expired_and_other_tenants() {
     block_on(async {
         let w = World::default();
         let p = Person::join(&w, 1, "jane").await;
-        let [key, _] = keys();
+        let [key, ..] = keys();
         let r = requested(&w, &key).await;
         let other = w.ctx_in(Tenant([1; 16]));
         assert_eq!(code(device::find(&other, &w.store, &r.user_code).await), Some(Code::NotFound));
@@ -126,7 +126,7 @@ fn a_disabled_user_ends_user_devices() {
     block_on(async {
         let w = World::default();
         let p = Person::join(&w, 1, "jane").await;
-        let [key, _] = keys();
+        let [key, ..] = keys();
         let r = requested(&w, &key).await;
         let waiting = device::find(&w.ctx(), &w.store, &r.user_code).await.unwrap();
         let fresh = p.fresh(&w).await;
@@ -147,7 +147,7 @@ fn a_disabled_user_ends_user_devices() {
 #[test]
 fn requests_are_checked() {
     let w = World::default();
-    let [key, _] = keys();
+    let [key, ..] = keys();
     let proof = proof(&w, &key, None);
     let long = "x".repeat(65);
     for name in ["", "  ", "a\u{7}", long.as_str()] {
@@ -303,5 +303,40 @@ fn a_revocation_while_asking_again_wins() {
         let gone = device::revoke(&w.ctx(), &w.store, &mut w.draws(), p.id, r.device).await;
         attempt(&w, gone).await.unwrap();
         assert!(w.store.commit(asked.writes).await.is_err(), "the request read the device before it was revoked");
+    });
+}
+
+#[test]
+fn ml_dsa_44_device_keys_renew_and_nothing_else_takes_them() {
+    block_on(async {
+        let w = World::default();
+        let p = Person::join(&w, 1, "jane").await;
+        let [.., key] = keys();
+        let r = requested(&w, &key).await;
+        let waiting = device::find(&w.ctx(), &w.store, &r.user_code).await.unwrap();
+        assert_eq!(waiting.request().public_key, auth_chad_keys::canonical(&key.public()));
+        assert!(waiting.request().public_key.starts_with(r#"{"alg":"ML-DSA-44","kty":"AKP","pub":""#));
+        let fresh = p.fresh(&w).await;
+        let yes = device::approve(&w.ctx(), &w.store, &mut w.draws(), fresh, &waiting, DeviceKind::User).await;
+        attempt(&w, yes).await.unwrap();
+        let sub = r.device.to_string();
+        let text = auth_chad_dpop::assertion(&key, w.ctx().now, &mut w.draws(), &sub, TOKEN_URL).unwrap();
+        let checked = proof(&w, &key, None);
+        let got = device::assertion_grant(&w.ctx(), &w.store, &mut w.draws(), &text, &checked, TOKEN_URL).await;
+        let issued = attempt(&w, got).await.unwrap();
+        let checked = proof(&w, &key, Some(&issued.access_token));
+        let who = session::authenticate_key(&w.ctx(), &w.store, &issued.access_token, &checked).await.unwrap();
+        assert_eq!((who.user(), who.device()), (Ok(p.id), Some(r.device)));
+
+        let checked = proof(&w, &key, None);
+        assert_eq!(code(session::Bind::key(&checked, true)), Some(Code::DpopProof), "a native session");
+        assert_eq!(code(session::Bind::key(&checked, false)), Some(Code::DpopProof), "a browser session");
+        let ed = SigningKey::ed25519(&[43; 32]);
+        assert!(session::Bind::key(&proof(&w, &ed, None), false).is_ok());
+        let bind = session::Bind::Key { jkt: key.public().thumbprint(), native: true };
+        let opened = p.login(&w, &p.soft, bind, 2).await.unwrap();
+        let checked = proof(&w, &key, Some(&opened.token));
+        let got = session::authenticate_key(&w.ctx(), &w.store, &opened.token, &checked).await;
+        assert_eq!(code(got), Some(Code::Unauthenticated), "a session bound to it by mistake");
     });
 }

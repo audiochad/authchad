@@ -11,7 +11,7 @@ use alloc::string::String;
 use auth_chad_core::crypto::sha256;
 use auth_chad_core::encoding::b64;
 use auth_chad_core::{Code, Ctx, Draws, Error, Keys, Once, UnixTime};
-use auth_chad_jose::{Audience, Header, Unverified, check_time, sign};
+use auth_chad_jose::{Audience, Header, Unverified, check_time, sign_with};
 use auth_chad_keys::{PublicKey, SigningKey};
 use serde::{Deserialize, Serialize};
 
@@ -19,7 +19,8 @@ pub const SKEW_SECS: u64 = 60;
 pub const NONCE_WINDOW_SECS: u64 = 300;
 pub const ASSERTION_MAX_SECS: u64 = 300;
 const MAX_JTI: usize = 64;
-const MAX_PROOF: usize = 4096;
+/// A proof of an ML-DSA-44 device key is about 6 KB: the key (1,312 bytes) and the signature (2,420 bytes) in base64url.
+pub const MAX_PROOF: usize = 8192;
 
 #[derive(Serialize, Deserialize)]
 struct Claims {
@@ -41,11 +42,19 @@ pub struct Target<'a> {
     pub token: Option<&'a str>,
 }
 
-/// A checked proof.
+/// A checked proof. Its key can be of a device-only algorithm (ML-DSA-44): a session or a connected app refuses it
+/// ([`Proof::device_only`]).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Proof {
     pub key: PublicKey,
     pub jkt: [u8; 32],
+}
+
+impl Proof {
+    /// The key is of an algorithm for device keys only.
+    pub const fn device_only(&self) -> bool {
+        self.key.algorithm().device_only()
+    }
 }
 
 pub fn ath(token: &str) -> String {
@@ -70,7 +79,7 @@ pub fn prove(
         nonce: nonce.map(Into::into),
     };
     let header = Header::new(key, "dpop+jwt").with_jwk(&key.public());
-    sign(key, &header, &claims).map_err(|_| Code::Backend.into())
+    sign_with(key, &header, &claims, draws).map_err(|_| Code::Backend.into())
 }
 
 fn nonce_at(keys: &Keys, window: u64) -> Result<String, Error> {
@@ -91,7 +100,7 @@ fn checked(ctx: &Ctx<'_>, base: &str, proof: &str, target: Target<'_>) -> Result
     ensure(jws.header().typ.as_deref() == Some("dpop+jwt") && jws.header().kid.is_none())?;
     let jwk = jws.header().jwk.as_ref().ok_or(Code::DpopProof)?;
     ensure(jwk.kty != "RSA")?;
-    let key = jwk.key().map_err(|_| Code::DpopProof)?;
+    let key = jwk.device_key().map_err(|_| Code::DpopProof)?;
     let claims: Claims = jws.verify(&key).map_err(bad)?;
     ensure(!claims.jti.is_empty() && claims.jti.len() <= MAX_JTI)?;
     ensure(claims.htm == target.method)?;
@@ -145,7 +154,7 @@ pub fn assertion(
         exp: now.plus(ASSERTION_MAX_SECS).0,
         jti: b64(&draws.bytes::<16>("jti")),
     };
-    sign(key, &Header::new(key, "JWT"), &claims).map_err(|_| Code::Backend.into())
+    sign_with(key, &Header::new(key, "JWT"), &claims, draws).map_err(|_| Code::Backend.into())
 }
 
 /// Who an assertion claims to be from. Not verified.

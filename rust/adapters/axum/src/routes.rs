@@ -114,7 +114,7 @@ async fn script() -> impl IntoResponse {
 /// A page's request. A request without a proof gets a cookie, so it must come from an allowed page.
 pub(crate) fn page<A: Service>(p: &Parts<'_, A>, headers: &HeaderMap, proof: &MaybeProof) -> Result<Bind> {
     match &proof.0 {
-        Some(proof) => Ok(Bind::Key { jkt: proof.jkt, native: !headers.contains_key(header::ORIGIN) }),
+        Some(proof) => Ok(Bind::key(proof, !headers.contains_key(header::ORIGIN))?),
         None if p.config.policy.key_bound => Err(Refused(Code::DpopProof)),
         None => same_origin(&Method::POST, headers, &p.config.origins).map(|()| Bind::Cookie),
     }

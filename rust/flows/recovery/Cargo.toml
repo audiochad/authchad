@@ -10,7 +10,7 @@ publish.workspace = true
 
 [dependencies]
 auth-chad-core.workspace = true
-auth-chad-keys = { workspace = true, features = ["ml-dsa"] }
+auth-chad-keys.workspace = true
 auth-chad-passkey.workspace = true
 auth-chad-session.workspace = true
 serde.workspace = true

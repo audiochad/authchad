@@ -52,18 +52,47 @@ fn proof(w: &World, key: &SigningKey, seed: u8) -> String {
     prove(key, NOW, &mut Seq(seed), ISSUER, GET, Some(&nonce)).unwrap()
 }
 
-fn keys() -> [SigningKey; 2] {
-    [SigningKey::ed25519(&[1; 32]), SigningKey::es256(&[1; 32]).unwrap()]
+fn keys() -> [SigningKey; 3] {
+    [SigningKey::ed25519(&[1; 32]), SigningKey::es256(&[1; 32]).unwrap(), SigningKey::mldsa44(&[1; 32])]
 }
 
 #[test]
-fn both_algorithms_and_one_use() {
+fn every_algorithm_and_one_use() {
     let w = world();
     for key in keys() {
         let p = proof(&w, &key, 1);
-        assert_eq!(w.check(NOW, &p, GET).unwrap().jkt, key.public().thumbprint());
+        let checked = w.check(NOW, &p, GET).unwrap();
+        assert_eq!(checked.jkt, key.public().thumbprint());
+        assert_eq!(checked.device_only(), key.algorithm() == auth_chad_keys::Algorithm::MlDsa44);
         assert_eq!(w.check(NOW, &p, GET).err(), Some(Error(Code::DpopProof)), "second use");
     }
+}
+
+#[test]
+fn ml_dsa_44_proofs_fit_the_limit_and_the_key_fixes_the_algorithm() {
+    let w = world();
+    let key = SigningKey::mldsa44(&[1; 32]);
+    let p = proof(&w, &key, 1);
+    assert!((5000..MAX_PROOF).contains(&p.len()), "{}", p.len());
+    assert_ne!(p, proof(&world(), &key, 2), "hedged");
+    for alg in ["EdDSA", "ES256", "ML-DSA-65", "ml-dsa-44"] {
+        let forged = forge(&key, |h, _| h["alg"] = alg.into(), &w);
+        assert_eq!(w.check(NOW, &forged, GET).err(), Some(Error(Code::DpopProof)), "{alg}");
+    }
+    let named = |h: &mut Value, _: &mut Value| h["jwk"]["alg"] = "ML-DSA-65".into();
+    let short = |h: &mut Value, _: &mut Value| h["jwk"]["pub"] = b64(&[1; 1311]).into();
+    let private = |h: &mut Value, _: &mut Value| h["jwk"]["priv"] = b64(&[1; 32]).into();
+    let unnamed = |h: &mut Value, _: &mut Value| drop(h["jwk"].as_object_mut().unwrap().remove("alg"));
+    for edit in [named, short, private, unnamed] {
+        assert_eq!(w.check(NOW, &forge(&key, edit, &w), GET).err(), Some(Error(Code::DpopProof)));
+    }
+    let ed = SigningKey::ed25519(&[1; 32]);
+    let akp = |h: &mut Value, _: &mut Value| {
+        h["jwk"] = serde_json::to_value(SigningKey::mldsa44(&[1; 32]).public().jwk()).unwrap();
+    };
+    assert_eq!(w.check(NOW, &forge(&ed, akp, &w), GET).err(), Some(Error(Code::DpopProof)), "an Ed25519 signature");
+    let pad = |_: &mut Value, c: &mut Value| c["pad"] = "x".repeat(MAX_PROOF).into();
+    assert_eq!(w.check(NOW, &forge(&key, pad, &w), GET).err(), Some(Error(Code::DpopProof)), "too long");
 }
 
 #[test]
@@ -110,7 +139,7 @@ fn forge(key: &SigningKey, edit: impl Fn(&mut Value, &mut Value), w: &World) -> 
         "ath": ath("tok"), "nonce": nonce(&w.keys, NOW).unwrap() });
     edit(&mut header, &mut claims);
     let input = format!("{}.{}", b64(header.to_string().as_bytes()), b64(claims.to_string().as_bytes()));
-    format!("{input}.{}", b64(&key.sign(input.as_bytes())))
+    format!("{input}.{}", b64(&key.sign(input.as_bytes()).unwrap()))
 }
 
 #[test]

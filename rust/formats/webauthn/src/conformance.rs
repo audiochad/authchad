@@ -522,3 +522,15 @@ proptest! {
         prop_assert!(verify_registration(&RP, CHALLENGE, &client_data_create(), &object).is_err());
     }
 }
+
+/// Passkeys cannot use ML-DSA yet: a COSE key of kty AKP (7) and alg ML-DSA-44 (-48), the values of
+/// draft-ietf-cose-dilithium, is refused, and registrations do not offer it.
+#[test]
+fn ml_dsa_44_passkeys_are_refused() {
+    let public = auth_chad_keys::SigningKey::mldsa44(&[8; 32]).public();
+    let bytes = auth_chad_core::encoding::unb64(public.jwk().public.as_deref().unwrap()).unwrap();
+    let akp = vec![(1.into(), 7.into()), (3.into(), (-48).into()), ((-1).into(), Value::Bytes(bytes))];
+    assert_eq!(parse_key(&cbor(&Value::Map(akp))).err(), Some(WebauthnError::PublicKey));
+    assert!(!ALGORITHMS.contains(&-48));
+    assert_eq!(public.algorithm().cose(), None);
+}

@@ -8,8 +8,8 @@ extern crate std;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use auth_chad_core::UnixTime;
 use auth_chad_core::encoding::{b64_into, unb64};
+use auth_chad_core::{Draws, UnixTime};
 use auth_chad_keys::{Jwk, PublicKey, SigningKey};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -111,14 +111,33 @@ impl<'a> Unverified<'a> {
     }
 }
 
+/// A compact JWS with a deterministic signature, for keys of the server.
 pub fn sign<T: Serialize>(key: &SigningKey, header: &Header, payload: &T) -> Result<String, JoseError> {
+    signed(header, payload, |input| key.sign(input).map_err(|_| JoseError::Signature))
+}
+
+/// A compact JWS whose signature takes randomness from `draws` where the algorithm uses it (hedged ML-DSA-44).
+pub fn sign_with<T: Serialize>(
+    key: &SigningKey,
+    header: &Header,
+    payload: &T,
+    draws: &mut impl Draws,
+) -> Result<String, JoseError> {
+    signed(header, payload, |input| key.sign_with(input, draws).map_err(|_| JoseError::Signature))
+}
+
+fn signed<T: Serialize>(
+    header: &Header,
+    payload: &T,
+    sign: impl FnOnce(&[u8]) -> Result<Vec<u8>, JoseError>,
+) -> Result<String, JoseError> {
     let header = serde_json::to_vec(header).map_err(|_| JoseError::Malformed)?;
     let payload = serde_json::to_vec(payload).map_err(|_| JoseError::Malformed)?;
     let mut out = String::with_capacity((header.len() + payload.len() + 64) * 4 / 3 + 8);
     b64_into(&header, &mut out);
     out.push('.');
     b64_into(&payload, &mut out);
-    let signature = key.sign(out.as_bytes());
+    let signature = sign(out.as_bytes())?;
     out.push('.');
     b64_into(&signature, &mut out);
     Ok(out)
@@ -183,7 +202,7 @@ mod tests {
 
     fn forge(header: &Value, payload: &Value) -> String {
         let input = format!("{}.{}", b64(header.to_string().as_bytes()), b64(payload.to_string().as_bytes()));
-        format!("{input}.{}", b64(&key().sign(input.as_bytes())))
+        format!("{input}.{}", b64(&key().sign(input.as_bytes()).unwrap()))
     }
 
     #[test]
@@ -235,6 +254,30 @@ mod tests {
         assert_eq!(set.find(None, "EdDSA"), None, "ambiguous");
         let one = KeySet { keys: [jwk(&key(), "a")].into() };
         assert_eq!(one.find(None, "EdDSA"), Some(key().public()));
+    }
+
+    #[test]
+    fn ml_dsa_44_signs_hedged_and_stays_out_of_key_sets() {
+        struct Count(u8);
+        impl Draws for Count {
+            fn fill(&mut self, _: &'static str, out: &mut [u8]) {
+                self.0 = self.0.wrapping_add(1);
+                out.fill(self.0);
+            }
+        }
+        let device = SigningKey::mldsa44(&[3; 32]);
+        let header = Header::new(&device, "JWT");
+        assert_eq!(header.alg, "ML-DSA-44");
+        let text = sign_with(&device, &header, &json!({ "a": 1 }), &mut Count(0)).unwrap();
+        assert_ne!(text, sign_with(&device, &header, &json!({ "a": 1 }), &mut Count(9)).unwrap(), "hedged");
+        assert_eq!(Unverified::parse(&text).unwrap().verify::<Value>(&device.public()).unwrap(), json!({ "a": 1 }));
+        let got = Unverified::parse(&text).unwrap().verify::<Value>(&key().public());
+        assert_eq!(got, Err(JoseError::Header), "the Ed25519 key decides");
+        let as_ed = sign(&device, &Header { alg: "EdDSA".into(), ..Header::default() }, &json!({})).unwrap();
+        let got = Unverified::parse(&as_ed).unwrap().verify::<Value>(&device.public());
+        assert_eq!(got, Err(JoseError::Header), "the ML-DSA-44 key decides");
+        let set = KeySet { keys: [device.public().jwk().named("d")].into() };
+        assert_eq!(set.find(Some("d"), "ML-DSA-44"), None, "ID tokens and client keys never use it");
     }
 
     #[test]

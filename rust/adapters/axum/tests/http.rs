@@ -888,7 +888,7 @@ async fn recovery_with_a_key_or_an_owner() {
         let user = UserId::parse(options["user_id"].as_str().unwrap()).unwrap();
         let message = auth_chad_recovery::recovery_message("test/v1", &challenge, user);
         let mut body = created(&soft, options);
-        body["signature"] = json!(b64(&signer.sign(&message)));
+        body["signature"] = json!(b64(&signer.sign(&message).unwrap()));
         s.call("POST", "/auth/recovery/key/finish", "", body).await
     };
     assert_eq!(finish(&unknown, 8, &key).await.status, StatusCode::FORBIDDEN);
@@ -920,7 +920,7 @@ async fn the_recovery_key_verifier_becomes_composite_over_http() {
     let sign = |message: &[u8]| {
         let signature = mldsa.sign(message, &mut auth_chad_testing::SeqDraws::default()).unwrap();
         json!({
-            "signature": b64(&ed25519.sign(message)),
+            "signature": b64(&ed25519.sign(message).unwrap()),
             "verifier_mldsa": b64(&mldsa.public().to_bytes()),
             "signature_mldsa": b64(&signature),
         })
@@ -944,7 +944,7 @@ async fn the_recovery_key_verifier_becomes_composite_over_http() {
     let message = auth_chad_recovery::recovery_message("test/v1", &challenge, UserId::parse(&j.user).unwrap());
     let soft = World::passkey(2);
     let mut body = created(&soft, &options);
-    body["signature"] = json!(b64(&ed25519.sign(&message)));
+    body["signature"] = json!(b64(&ed25519.sign(&message).unwrap()));
     let alone = s.call("POST", "/auth/recovery/key/finish", "", body.clone()).await;
     assert_eq!(alone.status, StatusCode::FORBIDDEN, "Ed25519 alone no longer opens the account");
     let options =
@@ -1502,7 +1502,7 @@ async fn end_to_end_encryption_keeps_the_envelopes_with_the_passkeys() {
     let message = auth_chad_recovery::recovery_message("test/v1", &challenge, UserId::parse(&j.user).unwrap());
     let third = World::passkey(4);
     let mut body = created(&third, &options);
-    body["signature"] = json!(b64(&key.sign(&message)));
+    body["signature"] = json!(b64(&key.sign(&message).unwrap()));
     body["envelope"] = sealed(4, "c", Prf);
     let recovered = s.call("POST", "/auth/recovery/key/finish", "", body).await;
     assert_eq!(recovered.status, StatusCode::OK, "{}", recovered.body);
