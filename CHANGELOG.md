@@ -8,6 +8,20 @@ a git tag `vX.Y.Z`. Depend on a tag:
 auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.4.0", features = ["axum", "sqlite"] }
 ```
 
+## Unreleased
+
+- **ML-DSA-44 device keys** (decision 006, spec 00 and 07): a CLI, app or machine can use ML-DSA-44 (FIPS 204) for its
+  device key, its assertions and the `DPoP` proofs of its tokens. JWK `kty` `AKP` (draft-ietf-cose-dilithium),
+  thumbprint over `alg`, `kty`, `pub`. Sessions, passkeys, connected apps, client keys and ID tokens refuse it.
+  Ed25519 stays the default; `auth_chad_client::new_key(Algorithm::MlDsa44, draws)` makes one, and signatures are
+  hedged. The `DPoP` proof limit is now 8,192 bytes: proxies in front of the server must pass an 8 KB header.
+  **API changes:** `Algorithm::MlDsa44`; `Algorithm::cose` returns `Option<i64>`; `Jwk::key` refuses ML-DSA-44 and
+  `Jwk::device_key` accepts it; `from_canonical` accepts it; `Jwk::public` (`pub`); `SigningKey::{mldsa44, sign_with}`,
+  `jose::sign_with`, `session::Bind::key`, `Proof::device_only`; `SigningKey::{sign, sign_der}` return a `Result`;
+  `provider::configured` refuses a key set without a usable key; the `ml-dsa` feature of `auth-chad-keys` is gone
+  (always on). The TypeScript client shows the fingerprint of an ML-DSA-44 device, so a person approves it from the
+  browser; its own keys stay WebCrypto P-256.
+
 ## 0.5.0 (2026-12-03)
 
 - **Device envelopes with the hybrid KEM X-Wing** (spec 12, decision 006): a new user device seals its identity key
@@ -31,17 +45,6 @@ auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.4.0", fe
 - **Post-quantum TLS**: `auth-chad doctor` and the SMTP sender of `auth-chad-mail` (feature `smtp`) use rustls with
   `aws-lc-rs` in place of `ring`. They offer the hybrid key exchange X25519MLKEM768 first, with X25519 as fallback, so
   that a recorded session stays secret against a future quantum computer.
-- **ML-DSA-44 device keys** (decision 006, spec 00 and 07): a CLI, app or machine can use ML-DSA-44 (FIPS 204) for its
-  device key, its assertions and the `DPoP` proofs of its tokens. JWK `kty` `AKP` (draft-ietf-cose-dilithium),
-  thumbprint over `alg`, `kty`, `pub`. Sessions, passkeys, connected apps, client keys and ID tokens refuse it.
-  Ed25519 stays the default; `auth_chad_client::new_key(Algorithm::MlDsa44, draws)` makes one, and signatures are
-  hedged. The `DPoP` proof limit is now 8,192 bytes: proxies in front of the server must pass an 8 KB header.
-  **API changes:** `Algorithm::MlDsa44`; `Algorithm::cose` returns `Option<i64>`; `Jwk::key` refuses ML-DSA-44 and
-  `Jwk::device_key` accepts it; `from_canonical` accepts it; `Jwk::public` (`pub`); `SigningKey::{mldsa44, sign_with}`,
-  `jose::sign_with`, `session::Bind::key`, `Proof::device_only`; `SigningKey::{sign, sign_der}` return a `Result`;
-  `provider::configured` refuses a key set without a usable key; the `ml-dsa` feature of `auth-chad-keys` is gone
-  (always on). The TypeScript client shows the fingerprint of an ML-DSA-44 device, so a person approves it from the
-  browser; its own keys stay WebCrypto P-256.
 
 ## 0.4.0 (2026-11-29)
 
