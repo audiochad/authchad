@@ -12,9 +12,8 @@ auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.4.0", fe
 
 - **The doctor connects with Happy Eyeballs** (RFC 8305): the TLS check of `auth-chad doctor` alternates the IPv6 and
   IPv4 addresses of the API, starts a new attempt each 250 ms and uses the first complete TLS handshake. A failed
-  handshake starts the next address. A host with a slow or
-  broken IPv6 path now gets a result in less than a second; before, each address could take 10 seconds and the check
-  said "could not check".
+  handshake starts the next address. A host with a slow or broken IPv6 path now gets a result in less than a second;
+  before, each address could take 10 seconds and the check said "could not check".
 - `example-minimal`: `MINIMAL_PORT=<port>` sets the port (default 3000). `examples/minimal/e2e/run.mjs` uses a free
   port, so two runs at the same time do not share a server, and it stops at once when its server stops.
 - CI makes `rust/adapters/axum/js/mldsa65.js` again with `npm run vendor` (bun 1.4.5) and fails when a byte differs.
