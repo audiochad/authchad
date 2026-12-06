@@ -19,6 +19,8 @@ pub mod email_identity {}
 pub mod external_login {}
 #[doc = include_str!("../../../docs/recipes/invites.md")]
 pub mod invites {}
+#[doc = include_str!("../../../docs/loco.md")]
+pub mod loco {}
 #[doc = include_str!("../../../docs/recipes/load-balancer.md")]
 pub mod load_balancer {}
 #[doc = include_str!("../../../docs/recipes/mail.md")]

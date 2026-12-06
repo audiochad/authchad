@@ -499,7 +499,7 @@ fn operator_tasks_invite_list_disable_and_enable() {
         <App as loco_rs::app::Hooks>::register_tasks(&mut tasks);
         let names = tasks.names();
         let all = ["auth_work", "auth_chad:invite", "auth_chad:users", "auth_chad:disable", "auth_chad:enable"];
-        for name in all.iter().chain(&["auth_chad:doctor", "auth_chad:after_restore"]) {
+        for name in all.iter().chain(&["auth_chad:doctor", "auth_chad:after_restore", "auth_chad:suites"]) {
             assert!(names.iter().any(|n| n == name), "{name}");
         }
         let jane = [("email", "Jane@Example.org")];
@@ -570,5 +570,19 @@ fn after_restore_ends_every_session() {
         assert_eq!(after, "deleted: 0 tokens, 0 sessions, 0 codes, 0 api_keys");
         assert_eq!(auth_users(&ctx).await, 1, "accounts stay");
         assert!(task(&ctx, "auth_chad:after_restore", &[("dry_run", "yes")]).await.is_err());
+    });
+}
+
+#[test]
+fn suites_counts_without_rows() {
+    use auth_chad_loco::tasks::suites;
+    with_app(|s, ctx| async move {
+        let before = suites(&ctx, &vars(&[])).await.unwrap();
+        assert_eq!(before, "envelopes_x25519\t0\ndevice_requests_x25519\t0\nrecovery_keys_ed25519_only\t0\n");
+        s.join(1, "Jane", None).await.cookie.unwrap();
+        let after = suites(&ctx, &vars(&[])).await.unwrap();
+        assert!(after.starts_with("envelopes_x25519\t0\ndevice_requests_x25519\t0\n"), "{after}");
+        assert!(!after.contains("Jane"), "{after}");
+        task(&ctx, "auth_chad:suites", &[]).await.unwrap();
     });
 }

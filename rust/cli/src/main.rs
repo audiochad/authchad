@@ -2,20 +2,24 @@ mod docs;
 mod members;
 mod new;
 
+use std::fmt::Write as _;
 use std::io::Write as _;
 use std::process::ExitCode;
 
 use auth_chad_core::Prefix;
-use auth_chad_core::schema::Feature;
+use auth_chad_core::schema::{Feature, VERSION};
 use auth_chad_doctor as doctor;
 
 const USAGE: &str = "usage:
   auth-chad new <dir> [--postgres]
   auth-chad schema sqlite [--prefix auth_] [--with tenants,places]
   auth-chad schema postgres [--prefix auth_] [--schema public] [--with tenants,places]
+  auth-chad schema sqlite|postgres --from <version> [--prefix auth_] [--schema public]
   auth-chad feature sqlite|postgres tenants|places [--prefix auth_] [--schema public]
   auth-chad memberships sqlite|postgres [--prefix auth_] [--schema public] role:text=member seat:int? …
   auth-chad after-restore sqlite|postgres [--prefix auth_] [--schema public]
+  auth-chad suites sqlite|postgres [--prefix auth_] [--schema public]
+  auth-chad suites sqlite --db <file> [--prefix auth_]
   auth-chad doctor https://app.example.com [--api https://api.example.com] [--json]
   auth-chad docs [page | --open]";
 
@@ -43,6 +47,30 @@ fn features(list: &str) -> Result<Vec<Feature>, String> {
         .collect()
 }
 
+/// The SQL from schema version `from` to the current one. A feature is added with `auth-chad feature`.
+fn upgrade(sql: &auth_chad_core::sql::Sql, from: &str, with: bool) -> Result<String, String> {
+    if with {
+        return Err("--from upgrades the core tables; add a feature with `auth-chad feature`".into());
+    }
+    let from: i64 = from.parse().map_err(|_| format!("--from {from}: not a schema version"))?;
+    if from == i64::from(VERSION) {
+        return Ok(format!("-- the schema is version {VERSION} already: nothing to do\n"));
+    }
+    sql.upgrade(from).ok_or_else(|| format!("no upgrade from schema version {from} to {VERSION}"))
+}
+
+/// The rows without post-quantum protection yet in a SQLite file, opened read-only. Counts only.
+fn suites(sql: &auth_chad_core::sql::Sql, file: &std::path::Path) -> Result<String, String> {
+    use auth_chad_sqlite::rusqlite::{Connection, OpenFlags};
+    let conn = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e| e.to_string())?;
+    let counts = auth_chad_sqlite::classical(&conn, sql).map_err(|e| e.to_string())?;
+    let mut out = String::new();
+    for (name, n) in counts {
+        writeln!(out, "{name}\t{n}").ok();
+    }
+    Ok(out)
+}
+
 /// The words after the command that are not options.
 fn plain(args: &[String]) -> Vec<&str> {
     let mut out = Vec::new();
@@ -62,15 +90,21 @@ fn plain(args: &[String]) -> Vec<&str> {
 fn run(args: &[String]) -> Result<(String, bool), String> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
-        ["schema", dialect, ..] => {
-            Ok((sql(dialect, args)?.create(&features(option(args, "--with").unwrap_or(""))?), true))
-        }
+        ["schema", dialect, ..] => match option(args, "--from") {
+            Some(from) => Ok((upgrade(&sql(dialect, args)?, from, option(args, "--with").is_some())?, true)),
+            None => Ok((sql(dialect, args)?.create(&features(option(args, "--with").unwrap_or(""))?), true)),
+        },
         ["feature", dialect, name, ..] => {
             let feature = Feature::parse(name).ok_or_else(|| format!("no feature {name}"))?;
             Ok((sql(dialect, args)?.add_feature(feature), true))
         }
         ["memberships", dialect, ..] => Ok((members::scaffold(&sql(dialect, args)?, &plain(args))?, true)),
         ["after-restore", dialect, ..] => Ok((sql(dialect, args)?.after_restore(), true)),
+        ["suites", dialect, ..] => match (*dialect, option(args, "--db")) {
+            ("sqlite", Some(file)) => Ok((suites(&sql(dialect, args)?, std::path::Path::new(file))?, true)),
+            (_, Some(_)) => Err(USAGE.into()),
+            (_, None) => Ok((sql(dialect, args)?.classical(), true)),
+        },
         ["doctor", site, ..] => {
             let site = site.trim_end_matches('/');
             let api = option(args, "--api").unwrap_or(site).trim_end_matches('/');
@@ -128,6 +162,58 @@ mod tests {
         for bad in ["", "schema", "schema mysql", "schema sqlite --prefix X", "schema postgres --schema A"] {
             assert!(run(&args(bad)).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn upgrades_from_an_older_schema() {
+        let up = run(&args("schema sqlite --from 7 --prefix my_")).unwrap().0;
+        assert!(up.contains("ALTER TABLE \"my_device_requests\" ADD COLUMN \"enc_suite\" TEXT;"), "{up}");
+        assert!(up.contains("ALTER TABLE \"my_recovery_keys\" ADD COLUMN \"mldsa\" BLOB;"), "{up}");
+        assert!(up.contains("UPDATE \"my_meta\" SET \"version\" = 9;") && !up.contains("CREATE TABLE \"my_users\""));
+        let pg = run(&args("schema postgres --from 8 --schema app")).unwrap().0;
+        assert!(pg.contains("ALTER TABLE \"app\".\"auth_recovery_keys\" ADD COLUMN \"mldsa\" BYTEA;"), "{pg}");
+        assert!(!pg.contains("enc_suite"));
+        assert!(run(&args("schema sqlite --from 9")).unwrap().0.contains("nothing to do"));
+        for bad in [
+            "schema sqlite --from 5",
+            "schema sqlite --from 99",
+            "schema sqlite --from x",
+            "schema sqlite --from 7 --with tenants",
+        ] {
+            assert!(run(&args(bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn suites_count_without_rows() {
+        let q = run(&args("suites postgres --schema app")).unwrap().0;
+        assert!(
+            q.contains("FROM \"app\".\"auth_envelopes\" WHERE \"method\" = 'device'")
+                && q.contains("AS \"envelopes_x25519\"")
+        );
+        assert!(q.contains("\"enc_suite\" IS NULL OR \"enc_suite\" = 'x25519'") && q.contains("\"mldsa\" IS NULL"));
+        assert!(q.starts_with("SELECT") && !q.contains("SELECT \"") && q.matches("COUNT(*)").count() == 3);
+
+        let dir = std::env::temp_dir().join(format!("auth-chad-cli-suites-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("app.db");
+        std::fs::remove_file(&file).ok();
+        auth_chad_sqlite::SqliteStore::create(&file, &Prefix::default(), 1, &[]).unwrap();
+        let conn = auth_chad_sqlite::rusqlite::Connection::open(&file).unwrap();
+        conn.execute_batch(
+            "INSERT INTO auth_envelopes (user, kid, method, envelope, created, suite, version) VALUES \
+             (x'01', 'device:a', 'device', x'00', 0, NULL, 1), (x'01', 'device:b', 'device', x'00', 0, 'xwing', 1); \
+             INSERT INTO auth_recovery_keys (user, verifier, created, mldsa, mldsa_added, version) VALUES \
+             (x'01', x'00', 0, NULL, NULL, 1);",
+        )
+        .unwrap();
+        drop(conn);
+        let path = file.to_str().unwrap();
+        let out = run(&args(&format!("suites sqlite --db {path}"))).unwrap().0;
+        assert_eq!(out, "envelopes_x25519\t1\ndevice_requests_x25519\t0\nrecovery_keys_ed25519_only\t1\n");
+        assert!(run(&args(&format!("suites postgres --db {path}"))).is_err());
+        assert!(run(&args(&format!("suites sqlite --db {path} --prefix my_"))).is_err());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

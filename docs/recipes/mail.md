@@ -64,4 +64,6 @@ impl Hooks<SqliteStore> for App {
   mail twice. A failed send returns `false`, and the worker tries again.
 - The SMTP connection uses TLS from the first byte (`Tls::Implicit`, port 465) or must switch to TLS (`Tls::Starttls`,
   port 587). There is no plaintext mode. The user name and the password come from files that only their owner can read.
+- The SMTP connection offers the hybrid key exchange X25519MLKEM768 first, with X25519 as fallback (rustls with
+  `aws-lc-rs`).
 - Run the worker in the web process or in a process of its own: `auth_chad::axum::work` sends what waits.

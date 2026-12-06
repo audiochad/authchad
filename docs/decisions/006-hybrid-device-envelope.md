@@ -2,7 +2,7 @@
 
 > **Summary:** plan to seal the device envelope with the hybrid KEM X-Wing (ML-KEM-768 and X25519), so that a copy of it taken today stays closed to a future quantum computer; and the order in which signatures move to ML-DSA.\
 > **Key terms:** device envelope, device encryption key, KEM, ML-KEM-768, X25519, X-Wing, harvest now, decrypt later, suite, ML-DSA, composite signature, recovery key verifier.\
-> **Related:** [spec 12](../../spec/12-e2ee.md#user-devices) · [Keys](../wiki/keys.md) · [005](005-e2ee-routes.md) · [Threats](../../THREATS.md)
+> **Related:** [spec 12](../../spec/12-e2ee.md#user-devices) · [Keys](../wiki/keys.md) · [005](005-e2ee-routes.md) · [Threats](../../THREATS.md) · [secretschad's key wraps](https://github.com/audiochad/secrets/blob/main/docs/decisions/005-xwing-wraps.md)
 
 **Date:** 2026-12-02, signatures added 2026-12-03. **State:** device envelope steps 1 to 7 built (2026-12-03, see
 "Built"); the recovery key verifier step built (2026-12-03, [spec 06](../../spec/06-recovery.md#verifier)); ML-DSA-44
@@ -165,7 +165,8 @@ gives the long tail time.
   client's `Draws` (`SigningKey::sign_with`, `jose::sign_with`). The JS client computes the fingerprint of an
   ML-DSA-44 device key, so a person approves the device from the browser; its own session keys stay WebCrypto P-256.
 - **Limits:** the `DPoP` proof limit rose from 4,096 to 8,192 bytes (`auth_chad_dpop::MAX_PROOF`). A proof is about
-  6 KB, an assertion about 3.5 KB. The production path (Cloudflare Worker, cloudflared, axum) passes it.
+  6 KB, an assertion about 3.5 KB. Every proxy and server in front of the API must pass it
+  ([load balancer](../recipes/load-balancer.md)).
 - **Dependency:** `ml-dsa` is no longer optional in `auth-chad-keys` (the feature `ml-dsa` is gone): every server
   verifies device keys.
 - **Vectors:** `rust/client/tests/vectors/client.json`, `device_key_mldsa44`.
@@ -195,13 +196,6 @@ Check the edge and the origin before a device key algorithm is chosen. ML-DSA-44
 - Composite signatures in JOSE and COSE are also drafts (draft-ietf-lamps-pq-composite-sigs and the JOSE/COSE work).
   Until one is final, the recovery verifier uses our own composite: two public keys and two signatures over the same
   challenge, each checked by its own algorithm.
-
-## secretschad
-
-secretschad receives the identity key through this envelope, so step 1 to 5 cover that path. secretschad also wraps
-each environment key to each recipient with its own HPKE X25519 suite (its spec, §5.1). That wrap needs the same change
-in its own repository: an X-Wing encryption key for each identity and device, and a new wrap of every environment key
-at its next rotation. The stored wraps hold every secret value, so this is the larger exposure of the two.
 
 ## Not now
 

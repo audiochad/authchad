@@ -24,6 +24,14 @@ pub struct Ending {
     pub delete: String,
 }
 
+/// One count of [`Sql::classical_steps`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Count {
+    pub name: &'static str,
+    /// Answers one integer.
+    pub count: String,
+}
+
 /// The SQL of every table, built once.
 pub struct Sql {
     dialect: Dialect,
@@ -178,6 +186,37 @@ impl Sql {
     /// sessions that were ended since.
     pub fn after_restore(&self) -> String {
         joined(self.after_restore_steps().into_iter().map(|s| format!("{};\n", s.delete)), "")
+    }
+
+    /// The rows that have no post-quantum protection yet, each with a statement that counts them: device envelopes and
+    /// device requests of the suite `x25519` (`NULL` is `x25519` too), and recovery keys without an ML-DSA-65 verifier.
+    /// Counts only, no rows.
+    pub fn classical_steps(&self) -> Vec<Count> {
+        use crate::row::Row as _;
+        use crate::rows::{DeviceRequest, Envelope, RecoveryKey};
+        let x25519 = |column: &str| format!("(\"{column}\" IS NULL OR \"{column}\" = 'x25519')");
+        [
+            ("envelopes_x25519", Envelope::TABLE, format!("\"method\" = 'device' AND {}", x25519("suite"))),
+            (
+                "device_requests_x25519",
+                DeviceRequest::TABLE,
+                format!("\"enc_key\" IS NOT NULL AND {}", x25519("enc_suite")),
+            ),
+            ("recovery_keys_ed25519_only", RecoveryKey::TABLE, "\"mldsa\" IS NULL".into()),
+        ]
+        .into_iter()
+        .map(|(name, table, filter)| Count {
+            name,
+            count: format!("SELECT COUNT(*) FROM {} WHERE {filter}", self.name(table)),
+        })
+        .collect()
+    }
+
+    /// One statement that answers the counts of [`Sql::classical_steps`] as one row, a column for each.
+    pub fn classical(&self) -> String {
+        let columns =
+            joined(self.classical_steps().into_iter().map(|c| format!("({}) AS \"{}\"", c.count, c.name)), ",\n  ");
+        format!("SELECT\n  {columns};\n")
     }
 
     /// Adds the application's own columns to the memberships table.

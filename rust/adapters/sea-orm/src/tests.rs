@@ -115,6 +115,25 @@ async fn after_restore_counts_or_deletes_the_four_tables() {
     }
 }
 
+#[tokio::test]
+async fn classical_counts_x25519_rows_and_ed25519_only_verifiers() {
+    let store = sqlite().await.unwrap();
+    let db = store.db();
+    let zero = [("envelopes_x25519", 0), ("device_requests_x25519", 0), ("recovery_keys_ed25519_only", 0)];
+    assert_eq!(classical(db, store.sql()).await.unwrap(), zero);
+    db.execute_unprepared(
+        "INSERT INTO auth_envelopes (user, kid, method, envelope, created, suite, version) VALUES \
+         (x'01', 'device:a', 'device', x'00', 0, 'x25519', 1), (x'01', 'device:b', 'device', x'00', 0, NULL, 1), \
+         (x'01', 'device:c', 'device', x'00', 0, 'xwing', 1), (x'01', 'passkey:d', 'passkey', x'00', 0, NULL, 1); \
+         INSERT INTO auth_recovery_keys (user, verifier, created, mldsa, mldsa_added, version) VALUES \
+         (x'01', x'00', 0, NULL, NULL, 1), (x'02', x'00', 0, x'00', NULL, 1);",
+    )
+    .await
+    .unwrap();
+    let counts = classical(db, store.sql()).await.unwrap();
+    assert_eq!(counts, [("envelopes_x25519", 2), ("device_requests_x25519", 0), ("recovery_keys_ed25519_only", 1)]);
+}
+
 #[test]
 fn other_databases_are_refused() {
     assert!(matches!(sql(DbBackend::MySql, &Prefix::default()), Err(OpenError::Backend)));

@@ -237,6 +237,17 @@ pub async fn after_restore(
     Ok(out)
 }
 
+/// The counts of [`Sql::classical_steps`]: rows without post-quantum protection yet. Call [`check`] first.
+pub async fn classical(conn: &impl ConnectionTrait, sql: &Sql) -> Result<Vec<(&'static str, u64)>, DbErr> {
+    let mut out = Vec::new();
+    for step in sql.classical_steps() {
+        let found = conn.query_one_raw(statement(conn, &step.count, vec![], core::iter::empty())).await?;
+        let count: i64 = found.map(|r| r.try_get_by_index(0)).transpose()?.unwrap_or(0);
+        out.push((step.name, u64::try_from(count).unwrap_or(0)));
+    }
+    Ok(out)
+}
+
 /// Removes account events before `events`, and the addresses of events before `ips`.
 pub async fn prune_events(
     conn: &impl ConnectionTrait,

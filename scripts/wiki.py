@@ -2,7 +2,7 @@
 """Builds and checks the wiki.
 
   scripts/wiki.py build [--open]   site in rust/target/wiki (needs mdbook, and npx + Chromium for pictures)
-  scripts/wiki.py check            crates in map.md, traits in interfaces.md, headers, index, links
+  scripts/wiki.py check            crates in map.md, traits in interfaces.md, headers, index, summary, links
 """
 
 import hashlib
@@ -230,6 +230,11 @@ def check():
             errors.append(f"SUMMARY.md: {rel} is missing")
         if "```rust" in text and f'"../../../docs/wiki/{page.name}"' not in recipes_lib:
             errors.append(f"rust/recipes/src/lib.rs: {rel} has Rust code but is not compiled")
+    for folder in ("docs/decisions", "spec", "docs/recipes"):
+        for page in sorted((ROOT / folder).glob("*.md")):
+            rel = f"{folder}/{page.name}"
+            if rel not in pages and rel != "docs/recipes/README.md":  # a pointer to docs/wiki/recipes.md, for GitHub
+                errors.append(f"SUMMARY.md: {rel} is missing")
     sources = [ROOT / "README.md", ROOT / "AGENTS.md", ROOT / "THREATS.md"]
     for folder in ("docs", "spec", "skills"):
         sources += sorted((ROOT / folder).rglob("*.md"))

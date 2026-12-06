@@ -2,7 +2,7 @@
 //!
 //! | Loco hook | Call |
 //! |---|---|
-//! | a migration | [`auth_chad_sea_orm::create`] |
+//! | a migration | [`auth_chad_sea_orm::create`]; a later one [`auth_chad_sea_orm::upgrade`] |
 //! | `after_context` | [`build`] and [`install`] |
 //! | `initializers` | [`Tables`] |
 //! | `before_routes` | [`routes`] |
@@ -18,6 +18,7 @@
 //! | `auth_chad:enable email:<address>` | Lets the account log in again |
 //! | `auth_chad:doctor [site:<url>] [api:<url>]` | The checks of `auth-chad doctor` |
 //! | `auth_chad:after_restore [dry_run:true]` | After a database restore: ends every session, token, code and API key, like `auth-chad after-restore` |
+//! | `auth_chad:suites` | Counts the rows without post-quantum protection yet, like `auth-chad suites`. No rows |
 
 use std::marker::PhantomData;
 use std::net::{IpAddr, SocketAddr};
