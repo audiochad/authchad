@@ -1,6 +1,6 @@
 ---
 name: auth-chad-setup
-description: Add the authchad library to a new or existing Rust application (axum or Loco) - the dependency, the configuration that never changes, the master key, the tables, the routes, the extractors that protect handlers, and the check of the deployment. Use when an application does not have authchad yet, or when its setup is incomplete or wrong.
+description: Add the authchad library to a new or existing Rust application (axum or Loco) - the dependency, the configuration that never changes, the master key, the tables, the routes, the extractors that protect handlers, and the check of the deployment. Use when an application does not have authchad yet, when its setup is incomplete or wrong, or when it moves to a new authchad release.
 ---
 
 # Set up authchad
@@ -72,9 +72,10 @@ starts:
 |---|---|---|
 | SQLite | `SqliteStore::create(path, &prefix, 1, &[])` | `SqliteStore::open(path, &prefix, 4)` |
 | PostgreSQL | `auth_chad::postgres::migrate(&mut client, &sql(schema, &prefix)?, &[])` | `PostgresStore::new(clients, schema, &prefix)` |
-| SeaORM | `auth_chad::sea_orm::create(conn, &prefix, &[])` in a migration | `SeaOrmStore::new(db, &prefix)` |
+| SeaORM | `auth_chad::sea_orm::create(conn, &prefix, &[])` in a migration; `auth_chad::sea_orm::upgrade(conn, &prefix, &[])` in each later one | `SeaOrmStore::new(db, &prefix)` |
 
-`auth-chad schema sqlite|postgres` prints the SQL for a migration tool. Optional tables (`Feature::Tenants`,
+`auth-chad schema sqlite|postgres` prints the SQL for a migration tool, and `--from <version>` the SQL that upgrades
+an older schema. The SQLite and PostgreSQL deploy steps upgrade an older schema themselves. Optional tables (`Feature::Tenants`,
 `Feature::Places`) go in the feature list when the application uses them. Call `auth.check_tables().await?` at start:
 it refuses to run when a table is missing.
 
@@ -157,7 +158,8 @@ The crate `auth-chad-loco` does steps 4, 5 and 8 through Loco's hooks. A whole a
    `/signup`, for invite links).
 3. Put the master key in the environment variable, never in the YAML file: `cargo loco doctor --config` prints the
    configuration.
-4. Create the tables in a migration: `auth_chad::sea_orm::create(conn, &prefix, &[])`.
+4. Create the tables in a migration: `auth_chad::sea_orm::create(conn, &prefix, &[])`. A new release of authchad
+   with a new schema version needs a new migration that calls `auth_chad::sea_orm::upgrade(conn, &prefix, &[])`.
 5. Wire the hooks:
 
    | Loco hook | Call |
@@ -179,6 +181,20 @@ The crate `auth-chad-loco` does steps 4, 5 and 8 through Loco's hooks. A whole a
    | `cargo loco task auth_chad:enable email:<address>` | Lets the account log in again |
    | `cargo loco task auth_chad:doctor [site:<url>]` | The checks of `auth-chad doctor` |
    | `cargo loco task auth_chad:after_restore [dry_run:true]` | After a restore of the database: ends every session, token, code and API key, like `auth-chad after-restore` |
+   | `cargo loco task auth_chad:suites` | Counts the rows without post-quantum protection yet, like `auth-chad suites`. No rows |
 
 8. In an application from `loco new`, do not enable Loco's JWT authentication. authchad replaces the JWT recipe of the
    generated Loco skill (`.claude/skills/loco/recipes/auth.md`): say so in the generated `AGENTS.md`.
+
+## Upgrade an application to a new release
+
+The page `auth-chad docs start` has the steps for each release ("Upgrading"). For 0.4.0 to 0.6.0 (schema 7 to 9):
+
+1. Change the tag of every authchad dependency, and read the CHANGELOG for the API changes.
+2. Upgrade the tables as a deploy step: the SQLite or PostgreSQL deploy step, `auth-chad schema sqlite|postgres --from
+   7` for a migration tool, or a new SeaORM or Loco migration that calls `auth_chad::sea_orm::upgrade`.
+3. Deploy the server before the clients.
+4. Let the clients move: `Client::request_device_again` for devices, `upgradeRecoveryKey(text)` for recovery keys.
+5. Count what did not move with `auth-chad suites` or `cargo loco task auth_chad:suites`. Then set the end dates:
+   `Policy::x25519_requests_until`, `Policy::x25519_envelopes_until` and `Config::with_ed25519_verifier_until`. Ask
+   the person for the dates.

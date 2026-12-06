@@ -118,6 +118,22 @@ pub fn migrate(tx: &Transaction<'_>, sql: &Sql, features: &[Feature]) -> Result<
     Ok(())
 }
 
+/// The counts of [`Sql::classical_steps`]: rows without post-quantum protection yet. Refuses a database of another
+/// schema version.
+pub fn classical(conn: &Connection, sql: &Sql) -> Result<Vec<(&'static str, u64)>, OpenError> {
+    match version(conn, sql)? {
+        None => return Err(OpenError::SchemaMissing(sql.prefix().as_str().into())),
+        Some(v) if v != i64::from(VERSION) => return Err(OpenError::Version(v)),
+        Some(_) => {}
+    }
+    let mut out = Vec::new();
+    for step in sql.classical_steps() {
+        let n: i64 = conn.query_row(&step.count, [], |r| r.get(0))?;
+        out.push((step.name, u64::try_from(n).unwrap_or(0)));
+    }
+    Ok(out)
+}
+
 fn version(conn: &Connection, sql: &Sql) -> Result<Option<i64>, OpenError> {
     let name = sql.prefix().name("meta");
     let exists: bool =

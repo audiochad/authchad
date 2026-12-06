@@ -5,11 +5,23 @@ version (0.x) may change the API. The spec has its own draft number and profile 
 a git tag `vX.Y.Z`. Depend on a tag:
 
 ```toml
-auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.4.0", features = ["axum", "sqlite"] }
+auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.6.0", features = ["axum", "sqlite"] }
 ```
 
 ## Unreleased
 
+- **Upgrade guide from 0.4.0 to 0.6.0** (`docs/recipes/start.md`, `docs/loco.md`, the setup skill): the upgrade
+  migration, the server before the clients, the clients' move, then the end dates. The Loco example has an upgrade
+  migration that calls `auth_chad::sea_orm::upgrade`.
+- `auth-chad schema sqlite|postgres --from <version>` prints the SQL that upgrades an older schema.
+- **Counts of what has no post-quantum protection yet:** `auth-chad suites sqlite|postgres` prints a query, and
+  `auth-chad suites sqlite --db <file>` runs it on a SQLite file (read-only). The Loco task `auth_chad:suites` runs it
+  on the application's database. They count `x25519` device envelopes, `x25519` device requests and recovery key
+  verifiers of Ed25519 only, with no rows. **API additions:** `Sql::{classical, classical_steps}`,
+  `auth_chad_core::sql::Count`, `auth_chad_sqlite::classical`, `auth_chad_sea_orm::classical`,
+  `auth_chad_loco::tasks::{suites, suites_text}`.
+- Docs: X25519MLKEM768 and 8 KB headers for Caddy and nginx (`load-balancer`); the Loco page compiles in the recipe
+  tests; `scripts/wiki.py check` needs every page of `docs/decisions`, `docs/recipes` and `spec` in `SUMMARY.md`.
 - **The doctor connects with Happy Eyeballs** (RFC 8305): the TLS check of `auth-chad doctor` alternates the IPv6 and
   IPv4 addresses of the API, starts a new attempt each 250 ms and uses the first complete TLS handshake. A failed
   handshake starts the next address. A host with a slow or broken IPv6 path now gets a result in less than a second;

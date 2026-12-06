@@ -45,6 +45,9 @@ async fn start<A: Service>(auth: Arc<A>) {
 - **Limits:** an IPv6 client counts by its /64 prefix, an IPv4 client by its address.
 - **What the load balancer must do:** pass the `Host` header, and add the client address to `X-Forwarded-For`. Sticky
   sessions are not needed.
+- **TLS and headers:** offer the hybrid key exchange X25519MLKEM768, so that recorded traffic stays secret against a
+  future quantum computer (`auth-chad doctor` warns without it). Pass request headers of 8 KB: a `DPoP` proof of an
+  ML-DSA-44 device key is about 6 KB, and the server accepts up to 8,192 bytes.
 
 ## Caddy, a path for each tenant
 
@@ -59,7 +62,8 @@ app.example.com {
 
 Caddy passes `Host` and sets `X-Forwarded-For` to the client address: `with_proxies(1)`. `/healthz` is a route of your
 application. Tenants are at
-`app.example.com/t/acme/` (`Tenancy::Path`).
+`app.example.com/t/acme/` (`Tenancy::Path`). Caddy (2.10 and later) offers X25519MLKEM768 by default and accepts
+large headers, so it needs no TLS or header setting.
 
 ## Caddy, a host for each tenant
 
@@ -90,6 +94,8 @@ upstream app {
 server {
     listen 443 ssl;
     server_name example.com *.example.com;
+    ssl_ecdh_curve X25519MLKEM768:X25519;   # needs nginx built with OpenSSL 3.5 or later
+    large_client_header_buffers 4 16k;      # DPoP proofs can reach 8 KB
     location / {
         proxy_pass http://app;
         proxy_set_header Host $host;
@@ -98,7 +104,9 @@ server {
 }
 ```
 
-`$proxy_add_x_forwarded_for` adds the client address at the end: `with_proxies(1)`.
+`$proxy_add_x_forwarded_for` adds the client address at the end: `with_proxies(1)`. X25519MLKEM768 needs nginx with
+OpenSSL 3.5 or later; `nginx -V` shows the version. The default header buffer of nginx is 8 KB. A `DPoP` header line
+with a proof of 8,192 bytes is larger, so `large_client_header_buffers 4 16k` gives it room.
 
 ## Two proxies
 

@@ -5,12 +5,10 @@
 > **Related:** [Keys](keys.md) · [Flows](flows.md) · [spec 04](../../spec/04-sessions.md) · [spec 12](../../spec/12-e2ee.md) · [Rust client](../recipes/client.md)
 
 `@auth-chad/client` calls the account API of an authchad server from a browser page. It is written in TypeScript, ships
-as ES modules, and uses WebAuthn, WebCrypto and `fetch`. Its one runtime dependency is `@noble/post-quantum`, for the
-ML-DSA-65 key of the recovery key, which WebCrypto does not have. It loads at the first recovery-key call; a page
-without a bundler maps `@noble/post-quantum/`, `@noble/hashes/` and `@noble/curves/` with an import map
-(`js/examples/minimal/index.html`). It works with any framework, or with none. The optional entry point `@auth-chad/client/e2ee` seals and opens the identity key with WebAssembly that
-is compiled from the Rust crate `auth-chad-e2ee`, so the encryption code is the same in both languages. The default
-entry point never loads that module.
+as ES modules, and uses WebAuthn, WebCrypto and `fetch`. It works with any framework, or with none. The optional entry
+point `@auth-chad/client/e2ee` seals and opens the identity key with WebAssembly that is compiled from the Rust crate
+`auth-chad-e2ee`, so the encryption code is the same in both languages. The default entry point never loads that
+module.
 
 ## Install
 
@@ -37,6 +35,10 @@ target, and the `wasm-bindgen` command of the version that `rust/wasm/Cargo.toml
 |---|---|---|
 | `@auth-chad/client` | 11 KB of JS | `@noble/post-quantum` (about 50 KB of JS with gzip), at the first recovery-key call |
 | `@auth-chad/client/e2ee` | 8 KB of JS, and a 106 KB `.wasm` file (42 KB with gzip) | The `.wasm` file, at the first e2ee call |
+
+The one runtime dependency is `@noble/post-quantum`, for the ML-DSA-65 key of the recovery key, which WebCrypto does
+not have. It loads at the first recovery-key call. A page without a bundler maps `@noble/post-quantum/`,
+`@noble/hashes/` and `@noble/curves/` with an import map (`js/examples/minimal/index.html`).
 
 ## Configure
 

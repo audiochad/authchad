@@ -10,7 +10,7 @@ It works with Loco 1.3 and SeaORM 2, on SQLite and PostgreSQL. A whole applicati
 | Email identity: the mailed code goes through Loco's mailer, and `commit_identifier` writes `users.email` | [`src/accounts.rs`](../rust/loco/example/src/accounts.rs), [email-identity](recipes/email-identity.md) |
 | Account deletion: `commit_delete` removes the user's rows in the same transaction | [`src/accounts.rs`](../rust/loco/example/src/accounts.rs), [delete-account](recipes/delete-account.md) |
 | Account export: `export_data` adds the user's notes | [`src/accounts.rs`](../rust/loco/example/src/accounts.rs) |
-| The migration | [`src/migration.rs`](../rust/loco/example/src/migration.rs): `auth_chad::sea_orm::create(conn, &prefix, &[])`, with features such as `Feature::Tenants` if you use them; a later migration adds one with `upgrade` |
+| The migrations | [`src/migration.rs`](../rust/loco/example/src/migration.rs): `auth_chad::sea_orm::create(conn, &prefix, &[])`, with features such as `Feature::Tenants` if you use them; a later migration calls `auth_chad::sea_orm::upgrade` for a new release or a new feature ([upgrading](#upgrading)) |
 | Extractors for the user's row and the organization | [`src/extractors/mod.rs`](../rust/loco/example/src/extractors/mod.rs) |
 | Middleware that knows the caller, and who views (audit) | [`src/middleware/mod.rs`](../rust/loco/example/src/middleware/mod.rs) |
 | Routes with a user, a visitor, a recent passkey | [`src/controllers/home.rs`](../rust/loco/example/src/controllers/home.rs) |
@@ -18,7 +18,7 @@ It works with Loco 1.3 and SeaORM 2, on SQLite and PostgreSQL. A whole applicati
 | A role and a recent passkey together | [`src/controllers/orgs.rs`](../rust/loco/example/src/controllers/orgs.rs) |
 | Connected apps (MCP) | [`src/controllers/apps.rs`](../rust/loco/example/src/controllers/apps.rs) |
 | Moving accounts with passwords | [`src/controllers/legacy.rs`](../rust/loco/example/src/controllers/legacy.rs) |
-| Operator tasks: invite, users, disable, enable, doctor, after-restore | [`src/app.rs`](../rust/loco/example/src/app.rs), [operator tasks](#operator-tasks) |
+| Operator tasks: invite, users, disable, enable, doctor, after-restore, suites | [`src/app.rs`](../rust/loco/example/src/app.rs), [operator tasks](#operator-tasks) |
 | Tests with Loco's test server | [`tests/requests.rs`](../rust/loco/example/tests/requests.rs) |
 
 ```sh
@@ -29,7 +29,10 @@ cargo test
 
 ## Wiring
 
-```rust
+This code needs a Loco application (`AppContext`, `Initializer`, `Tasks` and the types of the example), so the recipe
+tests do not compile it (`ignore`). The example in `rust/loco/example/src/app.rs` compiles and runs it.
+
+```rust,ignore
 async fn after_context(ctx: AppContext) -> Result<AppContext> {
     auth::install(&ctx, accounts::build);
     Ok(ctx)
@@ -58,6 +61,10 @@ settings:
     origins: ["https://example.com"]
     signup_page: /signup                                         # optional: the page of invite links
 ```
+
+**Outbound TLS:** prefer `auth-chad-mail` (feature `smtp`) for mail, and use the `aws-lc-rs` provider of rustls, so
+that connections offer X25519MLKEM768 first. For the application's own outbound TLS, see
+[app-kit, pull request #4](https://github.com/rfelix13/app-kit/pull/4).
 
 The environment variable `AUTH_CHAD_MASTER` has the master key: 32 random bytes, base64url without padding. It is not in the
 YAML file, because `cargo loco doctor --config` prints the configuration. The server does not start without it. Tasks of
@@ -152,10 +159,49 @@ by its identifier: the lookup key of the address. `auth_chad:after_restore` chan
 | `cargo loco task auth_chad:doctor [site:<url>] [api:<url>]` | Runs the checks of `auth-chad doctor`. The site is the first origin and the API is the issuer, unless given. Fails when a check fails |
 | `cargo loco task auth_chad:after_restore` | After a restore of the database from a backup: runs the SQL of `auth-chad after-restore` on the application's database connection, in one transaction. It deletes every session, token, code and API key, because the copy has sessions that were ended since. Every user logs in again. Accounts, passkeys and devices stay |
 | `cargo loco task auth_chad:after_restore dry_run:true` | Prints the number of rows that it would delete in each table, and changes nothing |
+| `cargo loco task auth_chad:suites` | Prints the counts of `auth-chad suites`, in every tenant: device envelopes and device requests of the suite `x25519`, and recovery keys without an ML-DSA-65 verifier. Counts only, no rows. It does not need the master key |
 
 The application decides who may be an administrator: the generic tasks know no roles. An invite that gives rights
 carries the application's own data, from its own code (see [invites](recipes/invites.md)). The example renders the
 invite mail in `Accounts::send`, and its page reads `?invite=` at `/signup`.
+
+## Upgrading
+
+From 0.4.0 to 0.6.0 the schema goes from version 7 to version 9. The steps and their reasons are in
+[start](recipes/start.md#upgrading-from-040-to-060). In a Loco application:
+
+1. **Add a migration** after the one that calls `create`. Never change a migration that ran. `upgrade` brings the
+   tables of an older release to the current version, and adds the tables of the features in its list that are
+   missing. On a new database it changes nothing. The example has it as `m20261205_000003_auth_chad_upgrade`.
+
+   ```rust
+   use auth_chad::Prefix;
+   use auth_chad::sea_orm::sea_orm::{ConnectionTrait, DbErr};
+
+   // In `MigrationTrait::up`: `upgrade(m.get_connection()).await`
+   async fn upgrade(conn: &impl ConnectionTrait) -> Result<(), DbErr> {
+       let prefix = Prefix::new("auth_").map_err(|e| DbErr::Custom(e.to_string()))?;
+       auth_chad::sea_orm::upgrade(conn, &prefix, &[]).await.map_err(|e| DbErr::Custom(e.to_string()))
+   }
+   ```
+
+2. **Deploy the server first**: run `cargo loco db migrate`, then start the new version. Update the clients after.
+3. **Let the clients move**: devices call `Client::request_device_again`, and the page asks a person with an older
+   recovery key to type it once (`upgradeRecoveryKey(text)`).
+4. **Set the end dates** when `cargo loco task auth_chad:suites` shows low enough counts, in the function that
+   `auth_chad_loco::build` takes:
+
+   ```rust
+   use auth_chad::{Config, UnixTime};
+
+   // auth_chad_loco::build(ctx, accounts, edit)
+   fn edit(mut config: Config) -> Config {
+       let end = UnixTime(1_798_761_600);                // 2027-01-01
+       config.policy.x25519_requests_until = Some(end);
+       config.policy.x25519_envelopes_until = Some(end);
+       config.with_ed25519_verifier_until(end)
+   }
+   ```
 
 ## Gaps
 

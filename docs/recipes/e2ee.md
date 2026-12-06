@@ -77,6 +77,9 @@ commit. The device keeps its ID and its tokens, and forgets its old key.
 - `Policy::x25519_requests_until`: from then on, a device request with an `x25519` key gets `400 invalid_request`.
 - `Policy::x25519_envelopes_until`: from then on, a token answer leaves out an `x25519` envelope. Set it after your
   devices had time to move.
+- Count what did not move before you set a date: `auth-chad suites sqlite --db <file>`, `auth-chad suites postgres`
+  (it prints the query), or the Loco task `auth_chad:suites`. They count `x25519` device envelopes, `x25519` device
+  requests and recovery key verifiers of Ed25519 only. Counts only, no rows. Steps: [start](start.md#upgrading-from-040-to-060).
 
 - A machine never gets an envelope: an approval as a machine with one gets `400 invalid_request`.
 - Revoking a device deletes its envelope. Undoing a recovery deletes the envelopes sealed since, and a new identity

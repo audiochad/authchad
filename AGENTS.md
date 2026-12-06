@@ -16,7 +16,8 @@ Product name: authchad (no dash); the CLI binary is `auth-chad`.
 - Rust code on wiki and recipe pages compiles (`rust/recipes`). Pictures are Mermaid blocks.
 - The site follows the design rules of `audiochad/designchad` (`DESIGN.md`): `docs/wiki/theme/tokens.css` and the fonts
   are copies (see `theme/SOURCE.txt`). Change designchad, then copy again; `wiki.css` maps the tokens onto mdBook.
-- `scripts/wiki.py check` must pass: every crate in `map.md`, every public trait in `interfaces.md`, every link valid.
+- `scripts/wiki.py check` must pass: every crate in `map.md`, every public trait in `interfaces.md`, every page of
+  `docs/wiki`, `docs/decisions`, `docs/recipes` and `spec` in `SUMMARY.md`, every link valid.
 
 ## Where things are
 

@@ -81,7 +81,7 @@ flowchart TB
 | `auth-chad` | facade | Re-exports the crates by feature. Applications depend on this crate |
 | `auth-chad-client` | client | The account API from a CLI, or from wasm in a browser (feature `browser`) |
 | `auth-chad-wasm` | client | The end-to-end encryption of `auth-chad-e2ee`, compiled with `wasm-bindgen` for the TypeScript client's `e2ee` entry point |
-| `auth-chad-cli` | tool | The `auth-chad` command: new application, schema, features, memberships, after-restore, doctor, docs |
+| `auth-chad-cli` | tool | The `auth-chad` command: new application, schema and its upgrade, features, memberships, after-restore, suites, doctor, docs |
 | `auth-chad-doctor` | tool | The checks of `auth-chad doctor`, also for the Loco task `auth_chad:doctor`. Its TLS offers the hybrid key exchange first, and it warns when the API does not choose it. It connects with Happy Eyeballs |
 | `auth-chad-testing` | test | A memory store, a fake clock, fake random bytes, a software authenticator, storage tests |
 | `auth-chad-flow-tests` | test | All flows together |

@@ -1,5 +1,6 @@
 //! Operator tasks: `cargo loco task auth_chad:<name> key:value …`. Each one touches only authchad's rows, in the root
-//! tenant; `auth_chad:after_restore` touches every tenant. Register them with [`register`].
+//! tenant; `auth_chad:after_restore` touches every tenant, and `auth_chad:suites` reads every tenant. Register them
+//! with [`register`].
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -185,6 +186,26 @@ pub async fn after_restore(ctx: &AppContext, vars: &Vars) -> Result<String> {
     Ok(restore_text(&rows, dry_run))
 }
 
+/// One line for each count: its name, a tab, the number.
+pub fn suites_text(counts: &[(&str, u64)]) -> String {
+    let mut out = String::new();
+    for (name, n) in counts {
+        writeln!(out, "{name}\t{n}").ok();
+    }
+    out
+}
+
+/// `auth_chad:suites`: the counts of `auth-chad suites`, on the application's database. Device envelopes and device
+/// requests of the suite `x25519`, and recovery keys without an ML-DSA-65 verifier, in every tenant. Counts only, no
+/// rows. It does not need the master key.
+pub async fn suites(ctx: &AppContext, _: &Vars) -> Result<String> {
+    let prefix = Settings::load(ctx)?.prefix()?;
+    let sql = auth_chad_sea_orm::sql(ctx.db.get_database_backend(), &prefix).map_err(message)?;
+    auth_chad_sea_orm::check(&ctx.db, &sql).await.map_err(message)?;
+    let counts = auth_chad_sea_orm::classical(&ctx.db, &sql).await.map_err(message)?;
+    Ok(suites_text(&counts))
+}
+
 fn print(text: &str) {
     writeln!(std::io::stdout(), "{}", text.trim_end()).ok();
 }
@@ -197,6 +218,7 @@ enum Kind {
     Enable,
     Doctor,
     AfterRestore,
+    Suites,
 }
 
 /// One operator task. [`register`] adds all of them.
@@ -217,6 +239,7 @@ impl<A: Service> Task for Operator<A> {
             Kind::AfterRestore => {
                 ("after_restore", "After a database restore: ends every session and key; dry_run:true")
             }
+            Kind::Suites => ("suites", "Counts the rows without post-quantum protection yet; no rows"),
         };
         TaskInfo { name: format!("auth_chad:{name}"), detail: detail.into() }
     }
@@ -228,6 +251,7 @@ impl<A: Service> Task for Operator<A> {
             Kind::Disable => access::<A>(ctx, vars, true).await?,
             Kind::Enable => access::<A>(ctx, vars, false).await?,
             Kind::AfterRestore => after_restore(ctx, vars).await?,
+            Kind::Suites => suites(ctx, vars).await?,
             Kind::Doctor => {
                 let (text, ok) = doctor(ctx, vars)?;
                 print(&text);
@@ -240,10 +264,12 @@ impl<A: Service> Task for Operator<A> {
 }
 
 /// Registers `auth_work` and the operator tasks: `auth_chad:invite`, `auth_chad:users`, `auth_chad:disable`,
-/// `auth_chad:enable`, `auth_chad:doctor` and `auth_chad:after_restore`. For `Hooks::register_tasks`.
+/// `auth_chad:enable`, `auth_chad:doctor`, `auth_chad:after_restore` and `auth_chad:suites`. For
+/// `Hooks::register_tasks`.
 pub fn register<A: Service>(tasks: &mut Tasks) {
     tasks.register(crate::Work::<A>::default());
-    for kind in [Kind::Invite, Kind::Users, Kind::Disable, Kind::Enable, Kind::Doctor, Kind::AfterRestore] {
+    for kind in [Kind::Invite, Kind::Users, Kind::Disable, Kind::Enable, Kind::Doctor, Kind::AfterRestore, Kind::Suites]
+    {
         tasks.register(Operator::<A> { kind, marker: PhantomData });
     }
 }
@@ -276,6 +302,14 @@ mod tests {
         let rows = [("tokens", 2), ("sessions", 1)];
         assert_eq!(restore_text(&rows, true), "would delete: 2 tokens, 1 sessions");
         assert_eq!(restore_text(&rows, false), "deleted: 2 tokens, 1 sessions");
+    }
+
+    #[test]
+    fn the_suites_text_has_a_line_for_each_count() {
+        assert_eq!(
+            suites_text(&[("envelopes_x25519", 2), ("recovery_keys_ed25519_only", 0)]),
+            "envelopes_x25519\t2\nrecovery_keys_ed25519_only\t0\n"
+        );
     }
 
     #[test]

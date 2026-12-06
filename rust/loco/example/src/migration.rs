@@ -7,7 +7,7 @@ pub struct Migrator;
 #[async_trait::async_trait]
 impl MigratorTrait for Migrator {
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        vec![Box::new(Auth), Box::new(Tables)]
+        vec![Box::new(Auth), Box::new(Tables), Box::new(AuthUpgrade)]
     }
 }
 
@@ -24,6 +24,23 @@ impl MigrationTrait for Auth {
     async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
         let prefix = Prefix::new("auth_").map_err(|e| DbErr::Custom(e.to_string()))?;
         auth_chad::sea_orm::create(m.get_connection(), &prefix, &[]).await
+    }
+}
+
+/// Brings tables of an older authchad release to the current schema version. On a new database it changes nothing.
+struct AuthUpgrade;
+
+impl MigrationName for AuthUpgrade {
+    fn name(&self) -> &'static str {
+        "m20261205_000003_auth_chad_upgrade"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for AuthUpgrade {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        let prefix = Prefix::new("auth_").map_err(|e| DbErr::Custom(e.to_string()))?;
+        auth_chad::sea_orm::upgrade(m.get_connection(), &prefix, &[]).await.map_err(|e| DbErr::Custom(e.to_string()))
     }
 }
 
