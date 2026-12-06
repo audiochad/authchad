@@ -1,7 +1,7 @@
 # Keys
 
 > **Summary:** every key and secret in authchad: who makes it, who holds it, what it proves, what the server stores, and what a leak gives an attacker.\
-> **Key terms:** passkey, session key, DPoP proof, device key, ML-DSA-44, device encryption key, suite, X-Wing, master key, ceremony key, nonce key, link key, token hash, recovery key, verifier, identity secret, PRF output, envelope, device envelope, API key.\
+> **Key terms:** passkey, session key, DPoP proof, device key, ML-DSA, ML-DSA-44, device encryption key, suite, X-Wing, master key, ceremony key, nonce key, link key, token hash, recovery key, verifier, composite verifier, identity secret, PRF output, envelope, device envelope, API key.\
 > **Related:** [How passkeys work](passkeys.md) · [Data](data.md) · [spec 00](../../spec/00-conventions.md#server-keys) · [Threats](../../THREATS.md)
 
 authchad uses a small set of keys and secrets. Private keys stay with the person, the client or the device that made

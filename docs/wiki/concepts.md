@@ -1,7 +1,7 @@
 # Concepts
 
 > **Summary:** the model behind authchad in seven ideas, and the vocabulary that the code and the spec use.\
-> **Key terms:** flow, decision, write, commit, Authenticated, tenant, realm, policy, DPoP, ceremony, envelope.\
+> **Key terms:** flow, decision, write, commit, Authenticated, tenant, realm, policy, DPoP, ceremony, envelope, X-Wing, ML-DSA, suite, composite verifier.\
 > **Related:** [Data](data.md) · [Flows](flows.md) · [Interfaces](interfaces.md) · [spec 01](../../spec/01-model.md)
 
 In these pages, **the library** means an implementation of the spec inside your application; the Rust crates are the

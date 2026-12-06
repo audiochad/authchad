@@ -102,9 +102,8 @@ An approval again is no new device: the hook `commit_approve` gets it with the e
 application that sends a new-device notice does not send it then (spec 07). A notice for it says that the device got a
 new encryption key, because the approval gives the identity secret to that key.
 
-Not built: asking the person to move (a notice or a page prompt is the application's), deleting stored `x25519`
-envelopes after the end date (they stay in `envelopes` until the device is approved again or revoked), and
-secretschad's own wrap.
+Not built: asking the person to move (a notice or a page prompt is the application's), and deleting stored `x25519`
+envelopes after the end date (they stay in `envelopes` until the device is approved again or revoked).
 
 ## Signatures
 
