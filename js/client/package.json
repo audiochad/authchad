@@ -1,6 +1,6 @@
 {
   "name": "@auth-chad/client",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "The browser client of authchad: passkey signup and login, sessions, step-up, recovery, devices, and optional end-to-end encryption",
   "license": "MIT",
   "repository": {
