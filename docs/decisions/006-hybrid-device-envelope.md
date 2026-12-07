@@ -2,7 +2,7 @@
 
 > **Summary:** plan to seal the device envelope with the hybrid KEM X-Wing (ML-KEM-768 and X25519), so that a copy of it taken today stays closed to a future quantum computer; and the order in which signatures move to ML-DSA.\
 > **Key terms:** device envelope, device encryption key, KEM, ML-KEM-768, X25519, X-Wing, harvest now, decrypt later, suite, ML-DSA, composite signature, recovery key verifier.\
-> **Related:** [spec 12](../../spec/12-e2ee.md#user-devices) · [Keys](../wiki/keys.md) · [005](005-e2ee-routes.md) · [Threats](../../THREATS.md) · [secretschad's key wraps](https://github.com/audiochad/secrets/blob/main/docs/decisions/005-xwing-wraps.md)
+> **Related:** [spec 12](../../spec/12-e2ee.md#user-devices) · [Keys](../wiki/keys.md) · [005](005-e2ee-routes.md) · [Threats](../../THREATS.md) · [secretschad's key wraps](https://github.com/audiochad/secretschad/blob/main/docs/decisions/005-xwing-wraps.md)
 
 **Date:** 2026-12-02, signatures added 2026-12-03. **State:** device envelope steps 1 to 7 built (2026-12-03, see
 "Built"); the recovery key verifier step built (2026-12-03, [spec 06](../../spec/06-recovery.md#verifier)); ML-DSA-44
