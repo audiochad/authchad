@@ -654,6 +654,11 @@ async fn devices() {
         let got = rename(&id, bad.clone()).await;
         assert_eq!((got.status, &got.body["error"]), (StatusCode::BAD_REQUEST, &json!("invalid_request")), "{bad}");
     }
+    let bob = named(&s, 3, "bob").await;
+    let theirs = s.call("PATCH", &format!("/auth/devices/{id}"), &bob.cookie, json!({ "name": "mine" })).await;
+    assert_eq!((theirs.status, &theirs.body["error"]), (StatusCode::NOT_FOUND, &json!("not_found")), "another account");
+    let rows = s.call("GET", "/auth/devices?kind=user", &fresh, json!(null)).await;
+    assert_eq!(rows.body[0]["name"], "work laptop", "unchanged");
     assert_eq!(rename("AAAAAAAAAAAAAAAAAAAAAA", json!({ "name": "n" })).await.status, StatusCode::NOT_FOUND);
     assert_eq!(rename("nope", json!({ "name": "n" })).await.status, StatusCode::NOT_FOUND);
     assert_eq!(s.call("DELETE", &format!("/auth/devices/{id}"), &fresh, json!(null)).await.status, 204);

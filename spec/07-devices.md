@@ -18,6 +18,12 @@ refused. The answer has a device code, a user code and the verification address.
 is shown on the device: 80 bits of the SHA-256 of the canonical JWK, followed by the encryption key if the device sent
 one.
 
+A device **name** is stored without the spaces around it. It is not blank, has at most 64 characters, and has no
+control characters (Unicode category Cc), format characters (Cf: bidirectional controls, zero-width characters, the
+byte order mark, tags) or line and paragraph separators (Zl, Zp), so that it shows on the approval page as it is.
+Another name is `invalid_request`. The rules apply to the name of a new request and of a rename; a stored name from
+before them stays.
+
 An approved user device can ask to be approved again with a new encryption key, for example to move to `xwing`: its
 request names its device ID and has a DPoP proof of its device key ([12](12-e2ee.md#user-devices)). It moves the key
 only: a scope other than the device's is refused (`invalid_scope`), and the device's stored name and data stay.
@@ -54,10 +60,15 @@ only: a scope other than the device's is refused (`invalid_scope`), and the devi
 - A device's name comes from its request. The account renames its own device (`PATCH /devices/{id}` with `{"name"}`)
   on the first-party level, without a fresh login, as for a revocation. A device that the account did not approve, a
   revoked device and a device of another tenant are `not_found`.
-- A new name has the rules of a request: not blank, at most 64 characters, no control characters. Another name is
-  `invalid_request`.
-- A rename changes the name only: the key, tokens, scope, data and envelope stay. An approval again keeps the name of
-  the latest rename. A rename is recorded as `device_rename`.
+- A new name has the rules of a request ([Request](#request)): stored without the spaces around it, not blank, at
+  most 64 characters, no control, format or separator characters. Another name is `invalid_request`.
+- A rename changes the name only: the key, tokens, scope, data and envelope stay. A rename is recorded as
+  `device_rename`.
+- An approval again copies the device's name into its request when the device asks. A rename while that request waits
+  does not change the request: the approval page shows the name from before the rename. The approval keeps the
+  device's name at the time it reads the device, so after the approval the device has the name of the latest rename
+  that committed before it; a rename that commits between the approval's read and its commit makes one of the two
+  commits fail on the device's version.
 - The application can refuse a rename and add its own writes to its commit.
 
 ## Kinds

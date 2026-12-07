@@ -11,9 +11,12 @@ auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.6.0", fe
 ## Unreleased
 
 - **Rename a device:** `PATCH /devices/{id}` with `{"name": ...}` renames a device of the signed-in account, with the
-  name rules of a device request (not blank, at most 64 characters, no control characters: `invalid_request`). It
-  needs no fresh login, as for `DELETE /devices/{id}`; another account's or a revoked device is `not_found`. The event
-  is `device_rename`. **API additions:** `auth_chad_device::rename`, `Hooks::commit_rename` (default: commit),
+  name rules of a device request. It needs no fresh login, as for `DELETE /devices/{id}`; another account's or a
+  revoked device is `not_found`. The event is `device_rename`.
+- **Device names** (request and rename) are stored without the spaces around them, and refuse format characters
+  (Unicode Cf: bidirectional controls, zero-width characters, the byte order mark, tags) and line and paragraph
+  separators (Zl, Zp) besides blank names, control characters and more than 64 characters (`invalid_request`). A stored
+  name from before stays, also in an approval again. **API additions:** `auth_chad_device::rename`, `Hooks::commit_rename` (default: commit),
   `Client::rename_device` (Rust), `AuthClient.renameDevice` (JS). Spec 07, section Names.
 - **Upgrade guide from 0.4.0 to 0.6.0** (`docs/recipes/start.md`, `docs/loco.md`, the setup skill): the upgrade
   migration, the server before the clients, the clients' move, then the end dates. The Loco example has an upgrade

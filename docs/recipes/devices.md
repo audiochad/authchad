@@ -45,8 +45,9 @@ impl<S: Store> Hooks<S> for App {
   with `without_addresses`.
 - A hook refuses with a `Refusal`: a library code, or your own status and code (`Refusal::App`).
 - `GET /auth/devices?kind=user` lists only one kind.
-- `PATCH /auth/devices/{id}` with `{"name": "work laptop"}` renames a device of the account: not blank, at most 64
-  characters, no control characters (`invalid_request`). It needs no fresh login, as for `DELETE /auth/devices/{id}`.
+- `PATCH /auth/devices/{id}` with `{"name": "work laptop"}` renames a device of the account, with the name rules
+  of a request: without the spaces around it, not blank, at most 64 characters, no control, format (Cf) or separator
+  (Zl, Zp) characters (`invalid_request`). It needs no fresh login, as for `DELETE /auth/devices/{id}`.
   `commit_rename` gets the device before the rename and the writes, and can refuse it, for example for a machine. The
   Rust client has `rename_device`, the JS client `renameDevice`.
 - The request page and the list have the device's `public_key` (a canonical JWK), and the list has your `data`: an

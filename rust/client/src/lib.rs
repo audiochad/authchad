@@ -824,7 +824,8 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         Ok(waiting)
     }
 
-    /// Gives one of this account's devices a new name: not blank, at most 64 characters, no control characters.
+    /// Gives one of this account's devices a new name: trimmed, not blank, at most 64 characters, no control, format
+    /// or separator characters.
     pub async fn rename_device(&mut self, device: DeviceId, name: &str) -> Result<(), Error> {
         let path = self.account(&format!("/devices/{device}"));
         self.call("PATCH", &path, Some(&json!({ "name": name }))).await.map(|_| ())

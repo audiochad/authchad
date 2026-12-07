@@ -122,7 +122,37 @@ fn code_hash(ctx: &Ctx<'_>, code: &str) -> [u8; 32] {
 }
 
 fn plain(text: &str, max: usize) -> bool {
-    text.chars().count() <= max && !text.chars().any(char::is_control)
+    text.chars().count() <= max && !text.chars().any(|c| c.is_control() || invisible(c))
+}
+
+/// A device name is shown to a person who compares it, so it refuses the characters that change how text around them
+/// shows without showing themselves: the format characters (Unicode category Cf: bidirectional controls, zero-width
+/// characters, tags) and the line and paragraph separators (Zl, Zp). The table is Cf of Unicode 16.0.
+const fn invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{AD}'
+            | '\u{600}'..='\u{605}'
+            | '\u{61C}'
+            | '\u{6DD}'
+            | '\u{70F}'
+            | '\u{890}'..='\u{891}'
+            | '\u{8E2}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{110BD}'
+            | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0001}'
+            | '\u{E0020}'..='\u{E007F}'
+    )
 }
 
 /// The encryption key fits its suite, and an `x25519` key comes before the policy's end date.
@@ -142,8 +172,18 @@ pub fn request(
     proof: &Proof,
     request: Request<'_>,
 ) -> Result<Decision<Requested>, Error> {
+    let name = checked_name(request.name)?;
     let device = DeviceId(draws.bytes("device"));
-    new_request(ctx, draws, proof, request, device)
+    new_request(ctx, draws, proof, Request { name, ..request }, device)
+}
+
+/// A name without the spaces around it: not blank, at most 64 characters, no control, format or separator characters.
+fn checked_name(name: &str) -> Result<&str, Error> {
+    let name = name.trim();
+    if name.is_empty() || !plain(name, MAX_NAME) {
+        return Err(Code::InvalidRequest.into());
+    }
+    Ok(name)
 }
 
 /// RFC 8628, step 1, for an approved user device that asks to be approved again with a new encryption key, for example
@@ -180,8 +220,7 @@ fn new_request(
     request: Request<'_>,
     device: DeviceId,
 ) -> Result<Decision<Requested>, Error> {
-    let name_ok = !request.name.trim().is_empty() && plain(request.name, MAX_NAME);
-    if !name_ok || request.scope.len() > MAX_TEXT || request.data.len() > MAX_TEXT {
+    if request.scope.len() > MAX_TEXT || request.data.len() > MAX_TEXT {
         return Err(Code::InvalidRequest.into());
     }
     check_enc_key(ctx, request.enc_key)?;
@@ -433,8 +472,8 @@ pub async fn revoke(
     Ok(Decision { out: next, writes })
 }
 
-/// Gives a device a new name, with the rules of a request: not blank, at most 64 characters, no control characters.
-/// Its key, tokens, scope, data and envelope stay. The application checks that the caller may do this.
+/// Gives a device a new name, with the rules of a request: without the spaces around it, not blank, at most 64
+/// characters, no control, format or separator characters. Its key, tokens, scope, data and envelope stay. The application checks that the caller may do this.
 pub async fn rename(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
@@ -443,9 +482,7 @@ pub async fn rename(
     id: DeviceId,
     name: &str,
 ) -> Result<Decision<Device>, Error> {
-    if name.trim().is_empty() || !plain(name, MAX_NAME) {
-        return Err(Code::InvalidRequest.into());
-    }
+    let name = checked_name(name)?;
     let device = reader.get::<Device>(&[id.store()]).await?;
     let device = device.filter(|d| !d.row.revoked && d.row.tenant == ctx.tenant).ok_or(Code::NotFound)?;
     let mut event = ctx.event(draws, Some(by), "device_rename");
