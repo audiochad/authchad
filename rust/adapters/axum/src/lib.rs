@@ -129,6 +129,18 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
         async move { Ok(store.commit(writes).await?) }
     }
 
+    /// Commits a new name of a device (`PATCH /devices/{id}`). `device` is the device before the rename. Refuse it with
+    /// an error, for example a kind that this route must not rename.
+    fn commit_rename(
+        &self,
+        store: &S,
+        _by: By<'_>,
+        _device: &Device,
+        writes: Writes,
+    ) -> impl Future<Output = Result<(), Refusal>> + Send {
+        async move { Ok(store.commit(writes).await?) }
+    }
+
     /// May this user create and cancel invites of this tenant? [`Tenant::ROOT`] is the realm.
     fn may_invite(&self, _store: &S, _who: &Authenticated, _tenant: Tenant) -> impl Future<Output = bool> + Send {
         std::future::ready(false)

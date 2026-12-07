@@ -49,6 +49,17 @@ only: a scope other than the device's is refused (`invalid_scope`), and the devi
   the same commit.
 - The token answer of a user device names the user, and with end-to-end encryption has the device's envelope.
 
+## Names
+
+- A device's name comes from its request. The account renames its own device (`PATCH /devices/{id}` with `{"name"}`)
+  on the first-party level, without a fresh login, as for a revocation. A device that the account did not approve, a
+  revoked device and a device of another tenant are `not_found`.
+- A new name has the rules of a request: not blank, at most 64 characters, no control characters. Another name is
+  `invalid_request`.
+- A rename changes the name only: the key, tokens, scope, data and envelope stay. An approval again keeps the name of
+  the latest rename. A rename is recorded as `device_rename`.
+- The application can refuse a rename and add its own writes to its commit.
+
 ## Kinds
 
 | Kind | Acts as | Ends |

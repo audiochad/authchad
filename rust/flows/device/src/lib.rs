@@ -433,6 +433,27 @@ pub async fn revoke(
     Ok(Decision { out: next, writes })
 }
 
+/// Gives a device a new name, with the rules of a request: not blank, at most 64 characters, no control characters.
+/// Its key, tokens, scope, data and envelope stay. The application checks that the caller may do this.
+pub async fn rename(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    by: UserId,
+    id: DeviceId,
+    name: &str,
+) -> Result<Decision<Device>, Error> {
+    if name.trim().is_empty() || !plain(name, MAX_NAME) {
+        return Err(Code::InvalidRequest.into());
+    }
+    let device = reader.get::<Device>(&[id.store()]).await?;
+    let device = device.filter(|d| !d.row.revoked && d.row.tenant == ctx.tenant).ok_or(Code::NotFound)?;
+    let mut event = ctx.event(draws, Some(by), "device_rename");
+    event.target = Some(id.to_string());
+    let next = Device { name: name.into(), ..device.row.clone() };
+    Ok(Decision { out: next.clone(), writes: [device.replace(next), Write::insert(event)].into() })
+}
+
 /// The envelope of the identity key that was sealed to a user device, if it has one.
 pub async fn sealed(reader: &impl Reader, device: &Device) -> Result<Option<Stored<Envelope>>, Error> {
     if device.kind != DeviceKind::User {

@@ -187,6 +187,19 @@ test("refusals keep their code and message", async () => {
   await assert.rejects(down.passkeyList(), { code: "network" });
 });
 
+test("a device rename sends the name", async () => {
+  let renamed;
+  const s = server({
+    "PATCH /auth/devices/AwMD": (r) => ((renamed = r.body), new Response(null, { status: 204 })),
+    "PATCH /auth/devices/BAQE": () => json(400, { error: "invalid_request" }),
+  });
+  const client = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: s.fetch });
+  await client.renameDevice("AwMD", "work laptop");
+  assert.deepEqual(renamed, { name: "work laptop" });
+  assert.equal(s.seen.at(-1).method, "PATCH");
+  await assert.rejects(client.renameDevice("BAQE", ""), { code: "invalid_request", status: 400 });
+});
+
 test("a device request: the fingerprint is computed here", async () => {
   const f = vectors.fingerprints[4];
   const waiting = { device: b64(new Uint8Array(16).fill(3)), name: "laptop", public_key: f.public_key, enc_key: f.enc_key, enc_suite: "xwing", again: false, scope: "user", data: "", ip: null, created: 1 };

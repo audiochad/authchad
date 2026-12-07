@@ -115,7 +115,7 @@ await auth.logout();
 | Recovery with the key | `recoverWithKey({ identifier, displayName, key })` |
 | Recovery by email | `recoverByEmail(address)`, `recoverWithLink({ token, userName, displayName })`, `recovery()`, `cancelRecovery()`, `undoRecovery()` |
 | Approve a device | `waitingDevice(userCode)`, then `approveDevice(userCode, { machine?, app? })` or `denyDevice(userCode)` |
-| Devices | `devices(kind?)`, `revokeDevice(id)` |
+| Devices | `devices(kind?)`, `revokeDevice(id)`, `renameDevice(id, name)` |
 | Email identity | `changeIdentifierStart(address)`, `changeIdentifier(state, code)`, `signupCodeStart(address)`, `signupCode(state, code)` |
 | Invites | `invites()`, `createInvite({ identifier?, data? })`, `checkInvite(token)`, `cancelInvite(id)` |
 | The account | `deleteAccount(confirm, app?)`, `exportAccount()`, `events()` |

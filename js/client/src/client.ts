@@ -544,6 +544,11 @@ export class AuthClient {
     await this.call("DELETE", `/devices/${encodeURIComponent(id)}`);
   }
 
+  /** Gives one of the account's devices a new name: not blank, at most 64 characters, no control characters. */
+  async renameDevice(id: string, name: string): Promise<void> {
+    await this.call("PATCH", `/devices/${encodeURIComponent(id)}`, { name });
+  }
+
   // ---- email identity ----
 
   /** Sends a code to a new address for the account. Needs a fresh login. */

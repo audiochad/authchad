@@ -824,6 +824,12 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         Ok(waiting)
     }
 
+    /// Gives one of this account's devices a new name: not blank, at most 64 characters, no control characters.
+    pub async fn rename_device(&mut self, device: DeviceId, name: &str) -> Result<(), Error> {
+        let path = self.account(&format!("/devices/{device}"));
+        self.call("PATCH", &path, Some(&json!({ "name": name }))).await.map(|_| ())
+    }
+
     /// Approves a device. `app` is the application's own data. Needs a fresh login.
     pub async fn approve_device(&mut self, user_code: &str, machine: bool, app: &Value) -> Result<(), Error> {
         let path = self.device_path(user_code, "/approve");

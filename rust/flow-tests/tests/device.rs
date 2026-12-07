@@ -97,6 +97,47 @@ fn assertions_renew_and_revocation_ends() {
 }
 
 #[test]
+fn a_rename_keeps_the_key_and_follows_the_name_rules() {
+    use auth_chad_core::row::Field;
+    use auth_chad_core::rows::Device;
+    use auth_chad_core::{Reader, Store};
+    block_on(async {
+        let w = World::default();
+        let p = Person::join(&w, 1, "jane").await;
+        let [key, ..] = keys();
+        let r = requested(&w, &key).await;
+        let waiting = device::find(&w.ctx(), &w.store, &r.user_code).await.unwrap();
+        let fresh = p.fresh(&w).await;
+        let yes = device::approve(&w.ctx(), &w.store, &mut w.draws(), fresh, &waiting, DeviceKind::User).await;
+        attempt(&w, yes).await.unwrap();
+        let w = &w;
+        let rename = |name: &str| {
+            let name = name.to_owned();
+            async move { device::rename(&w.ctx(), &w.store, &mut w.draws(), p.id, r.device, &name).await }
+        };
+        let long = "a".repeat(65);
+        for bad in ["", "   ", "bad\nname", "tab\tname"] {
+            assert_eq!(code(rename(bad).await), Some(Code::InvalidRequest), "{bad:?}");
+        }
+        assert_eq!(code(rename(&long).await), Some(Code::InvalidRequest), "65 characters");
+        assert!(rename(&"é".repeat(64)).await.is_ok(), "64 characters");
+        let before = w.store.get::<Device>(&[r.device.store()]).await.unwrap().unwrap().row;
+        let stale = rename("work laptop").await.unwrap();
+        let renamed = attempt(w, rename("work laptop").await).await.unwrap();
+        assert_eq!(renamed.name, "work laptop");
+        assert!(w.store.commit(stale.writes).await.is_err(), "a rename needs the version it read");
+        let after = w.store.get::<Device>(&[r.device.store()]).await.unwrap().unwrap().row;
+        assert_eq!(after, Device { name: "work laptop".into(), ..before });
+        assert!(actions(&w.store, p.id).await.iter().any(|a| a == "device_rename"));
+        let other = w.ctx_in(Tenant([1; 16]));
+        let elsewhere = device::rename(&other, &w.store, &mut w.draws(), p.id, r.device, "x").await;
+        assert_eq!(code(elsewhere), Some(Code::NotFound));
+        attempt(w, device::revoke(&w.ctx(), &w.store, &mut w.draws(), p.id, r.device).await).await.unwrap();
+        assert_eq!(code(rename("gone").await), Some(Code::NotFound), "a revoked device keeps its name");
+    });
+}
+
+#[test]
 fn denied_expired_and_other_tenants() {
     block_on(async {
         let w = World::default();

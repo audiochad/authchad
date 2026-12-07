@@ -259,6 +259,13 @@ async fn an_ml_dsa_44_device_key_works_for_a_device_only() {
     assert!(ci.token().is_some(), "an ML-DSA-44 assertion");
     let devices: serde_json::Value = ci.get("/devices").await.unwrap();
     assert_eq!(devices.as_array().unwrap().len(), 1, "a call with the device token");
+    jane.rename_device(waiting.device_id, "build runner").await.unwrap();
+    let devices: serde_json::Value = ci.get("/devices").await.unwrap();
+    assert_eq!(devices[0]["name"], "build runner");
+    let Err(Error::Refused { code, .. }) = ci.rename_device(waiting.device_id, " ").await else {
+        panic!("a blank name")
+    };
+    assert_eq!(code, "invalid_request");
 
     let key = auth_chad_client::new_key(Algorithm::MlDsa44, &mut draws).unwrap();
     let mut browser = Client::new(Local(router.clone()), clock.clone(), draws, ISSUER, NAMESPACE, key);

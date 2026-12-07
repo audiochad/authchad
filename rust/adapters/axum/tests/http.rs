@@ -125,6 +125,19 @@ impl Hooks<MemStore> for App {
         Ok(auth_chad_core::Store::commit(store, writes).await?)
     }
 
+    async fn commit_rename(
+        &self,
+        store: &MemStore,
+        _: By<'_>,
+        device: &auth_chad_core::rows::Device,
+        writes: Vec<auth_chad_core::Write>,
+    ) -> Result<(), Refusal> {
+        if device.kind == DeviceKind::Machine {
+            return Err(auth_chad_core::Code::Forbidden.into());
+        }
+        Ok(auth_chad_core::Store::commit(store, writes).await?)
+    }
+
     async fn may_create_key(&self, _: &Authenticated, scopes: &[&str]) -> bool {
         scopes != ["staff"]
     }
@@ -617,6 +630,8 @@ async fn devices() {
     let machine_id = machines.body[0]["id"].as_str().unwrap().to_owned();
     let revoke = s.call("DELETE", &format!("/auth/devices/{machine_id}"), &fresh, json!(null)).await;
     assert_eq!(revoke.status, StatusCode::FORBIDDEN, "the application keeps machines");
+    let rename = s.call("PATCH", &format!("/auth/devices/{machine_id}"), &fresh, json!({ "name": "ci" })).await;
+    assert_eq!(rename.status, StatusCode::FORBIDDEN, "the application names its machines itself");
     let asked = s.form("/oauth/device_authorization", Some(&key), &[("device_name", "y")]).await;
     let code = asked.body["user_code"].as_str().unwrap().to_owned();
     let device_code = asked.body["device_code"].as_str().unwrap().to_owned();
@@ -631,7 +646,18 @@ async fn devices() {
     assert_eq!(rows.body[0]["public_key"], auth_chad_keys::canonical(&key.public()));
     assert_eq!(rows.body[0]["data"], "");
     let id = rows.body[0]["id"].as_str().unwrap().to_owned();
+    let rename = async |id: &str, body: Value| s.call("PATCH", &format!("/auth/devices/{id}"), &j.cookie, body).await;
+    assert_eq!(rename(&id, json!({ "name": "work laptop" })).await.status, 204, "no fresh login, as for a revoke");
+    let rows = s.call("GET", "/auth/devices?kind=user", &fresh, json!(null)).await;
+    assert_eq!(rows.body[0]["name"], "work laptop");
+    for bad in [json!({ "name": "" }), json!({ "name": "a\u{7}b" }), json!({ "name": "x".repeat(65) })] {
+        let got = rename(&id, bad.clone()).await;
+        assert_eq!((got.status, &got.body["error"]), (StatusCode::BAD_REQUEST, &json!("invalid_request")), "{bad}");
+    }
+    assert_eq!(rename("AAAAAAAAAAAAAAAAAAAAAA", json!({ "name": "n" })).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(rename("nope", json!({ "name": "n" })).await.status, StatusCode::NOT_FOUND);
     assert_eq!(s.call("DELETE", &format!("/auth/devices/{id}"), &fresh, json!(null)).await.status, 204);
+    assert_eq!(rename(&id, json!({ "name": "back" })).await.status, StatusCode::NOT_FOUND, "a revoked device");
     let proof = s.proof(&key, "GET", "/hello", Some(&token)).await;
     let req = Request::get("/hello").header("authorization", format!("DPoP {token}")).header("dpop", proof);
     assert_eq!(s.send(req.body(Body::empty()).unwrap()).await.status, StatusCode::UNAUTHORIZED);
@@ -1112,6 +1138,7 @@ async fn a_view_changes_no_account() {
         ("POST", "/auth/invites", json!({})),
         ("GET", "/auth/events", json!(null)),
         ("GET", "/auth/devices", json!(null)),
+        ("PATCH", "/auth/devices/x", json!({ "name": "x" })),
         ("GET", "/auth/apps", json!(null)),
         ("GET", "/auth/recovery", json!(null)),
         ("POST", "/auth/recovery/cancel", json!({})),
@@ -1251,6 +1278,7 @@ async fn api_keys_reach_only_their_routes() {
         ("POST", "/auth/keys"),
         ("GET", "/auth/events"),
         ("GET", "/auth/devices"),
+        ("PATCH", "/auth/devices/x"),
         ("GET", "/auth/apps"),
         ("GET", "/auth/recovery"),
         ("POST", "/auth/view"),
