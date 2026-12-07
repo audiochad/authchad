@@ -102,7 +102,7 @@ flowchart TB
 ## Features of the `auth-chad` crate
 
 ```toml
-auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.7.0", features = ["axum", "postgres"] }
+auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.0", features = ["axum", "postgres"] }
 ```
 
 | Feature | Adds |

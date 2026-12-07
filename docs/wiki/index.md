@@ -67,7 +67,7 @@ cd rust && cargo run -p example-minimal   # a whole application with passkeys, o
 
 ```toml
 [dependencies]
-auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.7.0", features = ["axum", "sqlite"] }
+auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.0", features = ["axum", "sqlite"] }
 ```
 
 - **Status:** before a first release. The Rust crates work and are tested. No external security review has happened

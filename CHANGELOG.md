@@ -5,10 +5,10 @@ version (0.x) may change the API. The spec has its own draft number and profile 
 a git tag `vX.Y.Z`. Depend on a tag:
 
 ```toml
-auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.7.0", features = ["axum", "sqlite"] }
+auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.0", features = ["axum", "sqlite"] }
 ```
 
-## Unreleased
+## 0.8.0 (2026-12-07)
 
 - **Extra header fields on mail:** `auth_chad_mail::Message` has a field `headers` (`Headers`), empty by default, for
   fields such as `List-Unsubscribe`, `List-Unsubscribe-Post` (RFC 8058), `X-SES-CONFIGURATION-SET` and `Message-ID`.
