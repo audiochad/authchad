@@ -1,0 +1,314 @@
+use alloc::format;
+use alloc::string::String;
+use core::fmt::Write as _;
+
+use crate::row::Row as _;
+use crate::row::{Kind, Table};
+use crate::rows::{CORE, DeviceRequest, Envelope, FeatureRow, Lease, Limit, Membership, Place, RecoveryKey, TenantRow};
+
+/// Version of the core schema.
+pub const VERSION: u32 = 9;
+
+/// A migration of the core: from a version to [`VERSION`], the tables and the nullable columns that it adds, then the
+/// values that it sets in existing rows.
+struct Migration {
+    from: u32,
+    tables: &'static [&'static Table],
+    columns: &'static [(&'static Table, &'static str)],
+    marks: &'static [Mark],
+}
+
+/// `UPDATE table SET column = 'value' WHERE filter`. `filter` is fixed SQL text with quoted column names.
+struct Mark {
+    table: &'static Table,
+    column: &'static str,
+    value: &'static str,
+    filter: &'static str,
+}
+
+const ENC_KEY: (&Table, &str) = (DeviceRequest::TABLE, "enc_key");
+const ENC_SUITE: (&Table, &str) = (DeviceRequest::TABLE, "enc_suite");
+const SUITE: (&Table, &str) = (Envelope::TABLE, "suite");
+const MLDSA: (&Table, &str) = (RecoveryKey::TABLE, "mldsa");
+const MLDSA_ADDED: (&Table, &str) = (RecoveryKey::TABLE, "mldsa_added");
+
+/// The device keys and envelopes from before version 8 are X25519.
+const OLD_SUITES: &[Mark] = &[
+    Mark { table: DeviceRequest::TABLE, column: "enc_suite", value: "x25519", filter: "\"enc_key\" IS NOT NULL" },
+    Mark { table: Envelope::TABLE, column: "suite", value: "x25519", filter: "\"method\" = 'device'" },
+];
+
+/// Migrations only add. Version 5 existed only before a release, and has no migration.
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        from: 4,
+        tables: &[Limit::TABLE, Lease::TABLE, FeatureRow::TABLE],
+        columns: &[ENC_KEY, ENC_SUITE, SUITE, MLDSA, MLDSA_ADDED],
+        marks: OLD_SUITES,
+    },
+    Migration { from: 6, tables: &[], columns: &[ENC_KEY, ENC_SUITE, SUITE, MLDSA, MLDSA_ADDED], marks: OLD_SUITES },
+    Migration { from: 7, tables: &[], columns: &[ENC_SUITE, SUITE, MLDSA, MLDSA_ADDED], marks: OLD_SUITES },
+    Migration { from: 8, tables: &[], columns: &[MLDSA, MLDSA_ADDED], marks: &[] },
+];
+
+/// An optional group of tables. An application adds it when it uses it, and never removes it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Feature {
+    /// `tenants` and `memberships`.
+    Tenants,
+    /// `places`, for a separate directory.
+    Places,
+}
+
+impl Feature {
+    pub const ALL: [Self; 2] = [Self::Tenants, Self::Places];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Tenants => "tenants",
+            Self::Places => "places",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|f| f.name() == name)
+    }
+
+    /// The level of its tables. Grows with a migration of the feature.
+    pub const fn level(self) -> u32 {
+        1
+    }
+
+    pub const fn tables(self) -> &'static [&'static Table] {
+        match self {
+            Self::Tenants => &[TenantRow::TABLE, Membership::TABLE],
+            Self::Places => &[Place::TABLE],
+        }
+    }
+}
+
+/// Start of every table and index name.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Prefix(String);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, thiserror::Error)]
+#[error("a prefix is empty, or a lower-case word of at most 16 characters that ends with '_'")]
+pub struct PrefixError;
+
+impl Default for Prefix {
+    fn default() -> Self {
+        Self("auth_".into())
+    }
+}
+
+impl Prefix {
+    pub fn new(text: &str) -> Result<Self, PrefixError> {
+        let bytes = text.as_bytes();
+        let shape = match bytes {
+            [] => true,
+            [first, .., b'_'] => {
+                first.is_ascii_lowercase()
+                    && bytes.len() <= 16
+                    && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
+            }
+            _ => false,
+        };
+        let reserved = text.starts_with("sqlite_") || text.starts_with("pg_");
+        if shape && !reserved { Ok(Self(text.into())) } else { Err(PrefixError) }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn name(&self, table: &str) -> String {
+        format!("{}{table}", self.0)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Dialect {
+    Sqlite,
+    Postgres,
+}
+
+impl Dialect {
+    pub(crate) const fn kind(self, kind: Kind) -> &'static str {
+        match (self, kind) {
+            (Self::Sqlite, Kind::Int) => "INTEGER",
+            (Self::Postgres, Kind::Int) => "BIGINT",
+            (_, Kind::Text) => "TEXT",
+            (Self::Sqlite, Kind::Blob) => "BLOB",
+            (Self::Postgres, Kind::Blob) => "BYTEA",
+        }
+    }
+
+    const fn end(self) -> &'static str {
+        match self {
+            Self::Sqlite => ") STRICT, WITHOUT ROWID;\n",
+            Self::Postgres => ");\n",
+        }
+    }
+}
+
+/// Every name is quoted: some columns (`user`, `grant`, `to`) are SQL words.
+pub fn create_table(dialect: Dialect, place: &str, prefix: &Prefix, table: &Table) -> String {
+    let mut out = format!("CREATE TABLE {place}\"{}\" (\n", prefix.name(table.name));
+    for c in table.columns {
+        let null = if c.null { "" } else { " NOT NULL" };
+        writeln!(out, "    \"{}\" {}{null},", c.name, dialect.kind(c.kind)).ok();
+    }
+    write!(out, "    \"version\" {} NOT NULL,\n    PRIMARY KEY (", dialect.kind(Kind::Int)).ok();
+    for (i, c) in table.columns.iter().take(table.key).enumerate() {
+        write!(out, "{}\"{}\"", if i == 0 { "" } else { ", " }, c.name).ok();
+    }
+    out += ")\n";
+    out += dialect.end();
+    for i in table.indexes {
+        let unique = if i.unique { "UNIQUE " } else { "" };
+        writeln!(
+            out,
+            "CREATE {unique}INDEX \"{}{}_{}\" ON {place}\"{}\" (\"{}\");",
+            prefix.as_str(),
+            table.name,
+            i.column,
+            prefix.name(table.name),
+            i.column
+        )
+        .ok();
+    }
+    out
+}
+
+/// The core schema and the tables of `features`. `place` is empty, or a quoted PostgreSQL schema with a dot.
+pub fn create(dialect: Dialect, place: &str, prefix: &Prefix, features: &[Feature]) -> String {
+    let mut out = format!(
+        "CREATE TABLE {place}\"{}\" (\"version\" {} NOT NULL);\nINSERT INTO {place}\"{}\" VALUES ({VERSION});\n",
+        prefix.name("meta"),
+        dialect.kind(Kind::Int),
+        prefix.name("meta")
+    );
+    for table in CORE {
+        out.push('\n');
+        out += &create_table(dialect, place, prefix, table);
+    }
+    for feature in features {
+        out.push('\n');
+        out += &add_feature(dialect, place, prefix, *feature);
+    }
+    out
+}
+
+/// The SQL that brings the core from version `from` to [`VERSION`]. `None` if no migration exists from there.
+pub fn upgrade(dialect: Dialect, place: &str, prefix: &Prefix, from: u32) -> Option<String> {
+    let step = MIGRATIONS.iter().find(|m| m.from == from)?;
+    let mut out = String::new();
+    for table in step.tables {
+        out += &create_table(dialect, place, prefix, table);
+    }
+    for (table, name) in step.columns {
+        let column = table.columns.iter().find(|c| c.name == *name && c.null)?;
+        let kind = dialect.kind(column.kind);
+        writeln!(out, "ALTER TABLE {place}\"{}\" ADD COLUMN \"{name}\" {kind};", prefix.name(table.name)).ok();
+    }
+    for m in step.marks {
+        let (table, column, value, filter) = (prefix.name(m.table.name), m.column, m.value, m.filter);
+        writeln!(out, "UPDATE {place}\"{table}\" SET \"{column}\" = '{value}' WHERE {filter};").ok();
+    }
+    writeln!(out, "UPDATE {place}\"{}\" SET \"version\" = {VERSION};", prefix.name("meta")).ok();
+    Some(out)
+}
+
+/// The SQL that adds the tables of a feature to a database of the current core version.
+pub fn add_feature(dialect: Dialect, place: &str, prefix: &Prefix, feature: Feature) -> String {
+    let mut out = String::new();
+    for table in feature.tables() {
+        out += &create_table(dialect, place, prefix, table);
+    }
+    writeln!(
+        out,
+        "INSERT INTO {place}\"{}\" (\"name\", \"level\", \"version\") VALUES ('{}', {}, 1);",
+        prefix.name(FeatureRow::TABLE.name),
+        feature.name(),
+        feature.level()
+    )
+    .ok();
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rows::TABLES;
+
+    #[test]
+    fn prefixes() {
+        for ok in ["", "a_", "auth_", "my2_auth_", "abcdefghijklmno_"] {
+            assert!(Prefix::new(ok).is_ok(), "{ok}");
+        }
+        for bad in ["_", "auth", "Auth_", "1a_", "a\"; DROP TABLE x;_", "abcdefghijklmnop_", "sqlite_x_", "pg_", "a b_"]
+        {
+            assert!(Prefix::new(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn upgrades_add_the_new_core_tables_only() {
+        let up = upgrade(Dialect::Sqlite, "", &Prefix::default(), 4).unwrap_or_default();
+        assert!(
+            up.contains("CREATE TABLE \"auth_limits\"")
+                && up.contains("\"auth_leases\"")
+                && up.contains("\"auth_features\"")
+        );
+        assert!(!up.contains("\"auth_tenants\"") && !up.contains("\"auth_users\"") && up.ends_with("= 9;\n"));
+        let column = "ALTER TABLE \"auth_device_requests\" ADD COLUMN \"enc_key\" BLOB;";
+        assert!(up.contains(column));
+        let six = upgrade(Dialect::Postgres, "\"s\".", &Prefix::default(), 6).unwrap_or_default();
+        assert!(six.contains("ALTER TABLE \"s\".\"auth_device_requests\" ADD COLUMN \"enc_key\" BYTEA;"));
+        assert!(!six.contains("CREATE TABLE") && six.ends_with("= 9;\n"));
+        let seven = upgrade(Dialect::Sqlite, "", &Prefix::default(), 7).unwrap_or_default();
+        assert!(!seven.contains("\"enc_key\" BLOB") && seven.contains("ADD COLUMN \"enc_suite\" TEXT;"));
+        assert!(seven.contains("ALTER TABLE \"auth_envelopes\" ADD COLUMN \"suite\" TEXT;"));
+        let mark = "UPDATE \"auth_envelopes\" SET \"suite\" = 'x25519' WHERE \"method\" = 'device';";
+        assert!(seven.contains(mark) && up.contains(mark) && six.contains("\"enc_key\" IS NOT NULL;"));
+        for from in [&up, &six, &seven] {
+            assert!(from.contains("ADD COLUMN \"mldsa\"") && from.contains("ADD COLUMN \"mldsa_added\""));
+        }
+        let eight = upgrade(Dialect::Sqlite, "", &Prefix::default(), 8).unwrap_or_default();
+        assert!(eight.contains("ALTER TABLE \"auth_recovery_keys\" ADD COLUMN \"mldsa\" BLOB;"));
+        assert!(eight.contains("ADD COLUMN \"mldsa_added\" INTEGER;") && eight.ends_with("= 9;\n"));
+        assert!(!eight.contains("suite") && !eight.contains("enc_key"), "only the columns of version 9");
+        for none in [0, 3, 5, 9, 10] {
+            assert_eq!(upgrade(Dialect::Postgres, "", &Prefix::default(), none), None, "{none}");
+        }
+    }
+
+    #[test]
+    fn features_are_optional() {
+        let bare = create(Dialect::Sqlite, "", &Prefix::default(), &[]);
+        assert!(
+            bare.contains("\"auth_features\"")
+                && !bare.contains("\"auth_tenants\"")
+                && !bare.contains("\"auth_places\"")
+        );
+        let all = create(Dialect::Sqlite, "", &Prefix::default(), &Feature::ALL);
+        assert!(all.contains("CREATE TABLE \"auth_memberships\"") && all.contains("CREATE TABLE \"auth_places\""));
+        assert!(all.contains("VALUES ('tenants', 1, 1);") && all.contains("VALUES ('places', 1, 1);"));
+        let tenants = add_feature(Dialect::Postgres, "\"s\".", &Prefix::default(), Feature::Tenants);
+        assert!(tenants.contains("\"s\".\"auth_tenants\"") && !tenants.contains("auth_places"));
+        assert_eq!(Feature::parse("places"), Some(Feature::Places));
+        assert_eq!(Feature::parse("roles"), None);
+    }
+
+    #[test]
+    fn names_fit_and_indexes_exist() {
+        for t in TABLES {
+            assert!(t.key >= 1 && t.key <= t.columns.len());
+            for i in t.indexes {
+                assert!(t.position(i.column).is_some());
+                assert!(16 + t.name.len() + 1 + i.column.len() <= 63, "{} {}", t.name, i.column);
+            }
+            assert!(t.columns.iter().all(|c| c.name != "version"));
+        }
+    }
+}

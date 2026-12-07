@@ -1,0 +1,223 @@
+# Flows
+
+> **Summary:** how data moves through authchad: the check on every request, the decide-then-commit loop, and the main journeys (signup, login, device login, recovery, connected apps).\
+> **Key terms:** request check, decide, commit, ceremony, DPoP, fresh login, device code, envelope, hold, outbox, worker.\
+> **Related:** [Data](data.md) · [Concepts](concepts.md) · [spec 02](../../spec/02-flows.md)
+
+Every request passes the same check. The authchad layer reads the cookie or the signed token, looks up the session in
+the database, and either creates an `Authenticated` value or rejects the request; then your handler runs. A request
+that changes an account calls a **flow**, which decides the change. The change and its audit event are stored in one
+transaction. Work that must follow the change, such as a mail, waits in the **outbox** until the **worker** runs it.
+
+## The check on every request
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant L as authchad layer
+    participant DB as Users' database
+    participant H as Your handler
+    C->>L: request + cookie, or token + DPoP proof
+    L->>DB: read the session or token, mark the proof as used
+    alt valid
+        L->>H: Authenticated (who, tenant, level, key, last passkey use)
+        H-->>C: your response
+    else invalid
+        L-->>C: 401 or 403 with {"error": code}
+    end
+```
+
+- The check runs on every request, and its result is never cached. A logout takes effect on the next request, in
+  every process.
+- If the database cannot answer, the request fails with `503`.
+
+## Decide, then commit
+
+```mermaid
+flowchart LR
+    R[Request] --> F["Flow<br/>(reads, decides)"]
+    F --> D["Decision<br/>out + writes"]
+    D --> A["+ your writes<br/>(hooks)"]
+    A --> T[["One transaction<br/>all or nothing"]]
+    T -->|ok| O[Use out: respond to the client]
+    T -->|a condition failed| X[conflict: nothing changed]
+```
+
+A login in code: the passkey flow proves the person, the session flow opens a session, and one commit stores both.
+
+```rust
+use auth_chad::core::Draws;
+use auth_chad::passkey::{self, Assertion};
+use auth_chad::session::{self, Bind, Opened};
+use auth_chad::{Ctx, Error, Store};
+
+async fn log_in<S: Store>(
+    ctx: &Ctx<'_>,
+    store: &S,
+    draws: &mut impl Draws,
+    ceremony: &str,
+    assertion: &Assertion,
+    jkt: [u8; 32],
+) -> Result<Opened, Error> {
+    let proved = passkey::login_finish(ctx, store, draws, ceremony, assertion).await?;
+    let opened = session::open(ctx, store, draws, &proved.out, Bind::Key { jkt, native: false }).await?;
+    let opened = opened.and(proved.writes);
+    store.commit(opened.writes).await?;
+    Ok(opened.out)
+}
+```
+
+The `axum` adapter's routes do this for you. Call flows directly only when you build your own routes.
+
+## Signup
+
+```mermaid
+sequenceDiagram
+    participant B as Browser
+    participant S as Server
+    participant DB as Database
+    B->>S: signup/start (invite, names)
+    S-->>B: challenge, in a sealed ceremony token
+    Note over B: the person creates a passkey
+    B->>S: signup/finish (ceremony, new passkey, key proof)
+    S->>S: check the passkey and the invite
+    S->>DB: one commit: user, passkey, session, invite used, event, your rows (commit_signup)
+    S-->>B: session
+```
+
+- A ceremony takes two requests. Its state travels in a sealed token, and the challenge is marked as used at the end,
+  so each ceremony works once.
+- Your `commit_signup` hook adds your own rows (a profile, a first project) to the same commit, or refuses the signup.
+- By default the policy requires a recovery key at signup: the client makes it, sends its verifier with
+  `signup/finish`, and shows the key once (`signup()` in the browser script answers `recovery_key`). Without it, the
+  answer is `recovery_key_required`. Turn `Policy::recovery_key_required` off only with another way back.
+- An invite can name the identifier of the new account, for example an address that the inviter vouches for. The
+  signup then gets that identifier: it can leave it out, and a different one is refused.
+
+## Email identity: a new address with a code
+
+With `with_email_identity`, the identifier is an email address. A person changes it in two steps:
+`me/identifier/start` mails a six-digit code and answers a sealed state; `me/identifier` takes the state and the code.
+
+- Both steps need a passkey use in the last 15 minutes, and the old address gets a notice without a link.
+- With email identity, a signup takes an identifier only from an invite that names it.
+- A code works once, for 10 minutes. A wrong code uses its state up, so a guess costs a new mail.
+- An address that another account has gets the same answer and a mail without a code. Every code for it is wrong.
+- Limits count codes per account, per address and per address and client; five wrong codes block that client for the
+  address for a day. A `+tag` counts as the address.
+- Your `commit_identifier` hook adds your own rows (the address in a profile) to the commit.
+
+## Open signup with a code
+
+`with_open_signup(settings)` lets anyone sign up who proves an address: `signup/code/start` mails a code, and
+`signup/code` answers the token of an invite for that address, valid for 30 minutes. The person then signs up with the
+invite and a passkey, as with any invite.
+
+- An address that has an account gets the same answer, the same limit marks, and a mail that says it has an account.
+- Blocked and allowed domains, and limits per client, per server and per domain for each hour.
+- `Hooks::open_invite_data` gives the invite your data, for example a mark that it came from an open signup.
+
+## Deleting and exporting an account
+
+With `with_account_deletion`, `me/delete` deletes the caller's account after a passkey use in the last 15 minutes and
+the identifier typed (`{"confirm", "app"}`). One commit deletes the library's rows (sessions, tokens, user devices,
+passkeys, envelopes and the recovery key where they exist, grants, API keys, open invites, events) and your rows from
+`commit_delete`, which can also refuse. Machines that the user approved stay; the user's own place goes to `removing`.
+With `with_account_export`, `me/export` answers the library's data of
+the account (identifier, devices, passkey metadata, own events) and your part from `export_data`.
+
+## Disabling an account
+
+`account::set_access(ctx, store, draws, user, disable, revoke_machines)` decides a disable or an enable. A disable ends
+sessions, tokens, grants and API keys, revokes the user devices (and the machines the user approved, if asked) and
+deletes the user's invites. Add your own writes, commit, then run `account::leftovers` for a device approved in between.
+Not committing is a dry run. Your application decides who may call it: authchad knows no administrators.
+
+## Login and fresh login
+
+1. `login/start` returns a challenge, and the person uses a passkey.
+2. `login/finish` verifies it and opens a session, bound to the client's key (DPoP) or, for page loads, to a cookie.
+3. A risky action requires a **fresh login**: a passkey use within the last few minutes. Without one, the response is
+   `step_up_required`, and the client asks for the passkey again (`step-up`).
+
+## Device login (CLI, app, machine)
+
+```mermaid
+sequenceDiagram
+    participant D as Device (CLI)
+    participant S as Server
+    participant P as Person's browser
+    D->>S: device_authorization (name, scope, its public key, e2ee: its X-Wing key)
+    S-->>D: device code + user code + link
+    D->>P: shows the link and the code
+    P->>S: opens the link, sees name, scope and address
+    P->>S: approve (fresh login, your app data, e2ee: the identity secret sealed to the X-Wing key)
+    S->>S: hooks: may_approve, device_kind, commit_approve
+    loop until approved
+        D->>S: token (device code, signed with its key)
+    end
+    S-->>D: key-bound token (e2ee: and the device envelope)
+```
+
+- A **user device** acts as the person. A **machine** acts as itself, with its own scopes.
+- The device holds no copyable secret: it signs every token request with its own key.
+- The person compares a fingerprint of the device keys: the signing key and, with e2ee, the encryption key.
+- With e2ee, a user device that sent an encryption key gets the identity secret sealed to it with HPKE by the approving
+  client, with the key's suite: `xwing` (X-Wing) for new devices, `x25519` for devices from before. The envelope is in
+  the approval's commit and in each token answer; revoking the device deletes it. A machine never gets one. See
+  [spec 12](../../spec/12-e2ee.md#user-devices).
+- **Approving a device again:** an approved user device sends a new request with its `device_id`, a new encryption key
+  and a DPoP proof of its own key (`device::request_again`). It moves the key only: another scope gets
+  `invalid_scope`, and the name and data stay. The page shows `again`; the device's own user approves it,
+  and the new envelope replaces the old one in the same commit. This moves an `x25519` device to `xwing`. The event
+  is `device_approve_again`. It is no new device: an application sends no new-device notice for it.
+- **Renaming a device:** the account renames its own device with `PATCH /devices/{id}` (`device::rename`), with the
+  name rules of a request and without a fresh login. The hook `commit_rename` commits it. The event is `device_rename`.
+- **End dates:** `Policy::x25519_requests_until` refuses new `x25519` requests; `Policy::x25519_envelopes_until` leaves
+  `x25519` envelopes out of token answers.
+
+## Recovery
+
+| Method | Proof | Works with end-to-end encryption |
+|---|---|---|
+| Recovery key | The person presents a key they stored | Yes: the key also opens its envelope |
+| Tenant owners | Owners approve | No |
+| Email | A mailed link, after a waiting period | No |
+
+After a recovery, the account is on **hold**: old passkeys cannot be removed for a while. During the hold, the real
+owner can **undo** a recovery that a thief started. Undo removes everything added since the recovery: passkeys,
+sessions, devices, connected-app grants and API keys.
+
+The recovery key's verifier is a composite of ML-DSA-65 and Ed25519, so that a quantum computer cannot derive a
+signing key from the stored verifier. A verifier of Ed25519 only, from an older client, becomes the composite when the
+person types the key in a recovery, or with a fresh login on `recovery/key/upgrade/{start,finish}`. There the stored
+Ed25519 key signs the server's challenge, which shows that the person typed the same key; the fresh login protects the
+route. A composite verifier never goes back to Ed25519 only. After `Config::ed25519_verifier_until`, a verifier of
+Ed25519 only is refused, except on the upgrade route.
+
+## Connected apps (OAuth, MCP)
+
+1. The app sends the person to the login origin with a pushed authorization request.
+2. The person logs in and consents to named scopes, which creates a **grant**.
+3. The app receives short-lived tokens for one audience. These tokens cannot change passkeys, sessions or recovery.
+
+## After the commit: outbox and worker
+
+`work(&auth)` runs every few seconds, in the web process or in a separate worker process. It:
+
+- removes expired rows (limits, single-use marks, sessions, codes);
+- sends mail from the outbox and retries failures: the library's own mail, and the entries that your application
+  queues with `queue` in the commit of its change, which reach `Hooks::send` as `Mail::App`. `auth-chad-mail` renders
+  a message from templates and sends it over SMTP (feature `smtp`), with a timeout below the lease;
+- runs place work (`provision`, `remove`).
+
+Each piece of work holds a **lease** in the database, so two processes never run it at the same time.
+
+## Where the details are
+
+- The exact contract of a flow (no clock, no randomness, protected reads): [spec 02](../../spec/02-flows.md).
+- Every route and its codes: [spec 04](../../spec/04-sessions.md), [05](../../spec/05-signup.md),
+  [06](../../spec/06-recovery.md), [07](../../spec/07-devices.md), [08](../../spec/08-provider.md).
+- The hooks where your code joins a flow: [Interfaces](interfaces.md#hooks).
+- Recipes: [devices](../recipes/devices.md), [recovery](../recipes/recovery.md),
+  [sensitive-action](../recipes/sensitive-action.md), [connected-apps](../recipes/connected-apps.md).

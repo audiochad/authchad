@@ -1,0 +1,19 @@
+[package]
+name = "auth-chad-testing"
+description = "In-memory store, fake clock, named draws, storage conformance tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+auth-chad-core.workspace = true
+auth-chad-webauthn = { workspace = true, features = ["testing"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+
+[lints]
+workspace = true

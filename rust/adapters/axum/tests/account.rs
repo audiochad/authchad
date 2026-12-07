@@ -1,0 +1,410 @@
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::unused_async_trait_impl)]
+
+use std::sync::{Arc, Mutex};
+
+use auth_chad_axum::{Auth, Hooks, Mail};
+use auth_chad_core::Config;
+use auth_chad_core::encoding::{b64, unb64_array};
+use auth_chad_testing::{FakeClock, ISSUER, MemStore, ORIGIN, RP_ID, SeqDraws, SoftAuthenticator, World};
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+#[derive(Clone, Default)]
+struct App {
+    mails: Arc<Mutex<Vec<String>>>,
+}
+
+impl Hooks<MemStore> for App {
+    async fn commit_delete(
+        &self,
+        store: &MemStore,
+        _: auth_chad_axum::By<'_>,
+        deleted: &auth_chad_account::Deleted,
+        app: &Value,
+        writes: Vec<auth_chad_core::Write>,
+    ) -> Result<(), auth_chad_axum::Refusal> {
+        if app["refuse"] == true {
+            return Err(auth_chad_axum::Refusal::App(StatusCode::CONFLICT, "only_owner"));
+        }
+        assert_eq!(deleted.machines.len(), 0);
+        Ok(auth_chad_core::Store::commit(store, writes).await?)
+    }
+
+    async fn export_data(&self, _: &MemStore, _: auth_chad_core::UserId) -> Value {
+        json!({ "projects": ["one"] })
+    }
+
+    async fn send(&self, mail: Mail<'_>) -> bool {
+        let text = match mail {
+            Mail::Code { to, purpose, code, minutes } => format!("code {purpose} {to} {code} {minutes}"),
+            Mail::Known { to, purpose } => format!("known {purpose} {to}"),
+            Mail::Changed { to, new } => format!("changed {to} {new}"),
+            Mail::Passkey { to, added } => format!("passkey {to} {added}"),
+            Mail::Link { to, .. } | Mail::Notice { to, .. } | Mail::App { to, .. } => format!("other {to}"),
+        };
+        self.mails.lock().unwrap().push(text);
+        true
+    }
+}
+
+struct Site {
+    router: Router,
+    auth: Arc<auth_chad_axum::Auth<MemStore, App, FakeClock, SeqDraws>>,
+    clock: FakeClock,
+    app: App,
+    store: MemStore,
+    e2ee: bool,
+}
+
+fn site(e2ee: bool, email: bool) -> Site {
+    site_with(e2ee, email, None)
+}
+
+fn site_with(e2ee: bool, email: bool, open: Option<auth_chad_axum::OpenSignup>) -> Site {
+    site_full(e2ee, email, open, false)
+}
+
+fn site_full(e2ee: bool, email: bool, open: Option<auth_chad_axum::OpenSignup>, deletion: bool) -> Site {
+    let mut config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap();
+    config.policy.recovery_key_required = true;
+    site_of(config, e2ee, email, open, deletion)
+}
+
+fn site_policy(e2ee: bool, key: bool) -> Site {
+    let mut config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap();
+    config.policy.recovery_key_required = key;
+    site_of(config, e2ee, false, None, false)
+}
+
+fn site_of(config: Config, e2ee: bool, email: bool, open: Option<auth_chad_axum::OpenSignup>, deletion: bool) -> Site {
+    let (clock, store, app) = (FakeClock::default(), MemStore::default(), App::default());
+    let auth = Auth::new(config, &[1; 32], store.clone())
+        .unwrap()
+        .with_hooks(app.clone())
+        .with_sources(clock.clone(), SeqDraws::default())
+        .with_limit(None);
+    #[cfg(feature = "e2ee")]
+    let auth = if e2ee { auth.with_e2ee() } else { auth };
+    let e2ee = e2ee && cfg!(feature = "e2ee");
+    let auth = if email { auth.with_email_identity() } else { auth };
+    let auth = if deletion { auth.with_account_deletion().with_account_export() } else { auth };
+    let auth = Arc::new(match open {
+        Some(settings) => auth.with_open_signup(settings).unwrap(),
+        None => auth,
+    });
+    let router = auth.router();
+    Site { router, auth, clock, app, store, e2ee }
+}
+
+struct Answer {
+    status: StatusCode,
+    body: Value,
+    cookie: Option<String>,
+}
+
+impl Site {
+    async fn call(&self, method: &str, path: &str, cookie: &str, body: Value) -> Answer {
+        let req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("origin", ORIGIN)
+            .header("sec-fetch-site", "same-origin")
+            .header("content-type", "application/json");
+        let req = if cookie.is_empty() { req } else { req.header("cookie", cookie) };
+        let mut req = req.body(Body::from(body.to_string())).unwrap();
+        req.extensions_mut().insert(std::net::IpAddr::from([192, 0, 2, 1]));
+        let res = self.router.clone().oneshot(req).await.unwrap();
+        let status = res.status();
+        let cookie = res.headers().get("set-cookie").map(|v| v.to_str().unwrap().split(';').next().unwrap().to_owned());
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        Answer { status, body, cookie }
+    }
+
+    async fn mails(&self) -> Vec<String> {
+        auth_chad_axum::deliver(self.auth.as_ref()).await.unwrap();
+        self.app.mails.lock().unwrap().clone()
+    }
+}
+
+fn created(soft: &SoftAuthenticator, options: &Value) -> Value {
+    let made = soft.create(&unb64_array::<32>(options["challenge"].as_str().unwrap()).unwrap());
+    json!({ "ceremony": options["ceremony"], "credential": { "id": b64(&soft.credential_id),
+        "client_data_json": b64(&made.client_data_json), "attestation_object": b64(&made.attestation_object) } })
+}
+
+struct Person {
+    cookie: String,
+}
+
+async fn join(s: &Site, seed: u8, identifier: &str) -> Person {
+    let identifier = Some(identifier).filter(|i| !i.is_empty());
+    join_with(s, seed, json!({ "display_name": "Jane", "identifier": identifier })).await
+}
+
+async fn join_with(s: &Site, seed: u8, body: Value) -> Person {
+    let soft = World::passkey(seed);
+    let options = s.call("POST", "/auth/signup/start", "", body).await;
+    assert_eq!(options.status, StatusCode::OK, "{}", options.body);
+    let mut finish = created(&soft, &options.body);
+    if !s.e2ee {
+        finish["recovery_verifier"] = verifier(seed);
+    }
+    if s.e2ee {
+        let verifier = verifier(seed);
+        let seal = |unlock: u8, kid: &str, method| {
+            let context = auth_chad_e2ee::Context { namespace: "test/v1", user: "u", kid, method };
+            let sealed = auth_chad_e2ee::seal(&mut SeqDraws::default(), &[unlock; 32], context, &[9; 64]).unwrap();
+            serde_json::to_value(sealed).unwrap()
+        };
+        let (envelope, recovery) =
+            (seal(1, "a", auth_chad_e2ee::Method::Prf), seal(2, "recovery", auth_chad_e2ee::Method::Recovery));
+        finish["e2ee"] = json!({ "envelope": envelope, "recovery_envelope": recovery, "recovery_verifier": verifier });
+    }
+    let done = s.call("POST", "/auth/signup/finish", "", finish).await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+    Person { cookie: done.cookie.unwrap() }
+}
+
+fn verifier(seed: u8) -> Value {
+    let key = auth_chad_recovery::recovery_signer("test/v1", &[seed; 32]).unwrap();
+    serde_json::to_value(key.public().jwk()).unwrap()["x"].clone()
+}
+
+fn last_code(mails: &[String]) -> String {
+    mails.iter().rev().find(|m| m.starts_with("code ")).unwrap().split(' ').nth(3).unwrap().into()
+}
+
+/// Proves `address` for the account of `cookie` with the mailed code, and answers the last call.
+async fn prove(s: &Site, cookie: &str, address: &str) -> Answer {
+    let start = s.call("POST", "/auth/me/identifier/start", cookie, json!({ "address": address })).await;
+    let code = last_code(&s.mails().await);
+    s.call("POST", "/auth/me/identifier", cookie, json!({ "state": start.body["state"], "code": code })).await
+}
+
+#[tokio::test]
+async fn a_mailed_code_changes_the_identifier_and_tells_the_old_address() {
+    let s = site(false, true);
+    let jane = join(&s, 1, "").await;
+    let bob = join(&s, 2, "").await;
+    assert_eq!(prove(&s, &jane.cookie, "jane@example.com").await.body["identifier"], "jane@example.com");
+    assert!(!s.mails().await.iter().any(|m| m.starts_with("changed")), "no old address, no notice");
+    prove(&s, &bob.cookie, "bob@example.com").await;
+    s.clock.advance(60);
+    let start = s.call("POST", "/auth/me/identifier/start", &jane.cookie, json!({ "address": "Jane.New@Example.com" }));
+    let start = start.await;
+    assert_eq!((start.status, &start.body["minutes"]), (StatusCode::OK, &json!(10)));
+    let mails = s.mails().await;
+    assert!(mails.last().unwrap().starts_with("code identifier Jane.New@example.com "), "{mails:?}");
+    let code = last_code(&mails);
+    let wrong = if code == "000000" { "000001" } else { "000000" };
+    let state = start.body["state"].clone();
+    let bad = s.call("POST", "/auth/me/identifier", &jane.cookie, json!({ "state": state, "code": wrong })).await;
+    assert_eq!((bad.status, &bad.body["error"]), (StatusCode::BAD_REQUEST, &json!("wrong_code")));
+    let used = s.call("POST", "/auth/me/identifier", &jane.cookie, json!({ "state": state, "code": code })).await;
+    assert_eq!(used.body["error"], "ceremony_invalid", "a wrong code uses the state up");
+
+    let done = prove(&s, &jane.cookie, "Jane.New@Example.com").await;
+    assert_eq!((done.status, &done.body["identifier"]), (StatusCode::OK, &json!("jane.new@example.com")));
+    let notice = "changed jane@example.com J\u{2026}@example.com";
+    assert_eq!(s.mails().await.last().unwrap(), notice, "the old address hears of it");
+    s.clock.advance(60);
+    let taken = s.call("POST", "/auth/me/identifier/start", &jane.cookie, json!({ "address": "BOB@example.com" }));
+    assert_eq!(taken.await.status, StatusCode::OK, "the same answer for a taken address");
+    assert_eq!(s.mails().await.last().unwrap(), "known identifier BOB@example.com");
+    assert_eq!(s.store.count("users"), 2);
+}
+
+#[tokio::test]
+async fn a_passkey_change_sends_a_notice_to_the_identifier_with_email_identity() {
+    for email in [true, false] {
+        let s = site(false, email);
+        let jane = join(&s, 1, if email { "" } else { "jane" }).await;
+        if email {
+            prove(&s, &jane.cookie, "jane@example.com").await;
+        }
+        let names = json!({ "user_name": "jane", "display_name": "Jane" });
+        let options = s.call("POST", "/auth/passkeys/start", &jane.cookie, names).await;
+        let second = World::passkey(2);
+        let added = s.call("POST", "/auth/passkeys", &jane.cookie, created(&second, &options.body)).await;
+        assert_eq!(added.status, StatusCode::CREATED);
+        let path = format!("/auth/passkeys/{}", b64(&second.credential_id));
+        assert_eq!(s.call("DELETE", &path, &jane.cookie, Value::Null).await.status, StatusCode::NO_CONTENT);
+        let notices: Vec<String> = s.mails().await.into_iter().filter(|m| m.starts_with("passkey ")).collect();
+        let expected: &[&str] =
+            if email { &["passkey jane@example.com true", "passkey jane@example.com false"] } else { &[] };
+        assert_eq!(notices, expected, "without an address, no notice");
+    }
+}
+
+#[tokio::test]
+async fn a_stale_session_cannot_change_the_identifier() {
+    let s = site(false, true);
+    let jane = join(&s, 1, "").await;
+    s.clock.advance(16 * 60);
+    let body = json!({ "address": "eve@example.com" });
+    let start = s.call("POST", "/auth/me/identifier/start", &jane.cookie, body).await;
+    assert_eq!((start.status, &start.body["error"]), (StatusCode::UNAUTHORIZED, &json!("step_up_required")));
+    let finish = s.call("POST", "/auth/me/identifier", &jane.cookie, json!({ "state": "x.y", "code": "123456" })).await;
+    assert_eq!(finish.body["error"], "step_up_required");
+}
+
+#[tokio::test]
+async fn with_email_identity_a_signup_takes_no_identifier_of_its_own() {
+    let s = site(false, true);
+    let given = json!({ "display_name": "Eve", "identifier": "Alice@Example.com" });
+    let refused = s.call("POST", "/auth/signup/start", "", given).await;
+    assert_eq!((refused.status, &refused.body["error"]), (StatusCode::BAD_REQUEST, &json!("invalid_request")));
+    join(&s, 1, "").await;
+    let plain = site(false, false);
+    join(&plain, 1, "alice").await;
+}
+
+#[tokio::test]
+async fn the_identifier_routes_need_email_identity_and_work_with_e2ee() {
+    let off = site(false, false);
+    let jane = join(&off, 1, "jane@example.com").await;
+    let start = off.call("POST", "/auth/me/identifier/start", &jane.cookie, json!({ "address": "j@example.com" }));
+    assert_eq!(start.await.status, StatusCode::NOT_FOUND);
+    let e2ee = site(true, true);
+    let jane = join(&e2ee, 1, "").await;
+    assert_eq!(prove(&e2ee, &jane.cookie, "j@example.com").await.body["identifier"], "j@example.com");
+}
+
+#[tokio::test]
+async fn open_signup_proves_an_address_and_ends_in_an_invite_signup() {
+    for e2ee in [false, true] {
+        let s = site_with(e2ee, true, Some(auth_chad_axum::OpenSignup::default()));
+        let bob = join(&s, 2, "").await;
+        prove(&s, &bob.cookie, "bob@example.com").await;
+        let start = s.call("POST", "/auth/signup/code/start", "", json!({ "address": "Jane@Example.com" })).await;
+        assert_eq!((start.status, &start.body["minutes"]), (StatusCode::OK, &json!(10)), "{}", start.body);
+        let code = last_code(&s.mails().await);
+        let body = json!({ "state": start.body["state"], "code": code });
+        let invited = s.call("POST", "/auth/signup/code", "", body.clone()).await;
+        assert_eq!((invited.status, &invited.body["minutes"]), (StatusCode::OK, &json!(30)), "{}", invited.body);
+        assert_eq!(s.call("POST", "/auth/signup/code", "", body).await.body["error"], "ceremony_invalid");
+        let invite = invited.body["invite"].as_str().unwrap();
+        let other = json!({ "display_name": "Jane", "invite": invite, "identifier": "eve@example.com" });
+        assert_eq!(s.call("POST", "/auth/signup/start", "", other).await.status, StatusCode::FORBIDDEN);
+        join_with(&s, 3, json!({ "display_name": "Jane", "invite": invite })).await;
+        assert_eq!(s.store.count("users"), 2);
+
+        let known = s.call("POST", "/auth/signup/code/start", "", json!({ "address": "BOB@example.com" })).await;
+        assert_eq!(known.status, StatusCode::OK, "the same answer for an address with an account");
+        assert_eq!(s.mails().await.last().unwrap(), "known signup BOB@example.com");
+        let wrong = s.call("POST", "/auth/signup/code", "", json!({ "state": known.body["state"], "code": "123456" }));
+        assert_eq!(wrong.await.body["error"], "wrong_code");
+    }
+}
+
+#[tokio::test]
+async fn open_signup_is_off_by_default_and_checks_its_settings() {
+    let s = site(false, true);
+    let start = s.call("POST", "/auth/signup/code/start", "", json!({ "address": "jane@example.com" })).await;
+    assert_eq!((start.status, &start.body["error"]), (StatusCode::FORBIDDEN, &json!("signup_closed")));
+    let list = vec!["example.org".to_owned()];
+    let s = site_with(false, true, Some(auth_chad_axum::OpenSignup { blocked_domains: list, ..Default::default() }));
+    let refused = s.call("POST", "/auth/signup/code/start", "", json!({ "address": "jane@example.org" })).await;
+    assert_eq!((refused.status, &refused.body["error"]), (StatusCode::FORBIDDEN, &json!("domain_refused")));
+    let config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap();
+    let bad = auth_chad_axum::OpenSignup { per_hour: 0, ..Default::default() };
+    assert!(Auth::new(config, &[1; 32], MemStore::default()).unwrap().with_open_signup(bad).is_err());
+}
+
+#[tokio::test]
+async fn a_person_deletes_their_account_with_a_fresh_passkey_and_the_typed_identifier() {
+    for e2ee in [false, true] {
+        let s = site_full(e2ee, false, None, true);
+        let jane = join(&s, 1, "jane").await;
+        let bob = join(&s, 2, "bob").await;
+        let envelopes = s.store.count("envelopes");
+        let wrong = s.call("POST", "/auth/me/delete", &jane.cookie, json!({ "confirm": "bob" })).await;
+        assert_eq!((wrong.status, &wrong.body["error"]), (StatusCode::BAD_REQUEST, &json!("unconfirmed")));
+        let refused =
+            s.call("POST", "/auth/me/delete", &jane.cookie, json!({ "confirm": "JANE", "app": { "refuse": true } }));
+        let refused = refused.await;
+        assert_eq!((refused.status, &refused.body["error"]), (StatusCode::CONFLICT, &json!("only_owner")));
+        assert_eq!(s.store.count("users"), 2, "a refusal deletes nothing");
+        let done = s.call("POST", "/auth/me/delete", &jane.cookie, json!({ "confirm": " Jane " })).await;
+        assert_eq!(done.status, StatusCode::NO_CONTENT, "{}", done.body);
+        assert_eq!(s.store.count("users"), 1);
+        assert_eq!(s.store.count("envelopes"), if e2ee { envelopes / 2 } else { 0 });
+        assert_eq!(s.call("GET", "/auth/session", &jane.cookie, json!(null)).await.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(s.call("GET", "/auth/session", &bob.cookie, json!(null)).await.status, StatusCode::OK);
+        s.clock.advance(16 * 60);
+        let stale = s.call("POST", "/auth/me/delete", &bob.cookie, json!({ "confirm": "bob" })).await;
+        assert_eq!(stale.body["error"], "step_up_required");
+    }
+}
+
+#[tokio::test]
+async fn deletion_and_export_are_off_by_default_and_an_export_has_both_parts() {
+    let off = site(false, false);
+    let jane = join(&off, 1, "jane").await;
+    let no = off.call("POST", "/auth/me/delete", &jane.cookie, json!({ "confirm": "jane" })).await;
+    assert_eq!(no.status, StatusCode::NOT_FOUND);
+    assert_eq!(off.call("GET", "/auth/me/export", &jane.cookie, json!(null)).await.status, StatusCode::NOT_FOUND);
+    let s = site_full(false, false, None, true);
+    let jane = join(&s, 1, "jane").await;
+    let got = s.call("GET", "/auth/me/export", &jane.cookie, json!(null)).await;
+    assert_eq!(got.status, StatusCode::OK, "{}", got.body);
+    assert_eq!((&got.body["identifier"], &got.body["app"]), (&json!("jane"), &json!({ "projects": ["one"] })));
+    assert_eq!(got.body["passkeys"].as_array().unwrap().len(), 1);
+    assert!(got.body["passkeys"][0].get("public_key").is_none() && got.body.get("envelopes").is_none());
+    assert!(got.body["events"].as_array().is_some_and(|e| !e.is_empty()));
+}
+
+fn sealed(unlock: u8, kid: &str, method: auth_chad_e2ee::Method) -> Value {
+    let context = auth_chad_e2ee::Context { namespace: "test/v1", user: "u", kid, method };
+    serde_json::to_value(auth_chad_e2ee::seal(&mut SeqDraws::default(), &[unlock; 32], context, &[9; 64]).unwrap())
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_policy_needs_a_recovery_key_in_the_signup_with_and_without_e2ee() {
+    let modes = [(false, true), (false, false), (true, true), (true, false)];
+    for (e2ee, required) in modes.into_iter().filter(|(e2ee, _)| cfg!(feature = "e2ee") || !e2ee) {
+        let s = site_policy(e2ee, required);
+        let soft = World::passkey(1);
+        let start =
+            || s.call("POST", "/auth/signup/start", "", json!({ "display_name": "Jane", "identifier": "jane" }));
+        let options = start().await;
+        assert_eq!(options.body["recovery_key"], json!(required));
+        assert_eq!(options.body["namespace"], "test/v1");
+        let mut bare = created(&soft, &options.body);
+        if e2ee {
+            bare["e2ee"] = json!({ "envelope": sealed(1, "a", auth_chad_e2ee::Method::Prf) });
+        }
+        let plain = s.call("POST", "/auth/signup/finish", "", bare).await;
+        if required {
+            assert_eq!(
+                (plain.status, &plain.body["error"]),
+                (StatusCode::BAD_REQUEST, &json!("recovery_key_required"))
+            );
+            assert_eq!(s.store.count("users"), 0, "e2ee {e2ee}");
+            let mut full = created(&soft, &start().await.body);
+            if e2ee {
+                let recovery = sealed(2, "recovery", auth_chad_e2ee::Method::Recovery);
+                let envelope = sealed(1, "a", auth_chad_e2ee::Method::Prf);
+                full["e2ee"] =
+                    json!({ "envelope": envelope, "recovery_envelope": recovery, "recovery_verifier": verifier(5) });
+                let mut both = full.clone();
+                both["recovery_verifier"] = verifier(5);
+                assert_eq!(s.call("POST", "/auth/signup/finish", "", both).await.body["error"], "invalid_request");
+            } else {
+                full["recovery_verifier"] = verifier(5);
+            }
+            let done = s.call("POST", "/auth/signup/finish", "", full).await;
+            assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+            assert_eq!(s.store.count("recovery_keys"), 1);
+        } else {
+            assert_eq!(plain.status, StatusCode::OK, "{}", plain.body);
+            assert_eq!((s.store.count("users"), s.store.count("recovery_keys")), (1, 0));
+        }
+    }
+}

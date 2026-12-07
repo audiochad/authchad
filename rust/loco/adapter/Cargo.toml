@@ -1,0 +1,31 @@
+[package]
+name = "auth-chad-loco"
+description = "authchad in a Loco application"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+sqlite = ["auth-chad-sea-orm/sqlite"]
+postgres = ["auth-chad-sea-orm/postgres"]
+
+[dependencies]
+auth-chad-account.workspace = true
+auth-chad-axum.workspace = true
+auth-chad-core.workspace = true
+auth-chad-doctor.workspace = true
+auth-chad-recovery.workspace = true
+auth-chad-sea-orm.workspace = true
+auth-chad-signup.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+base64.workspace = true
+loco-rs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

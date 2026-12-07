@@ -1,0 +1,10 @@
+{{wordmark}}{{dot}}  {{host}}
+
+{{title}}
+
+{{body}}
+{{action}}
+Not you? {{not_you}}
+
+--
+{{time}}. Sent by {{product}} at {{origin}}.

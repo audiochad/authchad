@@ -1,0 +1,16 @@
+[package]
+name = "auth-chad-tenant"
+description = "Tenants and memberships"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+auth-chad-core.workspace = true
+auth-chad-session.workspace = true
+
+[lints]
+workspace = true

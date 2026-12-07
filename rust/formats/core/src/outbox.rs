@@ -1,0 +1,22 @@
+//! Work for after the commit: mails that the worker sends.
+
+use alloc::string::String;
+
+use crate::rows::Outbox;
+use crate::{Ctx, Draws, Write};
+
+/// A notice that a passkey of the account was added or removed: `data` is `added` or `removed`. It has no link.
+pub const PASSKEY_CHANGED: &str = "passkey_changed";
+
+/// An outbox entry, for the commit of the change that sends it. `data` can be a secret: the entry is removed when it is
+/// sent.
+pub fn queue(ctx: &Ctx<'_>, draws: &mut impl Draws, kind: &str, to: &str, data: String) -> Write {
+    Write::insert(Outbox {
+        id: crate::id::sortable(ctx.now, ctx.millis, draws.bytes("outbox")),
+        kind: kind.into(),
+        to: to.into(),
+        data,
+        created: ctx.now,
+        attempts: 0,
+    })
+}

@@ -1,0 +1,10 @@
+[package]
+name = "@@NAME@@"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "@@TAG@@", features = ["axum", "@@STORE@@"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time"] }

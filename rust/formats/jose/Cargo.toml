@@ -1,0 +1,24 @@
+[package]
+name = "auth-chad-jose"
+description = "Signed JSON (JWS, JWT), a strict subset"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+
+[dependencies]
+auth-chad-core.workspace = true
+auth-chad-keys.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+serde_json = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

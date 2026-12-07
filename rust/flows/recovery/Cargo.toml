@@ -1,0 +1,19 @@
+[package]
+name = "auth-chad-recovery"
+description = "Ways back into an account"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+auth-chad-core.workspace = true
+auth-chad-keys.workspace = true
+auth-chad-passkey.workspace = true
+auth-chad-session.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

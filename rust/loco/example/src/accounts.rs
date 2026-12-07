@@ -1,0 +1,227 @@
+//! The application's side of its accounts: one row in `users` for each authchad user.
+
+use auth_chad::account::Deleted;
+use auth_chad::axum::{By, Hooks, Mail, Refusal, ViewMode};
+use auth_chad::core::CommitError;
+use auth_chad::core::config::SignupMode;
+use auth_chad::core::email::{self, Address};
+use auth_chad::provider::{Provider, Scope};
+use auth_chad::sea_orm::{SeaOrmStore, apply};
+use auth_chad::signup::Created;
+use auth_chad::{Authenticated, UserId, Write};
+use auth_chad_loco::LocoAuth;
+use loco_rs::Result;
+use loco_rs::app::AppContext;
+use loco_rs::mailer::{Email, EmailSender};
+use sea_orm::prelude::Uuid;
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbErr, EntityTrait,
+    PaginatorTrait, QueryFilter, Set,
+};
+use serde_json::{Value, json};
+
+use crate::models::{memberships, notes, orgs, users};
+
+pub type AppAuth = LocoAuth<Accounts>;
+
+/// Loco's `users.pid` is the authchad user ID.
+pub const fn pid(user: UserId) -> Uuid {
+    Uuid::from_bytes(user.0)
+}
+
+pub struct Accounts {
+    db: DatabaseConnection,
+    mailer: Option<EmailSender>,
+}
+
+pub fn build(ctx: &AppContext) -> Result<AppAuth> {
+    let mcp = format!("{}/mcp", auth_chad_loco::Settings::load(ctx)?.issuer);
+    let provider = Provider {
+        scopes: vec![Scope {
+            name: "notes:read".into(),
+            description: "Read your notes".into(),
+            connected: true,
+            write: false,
+        }],
+        audiences: vec![mcp],
+        id_token_keys: vec![],
+        dynamic_registration: true,
+    };
+    let accounts = Accounts { db: ctx.db.clone(), mailer: ctx.mailer.clone() };
+    let auth = auth_chad_loco::build(ctx, accounts, |config| {
+        let mut config = config.with_email_recovery();
+        config.policy.signup = vec![SignupMode::Open, SignupMode::Invite];
+        config
+    })?;
+    Ok(auth.with_provider(provider).with_email_identity().with_account_deletion().with_account_export())
+}
+
+async fn row(db: &impl ConnectionTrait, user: UserId) -> Result<users::Model, DbErr> {
+    let found = users::Entity::find().filter(users::Column::Pid.eq(pid(user))).one(db).await?;
+    found.ok_or_else(|| DbErr::RecordNotFound("users".into()))
+}
+
+/// The lookup key of the address: the same as authchad's identifier.
+async fn set_email(tx: &DatabaseTransaction, user: UserId, address: &Address) -> Result<(), DbErr> {
+    let mut found: users::ActiveModel = row(tx, user).await?.into();
+    found.email = Set(Some(address.key.clone()));
+    found.update(tx).await?;
+    Ok(())
+}
+
+/// The user's row and memberships. An organization goes with its notes when the user was its only member.
+async fn remove_user(tx: &DatabaseTransaction, user: UserId) -> Result<(), DbErr> {
+    let found = row(tx, user).await?;
+    let mine = memberships::Entity::find().filter(memberships::Column::UserId.eq(found.id)).all(tx).await?;
+    for member in mine {
+        let members = memberships::Entity::find().filter(memberships::Column::OrgId.eq(member.org_id)).count(tx);
+        if members.await? == 1 {
+            notes::Entity::delete_many().filter(notes::Column::OrgId.eq(member.org_id)).exec(tx).await?;
+            orgs::Entity::delete_by_id(member.org_id).exec(tx).await?;
+        }
+    }
+    memberships::Entity::delete_many().filter(memberships::Column::UserId.eq(found.id)).exec(tx).await?;
+    users::Entity::delete_by_id(found.id).exec(tx).await?;
+    Ok(())
+}
+
+async fn exported(db: &DatabaseConnection, user: UserId) -> Result<Value, DbErr> {
+    let found = row(db, user).await?;
+    let mine = memberships::Entity::find().filter(memberships::Column::UserId.eq(found.id)).all(db).await?;
+    let orgs = mine.iter().map(|m| m.org_id);
+    let titles: Vec<String> = notes::Entity::find()
+        .filter(notes::Column::OrgId.is_in(orgs))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|n| n.title)
+        .collect();
+    Ok(json!({ "name": found.name, "email": found.email, "notes": titles }))
+}
+
+async fn add_user(tx: &DatabaseTransaction, created: &Created) -> Result<(), DbErr> {
+    let pid = pid(created.user.id);
+    // An invite from `controllers::legacy`: this person has proved that the old account is theirs.
+    let old = created.invite.as_ref().and_then(|i| i.data.strip_prefix("legacy:")).and_then(|id| id.parse().ok());
+    if let Some(id) = old {
+        let found = users::Entity::find_by_id::<i64>(id).filter(users::Column::Pid.is_null()).one(tx).await?;
+        let mut user: users::ActiveModel = found.ok_or(DbErr::RecordNotUpdated)?.into();
+        user.pid = Set(Some(pid));
+        user.password_hash = Set(None);
+        user.update(tx).await?;
+        return Ok(());
+    }
+    let name = created.display_name.clone();
+    let user = users::ActiveModel { pid: Set(Some(pid)), name: Set(name.clone()), ..Default::default() };
+    let user = user.insert(tx).await?;
+    let org = orgs::ActiveModel { name: Set(name), ..Default::default() }.insert(tx).await?;
+    let member = memberships::ActiveModel {
+        org_id: Set(org.id),
+        user_id: Set(user.id),
+        role: Set("owner".into()),
+        ..Default::default()
+    };
+    member.insert(tx).await?;
+    Ok(())
+}
+
+impl Hooks<SeaOrmStore> for Accounts {
+    /// The passkey, the session, the user row and the first organization: all or nothing.
+    async fn commit_signup(
+        &self,
+        store: &SeaOrmStore,
+        created: &Created,
+        _app: &serde_json::Value,
+        writes: Vec<Write>,
+    ) -> Result<(), Refusal> {
+        let tx = store.begin().await?;
+        apply(&tx, store.sql(), writes).await?;
+        add_user(&tx, created).await.map_err(|_| CommitError::Backend)?;
+        tx.commit().await.map_err(|_| CommitError::Backend)?;
+        Ok(())
+    }
+
+    /// Support staff can see the application as a user, and change what that user can change.
+    async fn may_view(&self, who: &Authenticated, _: UserId) -> Option<ViewMode> {
+        let id = pid(who.in_person().ok()?);
+        let user = users::Entity::find().filter(users::Column::Pid.eq(id)).one(&self.db).await.ok()??;
+        user.support.then_some(ViewMode::Write)
+    }
+
+    /// The address that a mailed code proved, in the same commit as authchad's identifier.
+    async fn commit_identifier(
+        &self,
+        store: &SeaOrmStore,
+        user: UserId,
+        address: &Address,
+        writes: Vec<Write>,
+    ) -> Result<(), Refusal> {
+        let tx = store.begin().await?;
+        apply(&tx, store.sql(), writes).await?;
+        set_email(&tx, user, address).await.map_err(|_| CommitError::Backend)?;
+        tx.commit().await.map_err(|_| CommitError::Backend)?;
+        Ok(())
+    }
+
+    /// authchad's rows and the application's rows of the account: all or nothing.
+    async fn commit_delete(
+        &self,
+        store: &SeaOrmStore,
+        _by: By<'_>,
+        deleted: &Deleted,
+        _app: &Value,
+        writes: Vec<Write>,
+    ) -> Result<(), Refusal> {
+        let tx = store.begin().await?;
+        apply(&tx, store.sql(), writes).await?;
+        remove_user(&tx, deleted.user).await.map_err(|_| CommitError::Backend)?;
+        tx.commit().await.map_err(|_| CommitError::Backend)?;
+        Ok(())
+    }
+
+    /// The application's part of `me/export`. `null` if the database fails.
+    async fn export_data(&self, store: &SeaOrmStore, user: UserId) -> Value {
+        exported(store.db(), user).await.unwrap_or(Value::Null)
+    }
+
+    async fn verified_address(&self, store: &SeaOrmStore, address: &str) -> Option<UserId> {
+        let key = email::key(address)?;
+        let user = users::Entity::find().filter(users::Column::Email.eq(key)).one(store.db()).await.ok()??;
+        user.pid.map(|pid| UserId(pid.into_bytes()))
+    }
+
+    async fn send(&self, mail: Mail<'_>) -> bool {
+        let (to, subject, text) = match mail {
+            Mail::Link { to, token } => {
+                let link = format!("http://localhost:5150/recover#{token}");
+                (to, "Your new passkey", format!("It works after one day: {link}"))
+            }
+            Mail::Notice { to, ready_at } => {
+                (to, "Someone asked for a new passkey", format!("Log in to cancel it. It works at {}.", ready_at.0))
+            }
+            Mail::Code { to, code, minutes, .. } => {
+                (to, "Your code", format!("Your code is {code}. It works for {minutes} minutes."))
+            }
+            Mail::Known { to, .. } => (to, "This address has an account", "Log in with your passkey.".into()),
+            Mail::Changed { to, new } => (
+                to,
+                "Your address changed",
+                format!("Your account now uses {new}. If you did not do this, log in or use your recovery key."),
+            ),
+            Mail::Passkey { to, added } => {
+                let change = if added { "added to" } else { "removed from" };
+                let text =
+                    format!("A passkey was {change} your account. If you did not do this, use your recovery key.");
+                (to, "Your passkeys changed", text)
+            }
+            Mail::App { kind: auth_chad_loco::tasks::INVITE_MAIL, to, data } => {
+                let link = format!("http://localhost:5150/signup?invite={data}");
+                (to, "You are invited", format!("Make your account with a passkey: {link}"))
+            }
+            Mail::App { .. } => return false,
+        };
+        let email = Email { to: to.into(), subject: subject.into(), html: text.clone(), text, ..Default::default() };
+        let Some(mailer) = &self.mailer else { return false };
+        mailer.mail(&email).await.is_ok()
+    }
+}

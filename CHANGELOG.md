@@ -1,0 +1,233 @@
+# Changelog
+
+authchad follows [semantic versioning](https://semver.org) for the Rust crates, with the usual rule before 1.0: a minor
+version (0.x) may change the API. The spec has its own draft number and profile (see `spec/README.md`). Each release is
+a git tag `vX.Y.Z`. Depend on a tag:
+
+```toml
+auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.7.0", features = ["axum", "sqlite"] }
+```
+
+## 0.7.0 (2026-12-06)
+
+- **Rename a device:** `PATCH /devices/{id}` with `{"name": ...}` renames a device of the signed-in account, with the
+  name rules of a device request. It needs no fresh login, as for `DELETE /devices/{id}`; another account's or a
+  revoked device is `not_found`. The event is `device_rename`.
+- **Device names** (request and rename) are stored without the spaces around them, and refuse format characters
+  (Unicode Cf: bidirectional controls, zero-width characters, the byte order mark, tags) and line and paragraph
+  separators (Zl, Zp) besides blank names, control characters and more than 64 characters (`invalid_request`). A stored
+  name from before stays, also in an approval again. **API additions:** `auth_chad_device::rename`, `Hooks::commit_rename` (default: commit),
+  `Client::rename_device` (Rust), `AuthClient.renameDevice` (JS). Spec 07, section Names.
+- **Upgrade guide from 0.4.0 to 0.6.0** (`docs/recipes/start.md`, `docs/loco.md`, the setup skill): the upgrade
+  migration, the server before the clients, the clients' move, then the end dates. The Loco example has an upgrade
+  migration that calls `auth_chad::sea_orm::upgrade`.
+- `auth-chad schema sqlite|postgres --from <version>` prints the SQL that upgrades an older schema.
+- **Counts of what has no post-quantum protection yet:** `auth-chad suites sqlite|postgres` prints a query, and
+  `auth-chad suites sqlite --db <file>` runs it on a SQLite file (read-only). The Loco task `auth_chad:suites` runs it
+  on the application's database. They count `x25519` device envelopes, `x25519` device requests and recovery key
+  verifiers of Ed25519 only, with no rows. **API additions:** `Sql::{classical, classical_steps}`,
+  `auth_chad_core::sql::Count`, `auth_chad_sqlite::classical`, `auth_chad_sea_orm::classical`,
+  `auth_chad_loco::tasks::{suites, suites_text}`.
+- Docs: X25519MLKEM768 and 8 KB headers for Caddy and nginx (`load-balancer`); the Loco page compiles in the recipe
+  tests; `scripts/wiki.py check` needs every page of `docs/decisions`, `docs/recipes` and `spec` in `SUMMARY.md`.
+- **The doctor connects with Happy Eyeballs** (RFC 8305): the TLS check of `auth-chad doctor` alternates the IPv6 and
+  IPv4 addresses of the API, starts a new attempt each 250 ms and uses the first complete TLS handshake. A failed
+  handshake starts the next address. A host with a slow or broken IPv6 path now gets a result in less than a second;
+  before, each address could take 10 seconds and the check said "could not check".
+- `example-minimal`: `MINIMAL_PORT=<port>` sets the port (default 3000). `examples/minimal/e2e/run.mjs` uses a free
+  port, so two runs at the same time do not share a server, and it stops at once when its server stops.
+- CI makes `rust/adapters/axum/js/mldsa65.js` again with `npm run vendor` (bun 1.4.5) and fails when a byte differs.
+- **HPKE conformance of the device envelope** (spec 12, decision 006): tests run the private `seal` and `open` of
+  `auth-chad-e2ee` on official vectors: RFC 9180 A.2.1 (`x25519`), draft-ietf-hpke-pq-05 A.5 and the
+  draft-connolly-cfrg-xwing-kem-11 KEM vectors (`xwing`). The vectors are in
+  `rust/flows/e2ee/tests/vectors/official/hpke.json` with their sources. Spec 12 has an "HPKE profile" section, and
+  decision 006 a "Draft tracking" note. Known-answer tests pin `info`, the suite-to-KEM choice of the public
+  functions and the refusal of a non-contributory X-Wing `enc`. No change to the API or the wire format.
+
+## 0.6.0 (2026-12-03)
+
+- **Composite recovery key verifier in the bundled browser script** (decision 006, spec 06): `/auth/auth-chad.js`
+  sends the composite verifier of ML-DSA-65 and Ed25519 on signup and on `PUT recovery/key`, signs a recovery with both
+  keys, and has `upgradeRecoveryKey(text)`. The key text, the derivation and the wire format are the ones of the
+  TypeScript client. ML-DSA-65 comes from `@noble/post-quantum` 0.7.1, vendored as `/auth/mldsa65.js` (about 47 KB,
+  MIT) and loaded at the first recovery-key call; `npm run vendor` in `js/client` makes it again. The script makes no
+  device envelopes. `example-minimal` refuses
+  verifiers of Ed25519 only.
+- **An approval again is no new device** (spec 07): `Hooks::commit_approve` documents that an approval again
+  (`device::request_again`) reaches it with the ID of an approved device and the event `device_approve_again`. An
+  application that sends a new-device notice does not send it then. authchad sends no device notice itself.
+- **Doctor: post-quantum TLS** (decision 006): `auth-chad doctor` and `auth_chad:doctor` make a TLS handshake with
+  the API, with a verified certificate, and check that it negotiates X25519MLKEM768. Another group gives a `warn` line
+  with a fix (a TLS terminator that supports it). A failed handshake on every address of the host (DNS, connection,
+  certificate, 10-second timeouts) gives a `warn` line that says the doctor could not check. A warning does not fail
+  the run. **JSON:** each check has `level` (`ok`, `warn` or `fail`); a check's `ok` is false only for `fail`, and the
+  top-level `ok` is false when a check fails. **API changes:** `auth_chad_doctor::Check::{advice, level}`,
+  `auth_chad_doctor::passed`.
+- **ML-DSA-44 device keys** (decision 006, spec 00 and 07): a CLI, app or machine can use ML-DSA-44 (FIPS 204) for its
+  device key, its assertions and the `DPoP` proofs of its tokens. JWK `kty` `AKP` (draft-ietf-cose-dilithium),
+  thumbprint over `alg`, `kty`, `pub`. Sessions, passkeys, connected apps, client keys and ID tokens refuse it.
+  Ed25519 stays the default; `auth_chad_client::new_key(Algorithm::MlDsa44, draws)` makes one, and signatures are
+  hedged. The `DPoP` proof limit is now 8,192 bytes: proxies in front of the server must pass an 8 KB header.
+  **API changes:** `Algorithm::MlDsa44`; `Algorithm::cose` returns `Option<i64>`; `Jwk::key` refuses ML-DSA-44 and
+  `Jwk::device_key` accepts it; `from_canonical` accepts it; `Jwk::public` (`pub`); `SigningKey::{mldsa44, sign_with}`,
+  `jose::sign_with`, `session::Bind::key`, `Proof::device_only`; `SigningKey::{sign, sign_der}` return a `Result`;
+  `provider::configured` refuses a key set without a usable key; the `ml-dsa` feature of `auth-chad-keys` is gone
+  (always on). The TypeScript client shows the fingerprint of an ML-DSA-44 device, so a person approves it from the
+  browser; its own keys stay WebCrypto P-256.
+
+## 0.5.0 (2026-12-03)
+
+- **Device envelopes with the hybrid KEM X-Wing** (spec 12, decision 006): a new user device seals its identity key
+  with HPKE and X-Wing (ML-KEM-768 and X25519, KEM `0x647a`, non-contributory results refused), so that a copy stays
+  closed to a future quantum computer. The device request and the envelope name their suite (`enc_suite`, `suite`):
+  `xwing`, or `x25519` for devices from before, which still work. A device moves by asking to be approved again
+  (`device_id`); the new envelope replaces the old one. `Policy::x25519_requests_until` and
+  `x25519_envelopes_until` set end dates. Schema version 8 adds `device_requests.enc_suite` and `envelopes.suite` and
+  marks existing rows `x25519`: run the migration. `hpke` 0.15.2 with the `mlkem` feature. **API changes:**
+  `DeviceKey::{generate, from_bytes}`, `seal_to_device` and `open_on_device` take the suite and the `DeviceKey`;
+  `DeviceEnvelope` has `suite` and a `Vec<u8>` `enc`; `device::Request::enc_key` is an `EncKey`; the TypeScript
+  `devicePublicKey` makes an `xwing` key by default. Update the server before the clients: an older server refuses an
+  `xwing` key, and an older approving client refuses to seal to one.
+- **Composite recovery key verifier** (decision 006): ML-DSA-65 and Ed25519, both signatures over the same message
+  (spec 06). Schema version 9 adds `recovery_keys.mldsa` and `mldsa_added`. A verifier of Ed25519 only still works
+  until `Config::ed25519_verifier_until` (no end date by default) and becomes the composite when the person types the
+  key in a recovery or on the new fresh-login routes `recovery/key/upgrade/{start,finish}`, which also work after the
+  end date. A composite verifier is never replaced by one of Ed25519 only. `signup::finish`, `recovery::set_key`,
+  `first_key` and `key_finish` take the new `recovery::Verifier` and `MlDsaProof`. The TypeScript client depends on
+  `@noble/post-quantum`.
+- **Post-quantum TLS**: `auth-chad doctor` and the SMTP sender of `auth-chad-mail` (feature `smtp`) use rustls with
+  `aws-lc-rs` in place of `ring`. They offer the hybrid key exchange X25519MLKEM768 first, with X25519 as fallback, so
+  that a recorded session stays secret against a future quantum computer.
+
+## 0.4.0 (2026-11-29)
+
+- **TypeScript client `@auth-chad/client`** (`js/client`, not on npm yet; install from a tarball, see
+  `docs/wiki/js-client.md`). ES modules, no runtime dependencies, any framework. Signup (invite and open), login,
+  logout, session, step-up, passkeys, recovery key and links, device approval with a fingerprint computed from the
+  device's keys, email identity, invites, account deletion and export, and an authorized `fetch`. A page on the
+  server's origin uses the cookie session; a page on another origin uses a DPoP session with a non-extractable ES256
+  key, optionally kept in IndexedDB. Typed errors: `AuthError` with the server's codes and the client's own.
+- **`@auth-chad/client/e2ee`**: signup, login, adding a passkey, a new recovery key, recovery with the key and
+  approving a user device with the identity key, on WebAssembly compiled from `auth-chad-e2ee` by the new crate
+  `auth-chad-wasm` (`rust/wasm`, `wasm-bindgen` 0.2.130, profile `wasm`). The default entry point does not load it.
+  The identity secret stays in the module's memory as a handle that is zeroed when freed.
+- **Sealing application data with the identity secret** (spec 12, "Application data"): `auth-chad-e2ee` has
+  `DataContext`, `seal_data`, `open_data`, `DATA_VERSION` and `DATA_MAX`. Vectors in
+  `rust/flows/e2ee/tests/vectors/app-data.json`.
+- **Vectors for clients** in `rust/client/tests/vectors/client.json`: the recovery key's text, verifier and signature,
+  and device fingerprints.
+- Spec 04: a script on the server's own origin may use the cookie session; a script on another origin uses a key-bound
+  session.
+- `example-minimal`: `MINIMAL_JS=<dir>` serves the TypeScript client's example page, and `MINIMAL_E2EE=1` turns on
+  end-to-end encryption. `examples/minimal/e2e/run.mjs js` runs that page with cookies, DPoP and e2ee.
+- **Loco task `auth_chad:after_restore [dry_run:true]`.** It runs the SQL of `auth-chad after-restore` on the
+  application's database connection, in one transaction: it deletes every session, token, code and API key after a
+  restore from a backup. `dry_run:true` prints the rows that it would delete in each table. It does not need the master
+  key. `auth-chad-sea-orm`: `after_restore(db, sql, dry_run)`. `auth-chad-core`: `Sql::after_restore_steps` and
+  `sql::Ending`.
+- **Loco 1.3.** `auth-chad-loco` needs `loco-rs` 1.3 (was 1.1); the API that the adapter uses did not change.
+  `docs/loco.md` has a section on applications from `loco new`: they replace the JWT recipe of the generated Loco skill
+  and do not enable Loco's JWT authentication.
+
+## 0.3.0 (2026-11-28)
+
+- **Sealing the identity key to a user device** (spec 12, "User devices"). A device request may carry an X25519 key
+  (`enc_key`, with `with_e2ee()` only); the fingerprint then covers both device keys (`device::fingerprint_of`). The
+  approval of a user device that sent one must carry the identity secret sealed to it with HPKE (RFC 9180, base mode,
+  DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20-Poly1305; `info` binds the namespace, the user and the device ID),
+  and stores it in the approval's commit in `envelopes` (key ID `device:<id>`, method `device`). A machine never gets
+  one. The token answer of a user device has `user` and, with e2ee, `envelope`. Revoking a device deletes its envelope
+  (`device::revoke`, `device::sealed`), and so does ending a member in a tenant (`session::end_in_tenant`); undoing a
+  recovery and replacing the identity key delete it as other envelopes.
+  `auth-chad-e2ee`: `DeviceEnvelope`, `DeviceContext`, `attach_device`, `device_envelope`, and with its new `hpke`
+  feature `DeviceKey`, `seal_to_device`, `open_on_device`. Vectors in `rust/flows/e2ee/tests/vectors/`.
+  `auth-chad-client` (feature `e2ee`): `request_device_sealed`, `approve_user_device`, `device_secret`; without the
+  feature: `waiting_device` (with a fingerprint computed from the keys) and `approve_device`.
+- **Schema version 7:** `device_requests.enc_key` (nullable). The migration step adds the column from versions 4 and 6.
+- **`e2ee` is a feature of `auth-chad-axum` and `auth-chad-client`.** `Auth::with_e2ee()` needs it, and the facade's
+  `axum` feature no longer pulls end-to-end encryption: enable `e2ee` too. Without it, a request that carries an
+  envelope or an encryption key is refused with `invalid_request`, and the client's identity key flows return
+  `Error::Unsupported`. HPKE is compiled only with the client's `e2ee` feature.
+- **Passkey change notices** (spec 03): adding or removing a passkey queues `Mail::Passkey` (outbox kind
+  `passkey_changed`, no link) in the same commit, to the address of the new hook `Hooks::notice_address` (by default
+  the identifier with email identity; `None` sends none). `passkey::add_finish` and `passkey::remove` take the address (`Option<&str>`).
+  `auth_chad_core::outbox::queue` is the old `recovery::queue`, which stays as a re-export. Applications that match
+  `Mail` handle the new variant.
+- **A signature counter that went backwards writes an event** (`passkey_counter`, with the credential ID) in addition to
+  the refusal. It commits alone with the ceremony's single-use mark, so a replay of a used ceremony writes nothing.
+  `passkey::login_finish` and `step_up_finish` take a `Store` instead of a `Reader`.
+- `recovery::link_finish` checks that the recovery's user is the ceremony's user (`ceremony_invalid` otherwise).
+- Spec 00 lists the three derived server keys (`/ceremony`, `/dpop-nonce`, `/link`) and drops the cookie key, which
+  never existed. Spec 03 states that removing a passkey keeps the session that removes it.
+- `auth-chad new <dir> [--postgres]` writes a minimal axum application: `Cargo.toml` on the current tag, `src/main.rs`
+  with a `migrate` step and the master key from `AUTH_CHAD_MASTER`, a page with signup and login, a `.gitignore` and a
+  README. It refuses a directory that is not empty and never replaces a file.
+- The skill `skills/auth-chad-setup` walks a coding agent through adding authchad to a new or existing axum or Loco
+  application.
+- The Loco adapter registers operator tasks with `tasks::register`: `auth_chad:invite`, `auth_chad:users`,
+  `auth_chad:disable`, `auth_chad:enable` and `auth_chad:doctor`, next to `auth_work`. `Settings::signup_page`
+  (default `/signup`) is the page of invite links.
+- The checks of `auth-chad doctor` are in the crate `auth-chad-doctor`, which the CLI and the Loco adapter use.
+- The Loco example (`rust/loco/example`) shows and tests email identity, account deletion and account export: the code
+  mail goes through Loco's mailer, `commit_identifier` writes `users.email`, `commit_delete` deletes the user's rows in
+  the same transaction, and `export_data` adds the user's notes. Its `verified_address` compares the lookup key of the
+  address.
+
+## 0.2.0 (2026-11-28)
+
+- **Changed default for every application:** `Policy::recovery_key_required` is on by default (it combines with `or`).
+  `signup::finish` takes the verifier of a recovery key and refuses a signup without one (`recovery_key_required`), so
+  `signup/finish` must carry it: `recovery_verifier`, or in `e2ee` the recovery envelope and verifier. The answer of
+  `signup/start` has `recovery_key` and `namespace`; the browser script's `signup()` and the Rust client make the key
+  and return it to show once. Turn the policy off only with another way back into an account. With the policy off, an
+  `e2ee` signup may leave out the recovery envelope.
+- Rate limits count an IPv6 client by its /64 prefix (`shared::ip_bucket`), and `shared::address_bucket` folds a `+tag`
+  for limits that count an email address. `Auth::with_client_ip_header` takes the client address from one header of the
+  proxy; behind proxies or with that header, an unauthenticated request without an address is refused with
+  `client_ip_missing` instead of sharing one limit.
+- `auth-chad-mail` (feature `mail`): messages from templates with a plain-text and an HTML part, filled by an escaping
+  placeholder function, with a neutral `Layout` and `Brand` that an application replaces with its own. Feature `smtp`:
+  an SMTP `Transport` with implicit TLS or STARTTLS only, a send timeout below the outbox lease (`Bounded`), and the
+  login from `username_file` and `password_file`. `auth_chad_core::email` checks email addresses (ASCII only) and gives
+  their lookup key.
+- `recovery::deliver` takes a clock and reads it for each entry, so a slow send no longer gives the next entry an
+  expired lease that another sender can take.
+- Email identity (`auth-chad-email`, `Auth::with_email_identity`): a person changes the identifier to a new address
+  with an emailed six-digit code: single use, 10 minutes, a wrong code uses the state up, the code bound to the account,
+  the address and a challenge by a MAC. Daily caps per account and per address, a block after five wrong codes per
+  address and client, ASCII-only addresses. Routes `me/identifier/start` and `me/identifier`, the hook
+  `commit_identifier`, the codes `wrong_code` and `too_many_codes`, and the mails `Mail::Code` and `Mail::Known`.
+  `shared::mark` and `shared::counted` count events in a rolling window. Both steps need a fresh login (`Fresh`,
+  `FreshLogin`), the old address gets `Mail::Changed`, and with email identity a signup takes an identifier only from an
+  invite that names it.
+- Open signup with an emailed code (`Auth::with_open_signup`, `OpenSignup`): a proved address gets a 30-minute invite
+  for itself, then the usual invite signup with a passkey. An address with an account gets the same answer, the same
+  limit marks and a mail that says so. Blocked and allowed domains, limits per client, per server and per domain.
+  Routes `signup/code/start` and `signup/code`, the hook `open_invite_data`, the code `domain_refused`. The default
+  `per_domain_per_hour` is 100; the spec states how a few clients can use up the limits of others.
+- Account deletion and export (`auth-chad-account`): `account::delete` removes the library's rows of an account in one
+  commit after a fresh passkey and the typed identifier (envelopes and the recovery key only where they exist);
+  `account::export` gives its data without keys. `Auth::with_account_deletion` turns on `me/delete`, with the hook
+  `commit_delete` for the application's writes or refusal; `Auth::with_account_export` (off by default, first-party and
+  in person) turns on `me/export`, with the application's part from `export_data`. A deletion sends the user's own
+  place to `removing`. The code `unconfirmed`.
+- Disabling an account (`account::set_access`, `account::leftovers`): a disable also revokes the user devices (and
+  the machines the user approved, if asked) and deletes the user's invites in one commit; a dry run is the decision
+  without its commit; a second pass after the commit revokes a device approved in between.
+
+## 0.1.0 (2026-11-28)
+
+The first tagged release. No external security review has happened yet; values marked † in the spec need one.
+
+- Passkey signup and login, sessions bound to a key (DPoP) or a secure cookie, and fresh-login checks for risky actions.
+- Invite-only signup; an invite can name the identifier that the new account gets.
+- Device login (RFC 8628) for CLIs, apps and machines, approved in the browser. The client slows down on a rate limit
+  while it waits.
+- Account recovery with a recovery key, by tenant owners, or by email (email and owners are refused with end-to-end
+  encryption), with a hold that lets the owner undo a recovery.
+- End-to-end encryption support: envelopes of an identity secret for each passkey (PRF) and the recovery key.
+- An OAuth provider for connected apps (pushed authorization requests, consent, short scoped tokens), and outside
+  identities as extra proof of identity.
+- API keys (off by default), tenants and memberships, places.
+- An outbox with leases and retries; applications can queue their own mail.
+- Storage on SQLite and PostgreSQL, with an axum adapter, a Sea-ORM adapter and a Loco adapter.

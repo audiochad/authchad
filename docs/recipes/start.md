@@ -1,0 +1,73 @@
+# Start
+
+A new application: `auth-chad new <dir>` (add `--postgres` for PostgreSQL) writes this setup as a whole axum application.
+
+```toml
+[dependencies]
+auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.7.0", features = ["axum", "sqlite"] }
+```
+
+```rust,no_run
+use std::{path::Path, sync::Arc};
+use auth_chad::{Config, Prefix, axum::Auth, sqlite::SqliteStore};
+
+fn auth(master: &[u8; 32]) -> Result<Arc<Auth<SqliteStore>>, Box<dyn std::error::Error>> {
+    let config = Config::new(
+        "myapp/v1",                    // never change it
+        "https://app.example.com",     // where the API is
+        "app.example.com",             // passkeys belong to this domain: never change it
+        "My app",
+        &["https://app.example.com"],  // pages that may call the API
+    )?;
+    let store = SqliteStore::open(Path::new("/var/lib/myapp/app.db"), &Prefix::default(), 4)?;
+    Ok(Arc::new(Auth::new(config, master, store)?))
+}
+```
+
+- **Master key:** 32 random bytes from a secret store. Never in the repository.
+- **Tables:** run the migration as a deploy step, not at start. `auth-chad schema sqlite` prints the SQL, and
+  `SqliteStore::create(path, prefix, readers, &[])` runs it. `open` never creates tables. Tenants and places are
+  optional features: add them with `&[Feature::Tenants]` when you use them, and call `auth.check_tables()` at start.
+- **Routes:** `Router::new()….with_state(auth.clone()).merge(auth.router())`. The API is below `/auth`.
+- **Page:** `import { signup, login, logout, session, stepUp } from "/auth/auth-chad.js"`. Call them from a click.
+  `signup()` answers `recovery_key` while the policy needs one (the default): show it to the person once.
+- **Behind a proxy:** `with_proxies(n)` ([load-balancer](load-balancer.md)).
+- **A web app on another host** (for example `app.example.com` calling `api.example.com`): list its origin in
+  `Config` origins (for passkeys) and in `with_web_origins` (for CORS). Its calls carry no cookies, so it logs in with
+  a key-bound token, for example with the [Rust client](client.md). A key-bound policy refuses cookies everywhere.
+- **No client addresses in audit events:** `without_addresses()`. Rate limits still use them.
+- **Housekeeping:** call `auth_chad::axum::work(&auth)` every few seconds: it prunes, sends mails and runs places.
+
+A whole application: `rust/examples/minimal`.
+
+## Upgrading from 0.4.0 to 0.6.0
+
+0.4.0 has schema version 7, and 0.5.0 and 0.6.0 have schema version 9. The new columns hold the suite of device
+envelopes and the ML-DSA-65 key of recovery key verifiers. Do these steps in this order:
+
+1. **Upgrade the tables, as a deploy step.** `SqliteStore::create` and `auth_chad::postgres::migrate` upgrade an older
+   schema. With a migration tool, `auth-chad schema sqlite --from 7` (or `postgres`) prints the SQL from schema 7. With
+   SeaORM, add a migration that calls `auth_chad::sea_orm::upgrade(conn, &prefix, &[])` ([Loco](../loco.md#upgrading)).
+   Existing device envelopes and device requests get the suite `x25519`.
+2. **Deploy the server before the clients.** A server of 0.4.0 refuses an `xwing` key, and an approving client of 0.4.0
+   refuses to seal to an `xwing` key. A server of 0.6.0 accepts the old and the new forms.
+3. **Let the clients move.** A device from before makes an X-Wing key and calls `Client::request_device_again`; the
+   person approves it again ([e2ee](e2ee.md#moving-a-device-to-xwing)). A person with a recovery key verifier of
+   Ed25519 only types the key once: `upgradeRecoveryKey(text)` in the browser, `Client::upgrade_recovery_key` in Rust
+   ([recovery](recovery.md)).
+4. **Set the end dates.** `auth-chad suites sqlite --db <file>` counts the rows that did not move yet
+   (`auth-chad suites postgres` prints the query, for `psql`). Set the dates when the counts are low enough. Before a
+   date, nothing is refused.
+
+```rust
+use auth_chad::{Config, UnixTime};
+
+fn with_end_dates(mut config: Config) -> Config {
+    let end = UnixTime(1_798_761_600);                    // 2027-01-01
+    config.policy.x25519_requests_until = Some(end);      // a new device request with an x25519 key is refused
+    config.policy.x25519_envelopes_until = Some(end);     // a token answer leaves out an x25519 envelope
+    config.with_ed25519_verifier_until(end)               // then a verifier of Ed25519 only works on the upgrade route only
+}
+```
+
+The CHANGELOG has every API change of 0.5.0 and 0.6.0.

@@ -1,0 +1,41 @@
+# 05 Signup
+
+Signup has two parts: **permission**, then **a passkey**. Permission alone creates nothing.
+
+## Modes
+
+| Mode | Permission |
+|---|---|
+| `open` | Anyone, with rate limits. With email identity, a proved address gets an invite for itself ([17](17-email-identity.md#open-signup-with-a-code)) |
+| `invite` | A single-use invite |
+| `external` | A verified claim from an external identity provider ([09](09-external-identity.md)), that matches an invite or a tenant's rule |
+| `app` | The application says so, for example after it checked an old password |
+
+A tenant's policy gives the allowed set. The instance can allow fewer. The application chooses who may create invites.
+
+## Grant
+
+Permission gives a **signup grant**: realm, tenant, mode, optional fixed identifier, optional verified claims, expiry.
+It is part of the ceremony token, and the step that creates the user consumes its source in the same commit. If an
+invite is cancelled while a signup runs, that signup is refused.
+
+## Creating the user
+
+One commit: consume the permission, insert the user, insert the passkey, insert external identities, insert the recovery
+key (required while the policy `recovery_key_required` is on, [06](06-recovery.md#recovery-key)), write the event, add
+the application's own rows. The answer to the start of a signup says whether the recovery key is required. The step
+that creates the user checks the policy itself, so no route or adapter can skip it.
+
+## Invites
+
+- 256 random bits, stored as a hash, shown once, at most 7 days, single use.
+- An invite can be listed and cancelled. A list never shows the link.
+- An invite gives no rights by itself. The application can attach its own data to it.
+- An invite can fix the identifier of the new user. A signup with that invite gets this identifier: it MAY leave the
+  identifier out, and a different identifier is refused (`forbidden`). The passkey's user name is then the identifier.
+  The application's name check at signup sees the invite's identifier, so it can refuse an invite without one.
+
+## Verifying an email address
+
+A link with a single-use token. Opening the link shows a page with a button; only the button's request uses the token,
+because mail scanners open links. A verified address is a claim, not a login.

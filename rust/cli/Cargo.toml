@@ -1,0 +1,22 @@
+[package]
+name = "auth-chad-cli"
+description = "Prints the schema, checks a deployment"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "auth-chad"
+path = "src/main.rs"
+
+[dependencies]
+auth-chad-core.workspace = true
+auth-chad-doctor.workspace = true
+auth-chad-postgres.workspace = true
+auth-chad-sqlite.workspace = true
+
+[lints]
+workspace = true
