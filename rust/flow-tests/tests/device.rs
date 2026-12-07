@@ -97,6 +97,49 @@ fn assertions_renew_and_revocation_ends() {
 }
 
 #[test]
+fn a_rename_keeps_the_key_and_follows_the_name_rules() {
+    use auth_chad_core::row::Field;
+    use auth_chad_core::rows::Device;
+    use auth_chad_core::{Reader, Store};
+    block_on(async {
+        let w = World::default();
+        let p = Person::join(&w, 1, "jane").await;
+        let [key, ..] = keys();
+        let r = requested(&w, &key).await;
+        let waiting = device::find(&w.ctx(), &w.store, &r.user_code).await.unwrap();
+        let fresh = p.fresh(&w).await;
+        let yes = device::approve(&w.ctx(), &w.store, &mut w.draws(), fresh, &waiting, DeviceKind::User).await;
+        attempt(&w, yes).await.unwrap();
+        let w = &w;
+        let rename = |name: &str| {
+            let name = name.to_owned();
+            async move { device::rename(&w.ctx(), &w.store, &mut w.draws(), p.id, r.device, &name).await }
+        };
+        let long = "a".repeat(65);
+        for bad in ["", "   ", "bad\nname", "tab\tname"].into_iter().chain(INVISIBLE) {
+            assert_eq!(code(rename(bad).await), Some(Code::InvalidRequest), "{bad:?}");
+        }
+        assert_eq!(code(rename(&long).await), Some(Code::InvalidRequest), "65 characters");
+        assert!(rename(&"é".repeat(64)).await.is_ok(), "64 characters");
+        let before = w.store.get::<Device>(&[r.device.store()]).await.unwrap().unwrap().row;
+        let stale = rename("work laptop").await.unwrap();
+        let renamed = attempt(w, rename(" work laptop\n").await).await.unwrap();
+        assert_eq!(renamed.name, "work laptop");
+        assert!(w.store.commit(stale.writes).await.is_err(), "a rename needs the version it read");
+        let after = w.store.get::<Device>(&[r.device.store()]).await.unwrap().unwrap().row;
+        assert_eq!(after, Device { name: "work laptop".into(), ..before });
+        assert!(actions(&w.store, p.id).await.iter().any(|a| a == "device_rename"));
+        let other = w.ctx_in(Tenant([1; 16]));
+        let elsewhere = device::rename(&other, &w.store, &mut w.draws(), p.id, r.device, "x").await;
+        assert_eq!(code(elsewhere), Some(Code::NotFound));
+        attempt(w, device::revoke(&w.ctx(), &w.store, &mut w.draws(), p.id, r.device).await).await.unwrap();
+        assert_eq!(code(rename("gone").await), Some(Code::NotFound), "a revoked device keeps its name");
+        let kept = w.store.get::<Device>(&[r.device.store()]).await.unwrap().unwrap().row;
+        assert_eq!((kept.name.as_str(), kept.revoked), ("work laptop", true));
+    });
+}
+
+#[test]
 fn denied_expired_and_other_tenants() {
     block_on(async {
         let w = World::default();
@@ -150,10 +193,37 @@ fn requests_are_checked() {
     let [key, ..] = keys();
     let proof = proof(&w, &key, None);
     let long = "x".repeat(65);
-    for name in ["", "  ", "a\u{7}", long.as_str()] {
+    for name in ["", "  ", "a\u{7}", long.as_str()].into_iter().chain(INVISIBLE) {
         let got = device::request(&w.ctx(), &mut w.draws(), &proof, Request { name, ..ASK });
-        assert_eq!(code(got), Some(Code::InvalidRequest), "{name}");
+        assert_eq!(code(got), Some(Code::InvalidRequest), "{name:?}");
     }
+}
+
+/// A bidirectional override, a zero-width space, a zero-width joiner, a byte order mark, a soft hyphen, a tag, a line
+/// separator and a paragraph separator: format characters (Cf) and separators (Zl, Zp).
+const INVISIBLE: [&str; 8] = [
+    "lap\u{202E}pot",
+    "lap\u{200B}top",
+    "a\u{200D}b",
+    "\u{FEFF}laptop",
+    "lap\u{AD}top",
+    "a\u{E0041}",
+    "a\u{2028}b",
+    "a\u{2029}b",
+];
+
+#[test]
+fn a_requested_name_loses_the_spaces_around_it() {
+    block_on(async {
+        let w = World::default();
+        let [key, ..] = keys();
+        let ask = Request { name: "  my laptop \t", ..ASK };
+        let r = done(&w, device::request(&w.ctx(), &mut w.draws(), &proof(&w, &key, None), ask).unwrap()).await;
+        let waiting = device::find(&w.ctx(), &w.store, &r.user_code).await.unwrap();
+        assert_eq!(waiting.request().name, "my laptop");
+        let ask = Request { name: "café ünïcode 名前", ..ASK };
+        assert!(device::request(&w.ctx(), &mut w.draws(), &proof(&w, &key, None), ask).is_ok(), "letters stay");
+    });
 }
 
 #[test]
@@ -281,6 +351,32 @@ fn a_device_is_approved_again_with_a_new_key_and_its_envelope_is_replaced() {
         assert_eq!((device.name.as_str(), device.scope.as_str(), device.data.as_str()), ("laptop", "user", "{}"));
         let got = device::poll(&w.ctx(), &w.store, &mut w.draws(), &asked.device_code, &proof(w, &key, None)).await;
         assert!(matches!(attempt(w, got).await.unwrap(), Poll::Issued(i) if i.device == r.device));
+    });
+}
+
+#[test]
+fn an_approval_again_keeps_a_stored_name_from_before_the_rules() {
+    use auth_chad_core::row::Field;
+    use auth_chad_core::rows::{Device, DeviceSuite};
+    use auth_chad_core::{Reader, Store};
+    block_on(async {
+        let w = World::default();
+        let p = Person::join(&w, 1, "jane").await;
+        let key = SigningKey::ed25519(&[45; 32]);
+        let r = done(&w, device::request(&w.ctx(), &mut w.draws(), &proof(&w, &key, None), ASK).unwrap()).await;
+        let waiting = device::find(&w.ctx(), &w.store, &r.user_code).await.unwrap();
+        let fresh = p.fresh(&w).await;
+        let yes = device::approve(&w.ctx(), &w.store, &mut w.draws(), fresh, &waiting, DeviceKind::User).await;
+        done(&w, yes.unwrap()).await;
+        let stored = w.store.get::<Device>(&[r.device.store()]).await.unwrap().unwrap();
+        let old = Device { name: "old\u{200B}name".into(), ..stored.row.clone() };
+        w.store.commit(vec![stored.replace(old)]).await.unwrap();
+        let new = Request { enc_key: Some(device::EncKey { suite: DeviceSuite::XWing, key: &[9; 1216] }), ..ASK };
+        let proof = proof(&w, &key, None);
+        let asked = device::request_again(&w.ctx(), &w.store, &mut w.draws(), &proof, new, r.device).await;
+        let asked = done(&w, asked.unwrap()).await;
+        let waiting = device::find(&w.ctx(), &w.store, &asked.user_code).await.unwrap();
+        assert_eq!(waiting.request().name, "old\u{200B}name", "the rules check new names only");
     });
 }
 

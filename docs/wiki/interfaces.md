@@ -81,7 +81,7 @@ impl Hooks<SqliteStore> for Rules {
 | Group | Methods | You decide |
 |---|---|---|
 | Signup | `commit_signup`, `valid_names`, `invite_data`, `may_invite` | Who may join, your first rows |
-| Devices | `may_request_device`, `may_approve`, `device_kind`, `commit_approve`, `commit_revoke` | Which devices, who approves, your rows |
+| Devices | `may_request_device`, `may_approve`, `device_kind`, `commit_approve`, `commit_revoke`, `commit_rename` | Which devices, who approves, your rows |
 | Email identity | `commit_identifier`, `open_invite_data` |
 | Account | `commit_delete`, `export_data` | Your rows of a deleted account, refusals (last admin, only owner), your part of an export | Your rows for a new address |
 | Recovery | `commit_recovery`, `commit_undo`, `may_recover`, `verified_address`, `find_account` | Notices, your clean-up |
@@ -92,8 +92,8 @@ impl Hooks<SqliteStore> for Rules {
 - A commit hook receives the writes of the decision and must commit them, together with any writes of your own.
 - A commit hook refuses with a `Refusal`: a library code (`Code::Forbidden.into()`) or your own status and code
   (`Refusal::App(StatusCode::CONFLICT, "name_taken")`).
-- `commit_approve`, `commit_revoke` and `commit_undo` receive `By { who, ip }`: the caller and their address (`None`
-  with `without_addresses`).
+- `commit_approve`, `commit_revoke`, `commit_rename` and `commit_undo` receive `By { who, ip }`: the caller and their
+  address (`None` with `without_addresses`).
 - `commit_approve` also receives an approval again: `request.device` names an approved device. It is no new device.
 
 ## Extractors: proof in a handler's signature

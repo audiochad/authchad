@@ -171,6 +171,8 @@ sequenceDiagram
   `invalid_scope`, and the name and data stay. The page shows `again`; the device's own user approves it,
   and the new envelope replaces the old one in the same commit. This moves an `x25519` device to `xwing`. The event
   is `device_approve_again`. It is no new device: an application sends no new-device notice for it.
+- **Renaming a device:** the account renames its own device with `PATCH /devices/{id}` (`device::rename`), with the
+  name rules of a request and without a fresh login. The hook `commit_rename` commits it. The event is `device_rename`.
 - **End dates:** `Policy::x25519_requests_until` refuses new `x25519` requests; `Policy::x25519_envelopes_until` leaves
   `x25519` envelopes out of token answers.
 

@@ -53,7 +53,7 @@ pub(crate) fn account_routes<A: Service>(router: Router<Arc<A>>) -> Router<Arc<A
         .route("/device/{code}/approve", post(approve::<A>))
         .route("/device/{code}/deny", post(deny::<A>))
         .route("/devices", get(devices::<A>))
-        .route("/devices/{id}", delete(revoke_device::<A>))
+        .route("/devices/{id}", delete(revoke_device::<A>).patch(rename_device::<A>))
 }
 
 /// Browser clients read metadata and call the token endpoint. No endpoint here uses cookies, except the page of
@@ -772,5 +772,27 @@ async fn revoke_device<A: Service>(
     let ctx = seen.ctx(&p, Tenant::ROOT);
     let d = device::revoke(&ctx, p.store, &mut p.draws(), user, id).await?;
     p.hooks.commit_revoke(p.store, By { who: &who.0, ip: ctx.ip }, &found, d.writes).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct RenameBody {
+    name: String,
+}
+
+async fn rename_device<A: Service>(
+    seen: Seen,
+    who: InPerson,
+    State(auth): St<A>,
+    Path(id): Path<String>,
+    Json(b): Json<RenameBody>,
+) -> core::result::Result<StatusCode, Refusal> {
+    let user = who.user()?;
+    let p = auth.auth();
+    let id = DeviceId::parse(&id).ok_or(Code::NotFound)?;
+    let found = device::list(p.store, user).await?.into_iter().find(|d| d.id == id).ok_or(Code::NotFound)?;
+    let ctx = seen.ctx(&p, Tenant::ROOT);
+    let d = device::rename(&ctx, p.store, &mut p.draws(), user, id, &b.name).await?;
+    p.hooks.commit_rename(p.store, By { who: &who.0, ip: ctx.ip }, &found, d.writes).await?;
     Ok(StatusCode::NO_CONTENT)
 }
