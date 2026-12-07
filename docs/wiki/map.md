@@ -77,7 +77,7 @@ flowchart TB
 | `auth-chad-postgres` | adapter | Store on PostgreSQL |
 | `auth-chad-sea-orm` | adapter | Store on the application's SeaORM connection |
 | `auth-chad-axum` | adapter | The HTTP API, extractors, hooks, the worker, the browser script |
-| `auth-chad-mail` | adapter | Branded mail from templates (plain text and HTML); an SMTP sender with TLS (feature `smtp`), which offers the hybrid key exchange first |
+| `auth-chad-mail` | adapter | Branded mail from templates (plain text and HTML) with checked extra header fields; an SMTP sender with TLS (feature `smtp`), which offers the hybrid key exchange first |
 | `auth-chad` | facade | Re-exports the crates by feature. Applications depend on this crate |
 | `auth-chad-client` | client | The account API from a CLI, or from wasm in a browser (feature `browser`) |
 | `auth-chad-wasm` | client | The end-to-end encryption of `auth-chad-e2ee`, compiled with `wasm-bindgen` for the TypeScript client's `e2ee` entry point |

@@ -8,6 +8,17 @@ a git tag `vX.Y.Z`. Depend on a tag:
 auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.7.0", features = ["axum", "sqlite"] }
 ```
 
+## Unreleased
+
+- **Extra header fields on mail:** `auth_chad_mail::Message` has a field `headers` (`Headers`), empty by default, for
+  fields such as `List-Unsubscribe`, `List-Unsubscribe-Post` (RFC 8058), `X-SES-CONFIGURATION-SET` and `Message-ID`.
+  `smtp::Smtp` puts them on the sent message. A name must be an RFC 5322 field name of at most 76 characters; a value
+  must have no CR, LF or other control character except tab; the fields that the transport sets (`From`, `Sender`,
+  `To`, `Cc`, `Bcc`, `Reply-To`, `Subject`, `Date`, `MIME-Version`, `Content-*`) and a second field of the same name are
+  refused, in any case. **API additions:** `Message::{new, with_header}`, `Headers::{insert, get, iter, len,
+  is_empty}`, `HeaderError`, `RESERVED_HEADERS`, `Default` for `Message`. **Breaking (minor version):** a struct
+  literal of `Message` needs the new field: use `Message::new`, or add `..Default::default()`.
+
 ## 0.7.0 (2026-12-06)
 
 - **Rename a device:** `PATCH /devices/{id}` with `{"name": ...}` renames a device of the signed-in account, with the

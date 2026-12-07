@@ -120,6 +120,7 @@ with a fake clock and fake random bytes.
 | **Hook** | A point where your application decides or adds its own writes | `Hooks` |
 | **Event** | An audit row for each change to an account | `Event` |
 | **Outbox** | Work that runs after a commit, such as sending mail, at least once | `Outbox`, `work` |
+| **Extra header field** | A header field of a mail that the application adds, such as `List-Unsubscribe` or `Message-ID`. The transport sets the address, subject, date and content fields itself | `Headers`, `Message::with_header` |
 | **Place** | The location of a tenant's or user's data when it is outside the users' database | `Place`, `Placement` |
 | **PRF output** | A secret that a passkey gives the client during a prompt (WebAuthn PRF extension). With `e2ee` only, it opens the passkey's envelope | `e2ee::prf_input` |
 | **Envelope** | An encrypted copy of an end-to-end encryption secret that one passkey (PRF) or the recovery key opens | `Envelope` |
