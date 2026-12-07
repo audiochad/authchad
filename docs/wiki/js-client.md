@@ -15,16 +15,16 @@ module.
 The package is not on npm yet. Each release has the built tarball as an asset (`auth-chad-client-<version>.tgz`):
 
 ```sh
-npm install https://github.com/audiochad/auth-chad/releases/download/v0.6.0/auth-chad-client-0.6.0.tgz
+npm install https://github.com/audiochad/auth-chad/releases/download/v0.7.0/auth-chad-client-0.7.0.tgz
 ```
 
 To build it from a release tag instead:
 
 ```sh
-git clone --depth 1 --branch v0.6.0 https://github.com/audiochad/auth-chad
+git clone --depth 1 --branch v0.7.0 https://github.com/audiochad/auth-chad
 cd auth-chad/js/client
-npm ci && npm run build && npm pack        # writes auth-chad-client-0.6.0.tgz
-cd /path/to/app && npm install /path/to/auth-chad-client-0.6.0.tgz
+npm ci && npm run build && npm pack        # writes auth-chad-client-0.7.0.tgz
+cd /path/to/app && npm install /path/to/auth-chad-client-0.7.0.tgz
 ```
 
 The build needs Node 22 or later, the Rust toolchain of `rust/rust-toolchain.toml` with the `wasm32-unknown-unknown`

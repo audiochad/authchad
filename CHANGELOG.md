@@ -5,10 +5,10 @@ version (0.x) may change the API. The spec has its own draft number and profile 
 a git tag `vX.Y.Z`. Depend on a tag:
 
 ```toml
-auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.6.0", features = ["axum", "sqlite"] }
+auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.7.0", features = ["axum", "sqlite"] }
 ```
 
-## Unreleased
+## 0.7.0 (2026-12-06)
 
 - **Rename a device:** `PATCH /devices/{id}` with `{"name": ...}` renames a device of the signed-in account, with the
   name rules of a device request. It needs no fresh login, as for `DELETE /devices/{id}`; another account's or a
