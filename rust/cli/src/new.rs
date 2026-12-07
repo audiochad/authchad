@@ -156,7 +156,7 @@ mod tests {
             let dir = scratch(if postgres { "built-pg" } else { "built" });
             write(&dir, postgres).unwrap();
             let cargo = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap();
-            let git = format!("git = \"https://github.com/audiochad/auth-chad\", tag = \"{TAG}\"");
+            let git = format!("git = \"https://github.com/audiochad/authchad\", tag = \"{TAG}\"");
             let local = format!("path = \"{}\"", workspace.join("auth-chad").display());
             std::fs::write(dir.join("Cargo.toml"), cargo.replace(&git, &local)).unwrap();
             let status = std::process::Command::new(env!("CARGO"))

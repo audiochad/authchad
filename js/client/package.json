@@ -5,7 +5,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/audiochad/auth-chad.git",
+    "url": "git+https://github.com/audiochad/authchad.git",
     "directory": "js/client"
   },
   "private": true,

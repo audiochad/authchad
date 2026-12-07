@@ -15,13 +15,13 @@ module.
 The package is not on npm yet. Each release has the built tarball as an asset (`auth-chad-client-<version>.tgz`):
 
 ```sh
-npm install https://github.com/audiochad/auth-chad/releases/download/v0.7.0/auth-chad-client-0.7.0.tgz
+npm install https://github.com/audiochad/authchad/releases/download/v0.7.0/auth-chad-client-0.7.0.tgz
 ```
 
 To build it from a release tag instead:
 
 ```sh
-git clone --depth 1 --branch v0.7.0 https://github.com/audiochad/auth-chad
+git clone --depth 1 --branch v0.7.0 https://github.com/audiochad/authchad
 cd auth-chad/js/client
 npm ci && npm run build && npm pack        # writes auth-chad-client-0.7.0.tgz
 cd /path/to/app && npm install /path/to/auth-chad-client-0.7.0.tgz
