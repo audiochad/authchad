@@ -51,7 +51,9 @@ address MAY fill in the form, and nothing else.
    sealed identity) with a key proof. The server checks it, marks it as used, and gives it back with the purpose
    `link_by_email` for as long as the mail works, but at most 30 minutes† after the first such request. The state of the
    mail has the name. A login with this purpose signs nobody in, and confirms nothing. A request for a mail that names no
-   login clears the cookie of a login that waits.
+   login clears the cookie of a login that waits. Each request for a mail with the login gives a new text. The sign-in
+   compares names, so a mail that was asked for with an older text of the same login links it too, while that mail works;
+   the commit that links uses the text up.
 3. **The sign-in** carries the person's consent: `link` with the name that the page showed, or `identity`. It is linked
    only if the state that the client gives back names the same login, the client has that login, and the consent names it.
    A link from another client without the state links nothing. The commit of the sign-in marks the login as used and

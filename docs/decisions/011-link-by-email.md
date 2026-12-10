@@ -14,7 +14,9 @@ the account first": the sign-in by email link of the same client is that proof. 
 - **Only the mailbox decides which account opens.** The provider's address can fill the form, and nothing else. The person
   can type another address, so a hidden address (Apple's relay) or a changed one works.
 - **The login waits in the client where it happened**: a cookie of the browser, or a text that works with the key of the
-  native app only. It waits for one mail at a time, and for 30 minutes in all.
+  native app only. It waits for 30 minutes in all. Each request for a mail with it gives the client a new text, which
+  works as long as that mail. The check compares the names of the login, so an older mail that was asked for with the same
+  login links it too, while that mail works. The login is linked once.
 - **Three things must name the same login:** the request for the mail, the login in the client that finishes the sign-in,
   and the person's consent in the request that finishes it. Then the commit of the sign-in links it.
 - **A request for a mail without that name takes the login back** from the browser. So the usual form, which never shows a
@@ -44,7 +46,7 @@ link in the same step.
 | A name of the login in the request for the mail | The usual form does not send it, so a login that a stranger left is never linked by it | The page asks before the mail, and asks again before the sign-in |
 | The consent in the request that finishes the sign-in, with the name that the page showed | The person who opens the mail decides, not the one who asked for it. A login that changed after the question is not linked | The page shows the provider and the address first |
 | The login waits in a cookie or with the app's key | Another browser or device has no way to name it | The person who opens the link on the phone links on the next sign-in on the computer |
-| One link per mail, 30 minutes in all | The login is a fresh proof of the provider; a stale one should not wait for long | A slow person asks for the provider login again |
+| One link for each login, 30 minutes in all | The login is a fresh proof of the provider; a stale one should not wait for long | A slow person asks for the provider login again |
 | A sign-in that cannot link still opens the session | The mail is the hard part for the person | The page must show the answer `link` |
 | Not for an account with a passkey | The mailbox alone adds no way in to such an account ([007](007-email-links.md)) | A step-up with the passkey |
 | No new table and no schema change | The login is sealed state in the client, as every ceremony | The client keeps a cookie or a text for up to 30 minutes |
