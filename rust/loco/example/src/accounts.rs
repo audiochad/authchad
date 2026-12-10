@@ -44,8 +44,8 @@ pub fn build(ctx: &AppContext) -> Result<AppAuth> {
             write: false,
         }],
         audiences: vec![mcp],
-        id_token_keys: vec![],
         dynamic_registration: true,
+        ..Provider::default()
     };
     let accounts = Accounts { db: ctx.db.clone(), mailer: ctx.mailer.clone() };
     let auth = auth_chad_loco::build(ctx, accounts, |config| {

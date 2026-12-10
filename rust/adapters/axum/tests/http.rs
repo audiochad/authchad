@@ -228,6 +228,17 @@ fn site_full(
     keys: Option<ApiKeys>,
     e2ee: bool,
 ) -> Site {
+    site_offering(store, edit, limit, keys, e2ee, false)
+}
+
+fn site_offering(
+    store: MemStore,
+    edit: impl Fn(Config) -> Config,
+    limit: Option<u32>,
+    keys: Option<ApiKeys>,
+    e2ee: bool,
+    device_flow: bool,
+) -> Site {
     let mut config = edit(Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap());
     config.policy.recovery_key_required = false;
     let (clock, draws) = (FakeClock::default(), SeqDraws::default());
@@ -237,6 +248,7 @@ fn site_full(
         audiences: vec![MCP.into()],
         id_token_keys: vec![],
         dynamic_registration: true,
+        device_flow,
     };
     let auth = Auth::new(config, &[1; 32], store).unwrap();
     let hooks = App::default();
@@ -502,7 +514,8 @@ async fn key_bound_sessions() {
 
 #[tokio::test]
 async fn passkeys_sessions_and_events() {
-    let s = site();
+    let store = MemStore::default();
+    let s = site_offering(store.clone(), |c| c, None, None, false, false);
     let j = join(&s).await;
     let second = World::passkey(2);
     let names = json!({ "user_name": "jane", "display_name": "Jane" });
@@ -529,7 +542,10 @@ async fn passkeys_sessions_and_events() {
         events.body.as_array().unwrap().iter().map(|e| e["action"].as_str().unwrap()).collect();
     actions.sort_unstable();
     assert_eq!(actions, ["login", "logout", "passkey_add", "passkey_remove", "signup"]);
-    assert_eq!(s.call("DELETE", "/auth/sessions", &j.cookie, json!(null)).await.status, StatusCode::NO_CONTENT);
+    let user = auth_chad_core::row::Field::store(UserId::parse(&j.user).unwrap());
+    store.race(store.get::<User>(&[user]).await.unwrap().unwrap().touch());
+    let out = s.call("DELETE", "/auth/sessions", &j.cookie, json!(null)).await;
+    assert_eq!(out.status, StatusCode::NO_CONTENT, "also with another change of the account at that moment");
     assert_eq!(s.call("GET", "/hello", &j.cookie, json!(null)).await.status, StatusCode::UNAUTHORIZED);
 }
 
@@ -807,6 +823,128 @@ async fn a_connected_app_finds_its_way_from_the_api() {
     let again = [("grant_type", "refresh_token"), ("client_id", DOC), ("refresh_token", refresh)];
     let next = s.form("/oauth/token", None, &again).await;
     assert_eq!(next.status, StatusCode::OK, "reads the old client document again");
+}
+
+async fn registered(s: &Site) -> Answer {
+    let body = json!({ "redirect_uris": ["http://127.0.0.1/cb"], "client_name": "Agent" }).to_string();
+    s.send(Request::post("/oauth/register").body(Body::from(body)).unwrap()).await
+}
+
+#[tokio::test]
+async fn an_app_without_a_browser_connects_with_a_code() {
+    use auth_chad_core::rows::AuthCode;
+    let store = MemStore::default();
+    let s = site_offering(store.clone(), |c| c, None, None, false, true);
+    let j = join(&s).await;
+    let grant = auth_chad_device_grant();
+    let meta = s.send(Request::get("/.well-known/oauth-authorization-server").body(Body::empty()).unwrap()).await;
+    assert_eq!(meta.body["device_authorization_endpoint"], format!("{ISSUER}/oauth/device_authorization"));
+    let made = registered(&s).await;
+    assert_eq!(made.body["grant_types"], json!(["authorization_code", "refresh_token", grant]));
+    let body = json!({ "grant_types": [grant], "client_name": "Agent" }).to_string();
+    let made = s.send(Request::post("/oauth/register").body(Body::from(body)).unwrap()).await;
+    assert_eq!((made.status, &made.body["redirect_uris"]), (StatusCode::CREATED, &json!([])), "{}", made.body);
+    assert_eq!(
+        (&made.body["grant_types"], &made.body["response_types"]),
+        (&json!(["refresh_token", grant]), &json!([]))
+    );
+    let client = made.body["client_id"].as_str().unwrap().to_owned();
+    let start = async || {
+        let fields = [("client_id", client.as_str()), ("scope", "read"), ("resource", MCP)];
+        let asked = s.form("/oauth/device_authorization", None, &fields).await;
+        assert_eq!(asked.status, StatusCode::OK, "{}", asked.body);
+        let text = |name: &str| asked.body[name].as_str().unwrap().to_owned();
+        let page = format!("{ORIGIN}/connect");
+        assert_eq!(text("verification_uri"), page);
+        assert_eq!(text("verification_uri_complete"), format!("{page}?user_code={}", text("user_code")));
+        (text("device_code"), text("user_code"))
+    };
+    let poll = async |key: Option<&SigningKey>, code: &str| {
+        let fields = [("grant_type", grant), ("client_id", client.as_str()), ("device_code", code)];
+        s.form("/oauth/token", key, &fields).await
+    };
+    let choose = async |code: &str, allow: bool| {
+        s.call("POST", &format!("/auth/consent/device/{code}"), &j.cookie, json!({ "allow": allow })).await.status
+    };
+
+    let taken = async |key: &str| {
+        let write = auth_chad_core::shared::place(&store, key, s.clock.now(), 3600, 30).await.unwrap().unwrap();
+        store.race(write);
+    };
+    taken("app_device_ip.-").await;
+    let (device_code, code) = start().await;
+    let pending = poll(None, &device_code).await;
+    assert_eq!((pending.status, &pending.body["error"]), (StatusCode::BAD_REQUEST, &json!("authorization_pending")));
+    assert_eq!(poll(None, &device_code).await.body["error"], "slow_down");
+    let path = format!("/auth/consent/device/{code}");
+    assert_eq!(s.call("GET", &path, "", json!(null)).await.status, StatusCode::UNAUTHORIZED);
+    taken(&format!("app_user_code.{}", j.user)).await;
+    let shown = s.call("GET", &path, &j.cookie, json!(null)).await.body;
+    assert_eq!((&shown["client_name"], &shown["client_id"]), (&json!("Agent"), &json!(client)));
+    assert_eq!((&shown["user_code"], &shown["scopes"][0]["name"]), (&json!(code), &json!("read")));
+    assert!(shown.get("redirect_uri").is_none(), "it proves nothing here");
+    for (action, body) in [("", json!(null)), ("/approve", json!({})), ("/deny", json!({}))] {
+        let method = if action.is_empty() { "GET" } else { "POST" };
+        let own = s.call(method, &format!("/auth/device/{code}{action}"), &j.cookie, body).await;
+        assert_eq!(own.status, StatusCode::NOT_FOUND, "not a device of the application");
+    }
+    taken(&format!("app_user_code.{}", j.user)).await;
+    assert_eq!(choose(&code, true).await, StatusCode::NO_CONTENT);
+
+    let hash = auth_chad_core::token_hash(&device_code);
+    let row = store.get::<AuthCode>(&[auth_chad_core::row::Field::store(hash)]).await.unwrap().unwrap();
+    store.race(row.touch());
+    assert_eq!(poll(None, &device_code).await.body["error"], "authorization_pending", "another poll at that moment");
+    let got = poll(None, &device_code).await.body;
+    assert_eq!((&got["token_type"], got["refresh_token"].is_string()), (&json!("Bearer"), true), "{got}");
+    assert!(got.get("device_id").is_none());
+    let bearer = |path: &str| {
+        let token = format!("Bearer {}", got["access_token"].as_str().unwrap());
+        Request::post(path).header("authorization", token).body(Body::empty()).unwrap()
+    };
+    assert_eq!(s.send(bearer("/mcp")).await.body, json!("data"));
+    assert_eq!(s.send(bearer("/change")).await.status, StatusCode::UNAUTHORIZED, "never first-party");
+    let apps = s.call("GET", "/auth/apps", &j.cookie, json!(null)).await.body;
+    let end = format!("/auth/apps/{}", apps[0]["id"].as_str().unwrap());
+    assert_eq!(s.call("DELETE", &end, &j.cookie, json!(null)).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(s.send(bearer("/mcp")).await.status, StatusCode::UNAUTHORIZED);
+
+    let (device_code, code) = start().await;
+    assert_eq!(choose(&code, false).await, StatusCode::NO_CONTENT);
+    assert_eq!(poll(None, &device_code).await.body["error"], "access_denied");
+
+    let key = SigningKey::es256(&[34; 32]).unwrap();
+    let (device_code, code) = start().await;
+    assert_eq!(choose(&code, true).await, StatusCode::NO_CONTENT);
+    assert_eq!(poll(Some(&key), &device_code).await.body["token_type"], "DPoP", "an app can offer a key");
+
+    let fields = [("device_name", "laptop"), ("client_id", client.as_str())];
+    let own = s.form("/oauth/device_authorization", Some(&key), &fields).await.body;
+    assert!(own["device_id"].is_string(), "a proof means a device of the application");
+    let (device_code, code) = (own["device_code"].as_str().unwrap(), own["user_code"].as_str().unwrap());
+    assert_eq!(choose(code, true).await, StatusCode::NOT_FOUND);
+    assert_eq!(poll(None, device_code).await.body["error"], "invalid_grant");
+    let yes = s.call("POST", &format!("/auth/device/{code}/approve"), &j.cookie, json!({})).await;
+    assert_eq!(yes.status, StatusCode::NO_CONTENT);
+    assert!(poll(Some(&key), device_code).await.body["device_id"].is_string());
+}
+
+#[tokio::test]
+async fn the_device_flow_of_apps_is_off_by_default() {
+    let s = site();
+    let j = join(&s).await;
+    let meta = s.send(Request::get("/.well-known/oauth-authorization-server").body(Body::empty()).unwrap()).await;
+    assert!(meta.body.get("device_authorization_endpoint").is_none());
+    let made = registered(&s).await;
+    assert_eq!(made.body["grant_types"], json!(["authorization_code", "refresh_token"]));
+    let client = made.body["client_id"].as_str().unwrap();
+    let fields = [("client_id", client), ("scope", "read"), ("resource", MCP)];
+    let asked = s.form("/oauth/device_authorization", None, &fields).await;
+    assert_eq!((asked.status, &asked.body["error"]), (StatusCode::BAD_REQUEST, &json!("invalid_request")));
+    let fields = [("grant_type", auth_chad_device_grant()), ("client_id", client), ("device_code", "x")];
+    assert_eq!(s.form("/oauth/token", None, &fields).await.body["error"], "invalid_dpop_proof");
+    let page = s.call("GET", "/auth/consent/device/BBBB-BBBB", &j.cookie, json!(null)).await;
+    assert_eq!(page.status, StatusCode::NOT_FOUND);
 }
 
 /// Each reading is a millisecond later than the one before. The first is the last millisecond of a second.
@@ -1231,6 +1369,7 @@ async fn a_view_changes_no_account() {
         ("PUT", "/auth/recovery/key", json!({ "verifier": "x" })),
         ("GET", "/auth/external", json!(null)),
         ("GET", "/auth/consent/x", json!(null)),
+        ("POST", "/auth/consent/device/x", json!({ "allow": true })),
     ] {
         let refused = s.call(method, path, &both, body).await;
         assert_eq!(

@@ -6,7 +6,7 @@ use auth_chad_core::{Code, CommitError, DeviceId, GrantId, Store, Tenant, UnixTi
 use auth_chad_device::{self as device, Poll};
 use auth_chad_jose::KeySet;
 use auth_chad_provider::{
-    self as provider, AuthorizeError, Choice, ClientAuth, Exchange, Parameters, TokenRequest, authorize,
+    self as provider, AuthorizeError, Choice, ClientAuth, DeviceAsk, Exchange, Parameters, TokenRequest, authorize,
 };
 use axum::extract::rejection::FormRejection;
 use axum::extract::{Form, Path, Query, State};
@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 use crate::e2ee::{self, DeviceEnvelope};
 use crate::extract::{FreshLogin, InPerson, MaybeProof, Public, Seen};
-use crate::{By, Hooks, Parts, Refusal, Refused, Service};
+use crate::{By, DECISIONS, Hooks, Parts, Refusal, Refused, Service, committed};
 
 type St<A> = State<Arc<A>>;
 type Result<T> = core::result::Result<T, Refused>;
@@ -47,6 +47,7 @@ pub(crate) fn router<A: Service, T>(auth: Arc<A>) -> Router<T> {
 pub(crate) fn account_routes<A: Service>(router: Router<Arc<A>>) -> Router<Arc<A>> {
     router
         .route("/consent/{id}", get(consent::<A>).post(decide::<A>))
+        .route("/consent/device/{code}", get(device_consent::<A>).post(device_decide::<A>))
         .route("/apps", get(apps::<A>))
         .route("/apps/{id}", delete(end_app::<A>))
         .route("/device/{code}", get(waiting::<A>))
@@ -328,6 +329,13 @@ async fn device_token<A: Service>(p: &Parts<'_, A>, issued: &device::Issued) -> 
     .into_response())
 }
 
+async fn connected_code<A: Service>(p: &Parts<'_, A>, code: Option<&str>) -> core::result::Result<bool, Token> {
+    Ok(match code {
+        Some(code) => provider::is_device_code(p.store, code).await?,
+        None => false,
+    })
+}
+
 async fn token<A: Service>(
     State(auth): St<A>,
     Public(ip): Public,
@@ -342,6 +350,22 @@ async fn token<A: Service>(
     let need = |v: &Option<String>| v.clone().ok_or(Token::from(Code::InvalidRequest));
     match f.grant_type.as_str() {
         device::DEVICE_CODE_GRANT => {
+            let code = f.device_code.as_deref();
+            if p.provider.device_flow && (proof.is_none() || connected_code(&p, code).await?) {
+                let (client_id, device_code) = (need(&f.client_id)?, need(&f.device_code)?);
+                let url = format!("{}/token", base(auth.as_ref()));
+                let assertion = f.client_assertion.as_deref();
+                let client = ClientAuth { client_id: &client_id, assertion, token_endpoint: &url };
+                let request = TokenRequest::Device { device_code: &device_code };
+                let call = Exchange { auth: client, request, proof: proof.as_ref() };
+                let d = provider::exchange(&ctx, p.store, &mut draws, p.provider, call).await?;
+                return match (p.store.commit(d.writes).await, d.out) {
+                    (Ok(()), out) => Ok(Json(out?).into_response()),
+                    (Err(CommitError::Stale(_)), Ok(_)) => Err(Code::Pending.into()),
+                    (Err(CommitError::Stale(_)), Err(code)) => Err(code.into()),
+                    (Err(e), _) => Err(e.into()),
+                };
+            }
             let proof = proof.ok_or(Code::DpopProof)?;
             let code = need(&f.device_code)?;
             let d = device::poll(&ctx, p.store, &mut draws, &code, &proof).await?;
@@ -420,16 +444,21 @@ async fn register<A: Service>(
         return Err(Code::InvalidRequest.into());
     }
     let ctx = p.ctx(Tenant::ROOT, ip.as_deref());
-    let d = provider::register(&ctx, &mut p.draws(), &body)?;
+    let d = provider::register(&ctx, &mut p.draws(), p.provider, &body)?;
     p.store.commit(d.writes).await?;
-    let uris: Value = serde_json::from_str(&d.out.redirect_uris).unwrap_or_default();
+    let uris: Vec<String> = serde_json::from_str(&d.out.redirect_uris).unwrap_or_default();
+    let redirects = !uris.is_empty();
+    let mut grants: Vec<&str> = redirects.then_some("authorization_code").into_iter().collect();
+    grants.push("refresh_token");
+    grants.extend(p.provider.device_flow.then_some(device::DEVICE_CODE_GRANT));
+    let responses: &[&str] = if redirects { &["code"] } else { &[] };
     let out = json!({
         "client_id": d.out.id,
         "client_name": d.out.name,
         "redirect_uris": uris,
         "token_endpoint_auth_method": "none",
-        "grant_types": ["authorization_code", "refresh_token"],
-        "response_types": ["code"],
+        "grant_types": grants,
+        "response_types": responses,
         "client_id_issued_at": d.out.created,
     });
     Ok((StatusCode::CREATED, Json(out)).into_response())
@@ -437,7 +466,14 @@ async fn register<A: Service>(
 
 #[derive(Deserialize)]
 struct DeviceForm {
-    device_name: String,
+    #[serde(default)]
+    device_name: Option<String>,
+    /// A connected app sends its ID, and no proof.
+    #[serde(default)]
+    client_id: Option<String>,
+    /// For a connected app: the API that the token is for.
+    #[serde(default)]
+    resource: Option<String>,
     #[serde(default)]
     scope: String,
     #[serde(default)]
@@ -470,8 +506,12 @@ async fn device_authorization<A: Service>(
     form: core::result::Result<Form<DeviceForm>, FormRejection>,
 ) -> core::result::Result<Json<Value>, Token> {
     let Form(f) = form.map_err(|_| Code::InvalidRequest)?;
-    let proof = proof?.0.ok_or(Code::DpopProof)?;
     let p = auth.auth();
+    if let (true, Ok(MaybeProof(None)), Some(client_id)) = (p.provider.device_flow, &proof, &f.client_id) {
+        return connected_device(&p, ip.as_deref(), client_id, &f).await;
+    }
+    let name = f.device_name.as_deref().ok_or(Code::InvalidRequest)?;
+    let proof = proof?.0.ok_or(Code::DpopProof)?;
     if !p.hooks.may_request_device(&f.scope, &f.data).await {
         return Err(Code::InvalidScope.into());
     }
@@ -481,7 +521,7 @@ async fn device_authorization<A: Service>(
         return Err(Code::InvalidRequest.into());
     }
     let ctx = p.ctx(Tenant::ROOT, ip.as_deref());
-    let ask = device::Request { name: &f.device_name, scope: &f.scope, data: &f.data, enc_key };
+    let ask = device::Request { name, scope: &f.scope, data: &f.data, enc_key };
     let d = match f.device_id.as_deref() {
         Some(id) => {
             let id = DeviceId::parse(id).ok_or(Code::InvalidRequest)?;
@@ -490,8 +530,7 @@ async fn device_authorization<A: Service>(
         None => device::request(&ctx, &mut p.draws(), &proof, ask)?,
     };
     p.store.commit(d.writes).await?;
-    let origin = p.config.origins.first().map_or("", AsRef::as_ref);
-    let page = format!("{origin}{}", p.paths.device);
+    let page = page(&p, &p.paths.device);
     Ok(Json(json!({
         "device_code": d.out.device_code,
         "user_code": d.out.user_code,
@@ -501,6 +540,36 @@ async fn device_authorization<A: Service>(
         "interval": d.out.interval,
         "device_id": d.out.device,
     })))
+}
+
+/// The address of a page of the application.
+fn page<A: Service>(p: &Parts<'_, A>, path: &str) -> String {
+    format!("{}{path}", p.config.origins.first().map_or("", AsRef::as_ref))
+}
+
+/// The device flow of a connected app: a registered client without a key.
+async fn connected_device<A: Service>(
+    p: &Parts<'_, A>,
+    ip: Option<&str>,
+    client_id: &str,
+    f: &DeviceForm,
+) -> core::result::Result<Json<Value>, Token> {
+    let ctx = p.ctx(Tenant::ROOT, ip);
+    let ask = DeviceAsk { client_id, scope: &f.scope, resource: f.resource.as_deref() };
+    for _ in 0..DECISIONS {
+        let made = provider::device_start(&ctx, p.store, &mut p.draws(), p.provider, ip, ask).await?;
+        let Some(d) = committed(p.store, made).await? else { continue };
+        let page = page(p, &p.paths.app_device);
+        return Ok(Json(json!({
+            "device_code": d.device_code,
+            "user_code": d.user_code,
+            "verification_uri": page,
+            "verification_uri_complete": format!("{page}?user_code={}", d.user_code),
+            "expires_in": d.expires_in,
+            "interval": d.interval,
+        })));
+    }
+    Err(Code::RateLimited.into())
 }
 
 #[derive(Serialize)]
@@ -522,6 +591,12 @@ struct ScopeBody {
     write: bool,
 }
 
+impl From<provider::Scope> for ScopeBody {
+    fn from(s: provider::Scope) -> Self {
+        Self { name: s.name, description: s.description, write: s.write }
+    }
+}
+
 async fn consent<A: Service>(
     seen: Seen,
     _who: InPerson,
@@ -530,13 +605,12 @@ async fn consent<A: Service>(
 ) -> Result<Json<ConsentBody>> {
     let p = auth.auth();
     let c = provider::consent(&seen.ctx(&p, Tenant::ROOT), p.store, p.provider, &id).await?;
-    let scope = |s: provider::Scope| ScopeBody { name: s.name, description: s.description, write: s.write };
     Ok(Json(ConsentBody {
         client_name: c.client.name,
         client_id: c.client.id,
         redirect_uri: c.redirect_uri,
         audience: c.audience,
-        scopes: c.scopes.into_iter().map(scope).collect(),
+        scopes: c.scopes.into_iter().map(Into::into).collect(),
         first_party: c.first_party,
         needs_fresh: c.needs_fresh,
     }))
@@ -560,6 +634,70 @@ async fn decide<A: Service>(
     let d = provider::decide(&ctx, p.store, &mut p.draws(), p.provider, &who.0, &id, choice).await?;
     p.store.commit(d.writes).await?;
     Ok(Json(json!({ "redirect": d.out })))
+}
+
+#[derive(Serialize)]
+struct DeviceConsentBody {
+    /// The app chose it. It proves nothing.
+    client_name: String,
+    client_id: String,
+    /// When the app registered.
+    client_created: UnixTime,
+    /// The person compares it with the code on the device.
+    user_code: String,
+    audience: String,
+    scopes: Vec<ScopeBody>,
+    needs_fresh: bool,
+    ip: Option<String>,
+    created: UnixTime,
+}
+
+async fn device_consent<A: Service>(
+    seen: Seen,
+    who: InPerson,
+    State(auth): St<A>,
+    Path(code): Path<String>,
+) -> Result<Json<DeviceConsentBody>> {
+    let p = auth.auth();
+    per_user(&p, &who).await?;
+    let ctx = seen.ctx(&p, Tenant::ROOT);
+    for _ in 0..DECISIONS {
+        let made = provider::device_consent(&ctx, p.store, p.provider, who.user()?, &code).await?;
+        let Some(found) = committed(p.store, made).await? else { continue };
+        let c = found.map_err(Refused)?;
+        return Ok(Json(DeviceConsentBody {
+            client_name: c.client.name,
+            client_id: c.client.id,
+            client_created: c.client.created,
+            user_code: c.user_code,
+            audience: c.audience,
+            scopes: c.scopes.into_iter().map(Into::into).collect(),
+            needs_fresh: c.needs_fresh,
+            ip: c.ip,
+            created: c.created,
+        }));
+    }
+    Err(Refused(Code::Conflict))
+}
+
+async fn device_decide<A: Service>(
+    seen: Seen,
+    who: InPerson,
+    State(auth): St<A>,
+    Path(code): Path<String>,
+    Json(b): Json<DecideBody>,
+) -> Result<StatusCode> {
+    let p = auth.auth();
+    per_user(&p, &who).await?;
+    let choice = if b.allow { Choice::Allow } else { Choice::Deny };
+    let ctx = seen.ctx(&p, Tenant::ROOT);
+    for _ in 0..DECISIONS {
+        let made = provider::device_decide(&ctx, p.store, &mut p.draws(), p.provider, &who.0, &code, choice).await?;
+        if let Some(done) = committed(p.store, made).await? {
+            return done.map(|()| StatusCode::NO_CONTENT).map_err(Refused);
+        }
+    }
+    Err(Refused(Code::Conflict))
 }
 
 #[derive(Serialize)]

@@ -30,7 +30,8 @@ use auth_chad_core::member::Columns;
 use auth_chad_core::rows::{Device, DeviceKind, DeviceRequest, User};
 use auth_chad_core::schema::Feature;
 use auth_chad_core::{
-    Authenticated, Clock, CommitError, Config, Ctx, Draws, Error, Keys, Store, Tenant, UnixTime, UserId, Writes,
+    Authenticated, Clock, Code, CommitError, Config, Ctx, Decision, Draws, Error, Keys, Store, Tenant, UnixTime,
+    UserId, Writes,
 };
 use auth_chad_jose::KeySet;
 use auth_chad_provider::Provider;
@@ -466,6 +467,8 @@ pub struct Paths {
     pub consent: Box<str>,
     /// The page that approves devices. It gets `?user_code=<code>`.
     pub device: Box<str>,
+    /// The page that connects an app with a code, for `Provider::device_flow`. It gets `?user_code=<code>`.
+    pub app_device: Box<str>,
     /// The page that continues after another provider. It gets `?purpose=<purpose>`, or `?error=<code>`.
     pub external: Box<str>,
     /// The audience of bearer tokens that [`ConnectedApp`] accepts.
@@ -517,6 +520,7 @@ impl<S: Store> Auth<S> {
             mount: "/auth".into(),
             consent: "/consent".into(),
             device: "/device".into(),
+            app_device: "/connect".into(),
             external: "/".into(),
             audience: config.issuer.as_ref().into(),
             login: "/".into(),
@@ -706,6 +710,14 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
     pub fn with_pages(mut self, consent: &str, device: &str) -> Self {
         self.paths.consent = consent.into();
         self.paths.device = device.into();
+        self
+    }
+
+    /// The page that connects an app with a code, for `Provider::device_flow`: `/connect` by default. It is another page than
+    /// the one that approves the application's own devices.
+    #[must_use]
+    pub fn with_app_device_page(mut self, page: &str) -> Self {
+        self.paths.app_device = page.into();
         self
     }
 
@@ -983,6 +995,18 @@ pub async fn deliver<A: Service>(auth: &A) -> Result<u32, Error> {
 async fn revoke<A: Service>(auth: &A) -> Result<u32, Error> {
     let tokens = |kind: &str| kind == auth_chad_oidc::EXTERNAL_REVOKE;
     deliver_pass(auth.auth().store, &Sender(auth), &Now(auth), tokens, REVOCATIONS).await
+}
+
+/// How often a handler decides again when [`committed`] gives `None`. Each time, another commit succeeded.
+pub(crate) const DECISIONS: usize = 32;
+
+/// Commits a decision. `None` after a conflict: decide again, from what is in the store then.
+pub(crate) async fn committed<T>(store: &impl Store, made: Decision<T>) -> Result<Option<T>, Error> {
+    match store.commit(made.writes).await {
+        Ok(()) => Ok(Some(made.out)),
+        Err(CommitError::Backend) => Err(Code::Backend.into()),
+        Err(CommitError::Duplicate(_) | CommitError::Stale(_)) => Ok(None),
+    }
 }
 
 /// The clock of a running [`Auth`], read again for each use.
