@@ -143,6 +143,9 @@ pub(crate) struct SessionBody {
     /// With end-to-end encryption: the identity key, sealed for the passkey that was used.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) envelope: Option<Envelope>,
+    /// After a sign-in by email link that should link a login at another provider: `linked`, or the code of the refusal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) link: Option<&'static str>,
 }
 
 fn set_cookie(secure: bool, value: &str, max_age: u64) -> Option<HeaderValue> {
@@ -168,6 +171,17 @@ pub(crate) fn opened<A: Service>(
     bind: Bind,
     envelope: Option<Envelope>,
 ) -> Response {
+    opened_with(p, user, opened, bind, envelope, None)
+}
+
+pub(crate) fn opened_with<A: Service>(
+    p: &Parts<'_, A>,
+    user: UserId,
+    opened: Opened,
+    bind: Bind,
+    envelope: Option<Envelope>,
+    link: Option<&'static str>,
+) -> Response {
     let cookie = match bind {
         Bind::Cookie => set_cookie(p.secure, &opened.token, opened.expires_in),
         Bind::Key { .. } => None,
@@ -178,12 +192,19 @@ pub(crate) fn opened<A: Service>(
         access_token: cookie.is_none().then_some(opened.token),
         expires_in: opened.expires_in,
         envelope,
+        link,
     };
     let mut res = Json(body).into_response();
     if let Some(value) = cookie {
         res.headers_mut().insert(header::SET_COOKIE, value);
         // A new login is nobody's view.
         if let Some(value) = named_cookie(view_cookie_name(p.secure), p.secure, "", 0, "Strict") {
+            res.headers_mut().append(header::SET_COOKIE, value);
+        }
+        // Nor does it link a provider login of somebody else. With a passkey, the person who proved the mailbox can still
+        // link it with `external/link` after a step-up.
+        let waits = link == Some(Code::StepUp.as_str());
+        if let Some(value) = crate::external::clear_waiting(p).filter(|_| !waits) {
             res.headers_mut().append(header::SET_COOKIE, value);
         }
     }
@@ -388,6 +409,7 @@ async fn renew<A: Service>(State(auth): St<A>, req: axum::extract::Request) -> R
         access_token: Some(opened.token),
         expires_in: opened.expires_in,
         envelope: None,
+        link: None,
     }))
 }
 
@@ -437,6 +459,7 @@ async fn view<A: Service>(
         access_token: cookie.is_none().then_some(done.out.token),
         expires_in: done.out.expires_in,
         envelope: None,
+        link: None,
     };
     let mut res = Json(body).into_response();
     if let Some(value) = cookie {

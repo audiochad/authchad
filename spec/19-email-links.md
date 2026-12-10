@@ -61,6 +61,9 @@ A token or state that is unknown, used, expired or for another purpose is `cerem
 when something changed since the mail: the account is disabled, has a passkey and the setting does not allow it, or
 another account has the address. The account is required at its version in the commit.
 
+With the setting "link by email" of a provider, the request for the mail and the sign-in can also name a login at that
+provider, which the sign-in then links ([20](20-provider-sign-in.md#linking-with-the-first-email-link)).
+
 A request without a key proof gets a cookie, so it needs an allowed `Origin` ([04](04-sessions.md#cookie-sessions)). A
 request with a key proof gets a key-bound session, also for a native application.
 
@@ -71,7 +74,8 @@ so the link still works. The event is `signup` or `login`, with the target `emai
 
 ## The session
 
-A session records its **method** in a required column: `passkey`, `email_link` or `external` ([20](20-provider-sign-in.md)).
+A session records its **method** in a required column: `passkey`, `email_link`, `external` ([20](20-provider-sign-in.md)) or
+`carried_over` ([21](21-carry-over.md)).
 The credential column holds the ID of the passkey, and is empty for `email_link`. A session with another method is refused. `GET session` and `GET sessions`
 always have the field `method`. It is `null` for a device and for a view.
 

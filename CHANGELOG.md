@@ -22,6 +22,22 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", fea
   with your prefix (and schema). Without it, everything works, and the pass stays slow. **Breaking (minor version):**
   `Sql::prune` takes no table and gives every statement of a pass; `row::Index` has `columns` in place of `column`.
   PostgreSQL needs version 13 or newer (`gen_random_uuid`).
+- **A registered client lives at least as long as its refresh tokens** (spec 08). A client of `POST oauth/register` could
+  expire 45 days before its refresh token, and the app was then `invalid_client`. Each exchange of a code or a refresh token
+  now keeps the client. One that never got a token is removed after 7 days, and not after 90.
+- **A provider login that finds no account can be linked by the first email link, as an opt-in** (spec 20, decision 011,
+  recipe `provider-sign-in`). With `ProviderSignIn::link_by_email`, the login waits in its browser or with the key of
+  its native app. `POST sign-in/email` and `POST sign-in/email/finish` take `link` (its name from the new `GET
+  external/waiting`) or `identity`, and the sign-in links it if the request for the mail, the client and the consent
+  name the same login. Only the mailbox decides which account opens. The answer of the sign-in has `link`: `linked`,
+  `taken`, `step_up_required` or `ceremony_invalid`. A request for a mail without it, a logout and every new session in
+  the browser take a waiting login back. The sign-in at such a provider asks for the account chooser (`confirm_prompt`).
+  No schema change. **API additions:** `ProviderSignIn::link_by_email`, `Config::links_by_email`,
+  `auth_chad_oidc::by_email`, `Identity::waiting_name`, `SignedIn::link`, `ceremony::{start_until, is_used}`, the field
+  `link` of `POST external/link`, `waitingLogin`, `linkWarning` and `link` in the script and the TypeScript client,
+  `sign_in_by_email_to_link`, `sign_in_with_code_and_link`, `Session::link` and `CodeSent::identity` in the Rust client.
+  **Breaking (minor version):** `email::sign_in::start` takes the name of a login, and a literal of `ProviderSignIn` or
+  `SignedIn` needs the new field.
 - **The device flow (RFC 8628) for connected apps without a key, as an opt-in** (spec 08, decision 009, recipe
   `connected-apps`): `Provider::device_flow` lets a registered public client, for example an agent without a browser, get the
   same grant as with the authorization code flow. Off by default. New routes: `GET` and `POST consent/device/{code}`. The page is
@@ -56,6 +72,18 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", fea
   every method without a passkey that is on has `with_passkey`. Off by default; fresh logins do not change. **API
   additions:** `Config::{long_passkey_sessions, passkey_sessions_are_long}`. **Breaking (minor version):** `ConfigError` has
   the variant `LongPasskeySessions`.
+- **Carrying over an old login** (spec 21, decision 010, recipe `carry-over`), for an application that moves to authchad:
+  `Config::with_carry_over` and `carry_over_session` open a session in exchange for a session that the application
+  checked. It is never fresh, and ends when the old one would have. `provider::carry_over` takes over the grant of a connected app by the hash of its tokens,
+  and `provider::carry_over_client` its registered client. **API additions:** `Method::CarriedOver`, `WithoutPasskey::CarriedOver`,
+  `carried_end`, `core::carry`, `session::{carry_over, CheckedOldSession}`, `provider::{OldGrant, OldToken, Carried}`. `SessionMethod` of
+  the TypeScript client has `carried_over`. While the setting is on, disabling, recovery, "log out everywhere" and a first
+  passkey that replaces the other logins close the account for old logins, suspending and ending a membership close it in
+  that tenant, and the marks of old rows never expire. `carry::close` takes the tenant.
+- **A registered client from a release before schema version 10 lives as long as its refresh tokens.** The migration to
+  version 10 sets its end to that of the last refresh token of its grants, and 30 days more. **A database that ran an
+  unreleased version 10** runs this once, with your prefix (and schema):
+  `UPDATE auth_clients SET expires = (SELECT MAX(t.expires) FROM auth_tokens t JOIN auth_grants g ON g.id = t."grant" WHERE g.client = auth_clients.id AND t.kind = 'refresh') + 2592000 WHERE kind = 'registered' AND expires < (SELECT MAX(t.expires) FROM auth_tokens t JOIN auth_grants g ON g.id = t."grant" WHERE g.client = auth_clients.id AND t.kind = 'refresh') + 2592000;`
 - **The time of a request is one reading of the clock.** The seconds and the milliseconds came from two readings, so at the end of a
   second an event or an entry of the outbox could sort almost a second too late. A clock of `with_sources` now
   gives the milliseconds too, where the system clock did before. **API addition:** `Clock::now_millis`, with a default of 0

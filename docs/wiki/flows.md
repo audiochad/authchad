@@ -153,6 +153,9 @@ for the action carries it. `Confirmed<A>` accepts it; `FreshLogin` does not. It 
 account. The answer is a new session with that passkey. The passkey also replaces the email link, unless
 `EmailLinks::with_passkey` is on: the other sessions and the connected apps of the account end in the same commit.
 
+With `ProviderSignIn::link_by_email`, the request for the mail and the sign-in can name a provider login that waits in
+the same client. The sign-in then links it in its commit ([decision 011](../decisions/011-link-by-email.md)).
+
 See the [recipe](../recipes/email-links.md) and [spec 19](../../spec/19-email-links.md).
 
 ## Sign-in with another provider
@@ -301,6 +304,16 @@ sequenceDiagram
 | Rows | `device_requests` | Two rows of `codes`: the polls change one, the choice changes the other |
 | Page and routes | `Paths::device`, `device/{code}` | `Paths::app_device`, `consent/device/{code}` |
 | Gets | A first-party token, or the token of a machine | A grant with scopes and one audience |
+
+## Carrying over an old login
+
+An application that moves to authchad can keep its sessions and connected apps. It has no route of the library.
+
+- **A session:** your route checks the old session, and `carry_over_session` decides a session with the method
+  `carried_over` for the same client. You commit it with the end of the old one.
+- **A connected app:** a script gives `provider::carry_over` the hash of each refresh token. It can run again.
+
+The rules are in [spec 21](../../spec/21-carry-over.md), the code in the [recipe](../recipes/carry-over.md).
 
 ## After the commit: outbox and worker
 

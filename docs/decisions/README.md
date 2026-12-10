@@ -18,3 +18,5 @@ decision that changes gets a new page that names the old one.
 | [007](007-email-links.md) | Sign-in by email link, as an opt-in. Amends 001 | 2026-12-09 |
 | [008](008-provider-sign-in.md) | Sign-in with another provider (Apple, Google), as an opt-in. Amends 001 and 007 | 2026-12-09 |
 | [009](009-app-device-flow.md) | The device flow for connected apps without a key, as an opt-in | 2026-12-10 |
+| [010](010-carry-over.md) | Carrying over the sessions and connected apps of an old login, as an opt-in | 2026-12-10 |
+| [011](011-link-by-email.md) | A provider login that finds no account is linked by the first email link, as an opt-in. Amends 008 | 2026-12-10 |

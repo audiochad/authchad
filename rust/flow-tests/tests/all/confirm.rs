@@ -113,7 +113,7 @@ fn a_code_for_one_purpose_is_none_for_another() {
         let (ctx, mut draws) = (w.ctx(), w.draws());
         let answer = Answer::Code { state: &state, code: &right };
         assert_eq!(code(sign_in::finish(&ctx, &w.store, &mut draws, CLIENT, answer).await), Some(Code::Ceremony));
-        let asked = sign_in::start(&ctx, &w.store, &mut draws, CLIENT, "jane@example.com").await.unwrap();
+        let asked = sign_in::start(&ctx, &w.store, &mut draws, CLIENT, "jane@example.com", None).await.unwrap();
         let (state, _) = done(&w, asked).await;
         assert_eq!(code(take(&w, &jane, &state, &right).await), Some(Code::Ceremony));
     });
@@ -219,7 +219,7 @@ fn the_first_passkey_replaces_the_email_link_and_ends_the_other_sessions() {
 /// Asks for a link to Jane's address, and decides its use without the commit.
 async fn decided(w: &World) -> auth_chad_core::Decision<Checked<sign_in::SignedIn>> {
     let (ctx, mut draws) = (w.ctx(), w.draws());
-    let asked = sign_in::start(&ctx, &w.store, &mut draws, CLIENT, "jane@example.com").await.unwrap();
+    let asked = sign_in::start(&ctx, &w.store, &mut draws, CLIENT, "jane@example.com", None).await.unwrap();
     let (state, asked) = done(w, asked).await;
     let limits = OpenSignup::default();
     let job = sign_in::mail(&ctx, &w.store, &mut draws, &Outbox, &limits, CLIENT, &asked, false).await;
@@ -458,5 +458,24 @@ fn a_recovery_from_before_the_first_passkey_does_not_take_the_account() {
             let soon = recovery::link_start(&w.ctx(), &w.store, &mut w.draws(), &token, NAMES).await;
             assert_eq!(code(soon), Some(Code::Pending), "a new recovery waits in full");
         }
+    });
+}
+
+#[test]
+fn a_first_passkey_that_replaces_the_mailbox_ends_the_old_logins_too() {
+    block_on(async {
+        let mut w = world(EmailLinks::default()).await;
+        w.config = w.config.clone().with_carry_over();
+        let jane = who(&w, &log_in(&w, JANE).await).await.unwrap();
+        let right = proof(&w, &jane, FIRST_PASSKEY).await;
+        let (ctx, mut draws) = (w.ctx(), w.draws());
+        let options = first_passkey_start(&ctx, &w.store, &mut draws, &right, NAMES).await.unwrap();
+        let new = new_credential(&World::passkey(3), &options);
+        let added = first_passkey_finish(&ctx, &w.store, &mut draws, &jane, &options.ceremony, &new, None, None).await;
+        done(&w, added.unwrap()).await;
+        w.config.email_links = Some(EmailLinks { with_passkey: true, ..EmailLinks::default() });
+        let old = session::CheckedOldSession { user: JANE, id: b"1", ends: w.ctx().now.plus(60) };
+        let carried = session::carry_over(&w.ctx(), &w.store, &mut w.draws(), old, Bind::Cookie).await;
+        assert_eq!(code(carried), Some(Code::Unauthenticated));
     });
 }

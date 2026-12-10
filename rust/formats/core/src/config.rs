@@ -129,6 +129,7 @@ impl Default for EmailLinks {
 }
 
 /// Sign-in with one other provider ([`Config::with_provider_sign_in`], spec 20). Every switch is off by default.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct ProviderSignIn {
     /// An identity that is not linked gets an account. The policy must allow [`SignupMode::External`].
@@ -139,11 +140,15 @@ pub struct ProviderSignIn {
     /// A person without a passkey can delete the account after a new login at this provider. Needs account deletion to be
     /// on.
     pub delete_account: bool,
+    /// A login at this provider that matches no account can wait in its client for a sign-in by email link, which links it
+    /// to the account of the mailbox if the person agrees. Needs [`EmailLinks`].
+    pub link_by_email: bool,
 }
 
 /// One realm. Build it with [`Config::new`], which applies the profile's limits.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
+#[allow(clippy::struct_excessive_bools)] // Independent settings.
 pub struct Config {
     /// Prefix of every label, for example `example/v1`. Never change it for stored data.
     pub namespace: Box<str>,
@@ -163,6 +168,8 @@ pub struct Config {
     pub email_identity: bool,
     /// Sign-in by email link is off unless the application turns it on. Off also ends the sessions that it opened.
     pub email_links: Option<EmailLinks>,
+    /// Sessions of an old login can be carried over ([`Config::with_carry_over`]). Off also ends those that were.
+    pub carry_over: bool,
     /// Issuers that can sign people in. Empty unless the application turns one on. Read it with
     /// [`Config::signs_in`], which also looks at the policy.
     pub provider_sign_in: Vec<(Box<str>, ProviderSignIn)>,
@@ -237,6 +244,7 @@ impl Config {
             email_recovery: false,
             email_identity: false,
             email_links: None,
+            carry_over: false,
             provider_sign_in: Vec::new(),
             long_passkey_sessions: false,
             ed25519_verifier_until: None,
@@ -268,6 +276,15 @@ impl Config {
         self
     }
 
+    /// For an application that had another login before: it can carry over the sessions of that login (spec 21). They are
+    /// sessions without a passkey, and each ends when the old one would have. Never with end-to-end encryption. Remove this
+    /// when the last of them is over: it ends them all.
+    #[must_use]
+    pub const fn with_carry_over(mut self) -> Self {
+        self.carry_over = true;
+        self
+    }
+
     /// Sign-in by email link, for a realm whose identifiers are proved email addresses. Never with end-to-end
     /// encryption: a mailbox cannot open the identity key.
     #[must_use]
@@ -293,6 +310,12 @@ impl Config {
         let company = self.policy.external.iter().any(|i| i.as_ref() == issuer);
         let usable = !company && !self.policy.device_bound_passkeys;
         usable.then(|| ProviderSignIn { with_passkey: self.providers_with_passkey(), ..*found })
+    }
+
+    /// Can a login at some provider wait for a sign-in by email link ([`ProviderSignIn::link_by_email`])?
+    pub fn links_by_email(&self) -> bool {
+        let on = |issuer: &str| self.signs_in(issuer).is_some_and(|s| s.link_by_email);
+        self.email_links.is_some() && self.provider_sign_in.iter().any(|(issuer, _)| on(issuer))
     }
 
     /// [`Config::signs_in`] for the `credential` of a session with [`crate::Method::External`].

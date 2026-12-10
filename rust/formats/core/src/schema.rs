@@ -42,6 +42,23 @@ fn orphans(place: &str, prefix: &Prefix) -> String {
     )
 }
 
+/// How much longer than its refresh tokens a registered client lives. `auth_chad_provider` keeps a client in use so.
+const CLIENT_SPARE_SECS: u64 = 30 * 24 * 60 * 60;
+
+/// Before version 10, a registered client could expire before the refresh tokens of its grants. Every migration to version 10
+/// makes it live as long as the last of them, and 30 days more.
+fn keep_clients(place: &str, prefix: &Prefix) -> String {
+    let (clients, grants, tokens) = (prefix.name("clients"), prefix.name("grants"), prefix.name("tokens"));
+    let last = format!(
+        "(SELECT MAX(t.\"expires\") FROM {place}\"{tokens}\" t JOIN {place}\"{grants}\" g ON g.\"id\" = t.\"grant\" \
+         WHERE g.\"client\" = \"{clients}\".\"id\" AND t.\"kind\" = 'refresh')"
+    );
+    format!(
+        "UPDATE {place}\"{clients}\" SET \"expires\" = {last} + {CLIENT_SPARE_SECS} \
+         WHERE \"kind\" = 'registered' AND \"expires\" < {last} + {CLIENT_SPARE_SECS};\n"
+    )
+}
+
 /// Nullable columns that every migration adds.
 const OPTIONAL: &[(&Table, &str)] = &[(ExternalIdentity::TABLE, "revoked")];
 
@@ -255,6 +272,7 @@ pub fn upgrade(dialect: Dialect, place: &str, prefix: &Prefix, from: u32) -> Opt
         let (table, column, value, filter) = (prefix.name(m.table.name), m.column, m.value, m.filter);
         writeln!(out, "UPDATE {place}\"{table}\" SET \"{column}\" = '{value}' WHERE {filter};").ok();
     }
+    out += &keep_clients(place, prefix);
     writeln!(out, "UPDATE {place}\"{}\" SET \"version\" = {VERSION};", prefix.name("meta")).ok();
     Some(out)
 }
@@ -324,15 +342,17 @@ mod tests {
         let index = "DROP INDEX IF EXISTS \"s\".\"auth_tokens_session\";\nDROP INDEX IF EXISTS \"s\".\"auth_tokens_expires\";\n\
             CREATE INDEX IF NOT EXISTS \"auth_tokens_session_expires\" ON \"s\".\"auth_tokens\" (\"session\", \"expires\");\n";
         let orphans = orphans("\"s\".", &Prefix::default());
+        let clients = keep_clients("\"s\".", &Prefix::default());
         assert_eq!(
             nine,
-            format!("{revoked}{method}{index}{orphans}UPDATE \"s\".\"auth_meta\" SET \"version\" = 10;\n")
+            format!("{revoked}{method}{index}{orphans}{clients}UPDATE \"s\".\"auth_meta\" SET \"version\" = 10;\n")
         );
         assert!(
             [&up, &six, &seven, &eight]
                 .iter()
                 .all(|from| from.contains("INDEX IF NOT EXISTS \"auth_tokens_session_expires\""))
         );
+        assert!([&up, &six, &seven, &eight].iter().all(|from| from.contains("\"auth_clients\" SET \"expires\"")));
         assert!([&up, &six, &seven, &eight].iter().all(|from| from.matches("\"method\" TEXT NOT NULL").count() == 1));
         assert!([&up, &six, &seven, &eight].iter().all(|from| from.matches("\"revoked\" ").count() == 1));
         for none in [0, 3, 5, 10, 11] {

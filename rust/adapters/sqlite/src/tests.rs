@@ -259,6 +259,65 @@ async fn version_8_gets_the_ml_dsa_key_of_recovery_keys() {
     assert_eq!(store.get::<RecoveryKey>(&[UserId([1; 16]).store()]).await.unwrap().unwrap().row, composite);
 }
 
+/// A release before version 10 could let a registered client expire before its refresh tokens.
+#[tokio::test]
+async fn version_9_keeps_registered_clients_as_long_as_their_refresh_tokens() {
+    use auth_chad_core::rows::{Client, ClientKind, Grant, Token, TokenKind};
+    use auth_chad_core::{GrantId, Tenant};
+    let dir = dir("upgrade9clients");
+    let path = dir.0.join("a.db");
+    let prefix = Prefix::default();
+    let client = |id: &str, kind| Client {
+        id: id.into(),
+        kind,
+        name: String::new(),
+        redirect_uris: "[]".into(),
+        jwks: None,
+        created: UnixTime(1),
+        expires: UnixTime(100),
+    };
+    let grant = Grant {
+        id: GrantId([1; 16]),
+        tenant: Tenant::ROOT,
+        user: UserId([1; 16]),
+        client: "used".into(),
+        scope: "read".into(),
+        audience: "https://api.example.com".into(),
+        jkt: None,
+        created: UnixTime(1),
+        last_used: UnixTime(1),
+    };
+    let refresh = |n: u8, expires| Token {
+        hash: [n; 32],
+        kind: TokenKind::Refresh,
+        tenant: Tenant::ROOT,
+        user: Some(UserId([1; 16])),
+        device: None,
+        session: None,
+        grant: Some(grant.id),
+        jkt: None,
+        used: false,
+        expires: UnixTime(expires),
+    };
+    let store = SqliteStore::create(&path, &prefix, 1, &[]).unwrap();
+    let rows = vec![
+        Write::insert(client("used", ClientKind::Registered)),
+        Write::insert(client("unused", ClientKind::Registered)),
+        Write::insert(grant.clone()),
+        Write::insert(refresh(1, 5000)),
+        Write::insert(refresh(2, 4000)),
+    ];
+    store.commit(rows).await.unwrap();
+    drop(store);
+    let conn = Connection::open(&path).unwrap();
+    let back = "ALTER TABLE auth_sessions DROP COLUMN method; ALTER TABLE auth_identities DROP COLUMN revoked; UPDATE auth_meta SET version = 9;";
+    conn.execute_batch(back).unwrap();
+    let store = SqliteStore::create(&path, &prefix, 1, &[]).unwrap();
+    let expires = async |id: &str| store.get::<Client>(&[Value::Text(id.into())]).await.unwrap().unwrap().row.expires;
+    assert_eq!(expires("used").await, UnixTime(5000 + 30 * 24 * 60 * 60));
+    assert_eq!(expires("unused").await, UnixTime(100));
+}
+
 #[tokio::test]
 async fn version_9_gets_the_method_of_sessions_and_the_revocation_of_identities() {
     use auth_chad_core::rows::{Session, SessionKind};

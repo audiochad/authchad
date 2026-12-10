@@ -9,8 +9,8 @@ use alloc::vec::Vec;
 
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::{Invite, MemberState, Membership, TenantRow, User};
-use auth_chad_core::token_hash;
 use auth_chad_core::{Authenticated, Code, Ctx, Decision, Draws, Error, Reader, Stored, Tenant, UserId, Write};
+use auth_chad_core::{carry, token_hash};
 
 const MAX_NAME: usize = 32;
 
@@ -133,6 +133,7 @@ pub async fn set_state(
     let action = match state {
         MemberState::Suspended => {
             writes.extend(auth_chad_session::end_in_tenant(reader, ctx.tenant, user).await?);
+            writes.extend(carry::close(ctx, reader, ctx.tenant, user).await?);
             "member_suspend"
         }
         MemberState::Active => "member_resume",
@@ -153,6 +154,7 @@ pub async fn end(
     let found = membership(ctx, reader, user).await?;
     let mut writes = Vec::from([found.delete()]);
     writes.extend(auth_chad_session::end_in_tenant(reader, ctx.tenant, user).await?);
+    writes.extend(carry::close(ctx, reader, ctx.tenant, user).await?);
     writes.push(event(ctx, draws, by, "member_end", user));
     Ok(Decision { out: (), writes })
 }

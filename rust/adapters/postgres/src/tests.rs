@@ -92,20 +92,26 @@ async fn version_9_becomes_version_10_in_one_step() {
     let back = format!(
         "ALTER TABLE {schema}.auth_sessions DROP COLUMN method; ALTER TABLE {schema}.auth_identities DROP COLUMN revoked;
          INSERT INTO {schema}.auth_identities VALUES ('https://id.example.org', '1', '\\x01', NULL, 1, 1, 1);
+         INSERT INTO {schema}.auth_clients VALUES ('used', 'registered', '', '[]', NULL, 1, 100, 1), ('unused', 'registered', '', '[]', NULL, 1, 100, 1);
+         INSERT INTO {schema}.auth_grants VALUES ('\\x01', '\\x00', '\\x01', 'used', 'read', 'https://api.example.com', NULL, 1, 1, 1);
+         INSERT INTO {schema}.auth_tokens VALUES ('\\x02', 'refresh', '\\x00', '\\x01', NULL, NULL, '\\x01', NULL, 0, 5000, 1);
          INSERT INTO {schema}.auth_tokens VALUES ('\\x01', 'refresh', '\\x00', '\\x01', NULL, NULL, NULL, NULL, 0, 9, 1),
-           ('\\x02', 'cookie', '\\x00', '\\x01', NULL, '\\x03', NULL, NULL, 0, 9, 1);
+           ('\\x03', 'cookie', '\\x00', '\\x01', NULL, '\\x03', NULL, NULL, 0, 9, 1);
          UPDATE {schema}.auth_meta SET version = 9;"
     );
     first.batch_execute(&back).await.unwrap();
     migrate(&mut first, &sql, &[]).await.unwrap();
-    let tokens = format!("SELECT string_agg(encode(\"hash\", 'hex'), ',') FROM {schema}.auth_tokens");
+    let tokens = format!("SELECT string_agg(encode(\"hash\", 'hex'), ',' ORDER BY \"hash\") FROM {schema}.auth_tokens");
     assert_eq!(
         first.query_one(&tokens, &[]).await.unwrap().get::<_, String>(0),
-        "01",
+        "01,02",
         "the token without its session is gone"
     );
     let kept = format!("SELECT \"revoked\" IS NULL AND \"linked\" = 1 FROM {schema}.auth_identities");
     assert!(first.query_one(&kept, &[]).await.unwrap().get::<_, bool>(0));
+    let clients =
+        format!("SELECT string_agg(\"id\" || '=' || \"expires\", ',' ORDER BY \"id\") FROM {schema}.auth_clients");
+    assert_eq!(first.query_one(&clients, &[]).await.unwrap().get::<_, String>(0), "unused=100,used=2597000");
     assert!(PostgresStore::new(vec![connect(&url).await], &schema, &prefix).await.is_ok());
     first.batch_execute(&format!("DROP SCHEMA {schema} CASCADE")).await.unwrap();
 }

@@ -84,7 +84,7 @@ credential of an account without a passkey.
 | Case | Result |
 |---|---|
 | The provider, or a thief of the account there | **Not stopped** for an account without a passkey. The first passkey of the owner ends what they opened, while "with passkey" is off, and unlinks the identities that they added. The identity that opened the owner's session or proved the action stays linked: **if a thief has that one**, it opens the account again when the application turns "with passkey" on everywhere |
-| The next person in a shared browser links a login that still waits there | The end of the session clears it, and a link that started in a session works in that session only. **Not stopped** if the first person closes the page during a sign-in and nobody logs out: the login waits for five minutes. The application shows the provider's account before the link |
+| The next person in a shared browser links a login that still waits there | Every new session in the browser (a passkey, a provider, an email link, a signup, a recovery) and the end of a session clear it, and a link that started in a session works in that session only. "Link by email" keeps it only after `step_up_required`, in the session of the person who proved the mailbox. **Not stopped** if the first person closes the page during a sign-in and nobody signs in or logs out: the login waits for five minutes, or up to 30 minutes for an email link, and links only with the mail that was asked for with it. The application shows the provider's account before the link |
 | A person loses the account at the provider | **Not solved** by the library if it is the only way in: the account has no identifier, so recovery by email does not find it. Ask these people to add a passkey or a second provider |
 | An attacker makes an account with the address of a victim first | The address finds no account, so the victim gets an own one. An attacker cannot link the victim's identity without the victim's login |
 | An address moves to another person (a company, a closed mailbox) | The new owner has another subject, and gets no account. The application must not connect rows by an address that this provider is not authoritative for |
@@ -101,6 +101,10 @@ credential of an account without a passkey.
 | The name of Apple's form has HTML or hidden characters | Control and direction characters and those that show nothing go, and it is cut. **The application escapes it**, as any text |
 | Somebody tests if an address has an account | No answer depends on an address. `passkey_required`, `signup_closed` and `taken` go only to the owner of the identity |
 | A thief of the session | The limits of a session without a passkey; no fresh login. A sensitive action needs a new login at a linked identity |
+| An attacker leaves a login at the provider of their own in a shared browser, so that the next person's sign-in by email link links it and gives the attacker that account ("link by email") | Refused: the request for the mail, the login in the browser and the consent in the sign-in must name the same login. The usual form names none, and a request without it takes the login back. A logout takes it back too. **Not stopped** if the attacker also asks for the mail with that login, and the victim opens it in the same browser within its minutes and agrees to link the account that the page shows. The application shows the provider and the address first |
+| A provider session of an attacker is still open in a shared browser: the victim presses "Sign in with Google", the provider gives the attacker's account without a question, and the victim agrees to link it ("link by email") | The sign-in asks the provider for its account chooser (`confirm_prompt`, `prompt=select_account` at Google). Both questions show the provider and its verified address, and `linkWarning` tells the page to warn when it is not the address of the mail, or hidden. **Not stopped** if the victim picks or confirms the attacker's account and agrees despite the warning, and at Apple, which documents no account chooser: with a relay address the victim cannot see whose account it is. The owner gets the notice `identity_changed`; with "with passkey" off, the owner's first passkey unlinks it |
+| A phisher who gets the code of a sign-in mail ("link by email") | **Not stopped**, as for the code alone, and the phisher can link a login of their own in the same step: a way in that lasts after the owner ends the session. The owner gets the notice `identity_changed`. With "with passkey" off, the owner's first passkey unlinks it |
+| A link by email that is opened in another browser or device | Signs in there, and links nothing. The login waits in the first client until it ends, at most 30 minutes |
 | A thief at the open browser of the person | **Not stopped** where the browser is still logged in at the provider: the new login is then one click. Apple and Google have no way to prove that the person typed something. An address with email links, or a passkey, stops this |
 | A proof for one action is used for another, in another session, or twice | Refused, as the emailed proof |
 | A person removes the only way in | `last_sign_in`. Two unlinks at the same moment: one commit fails |
@@ -150,9 +154,32 @@ the same accounts for 30 days without use and one year in all.
 | An account with a passkey has no linked provider, and email links are off | Only its passkey opens it, but its sessions are long too: the setting is for the whole realm |
 | A method, its "with passkey" or the policy changes later | The shorter limits apply at once, also to open sessions |
 
+## Carrying over an old login
+
+Off by default for sessions ([spec 21](spec/21-carry-over.md), [decision 010](docs/decisions/010-carry-over.md)). Only the
+application's own code can do it, and the library believes what that code says about the old login.
+
+| Case | Result |
+|---|---|
+| The application names the wrong account, or does not check the old session | **Not stopped.** Whoever can choose the account logs in as anybody. The type `CheckedOldSession` names the promise |
+| A thief of an old session exchanges it first | **Not stopped**: the thief had the session before. The thief gets a session that is not fresh and ends when the old one would have. The owner is logged out, and sees the session and its event |
+| An old session is exchanged twice, or after a logout | Refused by a mark that never expires, also if the application did not delete its row |
+| A page of another site starts the exchange with the old cookie | Refused: the cookie needs an allowed `Origin` |
+| The old login was weaker, and the person has a passkey now | Refused, unless "with passkey" is on for every method without one |
+| The account was disabled or recovered | Refused, also at the same moment |
+| A thief of an old cookie or refresh token waits until the account is enabled again, or the recovery is undone | Refused: disabling and recovery write a closed mark for the account, which stays |
+| "Log out everywhere" or a first passkey, while old rows wait | Refused: these flows write the closed mark too. **Not stopped** if the setting was off at that moment, or if the application ends everything in its own code without `carry::close` |
+| A thief of an old refresh token waits until a suspended member is resumed in a tenant, or joins it again | Refused: suspending and ending a membership write a closed mark for the account in that tenant, which stays |
+| A person ends a connected app, and the import runs again, also much later | It stays ended: the mark of the refresh token never expires |
+| An old grant was bound to a `DPoP` key | It stays bound if the application gives the thumbprint. **Not stopped** without it: a thief of the refresh token uses it first, and binds the grant to the thief's key |
+| An app refreshed at the old server after the copy | The app must connect again. Stop the old token endpoint first |
+| A stranger registers a client with the ID of an old one | Not possible: a registration gets a random ID |
+| A client had a secret | It is public afterwards. A thief of its refresh token needs no secret. One use and the detection of reuse stay |
+| Wrong units of time (milliseconds) | Refused: the end is beyond the limits |
+
 ## Weakest links, in order
 
-1. Sign-in by email link or with another provider, where an application turns it on.
+1. Sign-in by email link or with another provider, and sessions of an old login, where an application turns them on.
 2. Recovery by email, where an application enables it.
 3. Device approval by a careless user, above all with the device flow of connected apps, where an application turns it on.
 4. API keys, where an application turns them on.
