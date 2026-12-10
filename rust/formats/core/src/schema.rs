@@ -6,7 +6,7 @@ use crate::row::Row as _;
 use crate::row::{Kind, Table};
 use crate::rows::{
     CORE, DeviceRequest, Envelope, ExternalIdentity, FeatureRow, Lease, Limit, Membership, Place, RecoveryKey, Session,
-    TenantRow,
+    TenantRow, Token,
 };
 
 /// Version of the core schema.
@@ -27,6 +27,19 @@ struct Mark {
     column: &'static str,
     value: &'static str,
     filter: &'static str,
+}
+
+/// Indexes of version 10 that replace older ones: the table, the suffixes of the old names, and the suffix of the new one.
+const REPLACED: &[(&Table, &[&str], &str)] = &[(Token::TABLE, &["session", "expires"], "session_expires")];
+
+/// Before version 10, the cleanup deleted a session before its tokens, so tokens could stay without their session. Such a
+/// token works for nobody, and the cleanup of version 10 finds an old one only by chance. The migration deletes them once.
+fn orphans(place: &str, prefix: &Prefix) -> String {
+    let (tokens, sessions) = (prefix.name("tokens"), prefix.name("sessions"));
+    format!(
+        "DELETE FROM {place}\"{tokens}\" AS t WHERE t.\"session\" IS NOT NULL \
+         AND NOT EXISTS (SELECT 1 FROM {place}\"{sessions}\" s WHERE s.\"id\" = t.\"session\");\n"
+    )
 }
 
 /// How much longer than its refresh tokens a registered client lives. `auth_chad_provider` keeps a client in use so.
@@ -65,7 +78,7 @@ const OLD_SUITES: &[Mark] = &[
     Mark { table: Envelope::TABLE, column: "suite", value: "x25519", filter: "\"method\" = 'device'" },
 ];
 
-/// Migrations only add. Version 5 existed only before a release, and has no migration.
+/// Migrations add, except that version 10 replaces two indexes ([`REPLACED`]) and deletes tokens without a session. Version 5 existed only before a release, and has no migration.
 const MIGRATIONS: &[Migration] = &[
     Migration {
         from: 4,
@@ -194,14 +207,14 @@ pub fn create_table(dialect: Dialect, place: &str, prefix: &Prefix, table: &Tabl
     out += dialect.end();
     for i in table.indexes {
         let unique = if i.unique { "UNIQUE " } else { "" };
+        let columns = i.columns.iter().map(|c| format!("\"{c}\"")).collect::<alloc::vec::Vec<_>>().join(", ");
         writeln!(
             out,
-            "CREATE {unique}INDEX \"{}{}_{}\" ON {place}\"{}\" (\"{}\");",
+            "CREATE {unique}INDEX \"{}{}_{}\" ON {place}\"{}\" ({columns});",
             prefix.as_str(),
             table.name,
-            i.column,
+            i.suffix(),
             prefix.name(table.name),
-            i.column
         )
         .ok();
     }
@@ -244,6 +257,17 @@ pub fn upgrade(dialect: Dialect, place: &str, prefix: &Prefix, from: u32) -> Opt
         let (kind, table) = (dialect.kind(column.kind), prefix.name(table.name));
         writeln!(out, "ALTER TABLE {place}\"{table}\" ADD COLUMN \"{name}\" {kind} NOT NULL DEFAULT '{value}';").ok();
     }
+    for (table, old, new) in REPLACED {
+        let index = table.indexes.iter().find(|i| i.suffix() == *new)?;
+        let columns = index.columns.iter().map(|c| format!("\"{c}\"")).collect::<alloc::vec::Vec<_>>().join(", ");
+        let (p, name) = (prefix.as_str(), table.name);
+        for o in *old {
+            writeln!(out, "DROP INDEX IF EXISTS {place}\"{p}{name}_{o}\";").ok();
+        }
+        let full = prefix.name(name);
+        writeln!(out, "CREATE INDEX IF NOT EXISTS \"{p}{name}_{new}\" ON {place}\"{full}\" ({columns});").ok();
+    }
+    out += &orphans(place, prefix);
     for m in step.marks {
         let (table, column, value, filter) = (prefix.name(m.table.name), m.column, m.value, m.filter);
         writeln!(out, "UPDATE {place}\"{table}\" SET \"{column}\" = '{value}' WHERE {filter};").ok();
@@ -315,8 +339,19 @@ mod tests {
         let nine = upgrade(Dialect::Postgres, "\"s\".", &Prefix::default(), 9).unwrap_or_default();
         let method = "ALTER TABLE \"s\".\"auth_sessions\" ADD COLUMN \"method\" TEXT NOT NULL DEFAULT 'passkey';\n";
         let revoked = "ALTER TABLE \"s\".\"auth_identities\" ADD COLUMN \"revoked\" BIGINT;\n";
+        let index = "DROP INDEX IF EXISTS \"s\".\"auth_tokens_session\";\nDROP INDEX IF EXISTS \"s\".\"auth_tokens_expires\";\n\
+            CREATE INDEX IF NOT EXISTS \"auth_tokens_session_expires\" ON \"s\".\"auth_tokens\" (\"session\", \"expires\");\n";
+        let orphans = orphans("\"s\".", &Prefix::default());
         let clients = keep_clients("\"s\".", &Prefix::default());
-        assert_eq!(nine, format!("{revoked}{method}{clients}UPDATE \"s\".\"auth_meta\" SET \"version\" = 10;\n"));
+        assert_eq!(
+            nine,
+            format!("{revoked}{method}{index}{orphans}{clients}UPDATE \"s\".\"auth_meta\" SET \"version\" = 10;\n")
+        );
+        assert!(
+            [&up, &six, &seven, &eight]
+                .iter()
+                .all(|from| from.contains("INDEX IF NOT EXISTS \"auth_tokens_session_expires\""))
+        );
         assert!([&up, &six, &seven, &eight].iter().all(|from| from.contains("\"auth_clients\" SET \"expires\"")));
         assert!([&up, &six, &seven, &eight].iter().all(|from| from.matches("\"method\" TEXT NOT NULL").count() == 1));
         assert!([&up, &six, &seven, &eight].iter().all(|from| from.matches("\"revoked\" ").count() == 1));
@@ -330,8 +365,9 @@ mod tests {
         for t in TABLES {
             assert!(t.key >= 1 && t.key <= t.columns.len());
             for i in t.indexes {
-                assert!(t.position(i.column).is_some());
-                assert!(16 + t.name.len() + 1 + i.column.len() <= 63, "{} {}", t.name, i.column);
+                assert!(!i.columns.is_empty() && i.columns.iter().all(|c| t.position(c).is_some()));
+                assert!(!i.unique || i.columns.len() == 1, "the memory store checks one column");
+                assert!(16 + t.name.len() + 1 + i.suffix().len() <= 63, "{} {}", t.name, i.suffix());
             }
             assert!(t.columns.iter().all(|c| c.name != "version"));
         }

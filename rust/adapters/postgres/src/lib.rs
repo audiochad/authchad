@@ -5,7 +5,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use auth_chad_core::row::{Kind, Table};
-use auth_chad_core::rows::TABLES;
 use auth_chad_core::schema::{Dialect, Feature, VERSION};
 use auth_chad_core::sql::{Sql, parameters};
 use auth_chad_core::store::{Query, RawRow};
@@ -198,7 +197,7 @@ async fn migrate_locked(client: &mut Client, sql: &Sql, features: &[Feature]) ->
 pub async fn prune(client: &impl GenericClient, sql: &Sql, now: UnixTime) -> Result<u64, StoreError> {
     let now = i64::try_from(now.0).map_err(|_| StoreError)?;
     let mut removed = 0;
-    for text in TABLES.iter().filter_map(|t| sql.prune(t)) {
+    for text in sql.prune() {
         removed += client.execute(text.as_str(), &[&now]).await.map_err(|_| StoreError)?;
     }
     Ok(removed)

@@ -36,6 +36,18 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", fea
   `Decided`, and `device_decide` answers the `Granted` scopes.
 - **Hooks for an activity log:** `Hooks::commit_consent` commits each consent and `Hooks::commit_api_key` each new key, so
   that the application adds its own row to the same transaction. **API additions:** `NewKey`, `provider::Granted`.
+- **A cleanup pass with nothing to delete reads a fixed number of rows** (spec 10, issue 53). It read every expired token
+  of a living session in each pass: about 2.5 seconds with 500,000 sessions, with SQLite's write lock held. Now a session that
+  expires goes with all its tokens, and the pass finds the expired tokens without a session by a new index. An expired token
+  whose session is gone (for example after a race or an older server) goes when a batch reaches it, from a random point.
+  Schema version 10 replaces the indexes of `tokens` on `session` and on `expires` with one index on both, and the migration
+  deletes the tokens whose session is gone once, so that old ones do not wait for the random point. Writes wait while it
+  runs: on PostgreSQL, about 1 s for a million tokens. **A database that ran an unreleased version 10** gets the index with
+  `DROP INDEX auth_tokens_session; DROP INDEX auth_tokens_expires; CREATE INDEX auth_tokens_session_expires ON auth_tokens (session, expires);`
+  and `DELETE FROM auth_tokens AS t WHERE t.session IS NOT NULL AND NOT EXISTS (SELECT 1 FROM auth_sessions s WHERE s.id = t.session);`,
+  with your prefix (and schema). Without it, everything works, and the pass stays slow. **Breaking (minor version):**
+  `Sql::prune` takes no table and gives every statement of a pass; `row::Index` has `columns` in place of `column`.
+  PostgreSQL needs version 13 or newer (`gen_random_uuid`).
 - **A registered client lives at least as long as its refresh tokens** (spec 08). A client of `POST oauth/register` could
   expire 45 days before its refresh token, and the app was then `invalid_client`. Each exchange of a code or a refresh token
   now keeps the client. One that never got a token is removed after 7 days, and not after 90.

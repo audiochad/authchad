@@ -5,7 +5,6 @@
 use std::sync::Arc;
 
 use auth_chad_core::row::{Kind, Table};
-use auth_chad_core::rows::TABLES;
 use auth_chad_core::schema::{Dialect, Feature, VERSION};
 use auth_chad_core::sql::{Sql, parameters};
 use auth_chad_core::store::{Query, RawRow};
@@ -207,8 +206,8 @@ pub async fn check(conn: &impl ConnectionTrait, sql: &Sql) -> Result<(), OpenErr
 pub async fn prune(conn: &impl ConnectionTrait, sql: &Sql, now: UnixTime) -> Result<u64, StoreError> {
     let now = i64::try_from(now.0).map_err(|_| StoreError)?;
     let mut removed = 0;
-    for text in TABLES.iter().filter_map(|t| sql.prune(t)) {
-        let query = statement(conn, &text, vec![Value::Int(now)], core::iter::empty());
+    for text in sql.prune() {
+        let query = statement(conn, text, vec![Value::Int(now)], core::iter::empty());
         removed += conn.execute_raw(query).await.map_err(|_| StoreError)?.rows_affected();
     }
     Ok(removed)

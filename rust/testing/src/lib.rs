@@ -65,7 +65,7 @@ fn apply(tables: &mut HashMap<&'static str, Rows>, write: Write) -> Result<(), C
     let (duplicate, stale) = (CommitError::Duplicate(table.name), CommitError::Stale(table.name));
     let rows = tables.entry(table.name).or_default();
     let clash = |rows: &Rows, values: &[Value], own: Option<&[Value]>| {
-        table.indexes.iter().filter(|i| i.unique).filter_map(|i| table.position(i.column)).any(|at| {
+        table.indexes.iter().filter(|i| i.unique).filter_map(|i| table.position(i.columns.first()?)).any(|at| {
             let new = &values[at];
             *new != Value::Null && rows.iter().any(|(k, (v, _))| v[at] == *new && Some(k.as_slice()) != own)
         })
@@ -157,6 +157,7 @@ impl Store for MemStore {
     async fn prune(&self, now: UnixTime) -> Result<u64, StoreError> {
         let mut tables = self.tables.lock().unwrap();
         let mut removed = 0;
+        let mut ended = Vec::new();
         for table in TABLES {
             let Some(at) = table.position("expires") else { continue };
             let over = |v: &[Value]| matches!(v[at], Value::Int(e) if e <= i64::try_from(now.0).unwrap());
@@ -164,8 +165,12 @@ impl Store for MemStore {
             let renews = table.position("session").map(|at| (at, tables.get("sessions").cloned().unwrap_or_default()));
             let kept = |v: &[Value]| renews.as_ref().is_some_and(|(at, s)| s.contains_key(&v[*at..=*at]));
             let Some(rows) = tables.get_mut(table.name) else { continue };
+            if table.name == "sessions" {
+                ended.extend(rows.iter().filter(|(_, (v, _))| over(v)).map(|(k, _)| k[0].clone()));
+            }
+            let with_ended = |v: &[Value]| renews.as_ref().is_some_and(|(at, _)| ended.contains(&v[*at]));
             let before = rows.len();
-            rows.retain(|_, (v, _)| !over(v) || kept(v));
+            rows.retain(|_, (v, _)| !with_ended(v) && (!over(v) || kept(v)));
             removed += (before - rows.len()) as u64;
         }
         Ok(removed)

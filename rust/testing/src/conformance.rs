@@ -18,7 +18,7 @@ macro_rules! conformance {
         $crate::conformance!(@each $make; $wrap;
             rows_round_trip, inserts_are_unique, replaces_need_the_version, deletes_need_the_version,
             commits_are_atomic, requires_hold, queries_are_ordered, bulk_deletes, composite_keys, pruning,
-            pruning_keeps_what_renews_a_session,
+            pruning_keeps_what_renews_a_session, pruning_finds_orphans_among_many_tokens,
             unique_columns, order_inside_a_commit);
     };
     (@each $make:expr; $wrap:expr; $($name:ident),* $(,)?) => {$(
@@ -260,8 +260,8 @@ pub async fn pruning(store: impl Store) {
     assert_eq!(store.prune(UnixTime(10)).await, Ok(0));
 }
 
-pub async fn pruning_keeps_what_renews_a_session(store: impl Store) {
-    let session = |n: u8, expires| Session {
+fn session(n: u8, expires: u64) -> Session {
+    Session {
         id: SessionId([n; 16]),
         user: UserId([1; 16]),
         tenant: Tenant::ROOT,
@@ -276,18 +276,71 @@ pub async fn pruning_keeps_what_renews_a_session(store: impl Store) {
         actor: None,
         read_only: false,
         expires: UnixTime(expires),
-    };
-    let of = |n: u8, session: Option<u8>| Token { session: session.map(|s| SessionId([s; 16])), ..token(n, 1, 9) };
+    }
+}
+
+fn of_session(n: u8, session: Option<u8>) -> Token {
+    Token { session: session.map(|s| SessionId([s; 16])), ..token(n, 1, 9) }
+}
+
+pub async fn pruning_keeps_what_renews_a_session(store: impl Store) {
+    let of = of_session;
     let (alive, over, ended, device) = (of(1, Some(1)), of(2, Some(2)), of(3, Some(3)), of(4, None));
     let connected = Token { kind: TokenKind::Connected, ..of(5, None) };
+    let unexpired = Token { expires: UnixTime(20), ..of(6, Some(2)) };
     let mut writes = vec![Write::insert(session(1, 11)), Write::insert(session(2, 10))];
-    writes.extend([&alive, &over, &ended, &device, &connected].map(|t| Write::insert(t.clone())));
+    writes.extend([&alive, &over, &ended, &device, &connected, &unexpired].map(|t| Write::insert(t.clone())));
     store.commit(writes).await.unwrap();
     while store.prune(UnixTime(10)).await.unwrap() > 0 {}
     assert!(load(&store, &alive).await.is_some());
-    for gone in [over, ended, device, connected] {
+    assert!(load(&store, &session(2, 10)).await.is_none());
+    for gone in [over, ended, device, connected, unexpired] {
         assert!(load(&store, &gone).await.is_none(), "{gone:?}");
     }
     while store.prune(UnixTime(11)).await.unwrap() > 0 {}
     assert!(load(&store, &alive).await.is_none(), "it goes with its session");
+}
+
+/// The tokens of living sessions are more than one batch. Orphans before, among and after them still go.
+pub async fn pruning_finds_orphans_among_many_tokens(store: impl Store) {
+    let id = |n: u16, mark: u8| {
+        let mut id = [0; 16];
+        id[0] = u8::try_from(u32::from(n) * 255 / 299).unwrap();
+        id[1..3].copy_from_slice(&n.to_be_bytes());
+        id[3] = mark;
+        SessionId(id)
+    };
+    let token = |n: u16, i: u8, session: SessionId| {
+        let mut hash = [i; 32];
+        hash[..2].copy_from_slice(&n.to_be_bytes());
+        Token { hash, session: Some(session), ..of_session(0, None) }
+    };
+    let mut writes = Vec::new();
+    for n in 0..300 {
+        writes.push(Write::insert(Session { id: id(n, 0), ..session(0, 11) }));
+        writes.extend([1, 2].map(|i| Write::insert(token(n, i, id(n, 0)))));
+    }
+    let orphans = [0, 150, 299].map(|n| token(n, 3, id(n, 1)));
+    writes.extend(orphans.iter().map(|t| Write::insert(t.clone())));
+    store.commit(writes).await.unwrap();
+    for _ in 0..200 {
+        store.prune(UnixTime(10)).await.unwrap();
+        if all_gone(&store, &orphans).await {
+            break;
+        }
+    }
+    assert!(all_gone(&store, &orphans).await);
+    for n in [0, 150, 299] {
+        let left = store.find_by::<Token>("session", Value::Blob(id(n, 0).0.to_vec())).await.unwrap();
+        assert_eq!(left.len(), 2, "{n}");
+    }
+}
+
+async fn all_gone(store: &impl Store, tokens: &[Token]) -> bool {
+    for t in tokens {
+        if load(store, t).await.is_some() {
+            return false;
+        }
+    }
+    true
 }

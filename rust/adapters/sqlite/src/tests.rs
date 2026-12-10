@@ -342,10 +342,25 @@ async fn version_9_gets_the_method_of_sessions_and_the_revocation_of_identities(
         expires: UnixTime(9),
     };
     let store = SqliteStore::create(&path, &prefix, 1, &[]).unwrap();
-    store.commit(vec![Write::insert(old.clone())]).await.unwrap();
+    let token = |n: u8, session| auth_chad_core::rows::Token {
+        hash: [n; 32],
+        kind: auth_chad_core::rows::TokenKind::Cookie,
+        tenant: Tenant::ROOT,
+        user: Some(UserId([1; 16])),
+        device: None,
+        session: Some(SessionId(session)),
+        grant: None,
+        jkt: None,
+        used: false,
+        expires: UnixTime(9),
+    };
+    let rows = [Write::insert(old.clone()), Write::insert(token(1, [2; 16])), Write::insert(token(2, [3; 16]))];
+    store.commit(rows.into()).await.unwrap();
     drop(store);
     let conn = Connection::open(&path).unwrap();
-    let back = "ALTER TABLE auth_sessions DROP COLUMN method; ALTER TABLE auth_identities DROP COLUMN revoked; UPDATE auth_meta SET version = 9;";
+    let back = "ALTER TABLE auth_sessions DROP COLUMN method; ALTER TABLE auth_identities DROP COLUMN revoked; \
+        DROP INDEX auth_tokens_session_expires; CREATE INDEX auth_tokens_session ON auth_tokens (session); \
+        CREATE INDEX auth_tokens_expires ON auth_tokens (expires); UPDATE auth_meta SET version = 9;";
     conn.execute_batch(back).unwrap();
     assert!(matches!(SqliteStore::open(&path, &prefix, 1), Err(OpenError::Version(9))));
     let store = SqliteStore::create(&path, &prefix, 1, &[]).unwrap();
@@ -361,8 +376,30 @@ async fn version_9_gets_the_method_of_sessions_and_the_revocation_of_identities(
     store.commit(vec![Write::insert(identity)]).await.unwrap();
     let key = [old.id.store()];
     assert_eq!(store.get::<Session>(&key).await.unwrap().unwrap().row, old, "a row from before is a passkey session");
+    let indexes = "SELECT group_concat(name) FROM (SELECT name FROM sqlite_master WHERE tbl_name = 'auth_tokens' \
+        AND type = 'index' AND sql IS NOT NULL ORDER BY name)";
+    let names: String = conn.query_row(indexes, [], |r| r.get(0)).unwrap();
+    assert_eq!(names, "auth_tokens_device,auth_tokens_grant,auth_tokens_session_expires,auth_tokens_user");
+    let kept: String =
+        conn.query_row("SELECT group_concat(hex(substr(hash, 1, 1))) FROM auth_tokens", [], |r| r.get(0)).unwrap();
+    assert_eq!(kept, "01", "the token without its session is gone");
     conn.execute("UPDATE auth_sessions SET method = 'later'", []).unwrap();
     assert!(store.get::<Session>(&key).await.is_err(), "an unknown method is refused");
+}
+
+/// The cost of a pass must not grow with the rows that stay. Each statement reads an index, a key or a window of rows.
+#[test]
+fn every_prune_statement_searches_an_index() {
+    let conn = Connection::open_in_memory().unwrap();
+    let sql = Sql::new(Dialect::Sqlite, "", &Prefix::default());
+    conn.execute_batch(&sql.create(&[])).unwrap();
+    for text in sql.prune() {
+        let mut plan = conn.prepare(&format!("EXPLAIN QUERY PLAN {text}")).unwrap();
+        let steps: Vec<String> = plan.query_map([0], |r| r.get(3)).unwrap().map(Result::unwrap).collect();
+        let scans =
+            steps.iter().filter(|s| s.starts_with("SCAN ") && !["SCAN w", "SCAN CONSTANT ROW"].contains(&s.as_str()));
+        assert_eq!(scans.count(), 0, "{text}\n{steps:?}");
+    }
 }
 
 #[tokio::test]

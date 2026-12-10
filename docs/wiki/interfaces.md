@@ -150,7 +150,7 @@ async fn has_two_passkeys<R: Reader>(db: &R, user: UserId) -> bool {
 | `Reader::get::<T>(key)` | One row and its version |
 | `Reader::find_by::<T>(column, value)` | Rows by an indexed column |
 | `Store::commit(writes)` | All or nothing, in order |
-| `Store::prune(now)` | Removes expired rows (the worker calls it). An expired token whose session has not expired stays |
+| `Store::prune(now)` | Removes expired rows (the worker calls it). A session goes with its tokens. An expired token whose session has not expired stays. With nothing to delete, its time does not grow with the number of rows |
 | `commit_with(writes, f)` (SQLite, PostgreSQL) | Your SQL in the same transaction |
 
 ## Clock and Draws

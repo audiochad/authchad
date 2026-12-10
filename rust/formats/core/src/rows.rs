@@ -64,8 +64,9 @@ table! {
 text_enum! { TokenKind { Access => "access", Cookie => "cookie", Connected => "connected", Refresh => "refresh" } }
 
 table! {
-    /// A token is stored as its hash.
-    Token = "tokens", unique(), index(user, device, session, grant, expires) {
+    /// A token is stored as its hash. The index of `session` and `expires` finds the expired tokens without a session at
+    /// once, however many tokens of living sessions there are.
+    Token = "tokens", unique(), index(user, device, (session, expires), grant) {
         key { hash: [u8; 32] }
         kind: TokenKind,
         tenant: Tenant,

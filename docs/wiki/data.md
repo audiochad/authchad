@@ -39,7 +39,7 @@ erDiagram
 | Table | One row is | Notes |
 |---|---|---|
 | `sessions` | A login | Tenant, kind (`browser`, `cookie`, `native`), key thumbprint, `method` (`passkey`, `email_link`, `external` or `carried_over`), the ID of the passkey, the hash of the external identity or the end of the old session (empty for an email link), last passkey use (0: none), expiry |
-| `tokens` | An access, cookie, refresh or connected-app token | Stored as a hash. A used refresh token stays, so reuse is detected. An expired access token stays while its session lives: it only renews the session |
+| `tokens` | An access, cookie, refresh or connected-app token | Stored as a hash. A used refresh token stays, so reuse is detected. An expired access token stays while its session lives: it only renews the session. Indexed by session and expiry, so the cleanup finds the tokens without a session at once |
 | `devices` | An approved CLI, app or machine | Public key, kind (`user` or `machine`), scope, your `data` |
 | `device_requests` | A device waiting for approval, or an approved device that asks to be approved again | User code (hash), address, state, with e2ee the device's encryption key (`enc_key`) and its suite (`enc_suite`: `xwing` or `x25519`) |
 | `api_keys` | An API key | Hash, scopes, expiry (at most 90 days) |
