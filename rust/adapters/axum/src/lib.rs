@@ -9,6 +9,7 @@
 
 mod account;
 mod api_key;
+mod carry;
 mod e2ee;
 mod email;
 mod error;
@@ -45,6 +46,7 @@ pub use auth_chad_oidc::sign_in::SignedIn as ExternalSignedIn;
 pub use auth_chad_oidc::{Revocation, Tokens};
 pub use auth_chad_place::Done;
 pub use auth_chad_recovery::{About, Mail};
+pub use carry::carry_over_session;
 pub use error::{Refusal, Refused, RefusedApp, status};
 pub use external::{External, ExternalEvents};
 pub use extract::{
@@ -788,6 +790,7 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
     pub fn with_e2ee(mut self) -> Self {
         self.e2ee = true;
         self.config.email_links = None;
+        self.config.carry_over = false;
         self.config.provider_sign_in.clear();
         self
     }

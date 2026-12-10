@@ -4,19 +4,24 @@ use std::sync::{Arc, Mutex};
 
 use auth_chad_api_key::ApiKeys;
 use auth_chad_axum::{
-    ApiKey, Auth, By, ConnectedApp, External, FirstParty, FreshLogin, Hooks, InPerson, Mail, Refusal, ViewMode,
+    ApiKey, Auth, By, ConnectedApp, External, FirstParty, FreshLogin, Hooks, InPerson, Mail, Refusal, Refused,
+    ViewMode, carry_over_session,
 };
 use auth_chad_core::encoding::{b64, unb64_array};
 use auth_chad_core::policy::Policy;
 use auth_chad_core::rows::{DeviceKind, User};
-use auth_chad_core::{Authenticated, Clock as _, Config, Draws as _, Reader as _, SignupMode, Stored, UserId};
+use auth_chad_core::{
+    Authenticated, Clock as _, Config, Draws as _, Reader as _, SignupMode, Store as _, Stored, UnixTime, UserId, Write,
+};
 use auth_chad_dpop::{Target, prove};
 use auth_chad_jose::{Header, KeySet, sign};
 use auth_chad_keys::SigningKey;
 use auth_chad_provider::{Provider, Scope};
+use auth_chad_session::CheckedOldSession;
 use auth_chad_testing::{FakeClock, ISSUER, MemStore, ORIGIN, RP_ID, SeqDraws, SoftAuthenticator, World};
 use axum::Router;
 use axum::body::Body;
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::routing::{get, post};
 use http_body_util::BodyExt;
@@ -512,6 +517,64 @@ async fn key_bound_sessions() {
     let renewed = with(&key, "POST", "/auth/session", &token).await;
     let next = renewed.body["access_token"].as_str().unwrap().to_owned();
     assert_eq!(with(&key, "GET", "/hello", &next).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn an_old_session_becomes_a_session_of_the_same_client() {
+    let store = MemStore::default();
+    let user = UserId([7; 16]);
+    let row = User {
+        id: user,
+        identifier: None,
+        created: UnixTime(1),
+        disabled: false,
+        hold_until: None,
+        recovered_at: None,
+    };
+    store.commit(vec![Write::insert(row)]).await.unwrap();
+    let (clock, draws) = (FakeClock::default(), SeqDraws::default());
+    let config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap().with_carry_over();
+    let auth = Auth::new(config, &[1; 32], store).unwrap().with_sources(clock.clone(), draws.clone());
+    let auth = Arc::new(auth);
+    let (state, ends) = (Arc::clone(&auth), clock.now().plus(1000));
+    let carry = move |request: Parts, old: String| {
+        let auth = Arc::clone(&state);
+        async move {
+            let old = CheckedOldSession { user, id: old.as_bytes(), ends };
+            let next = carry_over_session(auth.as_ref(), &request, old).await?;
+            auth.store().commit(next.writes).await?;
+            Ok::<_, Refused>(next.out)
+        }
+    };
+    let app = Router::new()
+        .route("/hello", get(|w: FirstParty| async move { w.user().unwrap().to_string() }))
+        .route("/carry", post(carry));
+    let s = Site {
+        router: auth.layer(app).merge(auth.router()).merge(auth.oauth_router()),
+        clock,
+        draws,
+        app: App::default(),
+    };
+
+    let page = |origin| Request::post("/carry").header("origin", origin).body(Body::from("1")).unwrap();
+    assert_eq!(s.send(page("https://evil.example")).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(s.send(Request::post("/carry").body(Body::from("1")).unwrap()).await.status, StatusCode::FORBIDDEN);
+    let got = s.send(page(ORIGIN)).await;
+    assert!(got.headers["set-cookie"].to_str().unwrap().contains("Max-Age=1000"));
+    assert!(got.body.get("access_token").is_none());
+    assert_eq!(s.call("GET", "/hello", &cookie(&got), json!(null)).await.body, user.to_string());
+    assert_eq!(s.send(page(ORIGIN)).await.status, StatusCode::UNAUTHORIZED, "once");
+
+    let key = SigningKey::es256(&[9; 32]).unwrap();
+    let native = Request::post("/carry").header("dpop", s.proof(&key, "POST", "/carry", None).await);
+    let got = s.send(native.body(Body::from("2")).unwrap()).await;
+    assert!(got.headers.get("set-cookie").is_none());
+    let token = got.body["access_token"].as_str().unwrap();
+    let hello = Request::get("/hello").header("authorization", format!("DPoP {token}"));
+    let hello = hello.header("dpop", s.proof(&key, "GET", "/hello", Some(token)).await);
+    assert_eq!(s.send(hello.body(Body::empty()).unwrap()).await.body, user.to_string());
+    let forged = Request::post("/carry").header("origin", ORIGIN).header("dpop", "x");
+    assert_eq!(s.send(forged.body(Body::from("3")).unwrap()).await.status, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]

@@ -155,9 +155,32 @@ the same accounts for 30 days without use and one year in all.
 | An account with a passkey has no linked provider, and email links are off | Only its passkey opens it, but its sessions are long too: the setting is for the whole realm |
 | A method, its "with passkey" or the policy changes later | The shorter limits apply at once, also to open sessions |
 
+## Carrying over an old login
+
+Off by default for sessions ([spec 21](spec/21-carry-over.md), [decision 010](docs/decisions/010-carry-over.md)). Only the
+application's own code can do it, and the library believes what that code says about the old login.
+
+| Case | Result |
+|---|---|
+| The application names the wrong account, or does not check the old session | **Not stopped.** Whoever can choose the account logs in as anybody. The type `CheckedOldSession` names the promise |
+| A thief of an old session exchanges it first | **Not stopped**: the thief had the session before. The thief gets a session that is not fresh and ends when the old one would have. The owner is logged out, and sees the session and its event |
+| An old session is exchanged twice, or after a logout | Refused by a mark that never expires, also if the application did not delete its row |
+| A page of another site starts the exchange with the old cookie | Refused: the cookie needs an allowed `Origin` |
+| The old login was weaker, and the person has a passkey now | Refused, unless "with passkey" is on for every method without one |
+| The account was disabled or recovered | Refused, also at the same moment |
+| A thief of an old cookie or refresh token waits until the account is enabled again, or the recovery is undone | Refused: disabling and recovery write a closed mark for the account, which stays |
+| "Log out everywhere" or a first passkey, while old rows wait | Refused: these flows write the closed mark too. **Not stopped** if the setting was off at that moment, or if the application ends everything in its own code without `carry::close` |
+| A thief of an old refresh token waits until a suspended member is resumed in a tenant, or joins it again | Refused: suspending and ending a membership write a closed mark for the account in that tenant, which stays |
+| A person ends a connected app, and the import runs again, also much later | It stays ended: the mark of the refresh token never expires |
+| An old grant was bound to a `DPoP` key | It stays bound if the application gives the thumbprint. **Not stopped** without it: a thief of the refresh token uses it first, and binds the grant to the thief's key |
+| An app refreshed at the old server after the copy | The app must connect again. Stop the old token endpoint first |
+| A stranger registers a client with the ID of an old one | Not possible: a registration gets a random ID |
+| A client had a secret | It is public afterwards. A thief of its refresh token needs no secret. One use and the detection of reuse stay |
+| Wrong units of time (milliseconds) | Refused: the end is beyond the limits |
+
 ## Weakest links, in order
 
-1. Sign-in by email link or with another provider, where an application turns it on.
+1. Sign-in by email link or with another provider, and sessions of an old login, where an application turns them on.
 2. Recovery by email, where an application enables it.
 3. Device approval by a careless user, above all with the device flow of connected apps, where an application turns it on.
 4. API keys, where an application turns them on.

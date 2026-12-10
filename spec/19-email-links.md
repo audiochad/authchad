@@ -75,7 +75,8 @@ so the link still works. The event is `signup` or `login`, with the target `emai
 
 ## The session
 
-A session records its **method** in a required column: `passkey`, `email_link` or `external` ([20](20-provider-sign-in.md)).
+A session records its **method** in a required column: `passkey`, `email_link`, `external` ([20](20-provider-sign-in.md)) or
+`carried_over` ([21](21-carry-over.md)).
 The credential column holds the ID of the passkey, and is empty for `email_link`. A session with another method is refused. `GET session` and `GET sessions`
 always have the field `method`. It is `null` for a device and for a view.
 

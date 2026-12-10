@@ -433,6 +433,7 @@ pub async fn complete(
     };
     let mut writes = Vec::from([owner.replace(held)]);
     writes.extend(end_everything(user));
+    writes.extend(auth_chad_core::carry::close(ctx, reader, auth_chad_core::Tenant::ROOT, user).await?);
     writes.push(Write::insert(passkey));
     writes.push(Write::insert(ctx.event(draws, Some(user), RECOVERED)));
     Ok(Decision { out: proved, writes })

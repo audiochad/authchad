@@ -36,6 +36,9 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", fea
   `Decided`, and `device_decide` answers the `Granted` scopes.
 - **Hooks for an activity log:** `Hooks::commit_consent` commits each consent and `Hooks::commit_api_key` each new key, so
   that the application adds its own row to the same transaction. **API additions:** `NewKey`, `provider::Granted`.
+- **A registered client lives at least as long as its refresh tokens** (spec 08). A client of `POST oauth/register` could
+  expire 45 days before its refresh token, and the app was then `invalid_client`. Each exchange of a code or a refresh token
+  now keeps the client. One that never got a token is removed after 7 days, and not after 90.
 - **A provider login that finds no account can be linked by the first email link, as an opt-in** (spec 20, decision 011,
   recipe `provider-sign-in`). With `ProviderSignIn::link_by_email`, the login waits in its browser or with the key of
   its native app. `POST sign-in/email` and `POST sign-in/email/finish` take `link` (its name from the new `GET
@@ -83,6 +86,18 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", fea
   every method without a passkey that is on has `with_passkey`. Off by default; fresh logins do not change. **API
   additions:** `Config::{long_passkey_sessions, passkey_sessions_are_long}`. **Breaking (minor version):** `ConfigError` has
   the variant `LongPasskeySessions`.
+- **Carrying over an old login** (spec 21, decision 010, recipe `carry-over`), for an application that moves to authchad:
+  `Config::with_carry_over` and `carry_over_session` open a session in exchange for a session that the application
+  checked. It is never fresh, and ends when the old one would have. `provider::carry_over` takes over the grant of a connected app by the hash of its tokens,
+  and `provider::carry_over_client` its registered client. **API additions:** `Method::CarriedOver`, `WithoutPasskey::CarriedOver`,
+  `carried_end`, `core::carry`, `session::{carry_over, CheckedOldSession}`, `provider::{OldGrant, OldToken, Carried}`. `SessionMethod` of
+  the TypeScript client has `carried_over`. While the setting is on, disabling, recovery, "log out everywhere" and a first
+  passkey that replaces the other logins close the account for old logins, suspending and ending a membership close it in
+  that tenant, and the marks of old rows never expire. `carry::close` takes the tenant.
+- **A registered client from a release before schema version 10 lives as long as its refresh tokens.** The migration to
+  version 10 sets its end to that of the last refresh token of its grants, and 30 days more. **A database that ran an
+  unreleased version 10** runs this once, with your prefix (and schema):
+  `UPDATE auth_clients SET expires = (SELECT MAX(t.expires) FROM auth_tokens t JOIN auth_grants g ON g.id = t."grant" WHERE g.client = auth_clients.id AND t.kind = 'refresh') + 2592000 WHERE kind = 'registered' AND expires < (SELECT MAX(t.expires) FROM auth_tokens t JOIN auth_grants g ON g.id = t."grant" WHERE g.client = auth_clients.id AND t.kind = 'refresh') + 2592000;`
 - **The time of a request is one reading of the clock.** The seconds and the milliseconds came from two readings, so at the end of a
   second an event or an entry of the outbox could sort almost a second too late. A clock of `with_sources` now
   gives the milliseconds too, where the system clock did before. **API addition:** `Clock::now_millis`, with a default of 0

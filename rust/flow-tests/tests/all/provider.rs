@@ -647,6 +647,32 @@ fn metadata() {
 }
 
 #[test]
+fn a_registered_client_lives_as_long_as_its_refresh_token() {
+    block_on(async {
+        let s = set().await;
+        let day = 24 * 3600;
+        let idle = Limits::PROFILE.connected_refresh - 1;
+        let metadata = format!(r#"{{"redirect_uris":["{CB}"]}}"#);
+        let c = done(&s.w, provider::register(&s.w.ctx(), &mut s.w.draws(), &s.offers, &metadata).unwrap()).await;
+        let unused = done(&s.w, provider::register(&s.w.ctx(), &mut s.w.draws(), &s.offers, &metadata).unwrap()).await;
+        let auth = ClientAuth { client_id: &c.id, ..AUTH };
+        s.w.clock.advance(6 * day);
+        let given = s.code(&Parameters { client_id: c.id.clone(), ..ask() }).await;
+        let request = TokenRequest::Code { code: &given, verifier: VERIFIER, redirect_uri: CB };
+        let mut refresh = s.exchange(auth, request, None).await.unwrap().refresh_token.unwrap();
+        s.w.clock.advance(day);
+        let gone = provider::client(&s.w.ctx(), &s.w.store, &unused.id).await;
+        assert_eq!(code(gone), Some(Code::InvalidClient), "nobody used it for a week");
+        for wait in [idle - day, 1, 29 * day, 15 * day, idle] {
+            s.w.clock.advance(wait);
+            s.w.store.prune(s.w.ctx().now).await.unwrap();
+            let request = TokenRequest::Refresh { refresh_token: &refresh };
+            refresh = s.exchange(auth, request, None).await.unwrap().refresh_token.unwrap();
+        }
+    });
+}
+
+#[test]
 fn a_registered_client_in_use_does_not_expire() {
     block_on(async {
         let s = set().await;
@@ -662,7 +688,7 @@ fn a_registered_client_in_use_does_not_expire() {
             let request = TokenRequest::Refresh { refresh_token: &refresh };
             refresh = s.exchange(auth, request, None).await.unwrap().refresh_token.unwrap();
         }
-        s.w.clock.advance(90 * 24 * 3600);
+        s.w.clock.advance(120 * 24 * 3600);
         assert_eq!(
             code_of(s.w.store.get::<Client>(&[auth_chad_core::Value::Text(c.id.clone())]).await.unwrap(), &s),
             None

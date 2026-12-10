@@ -7,6 +7,7 @@ extern crate alloc;
 extern crate std;
 
 mod authorize;
+mod carry;
 mod client;
 mod device;
 mod metadata;
@@ -21,6 +22,7 @@ pub use authorize::{
     AuthorizeError, Choice, Consent, Decided, Granted, Parameters, authorize, consent, consent_action, decide,
     needs_fresh, push, resume,
 };
+pub use carry::{Carried, OldGrant, OldToken, carry_over, carry_over_client};
 pub use client::{check_client, client, configured, from_document, redirect_ok, register};
 pub use device::{
     DeviceAsk, DeviceConsent, DeviceStart, device_consent, device_consent_action, device_decide, device_start,
