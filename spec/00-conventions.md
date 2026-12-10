@@ -84,7 +84,7 @@ an account exists MUST have the same code, the same shape and comparable work.
 |---|---|
 | Ceremony | 5 minutes |
 | First-party access token | 15 minutes |
-| Browser session | 1 day idle, 7 days absolute |
+| Browser session | 1 day idle, 7 days absolute. With [long passkey sessions](04-sessions.md#long-passkey-sessions): those of a session without a passkey |
 | Native or CLI session, key-bound | 90 days idle |
 | Session without a passkey ([19](19-email-links.md), [20](20-provider-sign-in.md)) | 30 days idle, 365 days absolute |
 | Emailed sign-in link and its code | 10 minutes |

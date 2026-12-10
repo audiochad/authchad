@@ -36,6 +36,19 @@ session too. A script on another origin uses a key-bound session.
   a session ([20](20-provider-sign-in.md#the-login-in-a-browser)).
 - A cookie session reaches sensitive handlers only with a fresh login.
 
+## Long passkey sessions
+
+A web session (key-bound in a browser, or with a cookie) that a passkey opened has shorter limits than one without a passkey
+([00](00-conventions.md#upper-limits)). An application MAY give it the limits of a session without a passkey. This is off by
+default, and allowed only if all of this is true:
+
+- [Email links](19-email-links.md) or [sign-in with another provider](20-provider-sign-in.md) is on, and the setting "with
+  passkey" is on for each of these methods. Then they open an account with a passkey too.
+- The policy needs no passkeys that do not sync, no login at another provider, and has no longest age of the passkey use.
+
+The configuration is refused otherwise. While a later change breaks a condition, the shorter limits apply, also to sessions
+that are open. Fresh logins, native sessions and views do not change.
+
 ## Fresh login
 
 A session that was opened without a passkey ([19](19-email-links.md), [20](20-provider-sign-in.md)) has no passkey use, so
@@ -61,7 +74,7 @@ keep device keys. Both are commits: after them, no token works.
 
 Tokens in URLs, tokens in `localStorage` without encryption, sessions without an absolute limit, and "remember me" that
 skips the passkey. An application that opts in to email links or to sign-in with another provider has sessions
-without a passkey, with their own limits ([19](19-email-links.md#the-session), [20](20-provider-sign-in.md#the-session)).
+without a passkey, with their own limits, and MAY use these for web sessions with a passkey ([19](19-email-links.md#the-session), [20](20-provider-sign-in.md#the-session)).
 
 ## View as another user
 

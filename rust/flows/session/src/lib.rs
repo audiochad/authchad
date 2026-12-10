@@ -54,13 +54,17 @@ pub struct Opened {
     pub expires_in: u64,
 }
 
-/// The longest time without use, and the longest life. A session without a passkey has its own limits. While the policy
-/// needs a login at another provider, it also has those of a browser session: they decide how often that login is asked.
+/// The longest time without use, and the longest life. A session without a passkey has its own limits, and a web session
+/// with one can have the same ([`auth_chad_core::Config::with_long_passkey_sessions`]). While the policy
+/// needs a login at another provider, a session without a passkey also has those of a browser session: they decide how
+/// often that login is asked.
 fn limits(ctx: &Ctx<'_>, s: &Session) -> (u64, u64) {
     let l = &ctx.config.limits;
     let browser = (l.browser_idle, l.browser_absolute);
     let (idle, absolute) = match (s.method, s.kind) {
-        (Method::Passkey, SessionKind::Browser | SessionKind::Cookie) => return browser,
+        (Method::Passkey, SessionKind::Browser | SessionKind::Cookie) if !ctx.config.passkey_sessions_are_long() => {
+            return browser;
+        }
         (Method::Passkey, SessionKind::Native) => return (l.native_idle, u64::MAX),
         (_, SessionKind::Native) => (l.native_idle.min(l.without_passkey_idle), l.without_passkey_absolute),
         (_, _) => (l.without_passkey_idle, l.without_passkey_absolute),
