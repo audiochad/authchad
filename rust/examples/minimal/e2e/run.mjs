@@ -129,6 +129,20 @@ try {
       }
       console.log(`js ${query || "cookie"}: ok`);
     }
+    // The store's update reads and writes in one IndexedDB transaction: a change that throws writes nothing.
+    const updates = await evaluate(`(async () => {
+      const { indexedDbStore } = await import("/js/client/dist/index.js");
+      const store = indexedDbStore("auth-chad-update-test");
+      const seen = [];
+      seen.push(await store.update("k", (v) => (seen.push(v ?? null), 1)));
+      seen.push(await store.update("k", (v) => (seen.push(v), undefined)));
+      seen.push(await store.update("k", () => { throw new Error("no"); }).catch((e) => e.message));
+      seen.push(await store.get("k"));
+      seen.push(await store.update("k", () => null), (await store.get("k")) ?? null);
+      return seen;
+    })()`);
+    assert.deepEqual(updates, [null, true, 1, false, "no", 1, true, null], "indexedDbStore().update");
+    console.log("js store update: ok");
     console.log("all ok");
     process.exitCode = 0;
   } else if (links) {
