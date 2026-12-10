@@ -34,6 +34,7 @@ web-sys = { workspace = true, optional = true, features = ["Headers", "Request",
 [dev-dependencies]
 auth-chad-axum = { workspace = true, features = ["e2ee"] }
 auth-chad-device.workspace = true
+auth-chad-jose.workspace = true
 auth-chad-testing.workspace = true
 auth-chad-webauthn = { workspace = true, features = ["testing"] }
 axum.workspace = true

@@ -409,3 +409,55 @@ async fn a_native_client_signs_in_with_a_mailed_code_and_confirms_an_action() {
     let proof = [("email-proof", format!("{}:{code}", sent.state))];
     assert_eq!(client.call_with("POST", "/auth/me/delete", &proof, Some(body)).await.unwrap().status, 204);
 }
+
+/// A provider that is a key in this file.
+struct Idp;
+
+fn idp() -> SigningKey {
+    SigningKey::es256(&[3; 32]).unwrap()
+}
+
+impl auth_chad_axum::Hooks<MemStore> for Idp {
+    async fn provider_keys(&self, _: &auth_chad_axum::External) -> Option<auth_chad_jose::KeySet> {
+        Some(auth_chad_jose::KeySet { keys: vec![idp().public().jwk().named("k")] })
+    }
+}
+
+#[tokio::test]
+async fn a_native_client_signs_in_with_another_provider_and_confirms_an_action() {
+    use auth_chad_client::ProviderToken;
+    const IDP: &str = "https://idp.example";
+    let on = auth_chad_core::ProviderSignIn { new_accounts: true, delete_account: true, ..Default::default() };
+    let config = Config::new(NAMESPACE, ISSUER, RP_ID, "Test", &[ORIGIN]).unwrap().with_provider_sign_in(IDP, on);
+    let provider = auth_chad_axum::External {
+        id: "idp".into(),
+        issuer: IDP.into(),
+        native_client_ids: vec!["com.example.app".into()],
+        ..Default::default()
+    };
+    let clock = FakeClock::default();
+    let auth = Auth::new(config, &[1; 32], MemStore::default()).unwrap().with_hooks(Idp).with_account_deletion();
+    let auth = auth.with_external(vec![provider], "/").with_sources(clock.clone(), SeqDraws::default());
+    let key = SigningKey::ed25519(&[7; 32]);
+    let router = Arc::new(auth).router();
+    let mut client = Client::new(Local(router), clock.clone(), SeqDraws::default(), ISSUER, NAMESPACE, key);
+    let token = |nonce: &str| {
+        let now = auth_chad_core::Clock::now(&clock).0;
+        let claims = serde_json::json!({ "iss": IDP, "sub": "1", "aud": "com.example.app", "iat": now, "exp": now + 60,
+            "nonce": nonce });
+        auth_chad_jose::sign(&idp(), &auth_chad_jose::Header::new(&idp(), "JWT").with_kid("k"), &claims).unwrap()
+    };
+    let login = client.provider_nonce("idp", "sign_in", None).await.unwrap();
+    let id_token = token(&login.nonce);
+    let given = ProviderToken { id_token: &id_token, name: Some("Jane Doe"), code: None };
+    let identity = client.provider_token("idp", &login.state, given).await.unwrap();
+    client.sign_in_with_provider(&identity, serde_json::Value::Null).await.unwrap();
+    assert!(client.token().is_some(), "bound to the key of the client");
+    let login = client.provider_nonce("idp", "confirm", Some("delete_account")).await.unwrap();
+    assert!(login.proves);
+    let id_token = token(&login.nonce);
+    let given = ProviderToken { id_token: &id_token, ..Default::default() };
+    let proof = [("external-proof", client.provider_token("idp", &login.state, given).await.unwrap())];
+    let body = br#"{"confirm":"delete"}"#;
+    assert_eq!(client.call_with("POST", "/auth/me/delete", &proof, Some(body)).await.unwrap().status, 204);
+}

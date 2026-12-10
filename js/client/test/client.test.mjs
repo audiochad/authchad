@@ -442,3 +442,45 @@ test("the first passkey replaces the key-bound session, and another one does not
     assert.equal(s.seen.at(-1).headers.get("authorization"), "DPoP t2");
   }
 });
+
+test("another provider signs in with the cookie, and its login is a proof of an action", async () => {
+  const s = server({
+    "POST /auth/external/apple/start": (r) => ({ redirect: "https://idp.example/go", ...(r.body.purpose === "confirm" ? { proves: true } : {}) }),
+    "POST /auth/sign-in/external": () => opened(),
+    "POST /auth/external/link": () => new Response(null, { status: 204 }),
+    "POST /auth/external/unlink": () => json(409, { error: "last_sign_in" }),
+    "GET /auth/external": () => [{ provider: "apple", issuer: "https://idp.example", subject: "a1", email: null, linked: 1 }],
+    "GET /auth/sessions": () => [{ id: "s1", tenant: "root", kind: "browser", created: 1, renewed: 2, current: true, view: false, method: "external", provider: "apple" }],
+  });
+  const client = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: s.fetch, passkeys: passkeys() });
+  assert.equal((await client.externalStart("apple", "sign_in")).redirect, "https://idp.example/go");
+  assert.equal((await client.signInWithProvider({ app: { invite: "i" } })).user, USER);
+  assert.deepEqual(s.seen.at(-1).body, { app: { invite: "i" } });
+  assert.equal((await client.confirmWithProvider("apple", "link_identity")).proves, true);
+  assert.deepEqual(s.seen.at(-1).body, { purpose: "confirm", action: "link_identity" });
+  await client.linkExternal({ proof: { external: true } });
+  assert.equal(s.seen.at(-1).headers.get("external-proof"), "cookie");
+  assert.equal(s.seen.at(-1).headers.has("email-proof"), false);
+  await assert.rejects(client.unlinkExternal("https://idp.example", "a1", { external: true }), { code: "last_sign_in" });
+  const [row] = await client.sessions();
+  assert.deepEqual([row.method, row.provider, row.passkey], ["external", "apple", undefined]);
+  assert.equal((await client.externals())[0].signsIn, false, "a missing value is no sign-in");
+  assert.deepEqual(proofHeaders({ state: "a.b", code: "ab-cd", external: "i.d" }), { "email-proof": "a.b:abcd", "external-proof": "i.d" });
+});
+
+test("a native app signs in with an ID token and its key", async () => {
+  const s = server({
+    "POST /auth/external/apple/nonce": () => ({ state: "st", nonce: "n" }),
+    "POST /auth/external/apple/token": () => ({ identity: "i.d" }),
+    "POST /auth/sign-in/external": () => opened("t1"),
+  });
+  const client = new AuthClient({ baseUrl: ORIGIN, binding: "dpop", fetch: s.fetch, passkeys: passkeys() });
+  const { state } = await client.providerNonce("apple", "sign_in");
+  const identity = await client.providerToken("apple", { state, idToken: "a.b.c", name: "Jane Doe" });
+  assert.deepEqual(s.seen.at(-1).body, { state: "st", id_token: "a.b.c", name: "Jane Doe" });
+  assert.equal((await client.signInWithProvider({ identity })).user, USER);
+  assert.ok(s.seen.every((r) => r.headers.has("dpop")));
+  await client.providerNonce("apple", "confirm", "delete_account");
+  assert.equal(s.seen.at(-1).headers.get("authorization"), "DPoP t1", "the session that confirms");
+  await assert.rejects(client.externalStart("apple", "sign_in"), { code: "unsupported" });
+});

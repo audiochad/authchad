@@ -89,6 +89,8 @@ export interface SessionRow {
   /** `null` for a view, and from a server from before this field. */
   method: SessionMethod | null;
   passkey?: string;
+  /** The provider that signed the person in, with the method `external`. */
+  provider?: string;
 }
 
 /** A device request, as the approving person sees it. `fingerprint` comes from the device's keys, computed here. */
@@ -133,13 +135,37 @@ export interface EmailProof {
   code: string;
 }
 
-/** The headers that carry an emailed proof, for {@link AuthClient.fetch} to the application's own route. */
-export function proofHeaders(proof?: EmailProof): Record<string, string> {
-  return proof ? { "email-proof": `${proof.state}:${proof.code.replace(/[^0-9A-Za-z]/g, "")}` } : {};
+/** A new login at another provider that confirms one action, once. `true` after {@link AuthClient.confirmWithProvider}: the
+ * browser has it in a cookie. In a native app: the identity of {@link AuthClient.providerToken}. It can go with an
+ * emailed proof, so that the action also revokes the permission at the provider. */
+export interface ProviderProof extends Partial<EmailProof> {
+  external: true | string;
+}
+
+/** The headers that carry a proof, for {@link AuthClient.fetch} to the application's own route. */
+export function proofHeaders(proof?: EmailProof | ProviderProof): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (proof?.state !== undefined && proof.code !== undefined) headers["email-proof"] = `${proof.state}:${proof.code.replace(/[^0-9A-Za-z]/g, "")}`;
+  if (proof && "external" in proof) headers["external-proof"] = proof.external === true ? "cookie" : proof.external;
+  return headers;
+}
+
+/** What a login at another provider is for. `confirm` needs the action. */
+export type ProviderPurpose = "signup" | "link" | "refresh" | "sign_in" | "confirm";
+
+/** An identity at another provider that is linked to the account. */
+export interface ExternalRow {
+  /** The provider's word in the configuration, or `null` if it is not there any more. */
+  provider: string | null;
+  issuer: string;
+  subject: string;
+  email: string | null;
+  linked: number;
+  signsIn: boolean;
 }
 
 /** How a person opened a session. */
-export type SessionMethod = "passkey" | "email_link";
+export type SessionMethod = "passkey" | "email_link" | "external";
 
 export type Json = Record<string, unknown>;
 
@@ -445,6 +471,7 @@ export class AuthClient {
     return rows.map((r) => {
       const row: SessionRow = { id: r.id, tenant: r.tenant, kind: r.kind, created: r.created, renewed: r.renewed, current: r.current, view: r.view, method: r.method ?? null };
       if (r.passkey) row.passkey = r.passkey;
+      if (r.provider) row.provider = r.provider;
       return row;
     });
   }
@@ -460,9 +487,9 @@ export class AuthClient {
 
   /** Adds a passkey. Call it from a click. Needs a fresh login: call {@link stepUp} from an earlier click, because a
    * browser may refuse a second prompt from one click. The first passkey of an account takes the `proof` of
-   * {@link confirmByEmail} with the action `add_passkey` instead, and a new session replaces this one. Its answer has `recoveryKey` when the server's policy
-   * needs one: show it once. */
-  async addPasskey(names: { userName: string; displayName: string; proof?: EmailProof }): Promise<{ recoveryKey?: string }> {
+   * {@link confirmByEmail} or {@link confirmWithProvider} with the action `add_passkey` instead, and a new session replaces
+   * this one. Its answer has `recoveryKey` when the server's policy needs one: show it once. */
+  async addPasskey(names: { userName: string; displayName: string; proof?: EmailProof | ProviderProof }): Promise<{ recoveryKey?: string }> {
     const options = await this.call<CreationOptions & { recovery_key?: boolean; namespace?: string }>("POST", "/passkeys/start", { user_name: names.userName, display_name: names.displayName }, proofHeaders(names.proof));
     const made = await this.passkeys.create(options);
     const body: Json = { ceremony: options.ceremony, credential: made.credential };
@@ -624,6 +651,63 @@ export class AuthClient {
     return this.call("POST", "/confirm/email", { action });
   }
 
+  // ---- other providers ----
+
+  /** Where the browser must go for a login at another provider: `location.assign(redirect)`. It comes back to the server's
+   * page with `?purpose=` or `?error=`. For the binding `cookie` only: the checked login is in a cookie. */
+  async externalStart(provider: string, purpose: ProviderPurpose, action?: string): Promise<{ redirect: string; proves?: boolean }> {
+    if (this.binding !== "cookie") throw new AuthError("unsupported");
+    return this.call("POST", `/external/${encodeURIComponent(provider)}/start`, { purpose, action });
+  }
+
+  /** Opens the session after `?purpose=sign_in`, or in a native app with the `identity` of {@link providerToken}. An
+   * application that knows the person can refuse: after a proof of the account, {@link linkExternal} links the same
+   * login to it. */
+  async signInWithProvider(ask: { identity?: string; app?: unknown } = {}): Promise<Session> {
+    return this.adopt(await this.publicCall<SessionBody>("POST", "/sign-in/external", { identity: ask.identity, app: ask.app ?? null }));
+  }
+
+  /** A new login at a provider that confirms one action of this session, for a person without a passkey and without an
+   * address. Go to `redirect`; after `?purpose=confirm`, send the proof `{ external: true }`. `proves` is `false` if the
+   * account has a passkey or an address for that: then the login only lets the action revoke the permission. */
+  async confirmWithProvider(provider: string, action: string): Promise<{ redirect: string; proves: boolean }> {
+    const started = await this.externalStart(provider, "confirm", action);
+    return { redirect: started.redirect, proves: started.proves === true };
+  }
+
+  /** Native apps, with the binding `dpop`: the nonce for the system's login. Give it to the system as it is, and keep the
+   * `state`. `link` and `confirm` need the session. */
+  async providerNonce(provider: string, purpose: "sign_in" | "link" | "confirm", action?: string): Promise<{ state: string; nonce: string; proves?: boolean }> {
+    const [path, body] = [`/external/${encodeURIComponent(provider)}/nonce`, { purpose, action }];
+    return purpose === "confirm" ? this.call("POST", path, body) : this.publicCall("POST", path, body);
+  }
+
+  /** Native apps: the server checks the ID token of the system. The `identity` works once, for five minutes, with this
+   * client's key. `name` is the one that the system gave. Send the authorization `code` only to confirm a deletion or
+   * an unlink, so that the server can revoke the permission. */
+  async providerToken(provider: string, ask: { state: string; idToken: string; name?: string; code?: string }): Promise<string> {
+    const body = { state: ask.state, id_token: ask.idToken, name: ask.name, code: ask.code };
+    const checked = await this.publicCall<{ identity: string }>("POST", `/external/${encodeURIComponent(provider)}/token`, body);
+    return checked.identity;
+  }
+
+  async externals(): Promise<ExternalRow[]> {
+    const rows = await this.call<Array<Omit<ExternalRow, "signsIn"> & { signs_in?: boolean }>>("GET", "/external");
+    return rows.map((r) => ({ provider: r.provider, issuer: r.issuer, subject: r.subject, email: r.email, linked: r.linked, signsIn: r.signs_in === true }));
+  }
+
+  /** Links the login of `?purpose=link`, of a sign-in that the application refused, or the `identity` of a native app.
+   * Needs a fresh login, or a `proof` of the action `link_identity`. */
+  async linkExternal(ask: { identity?: string; proof?: EmailProof | ProviderProof } = {}): Promise<void> {
+    await this.call("POST", "/external/link", { identity: ask.identity }, proofHeaders(ask.proof));
+  }
+
+  /** Needs a fresh login, or a `proof` of the action `unlink_identity`. `last_sign_in`: it is the only way into the
+   * account. The sessions that it opened end. */
+  async unlinkExternal(issuer: string, subject: string, proof?: EmailProof | ProviderProof): Promise<void> {
+    await this.call("POST", "/external/unlink", { issuer, subject }, proofHeaders(proof));
+  }
+
   // ---- invites ----
 
   invites(): Promise<Array<{ id: string; identifier: string | null; data: string; expires: number }>> {
@@ -653,9 +737,9 @@ export class AuthClient {
   // ---- the account ----
 
   /** Deletes the account. `confirm` is the identifier as the person typed it, or `delete` for an account without one.
-   * Needs a fresh login, or the `proof` of {@link confirmByEmail} with the action `delete_account` if the server accepts
-   * it. */
-  async deleteAccount(confirm: string, app?: unknown, proof?: EmailProof): Promise<void> {
+   * Needs a fresh login, or the `proof` of {@link confirmByEmail} or {@link confirmWithProvider} with the action
+   * `delete_account` if the server accepts it. A login at the provider also lets the server revoke its permission there. */
+  async deleteAccount(confirm: string, app?: unknown, proof?: EmailProof | ProviderProof): Promise<void> {
     await this.call("POST", "/me/delete", { confirm, app: app ?? null }, proofHeaders(proof));
     await this.#forget();
   }

@@ -11,6 +11,8 @@ export const SERVER_CODES = [
   "taken",
   "signup_closed",
   "last_passkey",
+  "last_sign_in",
+  "passkey_required",
   "on_hold",
   "not_while_viewing",
   "view_ended",
