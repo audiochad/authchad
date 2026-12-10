@@ -5,10 +5,10 @@ version (0.x) may change the API. The spec has its own draft number and profile 
 a git tag `vX.Y.Z`. Depend on a tag:
 
 ```toml
-auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.0", features = ["axum", "sqlite"] }
+auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.1", features = ["axum", "sqlite"] }
 ```
 
-## Unreleased
+## 0.8.1 (2026-12-09)
 
 - **Schema version 10, for every application:** the required column `sessions.method` (spec 10 and 19). Existing sessions
   get `passkey`. Run the migration step before the new version starts; a server of an older release then refuses to
