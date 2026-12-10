@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use auth_chad_core::ceremony;
 use auth_chad_core::outbox::{PASSKEY_CHANGED, queue};
 use auth_chad_core::row::Field;
-use auth_chad_core::rows::{RecoveryKey, Session, SessionKind, Token, User};
+use auth_chad_core::rows::{Recovery, RecoveryKey, Session, SessionKind, Token, User};
 use auth_chad_core::{
     Authenticated, Code, Ctx, Decision, Draws, EmailProof, Error, Proved, Reader, SessionId, Stored, UserId, Write,
 };
@@ -64,7 +64,7 @@ pub struct Added {
 
 /// Adds the first passkey, in the session that started it. That session ends, and a new one opens with the passkey, as after
 /// a signup. Unless `EmailLinks::with_passkey` is on, sign-in by email link stops for the account, and everything that the
-/// mailbox alone could open ends: the other sessions, the connected apps with their tokens, and the codes that wait.
+/// mailbox alone could open ends: the other sessions, the connected apps with their tokens, the codes and the recoveries that wait.
 /// `recovery` is then the verifier of a recovery key if [`needs_recovery_key`]. `notify` is the address that gets the notice
 /// of a new passkey.
 #[allow(clippy::too_many_arguments)]
@@ -106,6 +106,8 @@ pub async fn first_passkey_finish(
     writes.push(own.delete());
     if replaces(ctx) {
         writes.extend(session::end_everything(user));
+        // A link that the mailbox asked for before would otherwise take the account from the passkey, without a new wait.
+        writes.push(Write::delete_where::<Recovery>("user", user.store()));
     } else {
         writes.push(Write::delete_where::<Token>("session", own.row.id.store()));
         for child in reader.find_by::<Session>("parent", own.row.id.store()).await? {

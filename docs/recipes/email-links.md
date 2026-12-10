@@ -92,8 +92,12 @@ mail if you accept the link only.
 - `with_passkey`: off, an account with a passkey gets a mail that says so. Turn it on only if every identifier of your
   accounts is proved. An invite that names an address must go to that address alone: otherwise its receiver can make an
   account for an address of somebody else, who later signs in to it.
-- The domain lists of `with_open_signup` also apply to mails to addresses without an account, and its limits for the
-  server and for one domain, with counts of their own.
+- `per_hour` and `per_domain_per_hour`, 500 each by default and at most 10 000: the requests for a link in an hour, for
+  the whole server and for one domain. People with an account count too, so that the limit shows no account. After it,
+  only addresses without an account get no mail. Set both above the sign-ins of your busiest hour: with a low value, your
+  own people use it up, and new people wait. The values of `with_open_signup` do not apply here, but its domain lists do.
+- One client address can ask for 30 links in an hour, so it can mail up to 30 addresses. Put a bot check in front of
+  `sign-in/email` if this is too much for your sender.
 
 ## The session
 
@@ -142,8 +146,8 @@ Changing the address, approving a device and consent to write scopes still need 
 
 Do this in a session of the realm: a session in a tenant is refused.
 
-With `with_passkey` off, the email link then stops for this account. Its other sessions, connected apps and API keys end:
-the person connects an app again. With `with_passkey` on, all of them stay, and the account is as strong as the mailbox.
+With `with_passkey` off, the email link then stops for this account. Its other sessions, connected apps, API keys and
+waiting recoveries end: the person connects an app again. With `with_passkey` on, all of them stay, and the account is as strong as the mailbox.
 
 ## Accounts from before
 

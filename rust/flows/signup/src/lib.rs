@@ -44,8 +44,8 @@ pub struct NewInvite {
     pub expires: UnixTime,
 }
 
-/// The application decides who may call this. The token is shown once. With email identity, an invite for an address keeps
-/// its lookup key.
+/// The application decides who may call this. The token is shown once. The row keeps the identifier as written. With
+/// email identity, [`invite`] and a signup read an address as its lookup key.
 pub fn create_invite(
     ctx: &Ctx<'_>,
     draws: &mut impl Draws,
@@ -59,7 +59,7 @@ pub fn create_invite(
         hash: token_hash(&token),
         tenant: ctx.tenant,
         creator,
-        identifier: identifier.map(|i| ctx.config.identifier(i)),
+        identifier: identifier.map(Into::into),
         data: data.into(),
         created: ctx.now,
         expires,
@@ -83,10 +83,26 @@ pub async fn invites(ctx: &Ctx<'_>, reader: &impl Reader) -> Result<Vec<Invite>,
     Ok(open)
 }
 
-pub async fn invite(ctx: &Ctx<'_>, reader: &impl Reader, hash: [u8; 32]) -> Result<Stored<Invite>, Error> {
+async fn as_written(ctx: &Ctx<'_>, reader: &impl Reader, hash: [u8; 32]) -> Result<Stored<Invite>, Error> {
     let found = reader.get::<Invite>(&[hash.store()]).await?;
-    let mut found = found.filter(|i| i.row.tenant == ctx.tenant && i.row.expires > ctx.now).ok_or(Code::NotFound)?;
-    // An invite from before, or from a program without email identity, can have the address as written.
+    found.filter(|i| i.row.tenant == ctx.tenant && i.row.expires > ctx.now).ok_or_else(|| Code::NotFound.into())
+}
+
+/// No account has this identifier. With email identity, an account from before can have an address as written: it is the
+/// same person, so that text is refused too. New accounts have the lookup key, whose unique index decides a race.
+async fn free(ctx: &Ctx<'_>, reader: &impl Reader, text: &str) -> Result<(), Error> {
+    let key = ctx.config.identifier(text);
+    let written = Some(text).filter(|t| *t != key);
+    for text in [Some(key.as_str()), written].into_iter().flatten() {
+        if !reader.find_by::<User>("identifier", text.to_owned_value()).await?.is_empty() {
+            return Err(Code::Taken.into());
+        }
+    }
+    Ok(())
+}
+
+pub async fn invite(ctx: &Ctx<'_>, reader: &impl Reader, hash: [u8; 32]) -> Result<Stored<Invite>, Error> {
+    let mut found = as_written(ctx, reader, hash).await?;
     found.row.identifier = found.row.identifier.map(|i| ctx.config.identifier(&i));
     Ok(found)
 }
@@ -167,35 +183,35 @@ pub async fn start(
         return Err(Code::InvalidRequest.into());
     }
     let fixed = match hash {
-        Some(hash) => invite(ctx, reader, hash).await?.row.identifier,
+        Some(hash) => as_written(ctx, reader, hash).await?.row.identifier,
         None => None,
     };
-    let identifier = identifier.map(|i| ctx.config.identifier(i));
-    if fixed.is_some() && identifier.is_some() && fixed != identifier {
+    let form = |i: &str| ctx.config.identifier(i);
+    if let (Some(a), Some(b)) = (fixed.as_deref(), identifier)
+        && form(a) != form(b)
+    {
         return Err(Code::Forbidden.into());
     }
-    let identifier = identifier.as_deref().or(fixed.as_deref());
     if let Some(e) = &external {
         let key = [e.issuer.clone().store(), e.subject.clone().store()];
         if reader.get::<ExternalIdentity>(&key).await?.is_some() {
             return Err(Code::Taken.into());
         }
     }
-    if let Some(text) = identifier
-        && !reader.find_by::<User>("identifier", text.to_owned_value()).await?.is_empty()
-    {
-        return Err(Code::Taken.into());
+    for text in [fixed.as_deref(), identifier].into_iter().flatten() {
+        free(ctx, reader, text).await?;
     }
     let user = UserId(draws.bytes("user"));
     let data = Data {
         user,
-        identifier: identifier.map(Into::into),
+        identifier: fixed.clone().or_else(|| identifier.map(Into::into)),
         display_name: names.display_name.into(),
         mode,
         invite: hash.map_or_else(Vec::new, Vec::from),
         external,
     };
     let started = ceremony::start(ctx, draws, "signup", data)?;
+    let fixed = fixed.as_deref().map(form);
     let names = Names { user_name: fixed.as_deref().unwrap_or(names.user_name), ..names };
     Ok(creation_options(ctx, started, user, names, &[]))
 }
@@ -242,6 +258,9 @@ pub async fn finish(
         return Err(Code::RecoveryKeyRequired.into());
     }
     let passkey = check_new(ctx, &state.challenge, credential, data.user)?;
+    if let Some(text) = &data.identifier {
+        free(ctx, reader, text).await?;
+    }
     let user = User {
         id: data.user,
         identifier: data.identifier.map(|i| ctx.config.identifier(&i)),

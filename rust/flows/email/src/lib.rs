@@ -277,13 +277,11 @@ pub async fn change_start<const S: u64>(
     };
     let token = seal(ctx.keys, Purpose::Identifier, &state)?;
     let code = code_of(ctx.keys, Purpose::Identifier, &state, &address.key)?;
-    let mailing = if by_key(reader, &address.key).await?.is_some() {
-        Mailing::Known
-    } else {
-        Mailing::Code { code: &code, minutes: CODE_MINUTES }
-    };
+    let known = by_key(reader, &address.key).await?;
+    let to = known.as_ref().and_then(stored_address).unwrap_or_else(|| address.clone());
+    let mailing = if known.is_some() { Mailing::Known } else { Mailing::Code { code: &code, minutes: CODE_MINUTES } };
     let mut writes = Vec::from([
-        mails.queue(ctx, draws, Purpose::Identifier, &address, mailing),
+        mails.queue(ctx, draws, Purpose::Identifier, &to, mailing),
         Write::insert(ctx.event(draws, Some(user), "email_code")),
     ]);
     writes.extend(mine);
@@ -402,29 +400,29 @@ fn wide(n: u32) -> usize {
     usize::try_from(n).unwrap_or(usize::MAX)
 }
 
-/// The limits of the whole server and of a domain for mails to addresses that may have no account yet. `name` keeps the
-/// counts of open signup and of sign-in apart. Returns the marks that such a mail writes.
-async fn new_address_allowed(
+/// Room in the counts of an hour for the whole server and for the domain of `address`, or `None`. `name` keeps the counts of
+/// open signup and of sign-in apart. Returns the marks that count the address.
+async fn hourly(
     reader: &impl Reader,
     draws: &mut impl Draws,
-    settings: &OpenSignup,
     name: &str,
+    (all, per_domain): (u32, u32),
     address: &Address,
     now: UnixTime,
-) -> Result<[Write; 2], Error> {
-    let all = wide(settings.per_hour);
-    if counted(reader, name, now, all).await? >= all {
-        return Err(Code::RateLimited.into());
-    }
-    if !settings.allows(address.domain()) {
-        return Err(Code::DomainRefused.into());
-    }
+) -> Result<Option<[Write; 2]>, Error> {
+    let (all, per_domain) = (wide(all.min(MAX_PER_HOUR)), wide(per_domain.min(MAX_PER_HOUR)));
     let by_domain = format!("{name}_domain.{}", address.domain());
-    let per_domain = wide(settings.per_domain_per_hour);
-    if counted(reader, &by_domain, now, per_domain).await? >= per_domain {
-        return Err(Code::RateLimited.into());
+    if counted(reader, name, now, all).await? >= all
+        || counted(reader, &by_domain, now, per_domain).await? >= per_domain
+    {
+        return Ok(None);
     }
-    Ok([mark(name, now, HOUR, draws), mark(&by_domain, now, HOUR, draws)])
+    Ok(Some([mark(name, now, HOUR, draws), mark(&by_domain, now, HOUR, draws)]))
+}
+
+/// The address of an account, as it is stored. A mail goes there, and not to the spelling of whoever asks.
+pub(crate) fn stored_address(user: &Stored<User>) -> Option<Address> {
+    user.row.identifier.as_deref().and_then(email::parse)
 }
 
 /// Mails a signup code to `address`, or, if an account has it, a mail that says so. Both answer a state of the same
@@ -445,7 +443,11 @@ pub async fn signup_start(
     if counted(reader, &by_ip, ctx.now, per_ip).await? >= per_ip {
         return Err(Code::RateLimited.into());
     }
-    let signup_marks = new_address_allowed(reader, draws, settings, "signup", &address, ctx.now).await?;
+    let limits = (settings.per_hour, settings.per_domain_per_hour);
+    let signup_marks = hourly(reader, draws, "signup", limits, &address, ctx.now).await?.ok_or(Code::RateLimited)?;
+    if !settings.allows(address.domain()) {
+        return Err(Code::DomainRefused.into());
+    }
     let marks = address_allowed(reader, &address, client, ctx.now).await?;
     let state = State {
         user: None,
@@ -457,12 +459,10 @@ pub async fn signup_start(
     };
     let token = seal(ctx.keys, Purpose::Signup, &state)?;
     let code = code_of(ctx.keys, Purpose::Signup, &state, &address.key)?;
-    let mailing = if by_key(reader, &address.key).await?.is_some() {
-        Mailing::Known
-    } else {
-        Mailing::Code { code: &code, minutes: CODE_MINUTES }
-    };
-    let mut writes = Vec::from([mails.queue(ctx, draws, Purpose::Signup, &address, mailing)]);
+    let known = by_key(reader, &address.key).await?;
+    let to = known.as_ref().and_then(stored_address).unwrap_or_else(|| address.clone());
+    let mailing = if known.is_some() { Mailing::Known } else { Mailing::Code { code: &code, minutes: CODE_MINUTES } };
+    let mut writes = Vec::from([mails.queue(ctx, draws, Purpose::Signup, &to, mailing)]);
     writes.push(mark(&by_ip, ctx.now, HOUR, draws));
     writes.extend(signup_marks);
     writes.extend(marks);

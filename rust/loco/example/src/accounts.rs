@@ -51,7 +51,7 @@ pub fn build(ctx: &AppContext) -> Result<AppAuth> {
     let auth = auth_chad_loco::build(ctx, accounts, |config| {
         let mut config = config.with_email_recovery();
         config.policy.signup = vec![SignupMode::Open, SignupMode::Invite, SignupMode::App];
-        config.with_email_links(EmailLinks { new_accounts: true, delete_account: true, with_passkey: false })
+        config.with_email_links(EmailLinks { new_accounts: true, delete_account: true, ..EmailLinks::default() })
     })?;
     Ok(auth.with_provider(provider).with_email_identity().with_account_deletion().with_account_export())
 }

@@ -34,8 +34,9 @@ that creates the user checks the policy itself, so no route or adapter can skip 
 - An invite can fix the identifier of the new user. A signup with that invite gets this identifier: it MAY leave the
   identifier out, and a different identifier is refused (`forbidden`). The passkey's user name is then the identifier.
   The application's name check at signup sees the invite's identifier, so it can refuse an invite without one.
-- With email identity ([17](17-email-identity.md)), an invite for an address stores the lookup key. An older invite with
-  the address as written becomes the lookup key when it is used. This holds for invites into tenants too.
+- With email identity ([17](17-email-identity.md)), an invite for an address means its lookup key, also for an invite
+  into a tenant. The row keeps the address as written. The start and the last step of a signup refuse (`taken`) if an
+  account has the lookup key, or has the address as written from before email identity.
 
 ## Verifying an email address
 

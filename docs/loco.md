@@ -167,7 +167,7 @@ invite mail in `Accounts::send`, and its page reads `?invite=` at `/signup`.
 
 ## Upgrading
 
-The release after 0.8.0 has schema version 10: add one more migration that calls `upgrade`, as in step 1 below, and run
+0.8.1 has schema version 9, and the release after it has schema version 10: add one more migration that calls `upgrade`, as in step 1 below, and run
 it before the new version starts ([start](recipes/start.md#upgrading-to-schema-version-10)). The example has it as
 `m20261209_000004_auth_chad_upgrade`.
 

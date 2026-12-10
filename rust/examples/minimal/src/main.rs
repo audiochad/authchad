@@ -83,7 +83,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let links = std::env::var_os("MINIMAL_LINKS").is_some();
     if links {
         config.policy.signup.push(SignupMode::App);
-        config = config.with_email_links(EmailLinks { new_accounts: true, delete_account: true, with_passkey: false });
+        config =
+            config.with_email_links(EmailLinks { new_accounts: true, delete_account: true, ..EmailLinks::default() });
     }
     let store = SqliteStore::create(Path::new("minimal.db"), &Prefix::default(), 4, &[])?;
     let mut master = [0; 32];

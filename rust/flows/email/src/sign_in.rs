@@ -18,8 +18,8 @@ use auth_chad_core::{
 };
 
 use crate::{
-    Checked, HOUR, LABEL, Mailing, Mails, OpenSignup, Purpose, State, address_allowed, by_key, new_address_allowed,
-    open, same, seal, used_mark, wrong_mark,
+    Checked, HOUR, LABEL, Mailing, Mails, OpenSignup, Purpose, State, address_allowed, by_key, hourly, open, same,
+    seal, stored_address, used_mark, wrong_mark,
 };
 
 /// Links that one client can ask for in an hour, for all addresses together.
@@ -111,10 +111,11 @@ pub(crate) async fn has_passkey(reader: &impl Reader, user: UserId) -> Result<bo
 
 /// Queues the mail of a link that was asked for, after the answer. An account that logs in with its passkey gets
 /// [`Mailing::Known`]. A disabled account, a limited address, and an unknown address without permission get no mail.
-/// `may_join` is the application's decision about an address without an account; `limits` are those of open signup, for
-/// such an address: its domains, and its limits for the whole server and for one domain, with counts of their own.
+/// `may_join` is the application's decision about an address without an account; `lists` has the domains of open signup,
+/// which apply to such an address.
 ///
-/// Every address counts as one that got a code, because other routes show that limit. A commit that fails with a conflict
+/// Every address counts as one that got a code, because other routes show that limit, and
+/// takes a place in the counts of [`EmailLinks`], which refuse only an address without an account. A commit that fails with a conflict
 /// met another code to the address at the same moment: decide again.
 #[allow(clippy::too_many_arguments)]
 pub async fn mail(
@@ -122,16 +123,23 @@ pub async fn mail(
     reader: &impl Reader,
     draws: &mut impl Draws,
     mails: &impl Mails,
-    limits: &OpenSignup,
+    lists: &OpenSignup,
     client: Option<&str>,
     asked: &Asked,
     may_join: bool,
 ) -> Result<Decision<()>, Error> {
     let links = settings(ctx)?;
     let mut writes = Vec::from(address_allowed(reader, &asked.address, client, ctx.now).await?);
+    // Every address takes a place, so that the last one does not show which of them have an account.
+    let mut room = false;
+    if joins(ctx, links) {
+        let limits = (links.per_hour, links.per_domain_per_hour);
+        let marks = hourly(reader, draws, "sign_in_all", limits, &asked.address, ctx.now).await?;
+        room = marks.is_some();
+        writes.extend(marks.into_iter().flatten());
+    }
     let user = by_key(reader, &asked.address.key).await?;
-    // The mailbox that the account has, and not the spelling of whoever asks.
-    let stored = user.as_ref().and_then(|u| u.row.identifier.as_deref()).and_then(email::parse);
+    let stored = user.as_ref().and_then(stored_address);
     let to = stored.as_ref().unwrap_or(&asked.address);
     let mailed = match &user {
         Some(u) if u.row.disabled => false,
@@ -140,17 +148,7 @@ pub async fn mail(
             false
         }
         Some(_) => true,
-        None if may_join && joins(ctx, links) => {
-            match new_address_allowed(reader, draws, limits, "sign_in_new", to, ctx.now).await {
-                Ok(marks) => {
-                    writes.extend(marks);
-                    true
-                }
-                Err(Error(Code::RateLimited | Code::DomainRefused)) => false,
-                Err(e) => return Err(e),
-            }
-        }
-        None => false,
+        None => may_join && room && lists.allows(to.domain()),
     };
     if mailed {
         let mailing = Mailing::Link { token: &asked.token, code: &asked.code, minutes: minutes(ctx) };

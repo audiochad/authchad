@@ -25,14 +25,14 @@ While it is off, its routes answer `not_found`, and every session that it opened
 | An account without a passkey, or any account with the setting "with passkey" | The link and the code |
 | An account with a passkey | `email_known` with the purpose `sign_in`: the person logs in with the passkey |
 | A disabled account | None |
-| No account | The link and the code if new accounts are on and the application agrees. Otherwise none. The domain lists of open signup apply, and its limits for the whole server and for one domain ([17](17-email-identity.md#open-signup-with-a-code)) |
+| No account | The link and the code if new accounts are on, the application agrees, the domain lists of open signup allow it ([17](17-email-identity.md#open-signup-with-a-code)) and the hour has room. Otherwise none |
 
 - The mail goes to the address of the account, where there is one. The spelling of the request is not used.
 - Every row of this table counts as a code to the address, also when no mail follows. The routes of
   [17](17-email-identity.md) refuse more codes to one address, so a count for some rows only would show an account there.
-- The limits of open signup for the whole server and for one domain have counts of their own here. The answers of open
-  signup show its counts, and only an address without an account uses these. The limit of open signup for one client
-  does not apply: the 30 requests of step 1 count for every address.
+- While new accounts are on, every address also takes a place in two counts of an hour: 500† for the whole server and 500†
+  for its domain. A full count refuses only addresses without an account, and then no address takes a place. If only
+  addresses without an account took a place, the last one would show them. Open signup has other counts.
 - Of requests for one address at the same moment, each takes its own place in the limit, or sends nothing.
 
 ## The link and the code
@@ -86,7 +86,8 @@ always have the field `method`. It is `null` for a device and for a view.
   apply too: the lower value counts, also for a native session.
 - While the setting "with passkey" is off, a session of an account that has a passkey is refused. The server checks this
   when it renews the session and when the session opens one in a tenant. So after a change of the setting, a cookie
-  session works for at most 5 minutes, and a key-bound one until its access token ends (at most 15 minutes).
+  session works for at most 5 minutes, and a key-bound one until its access token ends (at most 15 minutes). A view as
+  another user ([04](04-sessions.md#view-as-another-user)) that such a session opened can stay up to its own limit of one hour.
 - A step-up with a passkey of the account makes it fresh as usual. The method and the limits stay.
 - While the option is off, these sessions are refused. The connected apps that they consented to ([08](08-provider.md))
   stay: the application ends them if it does not want them.
@@ -127,7 +128,7 @@ passkey needs a fresh login instead: its mailbox alone MUST NOT add one. The not
 The commit changes the version of the account, as a sign-in by email link does. So of a sign-in and a first passkey at
 the same moment, one fails. What follows depends on the setting "with passkey":
 
-| With passkey | Sign-in by email link | Other sessions, connected apps, API keys, codes and links that wait | Recovery key |
+| With passkey | Sign-in by email link | Other sessions, connected apps, API keys, and codes, links and recoveries that wait | Recovery key |
 |---|---|---|---|
 | off | Stops for this account | End in the same commit, with their tokens | Needed with the passkey if the policy `recovery_key_required` is on and the account has none. Otherwise `recovery_key_required` |
 | on | Goes on | Stay | Not needed |
@@ -136,6 +137,10 @@ The session that added the passkey ends, with its sessions in tenants. The same 
 binding, the method `passkey` and the new credential, as after a signup: it is fresh, and it has the limits of a passkey
 session. The answer is this session, with a new cookie value or access token. A policy that needs a login at another
 provider applies to it ([09](09-external-identity.md)): without a recent one, the ceremony does not start.
+
+With "with passkey" off, a recovery by email that waits ([06](06-recovery.md)) ends too: its link would take the account
+from the new passkey without a new wait. The mailbox can start a new one where the application allows recovery by email,
+with the full wait and the notices.
 
 Devices need no rule here: their approval needs a fresh login, so an account without a passkey has none.
 

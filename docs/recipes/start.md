@@ -42,18 +42,38 @@ A whole application: `rust/examples/minimal`.
 
 ## Upgrading to schema version 10
 
-The release after 0.8.0 has schema version 10, also for an application without email links. It adds the required column
+0.8.1 has schema version 9. The release after it has schema version 10, also for an application without email links. It adds the required column
 `method` to the sessions. The sessions that exist get `passkey`, and nobody has to log in again.
 
 1. **Upgrade the tables, as a deploy step.** Run `SqliteStore::create` or `auth_chad::postgres::migrate`, or the SQL of
    `auth-chad schema sqlite --from 9` (or `postgres`). With SeaORM, add a new migration that calls
    `auth_chad::sea_orm::upgrade(conn, &prefix, &[])` ([Loco](../loco.md#upgrading)).
-2. **Deploy the new version** on every server. A server of 0.8.0 that still runs can write sessions until it stops. It
+2. **With [email identity](email-identity.md), check the stored identifiers.** Every application that uses
+   `with_email_identity` or `with_open_signup` must do this, also without email links: 0.8.1 and older releases stored the
+   address of an invite as written. Follow [identifiers from before](email-identity.md#identifiers-from-before).
+3. **Deploy the new version** on every server. A server of 0.8.1 that still runs can write sessions until it stops. It
    cannot start again: it refuses the schema version.
-3. **Then turn on [email links](email-links.md)**, if you want them.
+4. **Then turn on [email links](email-links.md)**, if you want them.
 
-To go back to 0.8.0, restore the backup from before step 1, or delete the sessions whose `method` is not `passkey`, drop
-the column and set `version` in `auth_meta` to 9. Without the deletion, 0.8.0 accepts the sessions by email link.
+To go back to 0.8.1:
+
+1. Turn email links off, and end the connected apps of people without a passkey
+   ([turning it off](email-links.md#turning-it-off)): 0.8.1 does not know how they were connected.
+2. Stop every server of the new version. One that still runs could open more sessions by email link.
+3. Make a backup. Run these statements, with your table prefix, in one transaction:
+
+   ```sql
+   BEGIN;
+   DELETE FROM auth_tokens WHERE session IN (SELECT id FROM auth_sessions WHERE method <> 'passkey');
+   DELETE FROM auth_sessions WHERE method <> 'passkey';
+   DELETE FROM auth_codes WHERE kind = 'sign_in';
+   ALTER TABLE auth_sessions DROP COLUMN method;
+   UPDATE auth_meta SET version = 9;
+   COMMIT;
+   ```
+
+4. Start 0.8.1. Without the first two deletions, it would accept the sessions by email link as passkey sessions. A person
+   without a passkey can sign in again only after a recovery.
 
 ## Upgrading from 0.4.0 to 0.6.0
 

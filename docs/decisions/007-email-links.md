@@ -19,7 +19,7 @@ link alone" under "Refused", and "Email links as login" under "Not now".
 - **A second mail can confirm one named action** for a person without a passkey. The proof has its own type, so an action
   that needs a fresh login refuses it. Adding the first passkey accepts it; deleting the account is a setting.
 - **The first passkey replaces the email link**, unless the application keeps both. Everything that the mailbox alone
-  could open then ends: the other sessions, the connected apps and the codes that wait.
+  could open then ends: the other sessions, the connected apps, and the codes and recoveries that wait.
 - **A new account by email link is a second setting**, with hooks where the application refuses or asks for a condition.
 
 ## Why
@@ -41,6 +41,7 @@ mailbox is then the credential: this is weaker than a passkey, and the applicati
 | The method is a required column of the session | The credential stays the ID of a passkey, with room for the identity of another method. An unknown method cannot be read, so it is refused. The schema version makes an older server refuse to start, which would accept these sessions without the setting | Every application migrates, also without email links |
 | The session that adds the first passkey becomes a new passkey session | One rule for "with passkey" off: no session by email link of an account with a passkey. An old session would also be past the limits of a passkey session | The client gets a new cookie or token from `POST passkeys` |
 | That rule is checked at renewal | A check at every request needs one more read | Such a session can live 5 minutes after the setting changes, and a key-bound one until its access token ends (15 minutes) |
+| Every request for a link counts for the hour of new accounts, also one for an account | If only new addresses counted, the last place would show which addresses have an account | The limit is higher than that of open signup (500), and a busy application must raise it |
 | Codes for an action count for each session | A thief of one session cannot stop the owner in another one | An account gets up to 30 of these mails in a day |
 | A code confirms an action, and the mail has no link | The proof belongs to the session that asked. A link opens in some other browser | The person copies 8 characters |
 | The proof is used up before the action runs | Each route gets single use without its own code | An action that fails needs a new mail |

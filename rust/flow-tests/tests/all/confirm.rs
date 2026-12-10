@@ -15,6 +15,7 @@ use auth_chad_email::sign_in::{self, Answer};
 use auth_chad_email::{CODES_PER_DAY, CODES_PER_MINUTE, Checked, EMAIL_CONFIRM, OpenSignup, Outbox};
 use auth_chad_flow_tests::{NAMES, Person, RECOVERY, World, actions, block_on, code, done, new_credential};
 use auth_chad_passkey as passkey;
+use auth_chad_recovery as recovery;
 use auth_chad_session::{self as session, Bind, Opened};
 use auth_chad_signup::{FIRST_PASSKEY, first_passkey_finish, first_passkey_start};
 
@@ -414,5 +415,48 @@ fn a_passkey_since_the_proof_stops_the_deletion() {
         let after = account::delete_confirmed(&ctx, &w.store, &mut draws, &right, typed).await;
         assert_eq!(code(after), Some(Code::StepUp));
         assert_eq!(w.store.count("users"), 1);
+    });
+}
+
+/// A thief of the mailbox starts a recovery and waits. The owner adds the first passkey before the thief uses the link.
+#[test]
+fn a_recovery_from_before_the_first_passkey_does_not_take_the_account() {
+    block_on(async {
+        for keep in [false, true] {
+            let mut w = world(EmailLinks { with_passkey: keep, ..EmailLinks::default() }).await;
+            w.config.email_recovery = true;
+            let start = async |w: &World| {
+                let account = Some(recovery::Account { user: JANE, address: "jane@example.com" });
+                let started = recovery::email_start(&w.ctx(), &w.store, &mut w.draws(), account).await.unwrap();
+                done(w, started).await;
+                let links = w.store.find_by::<Entry>("kind", recovery::RECOVERY_LINK.to_owned().store()).await.unwrap();
+                links.last().unwrap().row.data.clone()
+            };
+            let token = start(&w).await;
+            w.clock.advance(Limits::PROFILE.recovery_wait);
+            let (ctx, mut draws) = (w.ctx(), w.draws());
+            let thief = recovery::link_start(&ctx, &w.store, &mut draws, &token, NAMES).await.unwrap();
+
+            let jane = who(&w, &log_in(&w, JANE).await).await.unwrap();
+            let right = proof(&w, &jane, FIRST_PASSKEY).await;
+            let options = first_passkey_start(&ctx, &w.store, &mut draws, &right, NAMES).await.unwrap();
+            let (new, key) = (new_credential(&World::passkey(3), &options), RECOVERY);
+            let made =
+                first_passkey_finish(&ctx, &w.store, &mut draws, &jane, &options.ceremony, &new, key.as_ref(), None);
+            let mine = done(&w, made.await.unwrap()).await.session;
+
+            let again = recovery::link_start(&ctx, &w.store, &mut draws, &token, NAMES).await;
+            let new = new_credential(&World::passkey(4), &thief);
+            let late = recovery::link_finish(&ctx, &w.store, &mut draws, &thief.ceremony, &new).await;
+            if keep {
+                assert!(again.is_ok() && late.is_ok(), "the mailbox still opens the account");
+                continue;
+            }
+            assert_eq!((code(again), code(late)), (Some(Code::NotFound), Some(Code::NotFound)));
+            assert!(who(&w, &mine).await.is_ok());
+            let token = start(&w).await;
+            let soon = recovery::link_start(&w.ctx(), &w.store, &mut w.draws(), &token, NAMES).await;
+            assert_eq!(code(soon), Some(Code::Pending), "a new recovery waits in full");
+        }
     });
 }

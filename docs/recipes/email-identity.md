@@ -51,7 +51,7 @@ fn routes(auth: Auth<SqliteStore, App>) -> Arc<Auth<SqliteStore, App>> {
 - Both routes need a passkey use in the last 15 minutes: ask for `step-up` first, or the answer is `step_up_required`.
 - The old address gets `Mail::Changed`, so the owner learns of a change they did not make.
 - With email identity, a signup takes its identifier only from an invite that names it; one of its own is refused.
-- An invite for `Jane@Example.com` stores `jane@example.com`, and so does the account that it makes.
+- An invite for `Jane@Example.com` makes the account `jane@example.com`.
 - Addresses are ASCII only; the identifier is the address in lower case. Keep the address as written for mail.
 - Limits answer `rate_limited` (two codes a minute) or `too_many_codes` (daily caps, or five wrong codes).
 - `with_open_signup(OpenSignup { .. })` turns on open signup: `POST signup/code/start` with `{"address"}`, then
@@ -64,20 +64,94 @@ fn routes(auth: Auth<SqliteStore, App>) -> Arc<Auth<SqliteStore, App>> {
 
 ## Identifiers from before
 
-Accounts that exist before you turn this on can have an address with capital letters. A lookup by address does not find
-them, and a person could then get a second account. Check the stored identifiers first, with your table prefix:
+Accounts from before email identity, or from an invite of release 0.8.1 or older, can have an address with capital
+letters. A lookup by address does not find them, and a person could then get a second account. Check this once, before you
+turn email identity on and when you [upgrade to schema version 10](start.md#upgrading-to-schema-version-10).
 
-```sql
--- Identifiers that are not a lookup key. 0: nothing to do.
-SELECT COUNT(*) FROM auth_users WHERE identifier LIKE '%@%' AND identifier <> lower(trim(identifier));
--- Addresses with more than one account. Decide which account stays before the next step.
-SELECT COUNT(*) FROM (
-    SELECT 1 FROM auth_users WHERE identifier LIKE '%@%' GROUP BY lower(trim(identifier)) HAVING COUNT(*) > 1
-) AS twice;
--- Change the rest. The unique index refuses it while an address has two accounts.
-UPDATE auth_users SET identifier = lower(trim(identifier)), version = version + 1
-WHERE identifier LIKE '%@%' AND identifier <> lower(trim(identifier));
+Run this function with your store. It uses the rules of the library for addresses: a name such as `@Jane` is no address
+and stays. Do not use the `lower` of a database for this, because it can turn one address into that of another person.
+
+```rust
+use std::collections::HashMap;
+
+use auth_chad::core::row::Field as _;
+use auth_chad::core::rows::User;
+use auth_chad::core::store::Query;
+use auth_chad::core::{Row as _, email};
+use auth_chad::{Error, Reader as _, Store, Write};
+
+#[derive(Debug, Default, PartialEq)]
+struct Report {
+    /// Accounts whose identifier is an address, and is not its lookup key.
+    to_change: usize,
+    /// Lookup keys that more than one account would have.
+    twice: usize,
+}
+
+/// Reports, and changes the identifiers only with `apply` and when every account has a key of its own.
+async fn lookup_keys(store: &impl Store, apply: bool) -> Result<Report, Error> {
+    let (mut writes, mut accounts) = (Vec::new(), HashMap::<String, usize>::new());
+    for disabled in [false, true] {
+        let mut after = None;
+        loop {
+            let (table, value) = (User::TABLE, disabled.store());
+            let query = Query { table, column: "disabled", value, descending: false, after, limit: 500 };
+            let page = store.find::<User>(query).await?;
+            for user in &page {
+                let Some(key) = user.row.identifier.as_deref().and_then(email::key) else { continue };
+                if user.row.identifier.as_ref() != Some(&key) {
+                    writes.push(user.replace(User { identifier: Some(key.clone()), ..user.row.clone() }));
+                }
+                *accounts.entry(key).or_default() += 1;
+            }
+            let Some(last) = page.last() else { break };
+            after = Some(last.row.id.store());
+        }
+    }
+    let report = Report { to_change: writes.len(), twice: accounts.values().filter(|n| **n > 1).count() };
+    if apply && report.twice == 0 {
+        store.commit(writes).await?; // add your own copies of the identifier to this transaction
+    }
+    Ok(report)
+}
+
+// What it does, with made-up accounts.
+fn main() {
+    auth_chad_testing::block_on(async {
+        let store = auth_chad_testing::MemStore::default();
+        let user = |n: u8, name: &str| User {
+            id: auth_chad::UserId([n; 16]),
+            identifier: Some(name.into()),
+            created: auth_chad::UnixTime(0),
+            disabled: n == 2,
+            hold_until: None,
+            recovered_at: None,
+        };
+        let names = async |n: u8| store.get::<User>(&[[n; 16].store()]).await.unwrap().unwrap().row.identifier.unwrap();
+        // The third one has a Kelvin sign for the `K`: no address, and not `kim@example.com`.
+        for (n, name) in [(1, "Jane@Example.com"), (2, "Bob@example.com"), (3, "\u{212a}im@example.com"), (4, "@Jane")] {
+            store.commit(vec![Write::insert(user(n, name))]).await.unwrap();
+        }
+        assert_eq!(lookup_keys(&store, false).await.unwrap(), Report { to_change: 2, twice: 0 });
+        assert_eq!(names(1).await, "Jane@Example.com", "a report changes nothing");
+
+        store.commit(vec![Write::insert(user(5, "jane@example.com"))]).await.unwrap();
+        assert_eq!(lookup_keys(&store, true).await.unwrap(), Report { to_change: 2, twice: 1 });
+        assert_eq!(names(2).await, "Bob@example.com", "two accounts for one address: nothing changes");
+
+        let five = store.get::<User>(&[[5; 16].store()]).await.unwrap().unwrap();
+        store.commit(vec![five.replace(user(5, "jane@example.org"))]).await.unwrap();
+        lookup_keys(&store, true).await.unwrap();
+        assert_eq!((names(1).await, names(2).await), ("jane@example.com".into(), "bob@example.com".into()));
+        assert_eq!((names(3).await, names(4).await), ("\u{212a}im@example.com".into(), "@Jane".into()));
+        assert_eq!(lookup_keys(&store, false).await.unwrap(), Report::default());
+    });
+}
 ```
 
-On PostgreSQL, write `lower(trim(identifier) COLLATE "C")`, so that the language of the database does not matter. Change
-your own copies of the identifier in the same transaction. Open invites need no change: they are read as the lookup key.
+1. Run it with `apply` false. With `to_change: 0` and `twice: 0` you are done.
+2. If `twice` is not 0, decide for each of these addresses which account keeps it, and change the identifier of the other
+   one. The function changes nothing until then, and it never deletes an account.
+3. Make a backup. Run it with `apply` true. A change at the same moment refuses the commit: run it again.
+
+Open invites need no change: they are read as the lookup key.

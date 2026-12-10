@@ -138,11 +138,11 @@ async fn mail_link<A: Service>(auth: &A, ip: Option<&str>, asked: &Asked) -> Res
     let p = auth.auth();
     let may_join = p.hooks.may_join(p.store, asked.address()).await;
     let defaults = OpenSignup::default();
-    let limits = p.email.and_then(|e| e.signup.as_ref()).unwrap_or(&defaults);
+    let lists = p.email.and_then(|e| e.signup.as_ref()).unwrap_or(&defaults);
     let ctx = p.ctx(Tenant::ROOT, ip);
     // Each conflict is another code to this address that took its place in the limit, so the limit ends this.
     for _ in 0..=CODES_PER_MINUTE {
-        let made = sign_in::mail(&ctx, p.store, &mut p.draws(), &Outbox, limits, ip, asked, may_join).await?;
+        let made = sign_in::mail(&ctx, p.store, &mut p.draws(), &Outbox, lists, ip, asked, may_join).await?;
         match p.store.commit(made.writes).await {
             Ok(()) => {
                 deliver(auth).await?;

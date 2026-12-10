@@ -383,7 +383,7 @@ impl auth_chad_axum::Hooks<MemStore> for Mails {
 
 #[tokio::test]
 async fn a_native_client_signs_in_with_a_mailed_code_and_confirms_an_action() {
-    let links = auth_chad_core::EmailLinks { new_accounts: true, delete_account: true, with_passkey: false };
+    let links = auth_chad_core::EmailLinks { new_accounts: true, delete_account: true, ..Default::default() };
     let mut config = Config::new(NAMESPACE, ISSUER, RP_ID, "Test", &[ORIGIN]).unwrap().with_email_links(links);
     config.policy.signup = vec![auth_chad_core::config::SignupMode::App];
     let (clock, mails) = (FakeClock::default(), Mails::default());

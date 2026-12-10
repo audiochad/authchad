@@ -54,6 +54,11 @@ impl Hooks<MemStore> for App {
         Ok(())
     }
 
+    async fn verified_address(&self, store: &MemStore, address: &str) -> Option<auth_chad_core::UserId> {
+        let key = auth_chad_core::email::key(address)?;
+        auth_chad_email::by_key(store, &key).await.ok()?.map(|u| u.row.id)
+    }
+
     async fn export_data(&self, _: &MemStore, _: auth_chad_core::UserId) -> Value {
         json!({ "projects": ["one"] })
     }
@@ -237,7 +242,7 @@ async fn a_mailed_code_changes_the_identifier_and_tells_the_old_address() {
     s.clock.advance(60);
     let taken = s.call("POST", "/auth/me/identifier/start", &jane.cookie, json!({ "address": "BOB@example.com" }));
     assert_eq!(taken.await.status, StatusCode::OK, "the same answer for a taken address");
-    assert_eq!(s.mails().await.last().unwrap(), "known identifier BOB@example.com");
+    assert_eq!(s.mails().await.last().unwrap(), "known identifier bob@example.com");
     assert_eq!(s.store.count("users"), 2);
 }
 
@@ -318,7 +323,7 @@ async fn open_signup_proves_an_address_and_ends_in_an_invite_signup() {
 
         let known = s.call("POST", "/auth/signup/code/start", "", json!({ "address": "BOB@example.com" })).await;
         assert_eq!(known.status, StatusCode::OK, "the same answer for an address with an account");
-        assert_eq!(s.mails().await.last().unwrap(), "known signup BOB@example.com");
+        assert_eq!(s.mails().await.last().unwrap(), "known signup bob@example.com");
         let wrong = s.call("POST", "/auth/signup/code", "", json!({ "state": known.body["state"], "code": "123456" }));
         assert_eq!(wrong.await.body["error"], "wrong_code");
     }
@@ -436,8 +441,13 @@ fn links_site(links: auth_chad_core::EmailLinks) -> Site {
     site_of(config, false, true, None, true)
 }
 
-const NEW: auth_chad_core::EmailLinks =
-    auth_chad_core::EmailLinks { new_accounts: true, with_passkey: false, delete_account: false };
+const NEW: auth_chad_core::EmailLinks = auth_chad_core::EmailLinks {
+    new_accounts: true,
+    with_passkey: false,
+    delete_account: false,
+    per_hour: 500,
+    per_domain_per_hour: 500,
+};
 
 /// Asks for a link and waits for the work after the answer. Answers the state and the secrets of the last mail.
 async fn ask(s: &Site, address: &str) -> (Value, String, String) {
@@ -786,4 +796,22 @@ async fn recovery_finds_the_account_of_an_address_as_typed() {
         let options = s.call("POST", "/auth/recovery/key/start", "", body).await;
         assert_eq!(options.body["user_id"], me.body["user"], "{typed}: {}", options.body);
     }
+}
+
+#[tokio::test]
+async fn mails_to_an_account_go_to_its_stored_address() {
+    let config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap().with_email_recovery();
+    let s = site_of(config, false, true, None, false);
+    let (jane, bob) = (join(&s, 1, "").await, join(&s, 2, "").await);
+    prove(&s, &jane.cookie, "jane@example.com").await;
+    s.app.mails.lock().unwrap().clear();
+    let typed = json!({ "address": "JANE@Example.com" });
+    let asked = s.call("POST", "/auth/recovery/email", "", typed.clone()).await;
+    assert_eq!(asked.status, StatusCode::ACCEPTED);
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(s.mails().await, ["other jane@example.com"; 2], "the link and the notice");
+    s.call("POST", "/auth/me/identifier/start", &bob.cookie, typed).await;
+    assert_eq!(s.mails().await.last().unwrap(), "known identifier jane@example.com");
 }

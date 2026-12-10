@@ -97,8 +97,8 @@ impl Limits {
     }
 }
 
-/// Sign-in by email link ([`Config::with_email_links`], spec 19). Every field is off by default.
-#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+/// Sign-in by email link ([`Config::with_email_links`], spec 19). Every switch is off by default.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct EmailLinks {
     /// A proved address without an account gets one. The policy must allow [`SignupMode::App`].
     pub new_accounts: bool,
@@ -107,6 +107,24 @@ pub struct EmailLinks {
     pub with_passkey: bool,
     /// A person without a passkey can delete the account with an emailed proof. Needs account deletion to be on.
     pub delete_account: bool,
+    /// Requests for a link to the whole server in an hour, of people with and without an account. After them, an address
+    /// without an account gets no mail until the hour is over. People with an account still get theirs. 500 by default, at
+    /// most 10 000. Used with `new_accounts` only.
+    pub per_hour: u32,
+    /// The same for the addresses of one domain. 500 by default.
+    pub per_domain_per_hour: u32,
+}
+
+impl Default for EmailLinks {
+    fn default() -> Self {
+        Self {
+            new_accounts: false,
+            with_passkey: false,
+            delete_account: false,
+            per_hour: 500,
+            per_domain_per_hour: 500,
+        }
+    }
 }
 
 /// One realm. Build it with [`Config::new`], which applies the profile's limits.

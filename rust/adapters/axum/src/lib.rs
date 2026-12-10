@@ -174,7 +174,8 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
         std::future::ready(true)
     }
 
-    /// The user with this verified address, for a recovery by email. Never a user that only typed it.
+    /// The user with this verified address, for a recovery by email. Never a user that only typed it. With email identity,
+    /// the mail goes to the identifier of that user, if it is an address, and otherwise to the address that was asked for.
     fn verified_address(&self, _store: &S, _address: &str) -> impl Future<Output = Option<UserId>> + Send {
         std::future::ready(None)
     }

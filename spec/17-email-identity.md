@@ -27,7 +27,8 @@ JSON of the account, the address, the challenge and the expiry, with a MAC under
 - A code works for 10 minutes†, once. The state's challenge is marked as used ([10](10-storage.md#shared-state)) when a
   code is checked, right or wrong: a wrong code uses the state up, and the person asks for a new code.
 - Codes are compared in constant time, after trimming spaces.
-- If another account has the address, the answer is a state of the same form and the mail to the address has no code.
+- If another account has the address, the answer is a state of the same form and the mail has no code. It goes to
+  the address that the account has.
   Every code for that state is wrong. The answer tells nobody whether the address has an account.
 
 ## Limits

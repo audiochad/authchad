@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use auth_chad_core::row::Field;
-use auth_chad_core::rows::{AuthCode, Invite, Outbox as Entry, Session, Token, User};
+use auth_chad_core::rows::{AuthCode, Outbox as Entry, Session, Token, User};
 use auth_chad_core::store::settle;
 use auth_chad_core::{
     Authenticated, Code, Config, EmailLinks, Error, Limits, Method, Proved, Reader as _, Store as _, Stored, UnixTime,
@@ -565,11 +565,11 @@ fn an_invite_as_written_makes_the_account_that_a_mail_finds() {
         let invite = |w: &World| signup::create_invite(&w.ctx(), &mut w.draws(), None, Some("Jane@Example.com"), "");
         let before = done(&w, invite(&w)).await;
         w.config.email_identity = true;
-        let stored = w.store.get::<Invite>(&[token_hash(&before.token).store()]).await.unwrap().unwrap();
-        assert_eq!(stored.row.identifier.as_deref(), Some("Jane@Example.com"), "from before email identity");
         let made = done(&w, invite(&w)).await;
-        let stored = w.store.get::<Invite>(&[token_hash(&made.token).store()]).await.unwrap().unwrap();
-        assert_eq!(stored.row.identifier.as_deref(), Some(JANE));
+        for token in [&before.token, &made.token] {
+            let read = signup::invite(&w.ctx(), &w.store, token_hash(token)).await.unwrap();
+            assert_eq!(read.row.identifier.as_deref(), Some(JANE));
+        }
 
         let typed = Some("JANE@example.com");
         let jane = Person::join_with(&w, 1, Permission::Invite(&before.token), typed).await;
@@ -581,6 +581,78 @@ fn an_invite_as_written_makes_the_account_that_a_mail_finds() {
         let again = signup::start(&ctx, &w.store, &mut draws, again, None, auth_chad_flow_tests::NAMES).await;
         assert_eq!(code(again), Some(Code::Taken));
     });
+}
+
+/// An account from before email identity has its address as written. A signup with that text is the same person.
+#[test]
+fn an_account_with_the_address_as_written_stops_a_second_one() {
+    block_on(async {
+        let mut w = open();
+        let text = "Jane@Example.com";
+        let names = auth_chad_flow_tests::NAMES;
+        let invite = async |w: &World, text| {
+            done(w, signup::create_invite(&w.ctx(), &mut w.draws(), None, text, "")).await.token
+        };
+        // A signup that started before the other account got this text.
+        w.config.email_identity = true;
+        let (named, open_to_all) = (invite(&w, Some(text)).await, invite(&w, None).await);
+        let cases = [(named.as_str(), None), (open_to_all.as_str(), Some(text))];
+        let mut started = Vec::new();
+        for (token, typed) in cases {
+            let permission = Permission::Invite(token);
+            let options = signup::start(&w.ctx(), &w.store, &mut w.draws(), permission, typed, names).await.unwrap();
+            started.push(options);
+        }
+        w.config.email_identity = false;
+        Person::join(&w, 1, text).await;
+        w.config.email_identity = true;
+        for (token, typed) in cases {
+            let permission = Permission::Invite(token);
+            let again = signup::start(&w.ctx(), &w.store, &mut w.draws(), permission, typed, names).await;
+            assert_eq!(code(again), Some(Code::Taken), "{typed:?}");
+        }
+        for options in started {
+            let new = auth_chad_flow_tests::new_credential(&World::passkey(2), &options);
+            let key = auth_chad_flow_tests::RECOVERY;
+            let late = signup::finish(&w.ctx(), &w.store, &mut w.draws(), &options.ceremony, &new, key.as_ref()).await;
+            assert_eq!(code(late), Some(Code::Taken));
+        }
+        assert_eq!(w.store.count("users"), 1);
+    });
+}
+
+/// Fills the count to its last place, asks for one address, then for an own mailbox.
+#[test]
+fn the_last_place_of_an_hour_does_not_show_an_account() {
+    block_on(async {
+        let full = EmailLinks { new_accounts: true, ..EmailLinks::default() };
+        for limits in [EmailLinks { per_hour: 3, ..full }, EmailLinks { per_domain_per_hour: 3, ..full }] {
+            for known in [false, true] {
+                let w = world(limits);
+                Person::join(&w, 1, "passkey@example.com").await;
+                Person::join(&w, 2, "off@example.com").await;
+                let off = load(&w, by_name(&w, "off@example.com").await).await;
+                w.store.commit(vec![off.replace(User { disabled: true, ..off.row.clone() })]).await.unwrap();
+                let asked = if known { ["passkey@example.com", "off@example.com"] } else { ["a@example.com", JANE] };
+                ask(&w, CLIENT, "filler@example.com", true).await.unwrap();
+                for x in asked {
+                    ask(&w, Some("192.0.2.2"), x, true).await.unwrap();
+                }
+                let before = mails(&w).await.len();
+                ask(&w, Some("192.0.2.3"), "own@example.com", true).await.unwrap();
+                assert_eq!(mails(&w).await.len(), before, "known {known}: the hour is full");
+                ask(&w, Some("192.0.2.3"), "passkey@example.com", true).await.unwrap();
+                assert_eq!(mails(&w).await.len(), before + 1, "an account still gets its mail");
+                w.clock.advance(60 * 60);
+                ask(&w, Some("192.0.2.3"), "own@example.com", true).await.unwrap();
+                assert_eq!(mails(&w).await.len(), before + 2);
+            }
+        }
+    });
+}
+
+async fn by_name(w: &World, key: &str) -> UserId {
+    auth_chad_email::by_key(&w.store, key).await.unwrap().unwrap().row.id
 }
 
 #[test]

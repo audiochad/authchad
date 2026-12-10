@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use auth_chad_core::encoding::{serde_b64, unb64, unb64_array};
-use auth_chad_core::{Code, Decision, Proved, Store, Tenant, UserId};
+use auth_chad_core::row::Field as _;
+use auth_chad_core::rows::User;
+use auth_chad_core::{Code, Decision, Proved, Reader as _, Store, Tenant, UserId};
 use auth_chad_passkey::{CreationOptions, Names, NewCredential};
 use auth_chad_recovery::{self as recovery, Account, Challenge, MlDsaProof, Status};
 use auth_chad_session as session;
@@ -63,6 +65,14 @@ struct Address {
 async fn start_email<A: Service>(auth: &A, ip: Option<&str>, address: &str) -> Result<()> {
     let p = auth.auth();
     let user = p.hooks.verified_address(p.store, address).await;
+    let stored = match user {
+        Some(user) if p.config.email_identity => {
+            let found = p.store.get::<User>(&[user.store()]).await?;
+            found.and_then(|u| u.row.identifier).and_then(|i| auth_chad_core::email::parse(&i))
+        }
+        _ => None,
+    };
+    let address = stored.as_ref().map_or(address, |a| a.display.as_str());
     let account = user.map(|user| Account { user, address });
     let ctx = p.ctx(Tenant::ROOT, ip);
     let decided = recovery::email_start(&ctx, p.store, &mut p.draws(), account).await?;
