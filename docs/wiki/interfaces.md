@@ -104,6 +104,7 @@ impl Hooks<SqliteStore> for Rules {
 | `FirstParty` | A session of your own client, or a user device | `unauthenticated` |
 | `InPerson` | The user in person: not a machine, not someone who views as the user | `forbidden` |
 | `FreshLogin<SECS>` | A passkey use in the last `SECS` seconds | `step_up_required` |
+| `Confirmed<A, SECS>` | The same, or the code of a mail for the action `A`, from a person without a passkey. `A` implements `Action`, which has the action's `NAME` | `step_up_required`, `wrong_code` |
 | `ConnectedApp` | A token of an app that the user allowed, for this API. Check its scopes | `unauthenticated`, `forbidden` |
 | `ApiKey` | An API key (only if turned on) | `unauthenticated` |
 | `Here` | The tenant of the request (the root tenant outside one) | — |
@@ -185,7 +186,7 @@ impl Draws for Counting {
 | `Placement` | `choose` a place for a new tenant or user; `provision` and `remove` its data (safe to repeat) | [directory](../recipes/directory.md) |
 | `Mailer` | `send(mail) -> bool`; `false` tries again later. `Mail::App` is an entry that the application queued (`queue`) | [recovery](../recipes/recovery.md) |
 | `Columns` | Your columns of the memberships table, declared with `member_columns!` | [tenants](../recipes/tenants.md) |
-| `Mails` | `queue(ctx, draws, purpose, to, mail)`: the outbox entry of a code mail (`Mailing::Code`, `Mailing::Link` or `Mailing::Known`) | [email-identity](../recipes/email-identity.md) |
+| `Mails` | `queue(ctx, draws, purpose, to, mail)`: the outbox entry of a code mail (`Mailing::Code`, `Mailing::Link`, `Mailing::Confirm` or `Mailing::Known`) | [email-identity](../recipes/email-identity.md) |
 | `Transport` | `send(message)` of a rendered `Message` with its extra header fields (`Message::headers`); `smtp::Smtp` sends over SMTP, `smtp::Bounded` ends a send before the outbox lease | [mail](../recipes/mail.md) |
 
 ## The client: Http and Passkeys

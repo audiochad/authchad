@@ -8,7 +8,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
-use crate::extract::{FirstParty, FreshLogin, InPerson, Seen};
+use crate::extract::{Action, Confirmation, Confirmed, FirstParty, InPerson, Seen};
 use crate::routes::forget;
 use crate::tenant::Here;
 use crate::{By, Deletion, Export as Exports, Hooks, Refusal, Refused, Service};
@@ -17,6 +17,12 @@ type St<A> = State<Arc<A>>;
 
 pub(crate) fn routes<A: Service>(router: Router<Arc<A>>) -> Router<Arc<A>> {
     router.route("/me/delete", post(delete::<A>)).route("/me/export", get(export::<A>))
+}
+
+struct DeleteAccount;
+
+impl Action for DeleteAccount {
+    const NAME: &'static str = account::DELETE_ACTION;
 }
 
 #[derive(Deserialize)]
@@ -30,7 +36,7 @@ async fn delete<A: Service>(
     seen: Seen,
     who: InPerson,
     here: Here,
-    fresh: FreshLogin<DELETE_FRESH>,
+    confirmed: Confirmed<DeleteAccount, DELETE_FRESH>,
     State(auth): St<A>,
     Json(b): Json<DeleteBody>,
 ) -> Result<Response, Refusal> {
@@ -39,7 +45,11 @@ async fn delete<A: Service>(
         return Err(Code::NotFound.into());
     }
     let ctx = seen.ctx(&p, who.0.tenant());
-    let made = account::delete(&ctx, p.store, &mut p.draws(), fresh.0, &b.confirm).await?;
+    let mut draws = p.draws();
+    let made = match confirmed.0 {
+        Confirmation::Passkey(fresh) => account::delete(&ctx, p.store, &mut draws, fresh, &b.confirm).await?,
+        Confirmation::Email(proof) => account::delete_confirmed(&ctx, p.store, &mut draws, &proof, &b.confirm).await?,
+    };
     let by = By { who: &who.0, ip: ctx.ip };
     p.hooks.commit_delete(p.store, by, &made.out, &b.app, made.writes).await?;
     Ok(forget(&p, &here))

@@ -1,0 +1,106 @@
+//! A fresh proof by email, for a person without a passkey: a second mail confirms one named action of one session
+//! (spec 19).
+//!
+//! [`start`] mails a code to the address of the account. [`check`] takes it back once and gives an [`EmailProof`], which
+//! names the session and the action. It is no fresh login: only a function that takes an [`EmailProof`] accepts it.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use auth_chad_core::encoding::b64;
+use auth_chad_core::row::Field;
+use auth_chad_core::rows::{Used, User};
+use auth_chad_core::shared::mark;
+use auth_chad_core::{
+    Authenticated, Code, Ctx, Decision, Draws, EmailProof, Error, Keys, Reader, SessionId, UserId, Write, email,
+};
+
+use crate::sign_in::{has_passkey, minutes, settings, short_code, typed};
+use crate::{Checked, DAY, MINUTE, Mailing, Mails, Purpose, State, open, same, seal, sender_allowed, used_mark};
+
+const MAX_ACTION: usize = 64;
+
+/// The name of an action: 1 to 64 lower-case letters, digits and `_`.
+pub fn valid_action(action: &str) -> bool {
+    let ok = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
+    (1..=MAX_ACTION).contains(&action.len()) && action.bytes().all(ok)
+}
+
+fn code_of(keys: &Keys, state: &State, user: UserId, session: SessionId, action: &str) -> Result<String, Error> {
+    let parts: [&[u8]; 4] = [&user.0, &session.0, action.as_bytes(), &state.challenge];
+    short_code(keys, Purpose::Confirm, &parts)
+}
+
+/// The caller's session, if the account has no passkey. With one, the person uses it: `step_up_required`.
+async fn session_of(reader: &impl Reader, who: &Authenticated) -> Result<(UserId, SessionId), Error> {
+    let user = who.in_person()?;
+    let session = who.session().ok_or(Code::Forbidden)?;
+    if has_passkey(reader, user).await? { Err(Code::StepUp.into()) } else { Ok((user, session)) }
+}
+
+/// Mails a code that confirms `action` in the session of the caller. The limits are those of codes for one account.
+pub async fn start(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    mails: &impl Mails,
+    who: &Authenticated,
+    action: &str,
+) -> Result<Decision<String>, Error> {
+    settings(ctx)?;
+    if !valid_action(action) {
+        return Err(Code::InvalidRequest.into());
+    }
+    let (user, session) = session_of(reader, who).await?;
+    let owner = reader.get::<User>(&[user.store()]).await?.filter(|u| !u.row.disabled).ok_or(Code::Forbidden)?;
+    let address = owner.row.identifier.as_deref().and_then(email::parse).ok_or(Code::StepUp)?;
+    let (day, minute) = (format!("codes.{}", b64(&user.0)), format!("email_code.{}", b64(&user.0)));
+    sender_allowed(reader, &minute, &day, ctx.now).await?;
+    let state = State {
+        user: Some(user),
+        session: Some(session),
+        action: Some(action.into()),
+        address: address.display.clone(),
+        challenge: draws.bytes("confirm"),
+        expires: ctx.now.plus(ctx.config.limits.email_link).0,
+    };
+    let code = code_of(ctx.keys, &state, user, session, action)?;
+    let sealed = seal(ctx.keys, Purpose::Confirm, &state)?;
+    let mailing = Mailing::Confirm { action, code: &code, minutes: minutes(ctx) };
+    let mut event = ctx.event(draws, Some(user), "email_confirm");
+    event.target = Some(action.into());
+    let writes = [
+        owner.require(),
+        mails.queue(ctx, draws, Purpose::Confirm, &address, mailing),
+        mark(&day, ctx.now, DAY, draws),
+        mark(&minute, ctx.now, MINUTE, draws),
+        Write::insert(event),
+    ];
+    Ok(Decision { out: sealed, writes: writes.into() })
+}
+
+/// Takes the code back, in the session that asked for it. Right or wrong, the writes use the state up: commit them before
+/// the proof is used.
+pub async fn check(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    who: &Authenticated,
+    state: &str,
+    code: &str,
+) -> Result<Decision<Checked<EmailProof>>, Error> {
+    settings(ctx)?;
+    let state = open(ctx, Purpose::Confirm, state)?;
+    let (user, session) = session_of(reader, who).await?;
+    let action = state.action.as_deref().ok_or(Code::Ceremony)?;
+    if state.user != Some(user) || state.session != Some(session) {
+        return Err(Code::Ceremony.into());
+    }
+    let used = used_mark(&state.challenge, state.expires);
+    if reader.get::<Used>(&[used.hash.store()]).await?.is_some() {
+        return Err(Code::Ceremony.into());
+    }
+    let right = same(&typed(code), &code_of(ctx.keys, &state, user, session, action)?);
+    let out = if right { Checked::Right(EmailProof::assert(user, session, action)) } else { Checked::Wrong };
+    Ok(Decision { out, writes: Vec::from([Write::insert(used)]) })
+}

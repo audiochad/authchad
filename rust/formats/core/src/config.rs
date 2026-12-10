@@ -104,6 +104,8 @@ pub struct EmailLinks {
     pub new_accounts: bool,
     /// An account that has a passkey can sign in by email link too. Then its mailbox alone opens it.
     pub with_passkey: bool,
+    /// A person without a passkey can delete the account with an emailed proof. Needs account deletion to be on.
+    pub delete_account: bool,
 }
 
 /// One realm. Build it with [`Config::new`], which applies the profile's limits.

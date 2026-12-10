@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 use crate::e2ee::Envelope;
 use crate::e2ee::{self, SignupKeys};
 use crate::extract::{
-    Caller, FirstParty, FreshLogin, InPerson, MaybeProof, Public, Seen, add_nonce, authenticate, cookie_name,
-    same_origin, view_cookie_name,
+    Action, Caller, Confirmation, Confirmed, FirstParty, FreshLogin, InPerson, MaybeProof, Public, Seen, add_nonce,
+    authenticate, cookie_name, same_origin, view_cookie_name,
 };
 use crate::place::{PlaceBy, new_place};
 use crate::tenant::{Here, cookie_for, signup_tenant};
@@ -67,6 +67,7 @@ async fn web_cors<A: Service>(
     next: axum::middleware::Next,
 ) -> Response {
     let p = auth.auth();
+    let links = crate::email::links(&p).is_ok();
     let origin = req.headers().get(header::ORIGIN).cloned();
     let allowed = origin.filter(|o| p.web_origins.iter().any(|w| o.as_bytes() == w.as_bytes()));
     let Some(origin) = allowed else { return next.run(req).await };
@@ -81,7 +82,11 @@ async fn web_cors<A: Service>(
     headers.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE"));
     headers.insert(
         header::ACCESS_CONTROL_ALLOW_HEADERS,
-        HeaderValue::from_static("authorization, content-type, dpop, if-match"),
+        HeaderValue::from_static(if links {
+            "authorization, content-type, dpop, email-proof, if-match"
+        } else {
+            "authorization, content-type, dpop, if-match"
+        }),
     );
     headers.insert(
         header::ACCESS_CONTROL_EXPOSE_HEADERS,
@@ -525,7 +530,7 @@ fn method_of(s: &auth_chad_core::rows::Session) -> Option<auth_chad_core::Method
 }
 
 #[derive(Deserialize)]
-struct Action {
+struct ActionBody {
     action: String,
 }
 
@@ -533,7 +538,7 @@ async fn step_up_start<A: Service>(
     seen: Seen,
     who: InPerson,
     State(auth): St<A>,
-    Json(body): Json<Action>,
+    Json(body): Json<ActionBody>,
 ) -> Result<Json<RequestOptions>> {
     let p = auth.auth();
     Ok(Json(passkey::step_up_start(&seen.ctx(&p, Tenant::ROOT), &mut p.draws(), &who.0, &body.action)?))
@@ -596,18 +601,37 @@ struct NamesBody {
     display_name: String,
 }
 
+struct FirstPasskey;
+
+impl Action for FirstPasskey {
+    const NAME: &'static str = signup::FIRST_PASSKEY;
+}
+
+/// With a recent passkey use. The first passkey of an account takes an emailed proof, and its answer says if it must come
+/// with a recovery key, as at a signup.
 async fn add_start<A: Service>(
     seen: Seen,
-    fresh: FreshLogin<SENSITIVE>,
+    confirmed: Confirmed<FirstPasskey, SENSITIVE>,
     State(auth): St<A>,
     Json(b): Json<NamesBody>,
-) -> Result<Json<CreationOptions>> {
+) -> Result<Response> {
     let p = auth.auth();
     if !p.hooks.valid_names(Some(&b.user_name), &b.display_name) {
         return Err(Refused(Code::InvalidRequest));
     }
     let names = Names { user_name: &b.user_name, display_name: &b.display_name };
-    Ok(Json(passkey::add_start(&seen.ctx(&p, Tenant::ROOT), p.store, &mut p.draws(), fresh.0, names).await?))
+    let (ctx, mut draws) = (seen.ctx(&p, Tenant::ROOT), p.draws());
+    let proof = match confirmed.0 {
+        Confirmation::Passkey(fresh) => {
+            let options = passkey::add_start(&ctx, p.store, &mut draws, fresh, names).await?;
+            return Ok(Json(options).into_response());
+        }
+        Confirmation::Email(proof) => proof,
+    };
+    let options = signup::first_passkey_start(&ctx, p.store, &mut draws, &proof, names).await?;
+    let recovery_key = signup::needs_recovery_key(&ctx, p.store, proof.user()).await?;
+    let namespace = p.config.namespace.as_ref().into();
+    Ok(Json(SignupOptions { options, recovery_key, namespace }).into_response())
 }
 
 #[derive(Deserialize)]
@@ -617,16 +641,44 @@ struct AddFinish {
     /// With end-to-end encryption: the identity key, sealed for the new passkey.
     #[serde(default)]
     envelope: Option<Envelope>,
+    /// For the first passkey: the verifier of a recovery key, as at a signup.
+    #[serde(default, with = "auth_chad_core::encoding::serde_b64::option_array")]
+    recovery_verifier: Option<[u8; 32]>,
+    #[serde(default)]
+    recovery_verifier_mldsa: Option<String>,
+}
+
+/// The first passkey of an account: the ceremony carries the permission of the emailed proof.
+async fn add_first<A: Service>(p: &Parts<'_, A>, seen: &Seen, who: &Authenticated, b: &AddFinish) -> Result<()> {
+    crate::email::links(p)?;
+    let mldsa = b.recovery_verifier_mldsa.as_deref();
+    let verifier = b.recovery_verifier.map(|ed25519| crate::recover::verifier(ed25519, mldsa)).transpose()?;
+    let notify = notice_address(p, who.in_person()?).await?;
+    let (ctx, mut draws) = (seen.ctx(p, Tenant::ROOT), p.draws());
+    let (verifier, notify) = (verifier.as_ref(), notify.as_deref());
+    let done =
+        signup::first_passkey_finish(&ctx, p.store, &mut draws, who, &b.ceremony, &b.credential, verifier, notify);
+    Ok(p.store.commit(done.await?.writes).await?)
 }
 
 async fn add_finish<A: Service>(
     seen: Seen,
-    fresh: FreshLogin<SENSITIVE>,
+    who: InPerson,
+    fresh: core::result::Result<FreshLogin<SENSITIVE>, Refused>,
     State(auth): St<A>,
     Json(b): Json<AddFinish>,
 ) -> Result<axum::http::StatusCode> {
     let p = auth.auth();
     e2ee::expect(p.e2ee, b.envelope.as_ref())?;
+    let fresh = match fresh {
+        Ok(fresh) => fresh,
+        // Only an account without a passkey comes here with a ceremony that works.
+        Err(Refused(Code::StepUp)) if who.0.proved_at().is_none() && crate::email::links(&p).is_ok() => {
+            add_first(&p, &seen, &who.0, &b).await?;
+            return Ok(axum::http::StatusCode::CREATED);
+        }
+        Err(e) => return Err(e),
+    };
     let ctx = seen.ctx(&p, Tenant::ROOT);
     let user = fresh.0.user();
     let notify = notice_address(&p, user).await?;

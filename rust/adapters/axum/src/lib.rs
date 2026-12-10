@@ -43,7 +43,10 @@ pub use auth_chad_place::Done;
 pub use auth_chad_recovery::Mail;
 pub use error::{Refusal, Refused, RefusedApp, status};
 pub use external::External;
-pub use extract::{ApiKey, Caller, ConnectedApp, FirstParty, FreshLogin, InPerson, authenticate, header_ip};
+pub use extract::{
+    Action, ApiKey, Caller, Confirmation, Confirmed, ConnectedApp, FirstParty, FreshLogin, InPerson, authenticate,
+    header_ip,
+};
 pub use place::{At, NoPlaces, PlaceBy, Placement, run_places};
 pub use tenant::{Here, Member, Tenancy};
 

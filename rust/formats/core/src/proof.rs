@@ -242,6 +242,35 @@ impl<const SECS: u64> Fresh<SECS> {
     }
 }
 
+/// A person without a passkey confirmed one action of one session with a mailed code. It is no [`Fresh`]: a function that
+/// accepts it takes it as an argument and checks [`EmailProof::action`]. Only email code makes one, and it works once.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct EmailProof {
+    user: UserId,
+    session: SessionId,
+    action: String,
+}
+
+impl EmailProof {
+    /// For authentication code and tests. An application never calls this.
+    #[doc(hidden)]
+    pub fn assert(user: UserId, session: SessionId, action: &str) -> Self {
+        Self { user, session, action: action.into() }
+    }
+
+    pub const fn user(&self) -> UserId {
+        self.user
+    }
+
+    pub const fn session(&self) -> SessionId {
+        self.session
+    }
+
+    pub fn action(&self) -> &str {
+        &self.action
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

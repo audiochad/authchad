@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use auth_chad_core::Tenant;
 use auth_chad_core::{Code, EmailLinks, Store as _};
+use auth_chad_email::confirm;
 use auth_chad_email::sign_in::{self, Answer, Asked};
 use auth_chad_email::{self as email, CODE_MINUTES, Checked, OpenSignup, Outbox, SIGNUP_INVITE_MINUTES};
 use auth_chad_session as session;
@@ -28,6 +29,7 @@ pub(crate) fn routes<A: Service>(router: Router<Arc<A>>) -> Router<Arc<A>> {
         .route("/signup/code", post(signup_finish::<A>))
         .route("/sign-in/email", post(sign_in_start::<A>))
         .route("/sign-in/email/finish", post(sign_in_finish::<A>))
+        .route("/confirm/email", post(confirm_start::<A>))
 }
 
 #[derive(Deserialize)]
@@ -208,4 +210,24 @@ async fn sign_in_finish<A: Service>(
     }
     p.hooks.commit_sign_in(p.store, &signed_in, &b.app, writes).await?;
     Ok(opened(&p, user, next.out, bind, None))
+}
+
+#[derive(Deserialize)]
+struct ConfirmBody {
+    action: String,
+}
+
+/// Mails a code that confirms an action. The client sends `<state>:<code>` in the header `email-proof` of that action.
+async fn confirm_start<A: Service>(
+    seen: Seen,
+    who: InPerson,
+    State(auth): St<A>,
+    Json(b): Json<ConfirmBody>,
+) -> Result<Json<Started>> {
+    let p = auth.auth();
+    links(&p)?;
+    let ctx = seen.ctx(&p, who.0.tenant());
+    let made = confirm::start(&ctx, p.store, &mut p.draws(), &Outbox, &who.0, &b.action).await?;
+    p.store.commit(made.writes).await?;
+    Ok(Json(Started { state: made.out, minutes: sign_in::minutes(&ctx) }))
 }

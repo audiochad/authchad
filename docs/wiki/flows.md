@@ -147,6 +147,10 @@ sequenceDiagram
 - The session has the method `email_link`, lasts 30 days without use and a year in all, and is never fresh.
 - An account with a passkey gets a mail that says so, unless `EmailLinks::with_passkey` is on.
 
+A second mail confirms a sensitive action: `confirm/email` mails a code for one action of this session, and the request
+for the action carries it. `Confirmed<A>` accepts it; `FreshLogin` does not. It also starts the first passkey of the
+account. That passkey then replaces the email link, unless `EmailLinks::with_passkey` is on.
+
 See the [recipe](../recipes/email-links.md) and [spec 19](../../spec/19-email-links.md).
 
 ## Deleting and exporting an account

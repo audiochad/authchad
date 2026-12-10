@@ -89,4 +89,4 @@ domain raises `per_domain_per_hour` and `per_hour`, or puts a bot check in front
 
 The library's mail kinds are `email_code` (data `<purpose> <code> <minutes>`, a secret), `email_known` (data
 `<purpose>`), with the purpose `identifier`, `signup` or `sign_in` (`email_known` only), and `email_changed` (data: the new address, shortened). An
-application MAY queue its own kinds instead. [19](19-email-links.md#mail) adds `email_sign_in`.
+application MAY queue its own kinds instead. [19](19-email-links.md#mail) adds `email_sign_in` and `email_confirm`.

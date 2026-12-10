@@ -51,16 +51,21 @@ impl Asked {
     }
 }
 
-/// Eight characters, 40 bits, from a MAC over the address and the hash of the token. Stored nowhere.
-fn code_of(keys: &Keys, state: &State, key: &str) -> Result<String, Error> {
-    let mac =
-        keys.ceremony_mac(&[LABEL, b"code", Purpose::SignIn.name().as_bytes(), key.as_bytes(), &state.challenge])?;
+/// Eight characters, 40 bits, from a MAC over the purpose and `parts`. Stored nowhere.
+pub(crate) fn short_code(keys: &Keys, purpose: Purpose, parts: &[&[u8]]) -> Result<String, Error> {
+    let mut all = Vec::from([LABEL, b"code", purpose.name().as_bytes()]);
+    all.extend_from_slice(parts);
+    let mac = keys.ceremony_mac(&all)?;
     let chars = mac.iter().take(8).filter_map(|b| ALPHABET.get(usize::from(b % 32)));
     Ok(chars.map(|c| char::from(*c)).collect())
 }
 
+fn code_of(keys: &Keys, state: &State, key: &str) -> Result<String, Error> {
+    short_code(keys, Purpose::SignIn, &[key.as_bytes(), &state.challenge])
+}
+
 /// What a person typed, without spaces and dashes, and with the characters that look alike as the alphabet has them.
-fn typed(code: &str) -> String {
+pub(crate) fn typed(code: &str) -> String {
     let kept = code.chars().filter(|c| !c.is_whitespace() && *c != '-').map(|c| c.to_ascii_uppercase());
     kept.map(|c| match c {
         'O' => '0',
@@ -88,6 +93,8 @@ pub async fn start(
     let token = draws.token("sign_in");
     let state = State {
         user: None,
+        session: None,
+        action: None,
         address: address.display.clone(),
         challenge: token_hash(&token),
         expires: ctx.now.plus(ctx.config.limits.email_link).0,
@@ -98,7 +105,7 @@ pub async fn start(
     Ok(Decision { out: (sealed, asked), writes: [mark(&by_client, ctx.now, HOUR, draws)].into() })
 }
 
-async fn has_passkey(reader: &impl Reader, user: UserId) -> Result<bool, Error> {
+pub(crate) async fn has_passkey(reader: &impl Reader, user: UserId) -> Result<bool, Error> {
     Ok(!reader.find_by::<Passkey>("user", user.store()).await?.is_empty())
 }
 
@@ -226,7 +233,8 @@ pub async fn finish(
         if u.row.disabled || !same_user || (!links.with_passkey && has_passkey(reader, u.row.id).await?) {
             return Err(refused);
         }
-        writes.push(u.require());
+        // Not `require`: a first passkey at the same moment ends the sessions that it sees.
+        writes.push(u.touch());
         u.row
     } else {
         if found.row.user.is_some() || !joins(ctx, links) {

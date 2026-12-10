@@ -1,5 +1,6 @@
 mod account;
 mod api_key;
+mod confirm;
 mod device;
 mod email;
 mod oidc;

@@ -61,7 +61,11 @@ that turns it on accepts that the mailbox is the credential of an account withou
 | A phisher who asks for a mail and for the code on a look-alike page | **Not stopped.** The person gives the code away. The link has no such path; a passkey stops it |
 | A thief of the mailbox | **Not stopped** for an account without a passkey. An account with a passkey is safe while `with_passkey` is off |
 | Somebody makes an account for another person's address first | An account by email link needs the mail. An invite that names an address must go to that address alone, above all with `with_passkey` |
-| A thief of the session | 30 days without use and one year in all; no fresh login. The owner sees the session and can end it |
+| A thief of the session | 30 days without use and one year in all; no fresh login. The owner sees the session and can end it. A sensitive action also needs the code of a second mail |
+| A thief of the session asks for a code and waits for the owner to type it | The code works only with the state that the thief has, and the mail names the action. **Not stopped** if the owner gives the code away |
+| A proof for one action is used for another, in another session, or twice | Refused: the MAC covers the session and the action, and the first use commits a mark |
+| A thief of the mailbox and the session adds a passkey | **Not stopped** for an account without a passkey. The notice goes to the same mailbox. With a passkey, the mailbox alone adds none |
+| A sign-in by mail at the moment of the first passkey | One of the two commits fails, so no session escapes the end of the others |
 
 ## Weakest links, in order
 

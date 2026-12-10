@@ -62,6 +62,7 @@ impl Hooks<MemStore> for App {
         let text = match mail {
             Mail::Code { to, purpose, code, minutes } => format!("code {purpose} {to} {code} {minutes}"),
             Mail::SignIn { to, token, code, minutes } => format!("sign_in {to} {token} {code} {minutes}"),
+            Mail::Confirm { to, action, code, minutes } => format!("confirm {to} {action} {code} {minutes}"),
             Mail::Known { to, purpose } => format!("known {purpose} {to}"),
             Mail::Changed { to, new } => format!("changed {to} {new}"),
             Mail::Passkey { to, added } => format!("passkey {to} {added}"),
@@ -435,7 +436,8 @@ fn links_site(links: auth_chad_core::EmailLinks) -> Site {
     site_of(config, false, true, None, true)
 }
 
-const NEW: auth_chad_core::EmailLinks = auth_chad_core::EmailLinks { new_accounts: true, with_passkey: false };
+const NEW: auth_chad_core::EmailLinks =
+    auth_chad_core::EmailLinks { new_accounts: true, with_passkey: false, delete_account: false };
 
 /// Asks for a link and waits for the work after the answer. Answers the state and the secrets of the last mail.
 async fn ask(s: &Site, address: &str) -> (Value, String, String) {
@@ -595,4 +597,115 @@ async fn a_native_app_signs_in_by_email_with_its_key() {
     let token = opened["access_token"].as_str().unwrap();
     let (_, rows) = send("GET", "/auth/sessions", Some(token), Value::Null, &nonce).await;
     assert_eq!((&rows[0]["kind"], &rows[0]["method"]), (&json!("native"), &json!("email_link")));
+}
+
+/// A person in a session without a passkey.
+async fn by_mail(s: &Site, address: &str) -> String {
+    let (state, token, _) = ask(s, address).await;
+    let body = json!({ "token": token, "state": state, "app": { "invite": "right" } });
+    let done = s.call("POST", "/auth/sign-in/email/finish", "", body).await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+    done.cookie.unwrap()
+}
+
+/// The value of the header `email-proof` for an action.
+async fn confirm(s: &Site, cookie: &str, action: &str) -> String {
+    let asked = s.call("POST", "/auth/confirm/email", cookie, json!({ "action": action })).await;
+    assert_eq!(asked.status, StatusCode::OK, "{}", asked.body);
+    let mails = s.mails().await;
+    let parts: Vec<&str> = mails.last().unwrap().split(' ').collect();
+    assert_eq!((parts[0], parts[2]), ("confirm", action));
+    format!("{}:{}", asked.body["state"].as_str().unwrap(), parts[3])
+}
+
+async fn send(router: &Router, path: &str, cookie: &str, proof: &str, body: Value) -> (StatusCode, Value) {
+    let mut req = Request::builder()
+        .method("POST")
+        .uri(path)
+        .header("origin", ORIGIN)
+        .header("content-type", "application/json")
+        .header("cookie", cookie)
+        .header("email-proof", proof)
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    req.extensions_mut().insert(std::net::IpAddr::from([192, 0, 2, 1]));
+    let res = router.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+async fn an_emailed_proof_deletes_the_account_only_with_the_setting() {
+    for on in [false, true] {
+        let s = links_site(auth_chad_core::EmailLinks { delete_account: on, ..NEW });
+        let cookie = by_mail(&s, "jane@example.com").await;
+        let body = json!({ "confirm": "jane@example.com" });
+        let wrong = confirm(&s, &cookie, "add_passkey").await;
+        let (status, refused) = send(&s.router, "/auth/me/delete", &cookie, &wrong, body.clone()).await;
+        assert_eq!((status, &refused["error"]), (StatusCode::UNAUTHORIZED, &json!("step_up_required")));
+        let proof = confirm(&s, &cookie, "delete_account").await;
+        let (status, refused) = send(&s.router, "/auth/me/delete", &cookie, &proof, body.clone()).await;
+        if on {
+            assert_eq!((status, s.store.count("users")), (StatusCode::NO_CONTENT, 0), "{refused}");
+        } else {
+            assert_eq!((status, &refused["error"]), (StatusCode::UNAUTHORIZED, &json!("step_up_required")));
+        }
+    }
+}
+
+struct CloseShop;
+
+impl auth_chad_axum::Action for CloseShop {
+    const NAME: &'static str = "close_shop";
+}
+
+#[tokio::test]
+async fn a_handler_names_the_action_that_a_mail_can_confirm() {
+    let s = links_site(NEW);
+    let routes = Router::new()
+        .route("/close", axum::routing::post(async |_: auth_chad_axum::Confirmed<CloseShop>| "closed"))
+        .route("/strict", axum::routing::post(async |_: auth_chad_axum::FreshLogin<900>| "strict"));
+    let app: Router = s.auth.layer(routes);
+    let cookie = by_mail(&s, "jane@example.com").await;
+    let proof = confirm(&s, &cookie, "close_shop").await;
+    let (status, refused) = send(&app, "/strict", &cookie, &proof, json!({})).await;
+    assert_eq!((status, &refused["error"]), (StatusCode::UNAUTHORIZED, &json!("step_up_required")));
+    let (status, refused) = send(&app, "/close", &cookie, &proof, json!({})).await;
+    assert_eq!((status, &refused["error"]), (StatusCode::BAD_REQUEST, &json!("ceremony_invalid")), "used");
+    s.clock.advance(60);
+    let proof = confirm(&s, &cookie, "close_shop").await;
+    assert_eq!(send(&app, "/close", &cookie, &proof, json!({})).await.0, StatusCode::OK);
+    assert_eq!(send(&app, "/close", &cookie, &proof, json!({})).await.0, StatusCode::BAD_REQUEST, "once");
+    let proof = confirm(&s, &cookie, "close_shop").await;
+    let (state, _) = proof.rsplit_once(':').unwrap();
+    let (_, refused) = send(&app, "/close", &cookie, &format!("{state}:00000000"), json!({})).await;
+    assert_eq!(refused["error"], "wrong_code");
+    let soft = join(&s, 1, "").await;
+    let asked = s.call("POST", "/auth/confirm/email", &soft.cookie, json!({ "action": "close_shop" })).await;
+    assert_eq!(asked.body["error"], "step_up_required", "an account with a passkey uses it");
+    assert_eq!(send(&app, "/close", &soft.cookie, "x", json!({})).await.0, StatusCode::OK, "it was used just now");
+}
+
+#[tokio::test]
+async fn a_person_adds_the_first_passkey_with_an_emailed_proof() {
+    let s = links_site(NEW);
+    let (cookie, other) = (by_mail(&s, "jane@example.com").await, by_mail(&s, "jane@example.com").await);
+    let proof = confirm(&s, &cookie, "add_passkey").await;
+    let names = json!({ "user_name": "jane@example.com", "display_name": "Jane" });
+    let (status, options) = send(&s.router, "/auth/passkeys/start", &cookie, &proof, names).await;
+    assert_eq!((status, &options["recovery_key"]), (StatusCode::OK, &json!(true)), "{options}");
+    let soft = World::passkey(4);
+    let mut body = created(&soft, &options);
+    let bare = s.call("POST", "/auth/passkeys", &cookie, body.clone()).await;
+    assert_eq!(bare.body["error"], "recovery_key_required");
+    body["recovery_verifier"] = verifier(4);
+    let added = s.call("POST", "/auth/passkeys", &cookie, body).await;
+    assert_eq!(added.status, StatusCode::CREATED, "{}", added.body);
+    assert_eq!(s.mails().await.last().unwrap(), "passkey jane@example.com true");
+    assert_eq!(s.call("GET", "/auth/session", &cookie, json!(null)).await.status, StatusCode::OK);
+    assert_eq!(s.call("GET", "/auth/session", &other, json!(null)).await.status, StatusCode::UNAUTHORIZED);
+    s.clock.advance(60);
+    ask(&s, "jane@example.com").await;
+    assert_eq!(s.app.mails.lock().unwrap().last().unwrap(), "known sign_in jane@example.com");
 }

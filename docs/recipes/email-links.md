@@ -45,6 +45,8 @@ impl Hooks<SqliteStore> for App {
                 let _ = to;
                 false // true when it is sent
             }
+            // Say what `action` does, and that a person who did not ask should end the other sessions.
+            Mail::Confirm { .. } => false,
             // The purpose `sign_in`: this account logs in with its passkey.
             Mail::Known { .. } => false,
             _ => false,
@@ -94,6 +96,23 @@ session without a passkey lasts 30 days without use and one year in all. `Limits
 `without_passkey_absolute` shorten this. `FreshLogin` refuses it with `step_up_required`.
 
 Turn the setting off, and these sessions end at once.
+
+## Sensitive actions
+
+A person without a passkey confirms an action with a second mail. Name the actions that accept it, as in
+[sensitive-action](sensitive-action.md#people-without-a-passkey). `EmailLinks::delete_account` does this for `me/delete`.
+
+Changing the address, approving a device and consent to write scopes still need a passkey. The person adds one first.
+
+## The first passkey
+
+1. `POST confirm/email` with `{"action": "add_passkey"}`. The person types the code of the mail.
+2. `POST passkeys/start` with the header `email-proof: <state>:<code>`.
+3. `POST passkeys`, as for any passkey. If the answer of step 2 has `recovery_key: true`, also send the
+   `recovery_verifier` of a new recovery key, as at a signup, and show the key to the person.
+
+With `with_passkey` off, the email link then stops for this account, and its other sessions without a passkey end. With
+`with_passkey` on, both ways stay, and the account is as strong as the mailbox.
 
 ## Accounts from before
 

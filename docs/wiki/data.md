@@ -89,6 +89,7 @@ Run `auth-chad schema sqlite --with tenants` to print the SQL.
 | `Write` | A change with its condition | A flow, or your code |
 | `Decision<T>` | `out` and `writes` | A flow |
 | `Authenticated` | Who, tenant, level, binding, session, its method, device, last passkey use, scopes | The library only |
+| `EmailProof` | User, session, action | The library only |
 | `Refused` | A refusal code, sent as `{"error": "<code>"}` | Extractors and routes |
 
 ```rust

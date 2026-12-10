@@ -34,7 +34,8 @@ A session that was opened without a passkey ([19](19-email-links.md)) has no pas
 
 A fresh login is a new passkey assertion, bound to the session and to the action's name. It satisfies `Fresh<n>` for at
 most `n` seconds. Sensitive actions include: credentials, recovery, sessions of others, account deletion, approving a
-device, and consent to a connected app with write scopes.
+device, and consent to a connected app with write scopes. A person without a passkey can confirm the actions that the
+application names for it with an [emailed proof](19-email-links.md#emailed-proof), which is weaker.
 
 ## Media and downloads
 

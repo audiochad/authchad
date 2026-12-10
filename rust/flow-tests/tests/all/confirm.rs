@@ -1,0 +1,244 @@
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use auth_chad_account::{self as account, DELETE_ACTION};
+use auth_chad_core::row::Field;
+use auth_chad_core::rows::{Outbox as Entry, RecoveryKey, Session, User};
+use auth_chad_core::store::settle;
+use auth_chad_core::{
+    Authenticated, Code, EmailLinks, EmailProof, Error, Limits, Method, Proved, Reader as _, Store as _, UserId, Write,
+};
+use auth_chad_email::confirm::{check, start};
+use auth_chad_email::sign_in::{self, Answer};
+use auth_chad_email::{CODES_PER_MINUTE, Checked, EMAIL_CONFIRM, OpenSignup, Outbox};
+use auth_chad_flow_tests::{NAMES, Person, RECOVERY, World, actions, block_on, code, done, new_credential};
+use auth_chad_passkey as passkey;
+use auth_chad_session::{self as session, Bind, Opened};
+use auth_chad_signup::{FIRST_PASSKEY, first_passkey_finish, first_passkey_start};
+
+const JANE: UserId = UserId([9; 16]);
+const CLIENT: Option<&str> = Some("192.0.2.1");
+
+/// A realm with one account that has no passkey.
+async fn world(links: EmailLinks) -> World {
+    let mut w = World::default();
+    w.config.email_links = Some(links);
+    let jane = User {
+        id: JANE,
+        identifier: Some("jane@example.com".into()),
+        created: w.ctx().now,
+        disabled: false,
+        hold_until: None,
+        recovered_at: None,
+    };
+    w.store.commit(vec![Write::insert(jane)]).await.unwrap();
+    w
+}
+
+async fn log_in(w: &World, user: UserId) -> Opened {
+    let proved = Proved::without_passkey(user, Method::EmailLink);
+    done(w, session::open(&w.ctx(), &w.store, &mut w.draws(), &proved, Bind::Cookie).await.unwrap()).await
+}
+
+async fn who(w: &World, opened: &Opened) -> Result<Authenticated, Error> {
+    settle(&w.store, session::authenticate_cookie(&w.ctx(), &w.store, &opened.token).await?).await
+}
+
+async fn ask(w: &World, who: &Authenticated, action: &str) -> Result<(String, String), Error> {
+    let state = settle(&w.store, start(&w.ctx(), &w.store, &mut w.draws(), &Outbox, who, action).await?).await?;
+    let mail = w.store.find_by::<Entry>("attempts", 0u32.store()).await.unwrap().pop().unwrap().row;
+    assert_eq!((mail.kind.as_str(), mail.to.as_str()), (EMAIL_CONFIRM, "jane@example.com"));
+    let parts: Vec<&str> = mail.data.split(' ').collect();
+    assert_eq!((parts[0], parts[2]), (action, "10"));
+    Ok((state, parts[1].into()))
+}
+
+async fn take(w: &World, who: &Authenticated, state: &str, code: &str) -> Result<Checked<EmailProof>, Error> {
+    settle(&w.store, check(&w.ctx(), &w.store, who, state, code).await?).await
+}
+
+async fn proof(w: &World, who: &Authenticated, action: &str) -> EmailProof {
+    let (state, code) = ask(w, who, action).await.unwrap();
+    let Ok(Checked::Right(proof)) = take(w, who, &state, &code).await else { unreachable!("refused") };
+    proof
+}
+
+#[test]
+fn a_mail_confirms_one_action_of_one_session_once() {
+    block_on(async {
+        let w = world(EmailLinks::default()).await;
+        let (here, there) = (log_in(&w, JANE).await, log_in(&w, JANE).await);
+        let (here, there) = (who(&w, &here).await.unwrap(), who(&w, &there).await.unwrap());
+        let (state, right) = ask(&w, &here, "close_shop").await.unwrap();
+        assert_eq!(code(take(&w, &there, &state, &right).await), Some(Code::Ceremony), "another session");
+        assert_eq!(code(take(&w, &here, &format!("{state}x"), &right).await), Some(Code::Ceremony));
+        let (ctx, a) = (w.ctx(), check(&w.ctx(), &w.store, &here, &state, &right).await.unwrap());
+        let b = check(&ctx, &w.store, &here, &state, &right).await.unwrap();
+        let Ok(Checked::Right(proof)) = settle(&w.store, a).await else { unreachable!("refused") };
+        assert_eq!(code(settle(&w.store, b).await), Some(Code::Conflict), "two uses at once");
+        assert_eq!(code(take(&w, &here, &state, &right).await), Some(Code::Ceremony), "once");
+        assert_eq!((proof.user(), Some(proof.session()), proof.action()), (JANE, here.session(), "close_shop"));
+        assert_eq!(here.fresh::<900>(w.ctx().now), Err(Error(Code::StepUp)), "it is no fresh login");
+        assert_eq!(actions(&w.store, JANE).await, ["email_confirm"]);
+    });
+}
+
+#[test]
+fn a_wrong_code_uses_the_state_and_a_code_expires() {
+    block_on(async {
+        let w = world(EmailLinks::default()).await;
+        let jane = who(&w, &log_in(&w, JANE).await).await.unwrap();
+        let (state, right) = ask(&w, &jane, "a").await.unwrap();
+        assert_eq!(take(&w, &jane, &state, "00000000").await, Ok(Checked::Wrong));
+        assert_eq!(code(take(&w, &jane, &state, &right).await), Some(Code::Ceremony));
+        let (state, right) = ask(&w, &jane, "a").await.unwrap();
+        assert_eq!(code(ask(&w, &jane, "a").await), Some(Code::RateLimited), "{CODES_PER_MINUTE} a minute");
+        w.clock.advance(Limits::PROFILE.email_link);
+        assert_eq!(code(take(&w, &jane, &state, &right).await), Some(Code::Ceremony), "expired");
+        for bad in ["", "Delete", "a b", "a:b", &"a".repeat(65)] {
+            assert_eq!(code(ask(&w, &jane, bad).await), Some(Code::InvalidRequest), "{bad}");
+        }
+    });
+}
+
+#[test]
+fn a_code_for_one_purpose_is_none_for_another() {
+    block_on(async {
+        let w = world(EmailLinks::default()).await;
+        let jane = who(&w, &log_in(&w, JANE).await).await.unwrap();
+        let (state, right) = ask(&w, &jane, "a").await.unwrap();
+        let (ctx, mut draws) = (w.ctx(), w.draws());
+        let answer = Answer::Code { state: &state, code: &right };
+        assert_eq!(code(sign_in::finish(&ctx, &w.store, &mut draws, CLIENT, answer).await), Some(Code::Ceremony));
+        let asked = sign_in::start(&ctx, &w.store, &mut draws, CLIENT, "jane@example.com").await.unwrap();
+        let (state, _) = done(&w, asked).await;
+        assert_eq!(code(take(&w, &jane, &state, &right).await), Some(Code::Ceremony));
+    });
+}
+
+#[test]
+fn an_account_with_a_passkey_uses_it() {
+    block_on(async {
+        let w = world(EmailLinks { with_passkey: true, ..EmailLinks::default() }).await;
+        let alice = Person::join(&w, 1, "alice@example.com").await;
+        let by_mail = who(&w, &log_in(&w, alice.id).await).await.unwrap();
+        for session in [&by_mail, &alice.who(&w).await.unwrap()] {
+            let asked = start(&w.ctx(), &w.store, &mut w.draws(), &Outbox, session, "a").await;
+            assert_eq!(code(asked), Some(Code::StepUp));
+        }
+        let mut w = w;
+        let jane = who(&w, &log_in(&w, JANE).await).await.unwrap();
+        w.config.email_links = None;
+        let off = start(&w.ctx(), &w.store, &mut w.draws(), &Outbox, &jane, "a").await;
+        assert_eq!(code(off), Some(Code::NotFound));
+    });
+}
+
+#[test]
+fn a_deletion_needs_the_setting_and_its_own_action() {
+    block_on(async {
+        let mut w = world(EmailLinks::default()).await;
+        let jane = who(&w, &log_in(&w, JANE).await).await.unwrap();
+        let right = proof(&w, &jane, DELETE_ACTION).await;
+        let other = proof(&w, &jane, "a").await;
+        let ask = "jane@example.com";
+        let off = account::delete_confirmed(&w.ctx(), &w.store, &mut w.draws(), &right, ask).await;
+        assert_eq!(code(off), Some(Code::StepUp));
+        w.config.email_links = Some(EmailLinks { delete_account: true, ..EmailLinks::default() });
+        let wrong = account::delete_confirmed(&w.ctx(), &w.store, &mut w.draws(), &other, ask).await;
+        assert_eq!(code(wrong), Some(Code::StepUp));
+        let typed = account::delete_confirmed(&w.ctx(), &w.store, &mut w.draws(), &right, "bob@example.com").await;
+        assert_eq!(code(typed), Some(Code::Unconfirmed));
+        done(&w, account::delete_confirmed(&w.ctx(), &w.store, &mut w.draws(), &right, ask).await.unwrap()).await;
+        assert_eq!((w.store.count("users"), w.store.count("sessions"), w.store.count("tokens")), (0, 0, 0));
+    });
+}
+
+#[test]
+fn the_first_passkey_replaces_the_email_link_and_ends_the_other_sessions() {
+    block_on(async {
+        for keep in [false, true] {
+            let mut w = world(EmailLinks { with_passkey: keep, ..EmailLinks::default() }).await;
+            w.config.policy.recovery_key_required = true;
+            let (here, there) = (log_in(&w, JANE).await, log_in(&w, JANE).await);
+            let jane = who(&w, &here).await.unwrap();
+            let (ctx, mut draws) = (w.ctx(), w.draws());
+            let other = proof(&w, &jane, "a").await;
+            assert_eq!(code(first_passkey_start(&ctx, &w.store, &mut draws, &other, NAMES).await), Some(Code::StepUp));
+            let right = proof(&w, &jane, FIRST_PASSKEY).await;
+            let options = first_passkey_start(&ctx, &w.store, &mut draws, &right, NAMES).await.unwrap();
+            let soft = World::passkey(3);
+            let new = new_credential(&soft, &options);
+            let elsewhere = who(&w, &there).await.unwrap();
+            let verifier = RECOVERY;
+            let stolen = first_passkey_finish(
+                &ctx,
+                &w.store,
+                &mut draws,
+                &elsewhere,
+                &options.ceremony,
+                &new,
+                verifier.as_ref(),
+                None,
+            )
+            .await;
+            assert_eq!(code(stolen), Some(Code::Ceremony), "another session");
+            let bare =
+                first_passkey_finish(&ctx, &w.store, &mut draws, &jane, &options.ceremony, &new, None, None).await;
+            let verifier = if keep {
+                assert!(bare.is_ok(), "the mailbox stays a way in");
+                None
+            } else {
+                assert_eq!(code(bare), Some(Code::RecoveryKeyRequired));
+                verifier
+            };
+            let to = Some("jane@example.com");
+            let made =
+                first_passkey_finish(&ctx, &w.store, &mut draws, &jane, &options.ceremony, &new, verifier.as_ref(), to);
+            done(&w, made.await.unwrap()).await;
+            assert_eq!(passkey::list(&w.store, JANE).await.unwrap().len(), 1);
+            let key = w.store.get::<RecoveryKey>(&[JANE.store()]).await.unwrap();
+            assert_eq!(key.is_some(), !keep);
+            assert!(who(&w, &here).await.is_ok(), "the session that added it stays");
+            assert_eq!(who(&w, &there).await.is_ok(), keep);
+            assert_eq!(who(&w, &here).await.unwrap().fresh::<900>(ctx.now), Err(Error(Code::StepUp)));
+            let again = first_passkey_start(&ctx, &w.store, &mut draws, &right, NAMES).await;
+            assert_eq!(code(again), Some(Code::StepUp), "only the first");
+        }
+    });
+}
+
+/// Asks for a link to Jane's address, and decides its use without the commit.
+async fn decided(w: &World) -> auth_chad_core::Decision<Checked<sign_in::SignedIn>> {
+    let (ctx, mut draws) = (w.ctx(), w.draws());
+    let asked = sign_in::start(&ctx, &w.store, &mut draws, CLIENT, "jane@example.com").await.unwrap();
+    let (state, asked) = done(w, asked).await;
+    let limits = OpenSignup::default();
+    let job = sign_in::mail(&ctx, &w.store, &mut draws, &Outbox, &limits, CLIENT, &asked, false).await;
+    done(w, job.unwrap()).await;
+    let mail = w.store.find_by::<Entry>("attempts", 0u32.store()).await.unwrap().pop().unwrap().row;
+    let token = mail.data.split(' ').next().unwrap();
+    let answer = Answer::Link { token, state: Some(&state), address: None };
+    sign_in::finish(&ctx, &w.store, &mut draws, CLIENT, answer).await.unwrap()
+}
+
+#[test]
+fn a_sign_in_and_the_first_passkey_at_the_same_moment_do_not_both_succeed() {
+    block_on(async {
+        for sign_in_first in [false, true] {
+            let w = world(EmailLinks::default()).await;
+            let jane = who(&w, &log_in(&w, JANE).await).await.unwrap();
+            let right = proof(&w, &jane, FIRST_PASSKEY).await;
+            let (ctx, mut draws) = (w.ctx(), w.draws());
+            let options = first_passkey_start(&ctx, &w.store, &mut draws, &right, NAMES).await.unwrap();
+            let new = new_credential(&World::passkey(3), &options);
+            let by_mail = decided(&w).await;
+            let first =
+                first_passkey_finish(&ctx, &w.store, &mut draws, &jane, &options.ceremony, &new, None, None).await;
+            let (first, by_mail) = (first.unwrap().writes, by_mail.writes);
+            let (one, two) = if sign_in_first { (by_mail, first) } else { (first, by_mail) };
+            w.store.commit(one).await.unwrap();
+            assert!(w.store.commit(two).await.is_err(), "a new session must not survive the first passkey unseen");
+            assert_eq!(w.store.find_by::<Session>("user", JANE.store()).await.unwrap().len(), 1);
+        }
+    });
+}

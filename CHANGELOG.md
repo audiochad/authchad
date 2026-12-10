@@ -10,6 +10,13 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.0", fea
 
 ## Unreleased
 
+- **A fresh proof by email, for people without a passkey** (spec 19): `POST confirm/email` mails a code for one named
+  action of one session, and the request for the action carries it in the header `email-proof`. The extractor
+  `Confirmed<A>` accepts it or a recent passkey use; `FreshLogin` never does. It adds the first passkey of an account
+  through `passkeys/start` and `passkeys`, and deletes an account if `EmailLinks::delete_account` is on. The first
+  passkey stops the email link for the account unless `EmailLinks::with_passkey` is on. **API additions:** `Action`,
+  `Confirmed`, `Confirmation`, `Caller::confirmed`, `EmailProof`, `auth_chad_email::confirm`,
+  `auth_chad_account::delete_confirmed`, `auth_chad_signup::{first_passkey_start, first_passkey_finish}`.
 - **Sign-in by email link, as an opt-in** (spec 19, decision 007, recipe `email-links`): `Config::with_email_links` with
   email identity turns on `POST sign-in/email` and `POST sign-in/email/finish`. The mail has a link and a code, for 10
   minutes and one use. `EmailLinks::new_accounts` creates accounts, and `EmailLinks::with_passkey` lets an account with a
@@ -18,7 +25,7 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.0", fea
   `Authenticated::method`, `Proved::without_passkey`, `Limits::{email_link, without_passkey_idle,
   without_passkey_absolute}`, `Hooks::{may_join, commit_sign_in}`, `SignedIn`, `auth_chad_email::sign_in`,
   `CodeKind::SignIn`. `GET session` and `GET sessions` have the field `method`. **Breaking (minor version):** `Mail` has
-  the variant `SignIn`, and `Mailing`, `Purpose` and `Claims` have new members: a full `match` or literal needs them.
+  the variants `SignIn` and `Confirm`, and `Mailing`, `Purpose` and `Claims` have new members: a full `match` or literal needs them.
 - **A device that polls while the person decides:** the poll and the decision change the same row. An approval or a
   denial at that moment was `conflict`, or the device got `invalid_grant` and its login failed. Now the routes decide
   again when only a poll changed the request, and the device gets `authorization_pending`. `Hooks::commit_approve` can

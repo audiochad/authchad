@@ -126,6 +126,7 @@ Never add password, session or token columns: authchad has what replaces them.
 |---|---|---|
 | `FirstParty` | A request from your own application: a user or a device | 401 `unauthenticated` |
 | `FreshLogin<SECS>` | A user who used a passkey in the last `SECS` seconds | 401 `step_up_required` |
+| `Confirmed<A, SECS>` | The same, or with email links the mailed code for the action `A` | 401 `step_up_required` |
 | `Option<FirstParty>` | The caller, or nobody, for pages that visitors also see | Nothing |
 | `ConnectedApp`, `Member<C>` | Another app with a scope; a member of a tenant | See `interfaces` |
 

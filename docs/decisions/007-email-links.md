@@ -16,6 +16,9 @@ link alone" under "Refused", and "Email links as login" under "Not now".
 - **A session records how it was opened.** One that was opened without a passkey has its own upper limits (30 days
   without use, one year in all) and is never a fresh login. A policy can only tighten them.
 - **An account with a passkey is not opened by mail**, unless the application turns that on too.
+- **A second mail can confirm one named action** for a person without a passkey. The proof has its own type, so an action
+  that needs a fresh login refuses it. Adding the first passkey accepts it; deleting the account is a setting.
+- **The first passkey replaces the email link**, unless the application keeps both.
 - **A new account by email link is a second setting**, with hooks where the application refuses or asks for a condition.
 
 ## Why
@@ -35,6 +38,9 @@ mailbox is then the credential: this is weaker than a passkey, and the applicati
 | The mail also has a code for the client that asked | A person asks on a computer and reads the mail on a phone; a native app has no browser | A person can be talked into typing the code on an attacker's page. A link has no such path |
 | The code has 8 characters and one try | 40 bits with one try for each mail cannot be guessed | Longer to type than 6 digits |
 | The method is a mark in the credential column of the session | No schema change, so an application that does not use this has nothing to migrate. An older server finds no passkey use in such a session | The column has two meanings. `Method` is the only code that reads them |
+| A code confirms an action, and the mail has no link | The proof belongs to the session that asked. A link opens in some other browser | The person copies 8 characters |
+| The proof is used up before the action runs | Each route gets single use without its own code | An action that fails needs a new mail |
+| The first passkey stops the email link and ends the other sessions of that kind | The account is then as strong as a passkey account, and a thief of the mailbox stays out | A person who loses the passkey needs recovery. So a recovery key is needed where the policy asks for one |
 | 30 days without use, one year in all | 30 days suit an application that is used each month. The year keeps the rule of spec 04: no session without an absolute limit | A thief of the cookie has it longer than a passkey session |
 
 A sign-in at another provider alone stays refused here. `Method` and `Proved::without_passkey` have room for it: a new

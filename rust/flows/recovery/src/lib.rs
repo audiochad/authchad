@@ -35,6 +35,8 @@ pub const EMAIL_KNOWN: &str = "email_known";
 pub const EMAIL_CHANGED: &str = "email_changed";
 /// A sign-in link and its code: `data` is `<token> <code> <minutes>`, and a secret.
 pub const EMAIL_SIGN_IN: &str = "email_sign_in";
+/// A code that confirms an action: `data` is `<action> <code> <minutes>`, and a secret.
+pub const EMAIL_CONFIRM: &str = "email_confirm";
 pub use auth_chad_core::outbox::PASSKEY_CHANGED;
 
 async fn active(reader: &impl Reader, user: UserId) -> Result<Stored<User>, Error> {
@@ -61,6 +63,9 @@ pub enum Mail<'a> {
     /// Sign-in by email link. Both are secrets. `token` is for a link to a page with a button, after the `#` of its
     /// address. `code` is for the application that asked, for example on another device.
     SignIn { to: &'a str, token: &'a str, code: &'a str, minutes: u64 },
+    /// A person without a passkey confirms `action`, a name such as `delete_account`. Say what the action does: a thief
+    /// of the session can ask for this mail. `code` is a secret.
+    Confirm { to: &'a str, action: &'a str, code: &'a str, minutes: u64 },
     /// `to` has an account, so the mail for `purpose` has no code: for `signup` and `sign_in` it says how to log in, for
     /// `identifier` that the address belongs to an account. `sign_in` is an account that logs in with its passkey.
     Known { to: &'a str, purpose: &'a str },
@@ -77,19 +82,24 @@ pub trait Mailer: Sync {
     fn send(&self, mail: Mail<'_>) -> impl Future<Output = bool> + Send;
 }
 
+/// The data of a mail with a code: two words and the minutes.
+fn three(data: &str) -> Option<(&str, &str, u64)> {
+    let mut parts = data.splitn(3, ' ');
+    Some((parts.next()?, parts.next()?, parts.next()?.parse().ok()?))
+}
+
 fn read(row: &Outbox) -> Option<Mail<'_>> {
     match row.kind.as_str() {
         RECOVERY_LINK => Some(Mail::Link { to: &row.to, token: &row.data }),
         RECOVERY_NOTICE => Some(Mail::Notice { to: &row.to, ready_at: UnixTime(row.data.parse().ok()?) }),
         EMAIL_CODE => {
-            let mut parts = row.data.splitn(3, ' ');
-            let (purpose, code, minutes) = (parts.next()?, parts.next()?, parts.next()?.parse().ok()?);
-            Some(Mail::Code { to: &row.to, purpose, code, minutes })
+            three(&row.data).map(|(purpose, code, minutes)| Mail::Code { to: &row.to, purpose, code, minutes })
         }
         EMAIL_SIGN_IN => {
-            let mut parts = row.data.splitn(3, ' ');
-            let (token, code, minutes) = (parts.next()?, parts.next()?, parts.next()?.parse().ok()?);
-            Some(Mail::SignIn { to: &row.to, token, code, minutes })
+            three(&row.data).map(|(token, code, minutes)| Mail::SignIn { to: &row.to, token, code, minutes })
+        }
+        EMAIL_CONFIRM => {
+            three(&row.data).map(|(action, code, minutes)| Mail::Confirm { to: &row.to, action, code, minutes })
         }
         EMAIL_KNOWN => Some(Mail::Known { to: &row.to, purpose: &row.data }),
         EMAIL_CHANGED => Some(Mail::Changed { to: &row.to, new: &row.data }),

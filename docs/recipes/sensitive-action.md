@@ -29,3 +29,29 @@ use auth_chad::Fresh;
 
 fn transfer(_proof: Fresh<300>, _to: &str) {}
 ```
+
+## People without a passkey
+
+With [email links](email-links.md), some people have no passkey, and `FreshLogin` always refuses them. Name an action that
+a second mail can confirm:
+
+```rust
+use auth_chad::axum::{Action, Confirmed};
+
+struct CloseShop;
+
+impl Action for CloseShop {
+    const NAME: &'static str = "close_shop";
+}
+
+async fn close_shop(confirmed: Confirmed<CloseShop, 300>) -> String {
+    format!("{} used a passkey in the last 5 minutes, or the code of a mail", confirmed.0.user())
+}
+```
+
+The page asks for the mail with `POST /auth/confirm/email` and `{"action": "close_shop"}`. It then sends the request again
+with the header `email-proof: <state>:<code>`. The proof works once, for this action, in this session. An account with a
+passkey gets `step_up_required` there: use `stepUp`.
+
+This is weaker than a passkey: whoever has the session and the mailbox can do the action. Keep `FreshLogin` for what the
+mailbox must not decide. Queue your own notice mail in the commit of the action, see [mail](mail.md).

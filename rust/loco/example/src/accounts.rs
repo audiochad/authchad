@@ -208,6 +208,18 @@ impl Hooks<SeaOrmStore> for Accounts {
                     format!("Open {link}\nOr type {code} where you asked for it. Both work for {minutes} minutes.");
                 (to, "Sign in", text)
             }
+            Mail::Confirm { to, action, code, minutes } => {
+                let what = match action {
+                    "delete_account" => "delete your account",
+                    "add_passkey" => "add a passkey to your account",
+                    _ => return false,
+                };
+                let text = format!(
+                    "Type {code} to {what}. It works for {minutes} minutes.\n\
+                     If you did not ask for this, somebody uses your account: end your other sessions."
+                );
+                (to, "Confirm it is you", text)
+            }
             Mail::Known { to, .. } => (to, "This address has an account", "Log in with your passkey.".into()),
             Mail::Changed { to, new } => (
                 to,

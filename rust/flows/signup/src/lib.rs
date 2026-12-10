@@ -2,6 +2,8 @@
 
 extern crate alloc;
 
+mod first;
+
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -15,6 +17,8 @@ use auth_chad_core::{
 use auth_chad_passkey::{CreationOptions, Names, NewCredential, check_new, creation_options};
 use auth_chad_recovery::Verifier;
 use serde::{Deserialize, Serialize};
+
+pub use first::{FIRST_PASSKEY, first_passkey_finish, first_passkey_start, needs_recovery_key};
 
 const MAX_IDENTIFIER: usize = 254;
 const MAX_NAME: usize = 64;

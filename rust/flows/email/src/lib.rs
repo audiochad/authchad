@@ -9,11 +9,13 @@
 //! Open signup works the same way: a proved address gets a short invite for itself, and the person signs up with it
 //! and a passkey as with any invite.
 //!
-//! [`sign_in`] opens an account with a mail alone, if the configuration allows it.
+//! [`sign_in`] opens an account with a mail alone, if the configuration allows it, and [`confirm`] proves one action of
+//! such an account with a second mail.
 #![no_std]
 
 extern crate alloc;
 
+pub mod confirm;
 pub mod sign_in;
 
 use alloc::format;
@@ -27,7 +29,7 @@ use auth_chad_core::row::Field;
 use auth_chad_core::rows::{Invite, Used, User};
 use auth_chad_core::shared::{address_bucket, counted, ip_bucket, mark};
 use auth_chad_core::{
-    Code, Ctx, Decision, Draws, Error, Fresh, Keys, Reader, Stored, UnixTime, UserId, Write, token_hash,
+    Code, Ctx, Decision, Draws, Error, Fresh, Keys, Reader, SessionId, Stored, UnixTime, UserId, Write, token_hash,
 };
 use serde::{Deserialize, Serialize};
 
@@ -46,8 +48,9 @@ const MINUTE: u64 = 60;
 const DAY: u64 = 24 * 60 * 60;
 const LABEL: &[u8] = b"email code";
 
-/// Kinds of the outbox entries of [`Outbox`]. `EMAIL_CODE` and `EMAIL_SIGN_IN` have a secret: the entry is removed when it is sent.
+/// Kinds of the outbox entries of [`Outbox`]. `EMAIL_CODE`, `EMAIL_SIGN_IN` and `EMAIL_CONFIRM` have a secret: the entry is removed when it is sent.
 pub const EMAIL_CODE: &str = auth_chad_recovery::EMAIL_CODE;
+pub const EMAIL_CONFIRM: &str = auth_chad_recovery::EMAIL_CONFIRM;
 pub const EMAIL_SIGN_IN: &str = auth_chad_recovery::EMAIL_SIGN_IN;
 pub const EMAIL_KNOWN: &str = auth_chad_recovery::EMAIL_KNOWN;
 pub const EMAIL_CHANGED: &str = auth_chad_recovery::EMAIL_CHANGED;
@@ -61,6 +64,8 @@ pub enum Purpose {
     Signup,
     /// The address of an account, to open a session.
     SignIn,
+    /// The address of an account, to confirm an action.
+    Confirm,
 }
 
 impl Purpose {
@@ -69,6 +74,7 @@ impl Purpose {
             Self::Identifier => "identifier",
             Self::Signup => "signup",
             Self::SignIn => "sign_in",
+            Self::Confirm => "confirm",
         }
     }
 }
@@ -80,6 +86,8 @@ pub enum Mailing<'a> {
     Code { code: &'a str, minutes: u64 },
     /// A sign-in link and its code, which work for `minutes`.
     Link { token: &'a str, code: &'a str, minutes: u64 },
+    /// A code that confirms `action`, which works for `minutes`.
+    Confirm { action: &'a str, code: &'a str, minutes: u64 },
     /// The address has an account: no code. For [`Purpose::Signup`] and [`Purpose::SignIn`], say how to log in; for [`Purpose::Identifier`],
     /// say that the address belongs to an account.
     Known,
@@ -110,6 +118,7 @@ impl Mails for Outbox {
         let (kind, data) = match mail {
             Mailing::Code { code, minutes } => (EMAIL_CODE, format!("{} {code} {minutes}", purpose.name())),
             Mailing::Link { token, code, minutes } => (EMAIL_SIGN_IN, format!("{token} {code} {minutes}")),
+            Mailing::Confirm { action, code, minutes } => (EMAIL_CONFIRM, format!("{action} {code} {minutes}")),
             Mailing::Known => (EMAIL_KNOWN, purpose.name().into()),
             Mailing::Changed { new } => (EMAIL_CHANGED, new.into()),
         };
@@ -128,6 +137,12 @@ pub enum Checked<T> {
 struct State {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     user: Option<UserId>,
+    /// For [`Purpose::Confirm`] only.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    session: Option<SessionId>,
+    /// For [`Purpose::Confirm`] only.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    action: Option<String>,
     address: String,
     #[serde(with = "auth_chad_core::encoding::serde_b64::array")]
     challenge: [u8; 32],
@@ -254,6 +269,8 @@ pub async fn change_start<const S: u64>(
     let marks = address_allowed(reader, draws, &address, client, ctx.now).await?;
     let state = State {
         user: Some(user),
+        session: None,
+        action: None,
         address: address.display.clone(),
         challenge: draws.bytes("email_code"),
         expires: ctx.now.plus(CODE_MINUTES * 60).0,
@@ -428,6 +445,8 @@ pub async fn signup_start(
     let marks = address_allowed(reader, draws, &address, client, ctx.now).await?;
     let state = State {
         user: None,
+        session: None,
+        action: None,
         address: address.display.clone(),
         challenge: draws.bytes("signup_code"),
         expires: ctx.now.plus(CODE_MINUTES * 60).0,

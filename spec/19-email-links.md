@@ -8,6 +8,7 @@ While it is off, its routes answer `not_found`, and every session that it opened
 |---|---|---|
 | New accounts | off | A proved address without an account gets one. The policy must allow signups by the application ([05](05-signup.md)) |
 | With passkey | off | An account that has a passkey can sign in by email link too |
+| Delete account | off | An [emailed proof](#emailed-proof) is enough to delete an account ([18](18-account.md#deletion)) |
 
 ## Asking
 
@@ -76,6 +77,46 @@ mark `method:email_link`. A passkey whose ID starts with `method:` is refused. A
 - The removal of a passkey ends that freshness in the user's other sessions of this kind. The undo of a recovery
   ([06](06-recovery.md)) ends those that were opened since the recovery.
 
+## Emailed proof
+
+A person without a passkey confirms one action with a second mail. It is no fresh login: an action accepts it only if the
+server names that action for it. Every action that needs a fresh login refuses it otherwise.
+
+1. In a session and in person, the client names the action: 1 to 64 characters of `a-z`, `0-9` and `_`. An account with
+   a passkey gets `step_up_required`. The limits of codes for one account apply ([17](17-email-identity.md#limits)).
+2. The answer is a sealed state with the purpose `confirm`, the account, the session, the action and a random challenge.
+   The address of the account gets a mail with a code and without a link. The event is `email_confirm`, with the action
+   as its target.
+3. The client sends `<state>:<code>` in the header `email-proof` of the request for the action.
+
+The code has the form of a sign-in code, from a MAC over the purpose, the account, the session, the action and the
+challenge. It works for 10 minutes†, in that session only. The server commits its single-use mark before the action runs,
+so the proof is used up also if the action then fails. Of two uses at once, one gets `conflict`. A wrong code is
+`wrong_code` and uses the state up. A state that is used, expired, or of another session or purpose is
+`ceremony_invalid`. A proof of another action is `step_up_required`. If the account got a passkey since the mail, the
+proof is refused with `step_up_required`.
+
+## The first passkey
+
+An account without a passkey adds its first one with an emailed proof of the action `add_passkey`. The proof starts the
+ceremony, and the ceremony works in that session only. An account with a passkey needs a fresh login instead: its mailbox
+alone MUST NOT add one. The notice of a new passkey is sent ([03](03-passkeys.md)).
+
+The commit changes the version of the account, as a sign-in by email link does. So of a sign-in and a first passkey at
+the same moment, one fails. What follows depends on the setting "with passkey":
+
+| With passkey | Sign-in by email link | Other sessions without a passkey | Recovery key |
+|---|---|---|---|
+| off | Stops for this account | End in the same commit | Needed with the passkey if the policy `recovery_key_required` is on and the account has none. Otherwise `recovery_key_required` |
+| on | Goes on | Stay | Not needed |
+
+The session that added the passkey stays, with its method and limits. It is not fresh until the person uses the passkey.
+
 ## Mail
 
-The kind is `email_sign_in`, with the data `<token> <code> <minutes>`, a secret.
+| Kind | Data, a secret |
+|---|---|
+| `email_sign_in` | `<token> <code> <minutes>` |
+| `email_confirm` | `<action> <code> <minutes>` |
+
+The text of `email_confirm` SHOULD say what the action does: a thief of a session can ask for this mail.

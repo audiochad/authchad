@@ -16,7 +16,7 @@ use auth_chad_core::rows::{
 use auth_chad_core::schema::Feature;
 use auth_chad_core::store::{Query, missing};
 use auth_chad_core::{
-    Code, Ctx, Decision, DeviceId, Draws, Error, Fresh, Reader, Stored, Tenant, UnixTime, UserId, Write,
+    Code, Ctx, Decision, DeviceId, Draws, EmailProof, Error, Fresh, Reader, Stored, Tenant, UnixTime, UserId, Write,
 };
 use serde::Serialize;
 
@@ -27,6 +27,9 @@ pub const EXPORT_EVENTS: usize = 10_000;
 const PAGE: u32 = 500;
 /// What a person without an identifier types to confirm a deletion.
 pub const CONFIRM_WITHOUT_IDENTIFIER: &str = "delete";
+
+/// The action that an emailed proof must name to delete an account ([`delete_confirmed`]).
+pub const DELETE_ACTION: &str = "delete_account";
 
 /// What a deletion removes that the application may hold data for.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -62,7 +65,32 @@ pub async fn delete<const S: u64>(
     confirm: &str,
 ) -> Result<Decision<Deleted>, Error> {
     const { assert!(S <= DELETE_FRESH) };
-    let id = fresh.user();
+    remove(ctx, reader, draws, fresh.user(), confirm).await
+}
+
+/// [`delete`] for a person without a passkey, with an emailed proof of [`DELETE_ACTION`]. Refused unless
+/// `EmailLinks::delete_account` is on.
+pub async fn delete_confirmed(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    proof: &EmailProof,
+    confirm: &str,
+) -> Result<Decision<Deleted>, Error> {
+    let on = ctx.config.email_links.is_some_and(|l| l.delete_account);
+    if !on || proof.action() != DELETE_ACTION {
+        return Err(Code::StepUp.into());
+    }
+    remove(ctx, reader, draws, proof.user(), confirm).await
+}
+
+async fn remove(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    id: UserId,
+    confirm: &str,
+) -> Result<Decision<Deleted>, Error> {
     let user = reader.get::<User>(&[id.store()]).await?.ok_or(Code::NotFound)?;
     if !confirmed(user.row.identifier.as_deref(), confirm) {
         return Err(Code::Unconfirmed.into());
