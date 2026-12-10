@@ -475,11 +475,16 @@ async fn logout<A: Service>(seen: Seen, who: InPerson, here: Here, State(auth): 
 async fn end_session<A: Service>(
     seen: Seen,
     who: InPerson,
+    here: Here,
     State(auth): St<A>,
     Path(id): Path<String>,
-) -> Result<axum::http::StatusCode> {
-    end(auth.as_ref(), &seen, &who.0, SessionId::parse(&id).ok_or(Code::NotFound)?).await?;
-    Ok(axum::http::StatusCode::NO_CONTENT)
+) -> Result<Response> {
+    let id = SessionId::parse(&id).ok_or(Code::NotFound)?;
+    end(auth.as_ref(), &seen, &who.0, id).await?;
+    if who.0.session() == Some(id) {
+        return Ok(forget(&auth.auth(), &here));
+    }
+    Ok(axum::http::StatusCode::NO_CONTENT.into_response())
 }
 
 async fn logout_everywhere<A: Service>(seen: Seen, who: InPerson, here: Here, State(auth): St<A>) -> Result<Response> {

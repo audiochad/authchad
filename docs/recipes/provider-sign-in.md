@@ -179,11 +179,52 @@ await deleteAccount({ confirm: "delete", proof: { external: true } });
 ```
 
 Adding the first passkey (`add_passkey`), linking (`link_identity`) and unlinking (`unlink_identity`) work in the same way.
-The first passkey also unlinks the person's other providers while `with_passkey` is off for one method, with a notice for each.
-Those that opened the session or confirmed the action stay. Before you turn `with_passkey` on for every method, know that each
-identity that is linked then opens its account again.
-
 Changing the address, approving a device and consent to write scopes still need a passkey.
+
+## The first passkey unlinks other providers
+
+While `with_passkey` is off for one method, the first passkey unlinks the person's other providers that can sign in, with a
+notice for each. The identity that opened the session and the one that confirmed the action stay.
+
+**Show before the passkey which providers will be unlinked.** `confirmed` is the provider that you gave to
+`confirmWithProvider`, if you used it:
+
+```js
+const here = (await (await fetch("/auth/sessions")).json()).find((s) => s.current);
+const gone = (await externals()).filter((i) => i.signs_in && ![confirmed, here.provider].includes(i.provider));
+```
+
+Two things are not in these answers:
+
+- Whether `with_passkey` is on for every method. Then nothing is unlinked. Your page knows your own setting.
+- Which identity opened the session, if the person linked two of **one** provider. The list of sessions names the provider
+  only. Tell such a person that one of the two can go.
+
+**Offer to link them again at once.** After `addPasskey`, the session is fresh: `external("google", "link")`, then
+`linkExternal()`. A sign-in with that provider then answers `passkey_required`, and the person uses the passkey.
+
+Without this, a person who later signs in with an unlinked provider is not known. With `new_accounts` on, they get a **new,
+empty account**. While it has that identity, a link to the first account is `taken`, and the new account cannot unlink its only
+way in (`last_sign_in`). The way out:
+
+1. In the new account, look that it has no data that the person needs. The library does not merge accounts.
+2. Delete the new account. It needs `with_account_deletion` and `delete_account: true` for that provider.
+3. Log in to the first account with the passkey, and link the provider.
+
+Without the deletion, the person can add a passkey to the new account, unlink the provider there, and then do step 3. The
+new account stays.
+
+### Before you turn `with_passkey` on for every method
+
+Each identity that is linked to an account with a passkey, and whose provider is on, then opens that account. This includes
+identities that the first passkey did not unlink:
+
+- the one that opened the session or confirmed the action;
+- one of a provider that was **off** at that time, or that only proved a claim, and that you turn on later;
+- one that the person linked after the passkey.
+
+A thief can have linked one of the first two before the person had a passkey. Ask people to look at their list of providers first
+(`externals()`), or unlink the identities that are older than the first passkey.
 
 ## Deleting the account
 

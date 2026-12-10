@@ -24,8 +24,10 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.1", fea
   `external-proof`. `Confirmed<A>` accepts it. It adds the first passkey, links, unlinks, and deletes the account if
   `ProviderSignIn::delete_account` is on. The deletion then also revokes the permission at the provider. **API additions:** `ProviderProof`, `ActionProof`,
   `Caller::revocation`.
-- **`deliver_pass` and `Pass` of `auth-chad-recovery`** send a part of the outbox, with a limit. `auth_chad_axum::deliver` sends at most
-  200 mails in one call, and `work` revokes at most 20 tokens of providers after them.
+- **`deliver_pass` and `Pass` of `auth-chad-recovery`** send a part of the outbox, with limits. `auth_chad_axum::deliver` sends at most
+  200 mails in one call, and `work` revokes at most 20 tokens of providers after them, in about 30 seconds. After a
+  failure, it goes on with the next provider.
+- **`DELETE sessions/{id}` clears the cookies** if the ID is the one of the caller's own session, as `DELETE session` does.
 - **The end of a session clears the logins at other providers** that wait in the browser, and an identity for a link works only in the
   session that started it, if there was one. A link changes the version of the account.
 - **The crate `auth-chad-oidc-http`** (feature `oidc-http`): the requests to other providers with limits, and Apple's client

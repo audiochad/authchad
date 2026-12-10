@@ -8,7 +8,7 @@
 )]
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use auth_chad_axum::{
@@ -52,7 +52,19 @@ struct App {
     go_on: Arc<tokio::sync::Notify>,
     /// What the worker did, in order.
     sent: Arc<Mutex<Vec<String>>>,
-    endpoint_down: Arc<AtomicBool>,
+    /// The providers whose revocation fails.
+    down: Arc<Mutex<Vec<&'static str>>>,
+    revocation: Arc<Mutex<Revocation>>,
+    clock: FakeClock,
+}
+
+/// What the hook `revoke_token` does for a provider that is not down.
+#[derive(Clone, Copy, Default)]
+enum Revocation {
+    #[default]
+    Answers,
+    TakesSeconds(u64),
+    NeverReturns,
 }
 
 /// What the hook `provider_keys` does.
@@ -92,9 +104,15 @@ impl Hooks<MemStore> for App {
 
     async fn revoke_token(&self, p: &External, form: &[(&'static str, zeroize::Zeroizing<String>)]) -> bool {
         let form = form.iter().map(|(k, v)| ((*k).to_owned(), v.to_string())).collect();
-        self.sent.lock().unwrap().push("revoke".into());
+        self.sent.lock().unwrap().push(format!("revoke {}", p.id));
         self.revoked.lock().unwrap().push((p.id.clone(), form));
-        !self.endpoint_down.load(Ordering::Relaxed)
+        let revocation = *self.revocation.lock().unwrap();
+        match revocation {
+            Revocation::Answers => {}
+            Revocation::TakesSeconds(secs) => self.clock.advance(secs),
+            Revocation::NeverReturns => std::future::pending().await,
+        }
+        !self.down.lock().unwrap().contains(&p.id.as_str())
     }
 
     async fn commit_external_sign_in(
@@ -205,7 +223,9 @@ fn site_full(config: Config, e2ee: bool, email: bool) -> Site {
         fetch: Arc::default(),
         go_on: Arc::default(),
         sent: Arc::default(),
-        endpoint_down: Arc::default(),
+        down: Arc::default(),
+        revocation: Arc::default(),
+        clock: clock.clone(),
     };
     let apple = External {
         native_client_ids: vec![APP.into()],
@@ -927,32 +947,109 @@ async fn the_code_of_another_person_gives_no_token_to_revoke() {
     }
 }
 
-#[tokio::test]
-async fn mails_go_before_revocations_and_a_provider_that_is_down_stops_only_its_pass() {
-    let s = site(both());
-    for subject in ["a1", "a2", "a3"] {
-        let session = s.sign_in("apple", subject).await;
-        let cookies = s.confirm("apple", &session, "delete_account", subject).await;
-        s.call_with("POST", "/auth/me/delete", &cookies, BY_COOKIE, json!({ "confirm": "delete" })).await;
+/// People whose accounts are deleted, so that a token of each waits for its revocation.
+async fn leave(s: &Site, provider: &str, people: u32) {
+    for n in 0..people {
+        let subject = format!("{provider}-{n}");
+        let session = s.sign_in(provider, &subject).await;
+        let cookies = s.confirm(provider, &session, "delete_account", &subject).await;
+        let gone = s.call_with("POST", "/auth/me/delete", &cookies, BY_COOKIE, json!({ "confirm": "delete" })).await;
+        assert_eq!(gone.status, StatusCode::NO_CONTENT, "{}", gone.body);
     }
-    let mail = |s: &Site| {
+}
+
+#[tokio::test]
+async fn mails_go_before_revocations_and_a_provider_that_is_down_does_not_delay_another() {
+    let s = site(both());
+    leave(&s, "apple", 3).await;
+    leave(&s, "google", 2).await;
+    let mail = || {
         let p = s.auth.auth();
         let ctx = p.ctx(auth_chad_core::Tenant::ROOT, None);
         auth_chad_core::outbox::queue(&ctx, &mut p.draws(), "news", "user@example.com", "x".into())
     };
-    s.store.commit(vec![mail(&s)]).await.unwrap();
-    s.app.endpoint_down.store(true, Ordering::Relaxed);
+    let sent = || std::mem::take(&mut *s.app.sent.lock().unwrap());
+    s.store.commit(vec![mail()]).await.unwrap();
+    s.app.down.lock().unwrap().push("apple");
     auth_chad_axum::deliver(s.auth.as_ref()).await.unwrap();
-    assert_eq!(*s.app.sent.lock().unwrap(), ["mail"], "a request that sends its mail waits for no provider");
-    s.store.commit(vec![mail(&s)]).await.unwrap();
+    assert_eq!(sent(), ["mail"], "a request that sends its mail waits for no provider");
+    s.store.commit(vec![mail()]).await.unwrap();
     s.deliver().await;
-    assert_eq!(*s.app.sent.lock().unwrap(), ["mail", "mail", "revoke"], "one failure ends the pass");
-    s.app.endpoint_down.store(false, Ordering::Relaxed);
+    assert_eq!(sent(), ["mail", "revoke apple", "revoke google", "revoke google"], "one try for the one that is down");
+    s.app.down.lock().unwrap().clear();
     s.deliver().await;
-    assert_eq!((s.app.sent.lock().unwrap().len(), s.store.count("outbox")), (5, 1), "the others, without a wait");
+    assert_eq!(sent(), ["revoke apple", "revoke apple"], "the others, without a wait");
     s.clock.advance(61);
     s.deliver().await;
-    assert_eq!(s.store.count("outbox"), 0, "and the one that failed");
+    assert_eq!((sent(), s.store.count("outbox")), (vec!["revoke apple".to_owned()], 0), "and the one that failed");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pass_of_revocations_has_a_limit_for_its_time() {
+    let s = site(both());
+    leave(&s, "apple", 5).await;
+    let tries = || std::mem::take(&mut *s.app.sent.lock().unwrap()).len();
+    *s.app.revocation.lock().unwrap() = Revocation::TakesSeconds(9);
+    s.deliver().await;
+    assert_eq!((tries(), s.store.count("outbox")), (3, 2), "none starts after 20 seconds");
+    *s.app.revocation.lock().unwrap() = Revocation::NeverReturns;
+    tokio::time::timeout(std::time::Duration::from_secs(11), s.deliver()).await.expect("one hook has 10 seconds");
+    assert_eq!((tries(), s.store.count("outbox")), (1, 2));
+}
+
+#[tokio::test]
+async fn the_end_of_the_own_session_by_its_id_clears_the_cookies() {
+    let s = site(both());
+    let (own, other) = (s.sign_in("apple", "a1").await, s.sign_in("apple", "a1").await);
+    let id = async |session: &str| {
+        let rows = s.call("GET", "/auth/sessions", session, json!(null)).await.body;
+        let current = rows.as_array().unwrap().iter().find(|r| r["current"] == true).unwrap();
+        format!("/auth/sessions/{}", current["id"].as_str().unwrap())
+    };
+    let (own_id, other_id) = (id(&own).await, id(&other).await);
+    let done = s.call("DELETE", &other_id, &own, json!(null)).await;
+    assert_eq!((done.status, done.cookies().len()), (StatusCode::NO_CONTENT, 0), "another session clears nothing");
+    assert!(s.live(&own).await && !s.live(&other).await);
+    let done = s.call("DELETE", &own_id, &own, json!(null)).await;
+    assert_eq!(done.status, StatusCode::NO_CONTENT);
+    for name in ["__Host-session=;", "__Host-external=;", "__Host-external-proof=;", "__Host-external-post=;"] {
+        let cleared = done.cookies().iter().any(|c| c.starts_with(name) && c.contains("Max-Age=0"));
+        assert!(cleared, "{name} {:?}", done.cookies());
+    }
+    assert!(!s.live(&own).await);
+}
+
+/// The way out in the recipe.
+#[tokio::test]
+async fn a_provider_that_the_first_passkey_unlinked_comes_back_after_the_new_account_is_gone() {
+    let s = site(both());
+    let session = s.sign_in("apple", "a1").await;
+    let google = s.trip("google", &session, json!({ "purpose": "link" }), "g1").await;
+    let cookies = s.confirm("apple", &session, "link_identity", "a1").await;
+    s.call_with("POST", "/auth/external/link", &format!("{cookies}; {google}"), BY_COOKIE, json!({})).await;
+    let cookies = s.confirm("apple", &session, "add_passkey", "a1").await;
+    let names = json!({ "user_name": "jane", "display_name": "Jane" });
+    let options = s.call_with("POST", "/auth/passkeys/start", &cookies, BY_COOKIE, names).await;
+    let added = s.call("POST", "/auth/passkeys", &session, created(&World::passkey(4), &options.body)).await;
+    let first = added.cookie("__Host-session");
+    let rows = s.call("GET", "/auth/external", &first, json!(null)).await.body;
+    assert_eq!((rows.as_array().unwrap().len(), &rows[0]["provider"]), (1, &json!("apple")));
+
+    let second = s.sign_in("google", "g1").await;
+    assert_eq!(s.store.count("users"), 2, "a new, empty account");
+    let link = async || {
+        let google = s.trip("google", &first, json!({ "purpose": "link" }), "g1").await;
+        s.call("POST", "/auth/external/link", &format!("{first}; {google}"), json!({})).await
+    };
+    assert_eq!(link().await.error().1, "taken");
+    let cookies = s.confirm("google", &second, "unlink_identity", "g1").await;
+    let only = json!({ "issuer": GOOGLE, "subject": "g1" });
+    let only = s.call_with("POST", "/auth/external/unlink", &cookies, BY_COOKIE, only).await;
+    assert_eq!(only.error().1, "last_sign_in");
+    let cookies = s.confirm("google", &second, "delete_account", "g1").await;
+    let gone = s.call_with("POST", "/auth/me/delete", &cookies, BY_COOKIE, json!({ "confirm": "delete" })).await;
+    assert_eq!(gone.status, StatusCode::NO_CONTENT, "{}", gone.body);
+    assert_eq!(link().await.status, StatusCode::NO_CONTENT);
 }
 
 #[tokio::test]

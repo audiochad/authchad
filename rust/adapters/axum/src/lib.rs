@@ -964,9 +964,10 @@ impl<A: Service> Mailer for Sender<'_, A> {
 }
 
 /// Most mails in one call of [`deliver`], and most revocations in one call of [`work`]. The next call continues.
-const MAILS: Pass = Pass { limit: 200, ends_at_failure: false };
-/// A provider that does not answer takes some seconds for each token, so one failure ends the pass.
-const REVOCATIONS: Pass = Pass { limit: 20, ends_at_failure: true };
+const MAILS: Pass = Pass { limit: 200, secs: u64::MAX, skip_failed: false };
+/// A provider that does not answer takes some seconds for each token, so after a failure its other tokens wait for the
+/// next call. With the 10 seconds of the last hook, the pass takes about 30 seconds at most.
+const REVOCATIONS: Pass = Pass { limit: 20, secs: 20, skip_failed: true };
 
 /// Sends the mails that wait. [`work`] calls it, and revokes the tokens of other providers after it.
 pub async fn deliver<A: Service>(auth: &A) -> Result<u32, Error> {

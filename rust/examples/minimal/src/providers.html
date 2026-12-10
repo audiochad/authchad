@@ -38,9 +38,12 @@
       await deleteAccount({ confirm: "delete", proof });
     },
     // A passkey prompt needs a click.
-    async add_passkey() {
+    async add_passkey({ provider }) {
       adding = true;
-      return "Click again to make the passkey.";
+      // The first passkey unlinks the providers that did not open the session and did not confirm it.
+      const here = (await (await fetch("/auth/sessions")).json()).find((s) => s.current);
+      const gone = (await externals()).filter((i) => i.signs_in && ![provider, here?.provider].includes(i.provider));
+      return `Click again to make the passkey.${gone.length ? ` It unlinks ${gone.map((i) => i.provider).join(" and ")}.` : ""}`;
     },
   };
   let adding = false;
