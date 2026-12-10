@@ -473,7 +473,8 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         if res.status < 300 { parse(&res) } else { Err(refused(&res)) }
     }
 
-    /// Renews the token: with the device key for a device, else with the session.
+    /// Renews the token: with the device key for a device, else with the session. After `conflict`, another renewal of
+    /// the same session at the same moment, it asks once more with the same token.
     pub async fn renew(&mut self) -> Result<(), Error> {
         if let Some(device) = self.device {
             let url = format!("{}/oauth/token", self.origin);
@@ -488,7 +489,10 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         }
         let token = self.token.as_ref().map(|t| t.value.clone()).ok_or(Error::LoggedOut)?;
         let path = self.account("/session");
-        let res = self.attempt("POST", &path, Some(&token), &Body::None).await?;
+        let mut res = self.attempt("POST", &path, Some(&token), &Body::None).await?;
+        if res.status == 409 && code(&res) == "conflict" {
+            res = self.attempt("POST", &path, Some(&token), &Body::None).await?;
+        }
         match res.status {
             200 => {
                 let s: Session = parse(&res)?;

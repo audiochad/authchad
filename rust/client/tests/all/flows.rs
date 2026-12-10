@@ -525,3 +525,46 @@ async fn a_native_client_links_a_provider_login_with_the_code_of_one_mail() {
     let again = client.sign_in_with_provider(&second, serde_json::Value::Null).await.unwrap();
     assert_eq!(again.user, session.user, "no mail the next time");
 }
+
+/// A server that answers each renewal with the next answer of its list, and keeps the tokens that asked.
+#[derive(Clone, Default)]
+struct Renewals {
+    answers: Arc<Mutex<Vec<Response>>>,
+    asked: Arc<Mutex<Vec<String>>>,
+}
+
+impl Http for Renewals {
+    async fn send(&self, r: Request) -> Result<Response, Error> {
+        assert_eq!((r.method, r.url.as_str()), ("POST", format!("{ISSUER}/auth/session").as_str()));
+        let token = r.headers.iter().find(|(k, _)| *k == "authorization").unwrap().1.clone();
+        self.asked.lock().unwrap().push(token);
+        Ok(self.answers.lock().unwrap().remove(0))
+    }
+}
+
+fn answer(status: u16, body: &str) -> Response {
+    Response { status, dpop_nonce: None, body: body.as_bytes().to_vec() }
+}
+
+#[tokio::test]
+async fn a_renewal_asks_once_more_after_conflict_and_only_once() {
+    let conflict = || answer(409, r#"{"error":"conflict"}"#);
+    let renewed = answer(
+        200,
+        r#"{"user":"AQEBAQEBAQEBAQEBAQEBAQ","session":"AgICAgICAgICAgICAgICAg","access_token":"t2","expires_in":900}"#,
+    );
+    let server = Renewals::default();
+    *server.answers.lock().unwrap() = vec![conflict(), renewed, conflict(), conflict()];
+    let key = SigningKey::ed25519(&[7; 32]);
+    let mut client = Client::new(server.clone(), FakeClock::default(), SeqDraws::default(), ISSUER, NAMESPACE, key);
+    client.resume("t1".into(), auth_chad_core::UnixTime(0));
+    client.renew().await.unwrap();
+    assert_eq!(client.token().unwrap().0, "t2");
+    assert_eq!(*server.asked.lock().unwrap(), ["DPoP t1", "DPoP t1"], "the same token again");
+
+    server.asked.lock().unwrap().clear();
+    let refused = client.renew().await.unwrap_err();
+    assert_eq!(refused.code(), Some("conflict"));
+    assert_eq!(*server.asked.lock().unwrap(), ["DPoP t2", "DPoP t2"], "one retry, no more");
+    assert_eq!(client.token().unwrap().0, "t2", "conflict keeps the token");
+}
