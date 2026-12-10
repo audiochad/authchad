@@ -8,11 +8,12 @@
 )]
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use auth_chad_axum::{
-    Auth, EventKind, External, ExternalEvents, ExternalSignedIn, Hooks, Mail, ProviderEvent, Refusal, Tokens,
+    Auth, EventKind, External, ExternalEvents, ExternalSignedIn, Hooks, Mail, ProviderEvent, Refusal, Service as _,
+    Tokens,
 };
 use auth_chad_core::encoding::{b64, unb64_array};
 use auth_chad_core::policy::Policy;
@@ -47,6 +48,21 @@ struct App {
     mails: Arc<Mutex<Vec<String>>>,
     fetches: Arc<AtomicU32>,
     key: Arc<Mutex<u8>>,
+    fetch: Arc<Mutex<Fetch>>,
+    go_on: Arc<tokio::sync::Notify>,
+    /// What the worker did, in order.
+    sent: Arc<Mutex<Vec<String>>>,
+    endpoint_down: Arc<AtomicBool>,
+}
+
+/// What the hook `provider_keys` does.
+#[derive(Clone, Copy, Default)]
+enum Fetch {
+    #[default]
+    Answers,
+    Waits,
+    NeverReturns,
+    Panics,
 }
 
 fn idp(seed: u8) -> SigningKey {
@@ -63,14 +79,22 @@ impl Hooks<MemStore> for App {
     async fn provider_keys(&self, _: &External) -> Option<KeySet> {
         self.fetches.fetch_add(1, Ordering::Relaxed);
         tokio::task::yield_now().await;
+        let fetch = *self.fetch.lock().unwrap();
+        match fetch {
+            Fetch::Answers => {}
+            Fetch::Waits => self.go_on.notified().await,
+            Fetch::NeverReturns => std::future::pending().await,
+            Fetch::Panics => panic!("a hook with a bug"),
+        }
         let seed = *self.key.lock().unwrap();
         Some(KeySet { keys: vec![idp(seed).public().jwk().named(&seed.to_string())] })
     }
 
     async fn revoke_token(&self, p: &External, form: &[(&'static str, zeroize::Zeroizing<String>)]) -> bool {
         let form = form.iter().map(|(k, v)| ((*k).to_owned(), v.to_string())).collect();
+        self.sent.lock().unwrap().push("revoke".into());
         self.revoked.lock().unwrap().push((p.id.clone(), form));
-        true
+        !self.endpoint_down.load(Ordering::Relaxed)
     }
 
     async fn commit_external_sign_in(
@@ -107,6 +131,7 @@ impl Hooks<MemStore> for App {
     }
 
     async fn send(&self, mail: Mail<'_>) -> bool {
+        self.sent.lock().unwrap().push("mail".into());
         self.mails.lock().unwrap().push(match mail {
             Mail::Identity { to, issuer, added } => format!("identity {to} {issuer} {added}"),
             Mail::Confirm { code, .. } => format!("confirm {code}"),
@@ -177,6 +202,10 @@ fn site_full(config: Config, e2ee: bool, email: bool) -> Site {
         mails: Arc::default(),
         fetches: Arc::default(),
         key: Arc::new(Mutex::new(7)),
+        fetch: Arc::default(),
+        go_on: Arc::default(),
+        sent: Arc::default(),
+        endpoint_down: Arc::default(),
     };
     let apple = External {
         native_client_ids: vec![APP.into()],
@@ -233,6 +262,13 @@ impl Site {
         let (now, seed) = (self.clock.now().0, *self.app.key.lock().unwrap());
         let claims = json!({ "iss": issuer, "sub": subject, "aud": aud, "iat": now, "exp": now + 300, "nonce": nonce,
             "email": "jane@example.com", "email_verified": true });
+        sign(&idp(seed), &Header::new(&idp(seed), "JWT").with_kid(&seed.to_string()), &claims).unwrap()
+    }
+
+    /// The ID token of the exchange of a native code: a provider can leave the nonce out.
+    fn exchanged(&self, issuer: &str, aud: &str, subject: &str) -> String {
+        let (now, seed) = (self.clock.now().0, *self.app.key.lock().unwrap());
+        let claims = json!({ "iss": issuer, "sub": subject, "aud": aud, "iat": now, "exp": now + 300 });
         sign(&idp(seed), &Header::new(&idp(seed), "JWT").with_kid(&seed.to_string()), &claims).unwrap()
     }
 
@@ -296,7 +332,7 @@ impl Site {
     }
 
     async fn deliver(&self) {
-        auth_chad_axum::deliver(self.auth.as_ref()).await.unwrap();
+        auth_chad_axum::work(self.auth.as_ref()).await.unwrap();
     }
 }
 
@@ -623,6 +659,7 @@ async fn a_native_app_signs_in_confirms_and_revokes_with_its_key() {
     assert_eq!(s.app.signed_in.lock().unwrap()[0].1.as_deref(), Some("Jane"));
 
     let ask = json!({ "purpose": "confirm", "action": "delete_account" });
+    *s.app.answer.lock().unwrap() = Some(s.exchanged(APPLE, APP, "a1"));
     let got = phone.identity(Some(token), ask, "a1", json!({ "code": "native-c0de" })).await;
     assert_eq!(got.status, StatusCode::OK, "{}", got.body);
     let form = s.app.forms.lock().unwrap().pop().unwrap();
@@ -648,6 +685,7 @@ async fn a_person_without_a_passkey_links_with_a_proof_and_unlinks_the_first_ide
     let token = done.body["access_token"].as_str().unwrap();
     let proof = async |action: &str, subject: &str| {
         let ask = json!({ "purpose": "confirm", "action": action });
+        *s.app.answer.lock().unwrap() = Some(s.exchanged(APPLE, APP, subject));
         let got = phone.identity(Some(token), ask, subject, json!({ "code": "c" })).await;
         got.body["identity"].as_str().unwrap().to_owned()
     };
@@ -785,4 +823,200 @@ async fn futures<F: Future>(all: impl Iterator<Item = F>) -> Vec<F::Output> {
     })
     .await;
     out.into_iter().flatten().collect()
+}
+
+/// Polls until the hook runs, and then drops the request, as a server does when the client closes the connection.
+async fn leave_during_the_fetch(s: &Site, kid: &str) {
+    let before = s.app.fetches.load(Ordering::Relaxed);
+    let mut request = Box::pin(notify(s, "consent-revoked", "a1", "1", 7, kid));
+    while s.app.fetches.load(Ordering::Relaxed) == before {
+        let early = std::future::poll_fn(|cx| std::task::Poll::Ready(request.as_mut().poll(cx).is_ready())).await;
+        assert!(!early, "the request waits for the fetch");
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test]
+async fn a_client_that_goes_away_does_not_stop_the_fetch_of_the_keys() {
+    let s = site(both());
+    *s.app.fetch.lock().unwrap() = Fetch::Waits;
+    leave_during_the_fetch(&s, "strange").await;
+    s.app.go_on.notify_one();
+    s.sign_in("apple", "a1").await;
+    assert_eq!(s.app.fetches.load(Ordering::Relaxed), 1, "the honest login uses the keys of that fetch, at once");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hook_that_panics_or_never_returns_does_not_hold_the_keys_for_ever() {
+    for fetch in [Fetch::Panics, Fetch::NeverReturns] {
+        let s = site(both());
+        *s.app.fetch.lock().unwrap() = fetch;
+        let failed = notify(&s, "consent-revoked", "a1", "1", 7, "7");
+        let failed = tokio::time::timeout(std::time::Duration::from_secs(11), failed).await.unwrap();
+        assert_eq!(failed.error().1, "external_identity_refused");
+        *s.app.fetch.lock().unwrap() = Fetch::Answers;
+        s.clock.advance(59);
+        notify(&s, "consent-revoked", "a1", "1", 7, "7").await;
+        assert_eq!(s.app.fetches.load(Ordering::Relaxed), 1, "still one in a minute");
+        s.clock.advance(1);
+        s.sign_in("apple", "a1").await;
+        assert_eq!(s.app.fetches.load(Ordering::Relaxed), 2);
+    }
+}
+
+#[tokio::test]
+async fn the_end_of_a_session_takes_back_the_logins_that_wait() {
+    let s = site(both());
+    for (method, path) in [("DELETE", "/auth/session"), ("DELETE", "/auth/sessions"), ("POST", "/auth/me/delete")] {
+        let session = s.sign_in("apple", "a1").await;
+        let cookies = s.confirm("apple", &session, "delete_account", "a1").await;
+        let gone = s.call_with(method, path, &cookies, BY_COOKIE, json!({ "confirm": "delete" })).await;
+        assert_eq!(gone.status, StatusCode::NO_CONTENT, "{path}: {}", gone.body);
+        for name in ["__Host-external=;", "__Host-external-proof=;", "__Host-external-post=;"] {
+            let cleared = gone.cookies().iter().any(|c| c.starts_with(name) && c.contains("Max-Age=0"));
+            assert!(cleared, "{path} {name} {:?}", gone.cookies());
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_identity_to_link_belongs_to_the_session_that_started() {
+    let s = site(both());
+    let (one, two) = (s.sign_in("apple", "a1").await, s.sign_in("apple", "a2").await);
+    let identity = s.trip("google", &one, json!({ "purpose": "link" }), "g1").await;
+    let link = async |session: &str, subject: &str| {
+        let cookies = s.confirm("apple", session, "link_identity", subject).await;
+        s.call_with("POST", "/auth/external/link", &format!("{cookies}; {identity}"), BY_COOKIE, json!({})).await
+    };
+    assert_eq!(link(&two, "a2").await.error().1, "ceremony_invalid", "another account");
+    let again = s.sign_in("apple", "a1").await;
+    assert_eq!(link(&again, "a1").await.error().1, "ceremony_invalid", "another session");
+    let done = link(&one, "a1").await;
+    assert_eq!(done.status, StatusCode::NO_CONTENT, "{}", done.body);
+}
+
+#[tokio::test]
+async fn the_code_of_another_person_gives_no_token_to_revoke() {
+    let s = site(both());
+    let phone = Phone { s: &s, key: SigningKey::ed25519(&[5; 32]) };
+    let forged = {
+        let now = s.clock.now().0;
+        let claims = json!({ "iss": APPLE, "sub": "a1", "aud": APP, "iat": now, "exp": now + 300 });
+        sign(&idp(8), &Header::new(&idp(8), "JWT").with_kid("7"), &claims).unwrap()
+    };
+    for (why, id_token, revoked) in [
+        ("another person", Some(s.exchanged(APPLE, APP, "a2")), 0),
+        ("another client", Some(s.exchanged(APPLE, "com.example.web", "a1")), 0),
+        ("another issuer", Some(s.exchanged(GOOGLE, APP, "a1")), 0),
+        ("another key", Some(forged), 0),
+        ("no ID token", None, 0),
+        ("the same person, without a nonce", Some(s.exchanged(APPLE, APP, "a1")), 1),
+    ] {
+        let got = phone.identity(None, json!({ "purpose": "sign_in" }), "a1", json!({})).await;
+        let done = phone.send("/auth/sign-in/external", None, &[], json!({ "identity": got.body["identity"] })).await;
+        let token = done.body["access_token"].as_str().unwrap();
+        *s.app.answer.lock().unwrap() = id_token;
+        let ask = json!({ "purpose": "confirm", "action": "delete_account" });
+        let got = phone.identity(Some(token), ask, "a1", json!({ "code": "c" })).await;
+        let proof = got.body["identity"].as_str().unwrap();
+        let body = json!({ "confirm": "delete" });
+        let done = phone.send("/auth/me/delete", Some(token), &[("external-proof", proof)], body).await;
+        assert_eq!(done.status, StatusCode::NO_CONTENT, "{why}: the deletion still works");
+        s.deliver().await;
+        assert_eq!(s.app.revoked.lock().unwrap().len(), revoked, "{why}");
+    }
+}
+
+#[tokio::test]
+async fn mails_go_before_revocations_and_a_provider_that_is_down_stops_only_its_pass() {
+    let s = site(both());
+    for subject in ["a1", "a2", "a3"] {
+        let session = s.sign_in("apple", subject).await;
+        let cookies = s.confirm("apple", &session, "delete_account", subject).await;
+        s.call_with("POST", "/auth/me/delete", &cookies, BY_COOKIE, json!({ "confirm": "delete" })).await;
+    }
+    let mail = |s: &Site| {
+        let p = s.auth.auth();
+        let ctx = p.ctx(auth_chad_core::Tenant::ROOT, None);
+        auth_chad_core::outbox::queue(&ctx, &mut p.draws(), "news", "user@example.com", "x".into())
+    };
+    s.store.commit(vec![mail(&s)]).await.unwrap();
+    s.app.endpoint_down.store(true, Ordering::Relaxed);
+    auth_chad_axum::deliver(s.auth.as_ref()).await.unwrap();
+    assert_eq!(*s.app.sent.lock().unwrap(), ["mail"], "a request that sends its mail waits for no provider");
+    s.store.commit(vec![mail(&s)]).await.unwrap();
+    s.deliver().await;
+    assert_eq!(*s.app.sent.lock().unwrap(), ["mail", "mail", "revoke"], "one failure ends the pass");
+    s.app.endpoint_down.store(false, Ordering::Relaxed);
+    s.deliver().await;
+    assert_eq!((s.app.sent.lock().unwrap().len(), s.store.count("outbox")), (5, 1), "the others, without a wait");
+    s.clock.advance(61);
+    s.deliver().await;
+    assert_eq!(s.store.count("outbox"), 0, "and the one that failed");
+}
+
+#[tokio::test]
+async fn each_pass_of_the_outbox_has_a_limit() {
+    let s = site(both());
+    let queue = |kind: &str| {
+        let p = s.auth.auth();
+        let ctx = p.ctx(auth_chad_core::Tenant::ROOT, None);
+        auth_chad_core::outbox::queue(&ctx, &mut p.draws(), kind, "user@example.com", "x".into())
+    };
+    for (kind, limit) in [("news", 200), (auth_chad_oidc::EXTERNAL_REVOKE, 20)] {
+        s.store.commit((0..=limit).map(|_| queue(kind)).collect()).await.unwrap();
+        s.deliver().await;
+        assert_eq!(s.store.count("outbox"), 1, "{kind}: the next call continues");
+        s.deliver().await;
+        assert_eq!(s.store.count("outbox"), 0, "{kind}");
+    }
+}
+
+/// An application with the default `commit_external_sign_in`.
+struct Plain(App, Arc<Mutex<Vec<String>>>);
+
+impl Hooks<MemStore> for Plain {
+    async fn tokens(&self, p: &External, form: &[(&'static str, String)]) -> Option<Tokens> {
+        self.0.tokens(p, form).await
+    }
+
+    async fn provider_keys(&self, p: &External) -> Option<KeySet> {
+        self.0.provider_keys(p).await
+    }
+
+    fn valid_names(&self, _: Option<&str>, display_name: &str) -> bool {
+        !display_name.contains('<')
+    }
+
+    async fn commit_signup(
+        &self,
+        store: &MemStore,
+        created: &auth_chad_signup::Created,
+        _: &Value,
+        writes: Vec<Write>,
+    ) -> Result<(), Refusal> {
+        self.1.lock().unwrap().push(created.display_name.clone());
+        Ok(store.commit(writes).await?)
+    }
+}
+
+#[tokio::test]
+async fn a_name_that_the_application_refuses_becomes_empty() {
+    let mut s = site(both());
+    let names = Arc::<Mutex<Vec<String>>>::default();
+    let auth = Auth::new(both(), &[1; 32], s.store.clone())
+        .unwrap()
+        .with_external(vec![External::apple("com.example.web")], "/welcome")
+        .with_hooks(Plain(s.app.clone(), Arc::clone(&names)))
+        .with_sources(s.clock.clone(), SeqDraws::default())
+        .with_limit(None);
+    s.router = Arc::new(auth).router();
+    for (subject, name) in [("a1", "Jane"), ("a2", "%3Cb%3E")] {
+        let (go, state) = s.go("apple", "", json!({ "purpose": "sign_in" }), subject).await;
+        let user = format!("&user=%7B%22name%22%3A%7B%22firstName%22%3A%22{name}%22%7D%7D");
+        let back = s.post_back(&go.cookie("__Host-external-post"), &state, &user).await;
+        let done = s.call("POST", "/auth/sign-in/external", &back.cookie("__Host-external"), json!({})).await;
+        assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+    }
+    assert_eq!(*names.lock().unwrap(), ["Jane", ""]);
 }

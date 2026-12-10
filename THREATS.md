@@ -82,20 +82,22 @@ credential of an account without a passkey.
 
 | Case | Result |
 |---|---|
-| The provider, or a thief of the account there | **Not stopped** for an account without a passkey. The first passkey of the owner ends what they opened, while "with passkey" is off |
+| The provider, or a thief of the account there | **Not stopped** for an account without a passkey. The first passkey of the owner ends what they opened, while "with passkey" is off, and unlinks the identities that they added. The identity that opened the owner's session or proved the action stays linked: **if a thief has that one**, it opens the account again when the application turns "with passkey" on everywhere |
+| The next person in a shared browser links a login that still waits there | The end of the session clears it, and a link that started in a session works in that session only. **Not stopped** if the first person closes the page during a sign-in and nobody logs out: the login waits for five minutes. The application shows the provider's account before the link |
 | A person loses the account at the provider | **Not solved** by the library if it is the only way in: the account has no identifier, so recovery by email does not find it. Ask these people to add a passkey or a second provider |
 | An attacker makes an account with the address of a victim first | The address finds no account, so the victim gets an own one. An attacker cannot link the victim's identity without the victim's login |
 | An address moves to another person (a company, a closed mailbox) | The new owner has another subject, and gets no account. The application must not connect rows by an address that this provider is not authoritative for |
 | A provider claims an address that it does not control | `verified_email` is empty. `claimed_email` has it: **not stopped** if the application trusts that |
 | Login CSRF: a page sends the victim's browser an answer of the attacker's login | Refused: the `state` is not the one in the cookie of this browser, and the session needs a request of the application's page |
 | Mix-up: the answer of one provider goes to another one | Refused: the ceremony has the issuer, each provider has its own redirect URI, and `iss` is checked where it is sent |
-| A page of another site posts to the callback of a form post | Refused without the `state`. The route reads no session and opens none. Such a page can make the browser lose a login that waits: the person starts again |
+| A page of another site posts to the callback of a form post | Refused without the `state`. The route reads no session and opens none. Such a page, or a link to the callback of any provider (`GET`), can make the browser lose a login that waits: the person starts again |
 | A thief of the authorization code | Google checks PKCE. Apple's documents do not name PKCE; there the code gives an ID token with the nonce of another login, which is refused |
 | A thief of an ID token | Refused: the nonce belongs to one ceremony, in one browser or with one key, and works once |
 | A token for another application, or of a native client in the web flow | Refused: the audiences are exact and apart |
-| Somebody sends tokens with unknown key IDs | One fetch in a minute for each provider, shared by the requests of that moment. A new key of the provider can wait for a minute |
+| Somebody sends tokens with unknown key IDs | One fetch in a minute for each provider, shared by the requests of that moment. A new key of the provider can wait for a minute. The fetch goes on when the client closes the connection, so nobody can use up the minute |
+| A native app sends the authorization code of another person with a deletion | The token is dropped, unless the ID token of the exchange is signed, for the same person and for the same client |
 | The provider does not answer | No new logins for that provider after the keys are 24 hours old. Its sessions go on |
-| The name of Apple's form has HTML or hidden characters | Control and direction characters go, and it is cut. **The application escapes it**, as any text |
+| The name of Apple's form has HTML or hidden characters | Control and direction characters and those that show nothing go, and it is cut. **The application escapes it**, as any text |
 | Somebody tests if an address has an account | No answer depends on an address. `passkey_required`, `signup_closed` and `taken` go only to the owner of the identity |
 | A thief of the session | The limits of a session without a passkey; no fresh login. A sensitive action needs a new login at a linked identity |
 | A thief at the open browser of the person | **Not stopped** where the browser is still logged in at the provider: the new login is then one click. Apple and Google have no way to prove that the person typed something. An address with email links, or a passkey, stops this |
@@ -107,7 +109,7 @@ credential of an account without a passkey.
 | The setting is turned off | Its sessions are refused at once, and its proofs too. Connected apps stay |
 | "With passkey" is on for one method and off for another | It counts as off for every provider, so the weaker method cannot go around its own switch |
 | A thief of a database copy | No token of a provider, except one that waits for its revocation, encrypted under a key that is not in the database. The rows have the subject, and an address only if the provider is authoritative for it |
-| The revocation endpoint does not answer | Five tries, then the entry is deleted. **The permission then stays** until the person removes it at the provider |
+| The revocation endpoint does not answer | Mails do not wait for it. Five tries, then the entry is deleted. **The permission then stays** until the person removes it at the provider |
 | A deletion without a new login at the provider | It works, and revokes nothing there. The application tells the person where to remove the permission |
 
 ## Weakest links, in order

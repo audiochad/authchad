@@ -685,7 +685,7 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
     ) -> Result<ProviderLogin, Error> {
         let path = self.account(&format!("/external/{provider}/nonce"));
         let body = json!({ "purpose": purpose, "action": action });
-        if action.is_some() {
+        if purpose != "sign_in" {
             return parse(&self.call("POST", &path, Some(&body)).await?);
         }
         self.public("POST", &path, Body::Json(body)).await

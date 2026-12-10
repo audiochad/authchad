@@ -482,5 +482,7 @@ test("a native app signs in with an ID token and its key", async () => {
   assert.ok(s.seen.every((r) => r.headers.has("dpop")));
   await client.providerNonce("apple", "confirm", "delete_account");
   assert.equal(s.seen.at(-1).headers.get("authorization"), "DPoP t1", "the session that confirms");
+  await client.providerNonce("apple", "link");
+  assert.equal(s.seen.at(-1).headers.get("authorization"), "DPoP t1", "the session that links");
   await assert.rejects(client.externalStart("apple", "sign_in"), { code: "unsupported" });
 });

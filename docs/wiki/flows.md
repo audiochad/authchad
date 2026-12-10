@@ -183,7 +183,10 @@ sequenceDiagram
 - A new login at the provider confirms a sensitive action for a person who has no passkey and no address. A deletion also
   uses it to revoke the permission at the provider, through the outbox.
 - A notification of Apple ends the sessions of the identity (`external/{id}/events`).
-- The server keeps the provider's keys for an hour, and fetches at most once in a minute.
+- The first passkey unlinks the other identities that could sign in, while "with passkey" is off. A logout clears a login that
+  waits in the browser.
+- The server keeps the provider's keys for an hour, and fetches at most once in a minute, in a task of its own.
+- `work` sends the mails before the revocations. `deliver` sends only the mails.
 
 See the [recipe](../recipes/provider-sign-in.md) and [spec 20](../../spec/20-provider-sign-in.md).
 

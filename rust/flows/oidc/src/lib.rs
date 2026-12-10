@@ -20,7 +20,8 @@ use auth_chad_core::encoding::b64;
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::{ExternalIdentity, User};
 use auth_chad_core::{
-    ActionProof, Code, Ctx, Decision, Draws, Error, Fresh, Reader, SessionId, Stored, UnixTime, UserId, Write,
+    ActionProof, Authenticated, Code, Ctx, Decision, Draws, Error, Fresh, Reader, SessionId, Stored, UnixTime, UserId,
+    Write,
 };
 pub use auth_chad_jose::KeySet;
 use auth_chad_jose::{Audience, SKEW_SECS, Unverified};
@@ -46,7 +47,8 @@ pub struct ExternalProvider<'a> {
     pub hosted_domains: bool,
     /// The scopes to ask for. `openid email` if empty.
     pub scope: &'a str,
-    /// The provider answers with a form that its page posts (`response_mode=form_post`). Apple needs it for a name or an address.
+    /// The provider answers with a form that its page posts (`response_mode=form_post`). Apple needs it for a name or
+    /// an address.
     pub form_post: bool,
     /// The `prompt` of a login that confirms an action, so that the provider asks the person.
     pub confirm_prompt: Option<&'a str>,
@@ -72,9 +74,18 @@ pub struct Purpose {
 }
 
 impl Purpose {
-    /// A purpose without a session, for example `signup`, `link` or `sign_in`. [`sign_in::to_confirm`] makes the other kind.
+    /// A purpose without a session, for example `signup` or `sign_in`. [`Purpose::link`] and [`sign_in::to_confirm`]
+    /// make the other kind.
     pub fn new(name: &str) -> Self {
         Self { name: name.into(), bound: None, proves: false }
+    }
+
+    /// [`LINK`] in the session of the caller: the identity can then be linked in that session only.
+    pub fn link(who: &Authenticated) -> Result<Self, Error> {
+        let user = who.in_person()?;
+        let session = who.session().ok_or(Code::Forbidden)?;
+        let bound = Bound { user, session, action: LINK_ACTION.into() };
+        Ok(Self { name: LINK.into(), bound: Some(bound), proves: false })
     }
 
     /// Will the login be the proof of the action, if nothing changes until then?
@@ -142,7 +153,7 @@ pub fn start(
     if provider.form_post {
         add(&mut url, "response_mode", "form_post");
     }
-    if let Some(prompt) = provider.confirm_prompt.filter(|_| purpose.bound.is_some()) {
+    if let Some(prompt) = provider.confirm_prompt.filter(|_| purpose.name == sign_in::CONFIRM) {
         add(&mut url, "prompt", prompt);
     }
     add(&mut url, "state", &state);
@@ -382,25 +393,28 @@ impl Identity {
         self
     }
 
-    /// Keeps a token of the provider, encrypted, so that the confirmed action can revoke it. Only for a login that confirms an action; one
-    /// longer than [`MAX_TOKEN`] is dropped.
+    /// Keeps a token of the provider, encrypted, so that the confirmed action can revoke it. Only for a login that
+    /// confirms an action; one longer than [`MAX_TOKEN`] is dropped.
     pub fn with_token(mut self, ctx: &Ctx<'_>, draws: &mut impl Draws, token: &str) -> Result<Self, Error> {
-        if self.0.bound.is_some() && (1..=MAX_TOKEN).contains(&token.len()) {
+        if self.0.purpose == sign_in::CONFIRM && (1..=MAX_TOKEN).contains(&token.len()) {
             self.0.token = Some(token::seal(ctx, draws, &self.0.issuer, &self.0.client_id, token)?);
         }
         Ok(self)
     }
 }
 
-/// Text from outside, for display: one line without control characters and without characters that change the
-/// direction of text.
+/// Text from outside, for display: one line without control characters, without characters that show nothing, and without
+/// characters that change the direction of text.
 fn clean(text: &str) -> Option<String> {
     let hidden = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}')
+        matches!(c, '\u{AD}' | '\u{34F}' | '\u{61C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}')
+            || matches!(c, '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}')
+            || matches!(c, '\u{2060}'..='\u{206F}' | '\u{3164}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF9}'..='\u{FFFB}')
+            || matches!(c, '\u{E0000}'..='\u{E007F}')
     };
     let mut out = String::new();
-    for word in text.chars().take(4 * MAX_NAME).collect::<String>().split(|c: char| c.is_whitespace() || hidden(c)) {
+    let seen: String = text.chars().take(4 * MAX_NAME).filter(|c| !hidden(*c)).collect();
+    for word in seen.split(|c: char| c.is_whitespace() || c.is_control()) {
         if !word.is_empty() {
             if !out.is_empty() {
                 out.push(' ');
@@ -482,6 +496,34 @@ pub fn verify(
     Ok(Decision { out, writes: [pending.used].into() })
 }
 
+#[derive(Deserialize)]
+struct ExchangedToken {
+    iss: String,
+    sub: String,
+    aud: Audience,
+    exp: u64,
+}
+
+/// Is the ID token of [`native_exchange`] for the person and the client of `who`? It checks the signature, the issuer,
+/// the subject, the audience and the expiry. It does not check the nonce: the token comes from the provider's own
+/// server and opens nothing, and a provider can leave the nonce out there.
+pub fn same_person(
+    ctx: &Ctx<'_>,
+    provider: ExternalProvider<'_>,
+    keys: &KeySet,
+    who: &Identity,
+    id_token: &str,
+) -> bool {
+    let claims = Unverified::parse(id_token).ok().and_then(|jws| {
+        let key = keys.find(jws.header().kid.as_deref(), &jws.header().alg)?;
+        jws.verify::<ExchangedToken>(&key).ok()
+    });
+    claims.is_some_and(|c| {
+        let person = c.iss == provider.issuer && c.iss == who.issuer() && c.sub == who.subject();
+        person && c.aud.is_single() && c.aud.contains(&who.0.client_id) && c.exp > ctx.now.0
+    })
+}
+
 /// Takes a checked identity from the callback to the page that uses it, in a `__Host-` cookie: the callback comes from
 /// another site, so the browser does not send the session there.
 ///
@@ -540,6 +582,8 @@ fn checked_again(ctx: &Ctx<'_>, row: &ExternalIdentity, who: &Identity) -> Resul
     Ok(ExternalIdentity { checked: ctx.now.max(who.0.issued), ..row.clone() })
 }
 
+/// The purpose of a login whose identity the person links.
+pub const LINK: &str = "link";
 /// The action that a proof without a passkey must name to link an identity ([`link_confirmed`]).
 pub const LINK_ACTION: &str = "link_identity";
 /// The action that a proof without a passkey must name to unlink one ([`unlink_confirmed`](sign_in::unlink_confirmed)).
@@ -553,10 +597,11 @@ pub async fn link<const S: u64>(
     fresh: Fresh<S>,
     who: &Identity,
 ) -> Result<Decision<()>, Error> {
-    link_to(ctx, reader, draws, fresh.user(), who).await
+    link_to(ctx, reader, draws, fresh.user(), fresh.session(), who).await
 }
 
-/// [`link`] for a person without a passkey, with a proof of [`LINK_ACTION`] by email or by a provider that is linked already.
+/// [`link`] for a person without a passkey, with a proof of [`LINK_ACTION`] by email or by a provider that is linked
+/// already.
 pub async fn link_confirmed<'p>(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
@@ -569,7 +614,7 @@ pub async fn link_confirmed<'p>(
     if proof.action() != LINK_ACTION || sign_in::has_passkey(reader, proof.user()).await? {
         return Err(Code::StepUp.into());
     }
-    link_to(ctx, reader, draws, proof.user(), who).await
+    link_to(ctx, reader, draws, proof.user(), Some(proof.session()), who).await
 }
 
 async fn link_to(
@@ -577,8 +622,13 @@ async fn link_to(
     reader: &impl Reader,
     draws: &mut impl Draws,
     user: UserId,
+    session: Option<SessionId>,
     who: &Identity,
 ) -> Result<Decision<()>, Error> {
+    let here = who.0.bound.as_ref().is_none_or(|b| b.user == user && Some(b.session) == session);
+    if !here || who.purpose() == sign_in::CONFIRM {
+        return Err(Code::Ceremony.into());
+    }
     let owner = reader.get::<User>(&[user.store()]).await?.filter(|u| !u.row.disabled).ok_or(Code::Forbidden)?;
     if stored(reader, who).await?.is_some() {
         return Err(Code::Taken.into());
@@ -586,7 +636,8 @@ async fn link_to(
     let event = ctx.event(draws, Some(user), "identity_link");
     Ok(Decision {
         out: (),
-        writes: [owner.require(), Write::insert(new_row(ctx, user, who)), Write::insert(event)].into(),
+        // Not `require`: the first passkey unlinks the identities that it sees.
+        writes: [owner.touch(), Write::insert(new_row(ctx, user, who)), Write::insert(event)].into(),
     })
 }
 

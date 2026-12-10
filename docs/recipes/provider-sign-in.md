@@ -123,11 +123,16 @@ if (purpose === "sign_in") {
     await finishSignIn({ invite });       // `app` of your hook
   } catch (e) {
     if (e.code !== "prove_your_account") throw e;
-    // log in to the account that exists, for example with login(), then within five minutes:
+    // Log in to the account that exists, for example with login(). Show which account of the provider will be linked,
+    // for example the address that your hook saw, and ask. Then, within five minutes:
     await linkExternal();
   }
 }
 ```
+
+**Show the provider's account before a link, and let the person say no.** After a link, whoever has that account at the provider
+can have a way in. In a shared browser, a login that waits can be of somebody else. A logout clears it. A link that a logged-in
+person starts with `external("google", "link")` works only in that session: use `stepUp()` before it, not a new login.
 
 The session cookie must be set on this origin: a page on another origin (`with_web_origins`) cannot use this flow.
 
@@ -174,6 +179,10 @@ await deleteAccount({ confirm: "delete", proof: { external: true } });
 ```
 
 Adding the first passkey (`add_passkey`), linking (`link_identity`) and unlinking (`unlink_identity`) work in the same way.
+The first passkey also unlinks the person's other providers while `with_passkey` is off for one method, with a notice for each.
+Those that opened the session or confirmed the action stay. Before you turn `with_passkey` on for every method, know that each
+identity that is linked then opens its account again.
+
 Changing the address, approving a device and consent to write scopes still need a passkey.
 
 ## Deleting the account
@@ -182,7 +191,7 @@ Apple needs an app with account creation to offer deletion and to revoke the per
 confirms the deletion gives the token, and the worker revokes it after the commit. This is why `anyway` is there: with a
 passkey or an address, the login proves nothing, and the deletion also needs `stepUp` or the code of a mail, but the token is
 revoked. In a native app, start with `{"purpose": "confirm", "action": "delete_account"}`, send Apple's new `code` with the
-ID token, and put the `identity` into the header `external-proof` of `POST /auth/me/delete`.
+ID token (your `tokens` hook must return the `id_token` of the exchange, or nothing is revoked), and put the `identity` into the header `external-proof` of `POST /auth/me/delete`.
 
 If the person cannot log in at the provider any more, delete without it, and tell them how to remove the permission: at
 Apple in the settings of the Apple Account, at Google in the account's third-party connections.

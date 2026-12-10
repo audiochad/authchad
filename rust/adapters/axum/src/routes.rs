@@ -397,6 +397,7 @@ pub(crate) fn forget<A: Service>(p: &Parts<'_, A>, here: &Here) -> Response {
     if let Some(value) = named_cookie(&name, p.secure, "", 0, "Strict") {
         res.headers_mut().append(header::SET_COOKIE, value);
     }
+    crate::external::forget(p, &mut res);
     res
 }
 
@@ -654,14 +655,14 @@ struct AddFinish {
     recovery_verifier_mldsa: Option<String>,
 }
 
-/// The first passkey of an account: the ceremony carries the permission of the emailed proof. The answer is a new session,
-/// as after a signup.
 /// Can an account be without a passkey?
 fn without_passkey<A: Service>(p: &Parts<'_, A>) -> Result<()> {
     let providers = !p.config.provider_sign_in.is_empty();
     if providers || crate::email::links(p).is_ok() { Ok(()) } else { Err(Refused(Code::NotFound)) }
 }
 
+/// The first passkey of an account: the ceremony carries the permission of the proof. The answer is a new session, as after
+/// a signup.
 async fn add_first<A: Service>(p: &Parts<'_, A>, seen: &Seen, who: &Authenticated, b: &AddFinish) -> Result<Response> {
     without_passkey(p)?;
     let mldsa = b.recovery_verifier_mldsa.as_deref();

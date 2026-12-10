@@ -679,7 +679,7 @@ export class AuthClient {
    * `state`. `link` and `confirm` need the session. */
   async providerNonce(provider: string, purpose: "sign_in" | "link" | "confirm", action?: string): Promise<{ state: string; nonce: string; proves?: boolean }> {
     const [path, body] = [`/external/${encodeURIComponent(provider)}/nonce`, { purpose, action }];
-    return purpose === "confirm" ? this.call("POST", path, body) : this.publicCall("POST", path, body);
+    return purpose === "sign_in" ? this.publicCall("POST", path, body) : this.call("POST", path, body);
   }
 
   /** Native apps: the server checks the ID token of the system. The `identity` works once, for five minutes, with this

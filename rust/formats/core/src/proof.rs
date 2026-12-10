@@ -284,13 +284,15 @@ pub struct ProviderProof {
     session: SessionId,
     action: String,
     issuer: String,
+    credential: Vec<u8>,
 }
 
 impl ProviderProof {
     /// For authentication code and tests. An application never calls this.
     #[doc(hidden)]
-    pub fn assert(user: UserId, session: SessionId, action: &str, issuer: &str) -> Self {
-        Self { user, session, action: action.into(), issuer: issuer.into() }
+    pub fn assert(user: UserId, session: SessionId, action: &str, issuer: &str, subject: &str) -> Self {
+        let credential = crate::external_credential(issuer, subject);
+        Self { user, session, action: action.into(), issuer: issuer.into(), credential }
     }
 
     pub const fn user(&self) -> UserId {
@@ -307,6 +309,11 @@ impl ProviderProof {
 
     pub fn issuer(&self) -> &str {
         &self.issuer
+    }
+
+    /// The identity that proved it, as in the `credential` of a session ([`external_credential`](crate::external_credential)).
+    pub fn credential(&self) -> &[u8] {
+        &self.credential
     }
 }
 

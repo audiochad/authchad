@@ -1,4 +1,5 @@
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use auth_chad_core::outbox::{IDENTITY_CHANGED, queue};
 use auth_chad_core::{Authenticated, Code, Ctx, Store, Tenant, UnixTime, UserId, Write};
@@ -13,13 +14,14 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 use crate::extract::{
     Action, Caller, Confirmation, Confirmed, InPerson, MaybeProof, Public, Seen, cookie, same_origin, single,
 };
 use crate::place::{PlaceBy, new_place};
 use crate::routes::{SENSITIVE, notice_address, opened, page};
-use crate::{Hooks, Parts, Refusal, Refused, Service};
+use crate::{Hooks, Parts, Refusal, Refused, Service, Tokens};
 
 type St<A> = State<Arc<A>>;
 type Result<T> = core::result::Result<T, Refused>;
@@ -27,7 +29,8 @@ type Result<T> = core::result::Result<T, Refused>;
 /// The checked identity, and the ceremony of a provider that answers with a redirect.
 const COOKIE: &str = "__Host-external";
 const LOCAL_COOKIE: &str = "external";
-/// The same for a login that confirms an action: a person can hold the identity to link and the proof of the link at once.
+/// The same for a login that confirms an action: a person can hold the identity to link and the proof of the link at
+/// once.
 const PROOF_COOKIE: &str = "__Host-external-proof";
 const LOCAL_PROOF_COOKIE: &str = "external-proof";
 /// The ceremony of a provider that answers with a form post from its own page.
@@ -122,12 +125,21 @@ impl External {
     }
 }
 
-/// The keys of one provider. One request fetches, and the others wait for it.
+/// The keys of one provider. One task fetches, and the requests wait for it.
 #[derive(Debug, Default)]
 pub(crate) struct KeySlot {
     cache: Mutex<KeyCache>,
-    fetching: tokio::sync::Mutex<()>,
+    fetching: Arc<tokio::sync::Mutex<()>>,
 }
+
+impl KeySlot {
+    fn cache(&self) -> std::sync::MutexGuard<'_, KeyCache> {
+        self.cache.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The longest wait for a hook that fetches keys or revokes a token.
+const HOOK_LIMIT: Duration = Duration::from_secs(10);
 
 /// What a login at another provider is for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize)]
@@ -149,7 +161,7 @@ impl Purpose {
     const fn as_str(self) -> &'static str {
         match self {
             Self::Signup => "signup",
-            Self::Link => "link",
+            Self::Link => oidc::LINK,
             Self::Refresh => "refresh",
             Self::SignIn => SIGN_IN,
             Self::Confirm => CONFIRM,
@@ -227,6 +239,17 @@ fn set_post_cookie<A: Service>(p: &Parts<'_, A>, value: &str, max_age: u64) -> R
     HeaderValue::from_str(&text).map_err(|_| Refused(Code::Backend))
 }
 
+/// Takes back every login at another provider that waits in the browser: the next person there must not use it.
+pub(crate) fn forget<A: Service>(p: &Parts<'_, A>, res: &mut Response) {
+    if p.external.is_empty() {
+        return;
+    }
+    let all = [set_cookie(p, "", "", 0), set_cookie(p, CONFIRM, "", 0), set_post_cookie(p, "", 0)];
+    for value in all.into_iter().flatten() {
+        res.headers_mut().append(header::SET_COOKIE, value);
+    }
+}
+
 /// The checked identity of the cookie, for a page.
 pub(crate) fn checked<A: Service>(
     p: &Parts<'_, A>,
@@ -287,24 +310,39 @@ async fn use_login<A: Service>(
     Ok(done.out)
 }
 
+fn slot<'a, A: Service>(p: &Parts<'a, A>, found: &External) -> Option<&'a KeySlot> {
+    p.external.iter().position(|e| e.id == found.id).and_then(|i| p.external_keys.get(i))
+}
+
 /// The keys for a token of the provider. The cache decides when the hook fetches.
-async fn keys<A: Service>(p: &Parts<'_, A>, found: &External, token: &str) -> Result<KeySet> {
-    let slot = p.external.iter().position(|e| e.id == found.id).and_then(|i| p.external_keys.get(i));
-    let slot = slot.ok_or(Code::Backend)?;
-    let cache = || slot.cache.lock().unwrap_or_else(PoisonError::into_inner);
-    let known = cache().knows(p.now, token);
-    if !known {
-        let _one = slot.fetching.lock().await;
-        let fetch = cache().must_fetch(p.now, token);
-        if fetch {
-            // Before the fetch: a client that goes away cancels it, and must not start the next one.
-            cache().started(p.now);
-            let keys = p.hooks.provider_keys(found).await;
-            cache().fetched(p.now, keys);
+///
+/// The fetch is a task of its own: a client that goes away must not stop it, because nobody else fetches for a minute.
+/// The task holds the lock, also if the hook panics, and the limit ends a hook that never returns.
+async fn keys<A: Service>(auth: &Arc<A>, found: &External, token: &str) -> Result<KeySet> {
+    let p = auth.auth();
+    let slot = slot(&p, found).ok_or(Code::Backend)?;
+    if !slot.cache().knows(p.now, token) {
+        let one = Arc::clone(&slot.fetching).lock_owned().await;
+        // No await between the mark and the task.
+        let must = slot.cache().must_fetch(p.now, token);
+        let fetch = must.then(|| {
+            slot.cache().started(p.now);
+            tokio::spawn(fetch(Arc::clone(auth), found.clone(), p.now, one))
+        });
+        if let Some(fetch) = fetch {
+            fetch.await.ok();
         }
     }
-    let usable = cache().usable(p.now).cloned();
+    let usable = slot.cache().usable(p.now).cloned();
     usable.ok_or(Refused(Code::External))
+}
+
+async fn fetch<A: Service>(auth: Arc<A>, found: External, now: UnixTime, _one: tokio::sync::OwnedMutexGuard<()>) {
+    let p = auth.auth();
+    let keys = tokio::time::timeout(HOOK_LIMIT, p.hooks.provider_keys(&found)).await.ok().flatten();
+    if let Some(slot) = slot(&p, &found) {
+        slot.cache().fetched(now, keys);
+    }
 }
 
 #[derive(Deserialize)]
@@ -318,8 +356,8 @@ struct Start {
 #[derive(Serialize)]
 struct Redirect {
     redirect: String,
-    /// With `confirm`: the login will be the proof of the action. `false`: the account has a passkey or an address for that, and
-    /// the login only lets the action revoke the token.
+    /// With `confirm`: the login will be the proof of the action. `false`: the account has a passkey or an address for
+    /// that, and the login only lets the action revoke the token.
     #[serde(skip_serializing_if = "Option::is_none")]
     proves: Option<bool>,
 }
@@ -340,7 +378,13 @@ async fn purpose_of<A: Service>(
             let action = b.action.as_deref().ok_or(Code::InvalidRequest)?;
             return Ok(sign_in::to_confirm(ctx, p.store, caller.in_person()?, &issuer, action).await?);
         }
-        Purpose::Signup | Purpose::Link | Purpose::Refresh => {}
+        // Only this session can then link it. Without a session, the person logs in before the link.
+        Purpose::Link => match caller.in_person() {
+            Ok(who) => return Ok(oidc::Purpose::link(who)?),
+            Err(Refused(Code::Unauthenticated)) => {}
+            Err(e) => return Err(e),
+        },
+        Purpose::Signup | Purpose::Refresh => {}
     }
     Ok(b.purpose.as_str().into())
 }
@@ -380,13 +424,14 @@ struct Answer {
 }
 
 async fn check<A: Service>(
-    p: &Parts<'_, A>,
+    auth: &Arc<A>,
     ip: Option<&str>,
     id: &str,
     headers: &HeaderMap,
     posted: bool,
     q: &Answer,
 ) -> Result<Identity> {
+    let p = &auth.auth();
     let form_post = with(p, id, |found, _| Ok(found.form_post))?;
     if posted != form_post {
         return Err(Refused(Code::Ceremony));
@@ -418,7 +463,7 @@ async fn check<A: Service>(
     })?;
     let tokens = p.hooks.tokens(&found, &exchange.form).await.ok_or(Code::External)?;
     let id_token = tokens.id_token.ok_or(Code::External)?;
-    let keys = keys(p, &found, &id_token).await?;
+    let keys = keys(auth, &found, &id_token).await?;
     let done = with(p, id, |_, provider| Ok(oidc::verify(&ctx, provider, &keys, exchange.into_pending(), &id_token)?))?;
     let mut writes = done.writes;
     if done.out.purpose() == Purpose::Refresh.as_str() {
@@ -441,11 +486,12 @@ async fn callback<A: Service>(
     headers: HeaderMap,
     Query(q): Query<Answer>,
 ) -> Result<Response> {
-    back(&auth.auth(), ip.as_deref(), &id, &headers, false, &q).await
+    back(&auth, ip.as_deref(), &id, &headers, false, &q).await
 }
 
-/// The form post of a provider. It comes from the provider's page, so the Origin rule of the other routes does not apply: the `state`
-/// and the cookie of the ceremony bind the answer to the browser that started. It opens no session and changes no account.
+/// The form post of a provider. It comes from the provider's page, so the Origin rule of the other routes does not
+/// apply: the `state` and the cookie of the ceremony bind the answer to the browser that started. It opens no session.
+/// The only thing that it changes in an account is the time of a required company login.
 async fn posted<A: Service>(
     State(auth): St<A>,
     Public(ip): Public,
@@ -457,22 +503,23 @@ async fn posted<A: Service>(
     if !with(&p, &id, |found, _| Ok(found.form_post))? {
         return Err(Refused(Code::NotFound));
     }
-    let mut res = back(&p, ip.as_deref(), &id, &headers, true, &q).await?;
+    let mut res = back(&auth, ip.as_deref(), &id, &headers, true, &q).await?;
     res.headers_mut().append(header::SET_COOKIE, set_post_cookie(&p, "", 0)?);
     Ok(res)
 }
 
 /// Goes back to the application's page, with the checked identity in the cookie.
 async fn back<A: Service>(
-    p: &Parts<'_, A>,
+    auth: &Arc<A>,
     ip: Option<&str>,
     id: &str,
     headers: &HeaderMap,
     posted: bool,
     q: &Answer,
 ) -> Result<Response> {
+    let p = &auth.auth();
     let join = if p.paths.external.contains('?') { '&' } else { '?' };
-    let (end, cookie) = match check(p, ip, id, headers, posted, q).await {
+    let (end, cookie) = match check(auth, ip, id, headers, posted, q).await {
         Ok(who) => {
             let text = oidc::carry(&p.ctx(Tenant::ROOT, None), &mut p.draws(), &who)?;
             (format!("purpose={}", who.purpose()), set_cookie(p, who.purpose(), &text, p.config.limits.ceremony)?)
@@ -554,7 +601,7 @@ async fn native_token<A: Service>(
     let jkt = key_of(&caller, proof)?;
     let (found, pending) =
         with(&p, &id, |found, provider| Ok((found.clone(), oidc::native_answer(&ctx, provider, &b.state, jkt)?)))?;
-    let keys = keys(&p, &found, &b.id_token).await?;
+    let keys = keys(&auth, &found, &b.id_token).await?;
     let done = with(&p, &id, |_, provider| Ok(oidc::verify(&ctx, provider, &keys, pending, &b.id_token)?))?;
     p.store.commit(done.writes).await?;
     let mut who = done.out.with_untrusted_name(b.name.as_deref());
@@ -562,11 +609,28 @@ async fn native_token<A: Service>(
     if let Some(code) = b.code.as_deref().filter(|_| wanted) {
         // Without a token the action still works: the person takes the permission back at the provider.
         let tokens = p.hooks.tokens(&found, &oidc::native_exchange(&who, code)).await;
-        if let Some(token) = tokens.and_then(|t| t.revocable) {
+        if let Some(token) = revocable(&auth, &ctx, &id, &found, &who, tokens).await {
             who = who.with_token(&ctx, &mut p.draws(), &token)?;
         }
     }
     Ok(Json(CheckedBody { identity: oidc::carry(&ctx, &mut p.draws(), &who)? }))
+}
+
+/// The token of a native app's code, if the code is of the same person as the checked identity. The app can send any
+/// code, and the action must not revoke the permission of somebody else.
+async fn revocable<A: Service>(
+    auth: &Arc<A>,
+    ctx: &Ctx<'_>,
+    id: &str,
+    found: &External,
+    who: &Identity,
+    tokens: Option<Tokens>,
+) -> Option<Zeroizing<String>> {
+    let tokens = tokens?;
+    let id_token = tokens.id_token?;
+    let keys = keys(auth, found, &id_token).await.ok()?;
+    let same = with(&auth.auth(), id, |_, provider| Ok(oidc::same_person(ctx, provider, &keys, who, &id_token)));
+    tokens.revocable.filter(|_| same.is_ok_and(|same| same))
 }
 
 #[derive(Deserialize)]
@@ -730,9 +794,9 @@ async fn unlink<A: Service>(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// A server-to-server notification. The signature proves the sender. A failure answers an error, so that the provider sends
-/// it again. There is no limit for an address, because one sender has the notifications of everybody: a wrong one costs the
-/// check of a signature and writes nothing.
+/// A server-to-server notification. The signature proves the sender. A failure answers an error, so that the provider
+/// sends it again. There is no limit for an address, because one sender has the notifications of everybody: a wrong one
+/// costs the check of a signature and writes nothing.
 async fn notified<A: Service>(
     State(auth): St<A>,
     Path(id): Path<String>,
@@ -745,7 +809,7 @@ async fn notified<A: Service>(
         ExternalEvents::Apple => {}
     }
     let payload = apple::payload(&body)?;
-    let keys = keys(&p, &found, &payload).await?;
+    let keys = keys(&auth, &found, &payload).await?;
     let ctx = p.ctx(Tenant::ROOT, None);
     let event = with(&p, &id, |_, provider| Ok(apple::notification(&ctx, provider, &keys, &payload)?))?;
     let Some(event) = event else { return Ok(StatusCode::OK) };
@@ -771,7 +835,7 @@ pub(crate) async fn revoke<A: Service>(auth: &A, issuer: &str, data: &str) -> bo
         return true;
     };
     match oidc::open_revocation(p.keys, &p.config.namespace, issuer, data) {
-        Some(form) => p.hooks.revoke_token(found, &form).await,
+        Some(form) => tokio::time::timeout(HOOK_LIMIT, p.hooks.revoke_token(found, &form)).await.unwrap_or(false),
         None => true,
     }
 }

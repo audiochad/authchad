@@ -447,6 +447,7 @@ async fn a_native_client_signs_in_with_another_provider_and_confirms_an_action()
             "nonce": nonce });
         auth_chad_jose::sign(&idp(), &auth_chad_jose::Header::new(&idp(), "JWT").with_kid("k"), &claims).unwrap()
     };
+    assert!(client.provider_nonce("idp", "link", None).await.is_err(), "a link belongs to a session");
     let login = client.provider_nonce("idp", "sign_in", None).await.unwrap();
     let id_token = token(&login.nonce);
     let given = ProviderToken { id_token: &id_token, name: Some("Jane Doe"), code: None };

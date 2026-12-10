@@ -34,7 +34,7 @@ use auth_chad_core::{
 };
 use auth_chad_jose::KeySet;
 use auth_chad_provider::Provider;
-use auth_chad_recovery::Mailer;
+use auth_chad_recovery::{Mailer, Pass, deliver_pass};
 use auth_chad_signup::Created;
 
 pub use auth_chad_email::OpenSignup;
@@ -343,7 +343,7 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
     /// has no user yet, and never replace a user ID. For a person who has an account already, refuse with your own code. A
     /// refusal commits nothing, so the same login can then be linked to that account, after a proof of it. `app` is the request's own
     /// `app` field, `null` without one. The default gives a new account to [`Hooks::commit_signup`], with the name that
-    /// came with the login, which nobody checked.
+    /// came with the login, which nobody checked, or with an empty one if [`Hooks::valid_names`] refuses it.
     ///
     /// [`Identity::verified_email`]: auth_chad_oidc::Identity::verified_email
     fn commit_external_sign_in(
@@ -358,7 +358,8 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
                 return Ok(store.commit(writes).await?);
             }
             let (user, proved) = (signed_in.user.clone(), signed_in.proved.clone());
-            let display_name = signed_in.identity.untrusted_name().unwrap_or_default().into();
+            let name = signed_in.identity.untrusted_name().filter(|name| self.valid_names(None, name));
+            let display_name = name.unwrap_or_default().into();
             let created = Created { user, display_name, proved, invite: None };
             self.commit_signup(store, &created, app, writes).await
         }
@@ -962,10 +963,20 @@ impl<A: Service> Mailer for Sender<'_, A> {
     }
 }
 
-/// Sends the mails that wait, and revokes the tokens of other providers that wait. [`work`] calls it.
+/// Most mails in one call of [`deliver`], and most revocations in one call of [`work`]. The next call continues.
+const MAILS: Pass = Pass { limit: 200, ends_at_failure: false };
+/// A provider that does not answer takes some seconds for each token, so one failure ends the pass.
+const REVOCATIONS: Pass = Pass { limit: 20, ends_at_failure: true };
+
+/// Sends the mails that wait. [`work`] calls it, and revokes the tokens of other providers after it.
 pub async fn deliver<A: Service>(auth: &A) -> Result<u32, Error> {
-    let p = auth.auth();
-    auth_chad_recovery::deliver(p.store, &Sender(auth), &Now(auth)).await
+    let mails = |kind: &str| kind != auth_chad_oidc::EXTERNAL_REVOKE;
+    deliver_pass(auth.auth().store, &Sender(auth), &Now(auth), mails, MAILS).await
+}
+
+async fn revoke<A: Service>(auth: &A) -> Result<u32, Error> {
+    let tokens = |kind: &str| kind == auth_chad_oidc::EXTERNAL_REVOKE;
+    deliver_pass(auth.auth().store, &Sender(auth), &Now(auth), tokens, REVOCATIONS).await
 }
 
 /// The clock of a running [`Auth`], read again for each use.
@@ -988,8 +999,9 @@ pub struct Worked {
     pub places: Done,
 }
 
-/// The background work of auth: removes expired rows, sends mails that wait, and runs the work of places. Call it
-/// every few seconds from a worker, or from a task in the web process. Any number of processes can call it at once.
+/// The background work of auth: removes expired rows, sends mails that wait, runs the work of places, and revokes the
+/// tokens of other providers that wait. Call it every few seconds from a worker, or from a task in the web process. Any
+/// number of processes can call it at once.
 pub async fn work<A: Service>(auth: &A) -> Result<Worked, Error> {
     let p = auth.auth();
     let mut pruned = 0;
@@ -1001,7 +1013,9 @@ pub async fn work<A: Service>(auth: &A) -> Result<Worked, Error> {
         }
     }
     let mailed = deliver(auth).await?;
-    let places = run_places(auth).await?;
+    let places = run_places(auth).await;
+    revoke(auth).await?;
+    let places = places?;
     Ok(Worked { pruned, mailed, places })
 }
 

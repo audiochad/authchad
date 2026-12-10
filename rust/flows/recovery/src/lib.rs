@@ -118,9 +118,33 @@ fn read(row: &Outbox) -> Option<Mail<'_>> {
 /// it can have a secret. Any number of senders can run at once: each entry has a lease of a minute from the time it is
 /// claimed, so the clock is read for each entry. A send that takes longer can happen twice.
 pub async fn deliver<S: Store>(store: &S, mailer: &impl Mailer, clock: &impl Clock) -> Result<u32, Error> {
-    let mut sent = 0;
+    deliver_pass(store, mailer, clock, |_| true, Pass { limit: u32::MAX, ends_at_failure: false }).await
+}
+
+/// When a pass of [`deliver_pass`] stops. What is left waits for the next one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Pass {
+    /// The most entries that it tries.
+    pub limit: u32,
+    /// Stop after an entry that failed. It has a lease for a minute, so the next pass goes on with another one.
+    pub ends_at_failure: bool,
+}
+
+/// [`deliver`] for the kinds that `wanted` accepts, so that slow work does not delay the mails.
+pub async fn deliver_pass<S: Store>(
+    store: &S,
+    mailer: &impl Mailer,
+    clock: &impl Clock,
+    wanted: impl Fn(&str) -> bool + Send,
+    pass: Pass,
+) -> Result<u32, Error> {
+    let (mut sent, mut tried) = (0, 0);
     for attempts in (0..MAX_ATTEMPTS).rev() {
-        for entry in store.find_by::<Outbox>("attempts", attempts.store()).await? {
+        let waiting = store.find_by::<Outbox>("attempts", attempts.store()).await?;
+        for entry in waiting.into_iter().filter(|e| wanted(&e.row.kind)) {
+            if tried >= pass.limit {
+                return Ok(sent);
+            }
             let Some(mail) = read(&entry.row) else { continue };
             let now = clock.now();
             let name = format!("outbox.{}", b64(&entry.row.id));
@@ -131,6 +155,7 @@ pub async fn deliver<S: Store>(store: &S, mailer: &impl Mailer, clock: &impl Clo
                 Err(CommitError::Stale(_) | CommitError::Duplicate(_)) => continue,
                 Err(e) => return Err(e.into()),
             }
+            tried += 1;
             let done = mailer.send(mail).await;
             if done || attempts + 1 == MAX_ATTEMPTS {
                 let last = Stored { row: claimed, version: entry.version + 1 };
@@ -140,6 +165,9 @@ pub async fn deliver<S: Store>(store: &S, mailer: &impl Mailer, clock: &impl Clo
                 }
             }
             sent += u32::from(done);
+            if !done && pass.ends_at_failure {
+                return Ok(sent);
+            }
         }
     }
     Ok(sent)

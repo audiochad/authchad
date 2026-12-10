@@ -32,7 +32,9 @@ addition to a sign-in, so it cannot be the sign-in.
 
 A person who has an account proves it first, then links: with a fresh login, or with a proof of the action
 `link_identity` ([19](19-email-links.md#emailed-proof), [below](#a-new-login-as-a-proof)) if the account has no passkey.
-An identity that is linked already is `taken`. If the issuer is on, the notice `identity_changed` goes out.
+A login with the purpose `link` that starts in a session carries the account and the session: in another one, the link is
+`ceremony_invalid`. One that starts without a session, and the identity of a sign-in, carry none. So the application shows the
+provider's account before the link. An identity that is linked already is `taken`. If the issuer is on, the notice `identity_changed` goes out.
 
 An application that had rows for addresses before MAY connect one to a **new** account in the commit, only if this provider
 is authoritative for the address and the row has no user. It MUST NOT replace a user. Otherwise somebody who made an account
@@ -46,16 +48,19 @@ and `iss` where the provider sends it. The start of a sign-in needs an allowed `
 - **Redirect.** The ceremony is in a `__Host-` cookie with `SameSite=Lax`.
 - **Form post.** The ceremony is in another `__Host-` cookie, with `SameSite=None`. This is the only cookie with that value,
   and the callback of such a provider is the only route that accepts a `POST` from another site. It MUST NOT read the
-  session, open one, or change an account. A provider answers in one of the two forms only.
+  session, open one, or change an account, with one exception: a login with the purpose `refresh` records the time of the
+  last check of a linked identity ([09](09-external-identity.md)). A provider answers in one of the two forms only.
 - **State.** The answer works only with the ceremony that has its `state` and its issuer. This stops login CSRF and the
   mix-up of two providers. The ID token must have the nonce of that ceremony.
 - **The checked identity** goes into a `__Host-` cookie with `SameSite=Lax` for five minutes. The answer of a form post
-  clears its ceremony.
+  clears its ceremony. The end of the browser's session (a logout, a logout everywhere, the deletion of the account) clears all
+  the cookies of this chapter, so the next person in that browser gets no login that waits.
 - **The session** opens when the application's page asks for it, with the rules of a login: an allowed `Origin`, or a key
   proof. The checked identity works once, and for its purpose only.
 
-A name beside the ID token is not signed. It MUST be treated as text of the person: the server removes control characters
-and characters that change the direction of text, and cuts it to 64 characters. An address beside the ID token is
+A name beside the ID token is not signed. It MUST be treated as text of the person: the server removes control characters,
+characters that change the direction of text, and characters that show nothing (such as U+00AD, U+115F, U+3164 and the tags
+U+E0000 to U+E007F), and cuts it to 64 characters. An address beside the ID token is
 ignored.
 
 ## The login in a native application
@@ -72,7 +77,10 @@ The audience MUST be one of the client IDs of the native applications, which are
 web. `azp`, if it is there, must be one of them too.
 
 The application drops the authorization code of a sign-in. It sends one only to confirm an action that revokes the
-permission, and the server then exchanges it for the token to revoke.
+permission, and the server then exchanges it for the token to revoke. The code can be one of another person. So the server MUST check the
+ID token of the exchange: the signature, the issuer, `exp`, the same subject, and as its only audience the client ID of the first
+ID token. Otherwise, or without an ID token, it drops the token, and the action still works. The nonce is not checked there: a
+provider can leave it out, and this ID token opens nothing.
 
 ## The ID token
 
@@ -85,7 +93,8 @@ identity is refused. Every failure is `external_identity_refused`.
 - They come only from the configured address, over HTTPS, without redirects, and with limits for the time and the size.
 - They are fresh for one hour†. If the provider does not answer, older ones work for 24 hours†.
 - An unknown key ID, or keys that are not fresh, cause a fetch, at most once in a minute† for each provider. Requests at the
-  same moment share it. The minute starts before the fetch, so a client that goes away does not start another.
+  same moment share it. The minute starts before the fetch. The fetch MUST go on when the client that caused it goes away:
+  otherwise a stranger could use up each minute with a request that is closed early. It ends after 10 seconds† at most.
 - In the web flow, the server looks for keys only after the exchange of a code with a good `state`.
 
 ## The session
@@ -120,7 +129,12 @@ provider does not prove that the person typed anything.
 
 The proof of the action `add_passkey` starts it. Everything in [19](19-email-links.md#the-first-passkey) applies. With one
 method without a passkey that has "with passkey" off, the commit ends the other sessions, connected apps, API keys, codes
-and recoveries that wait, and needs a recovery key where the policy does. The identities stay linked, as claims.
+and recoveries that wait, and needs a recovery key where the policy does.
+
+The same commit then unlinks the identities of issuers that are on, except the one that opened the session and the one that
+proved the action. Each one gets the notice `identity_changed`. Otherwise an identity that a thief linked before would open the
+account if "with passkey" is turned on later. The identities that remain are claims, and so are those of a required company
+login.
 
 ### Deletion
 
@@ -148,7 +162,9 @@ of the provider for this. It gets one from the login that confirms the action:
   `/external-token` ([00](00-conventions.md#server-keys)), with the namespace and the issuer as associated data. It is
   in the checked identity only, for five minutes. A token of more than 1,024 bytes is dropped.
 - The commit of the action moves it, still encrypted, into the outbox (kind `external_revoke`). The worker posts it to the
-  revocation endpoint (RFC 7009) and deletes the entry. After five tries it is deleted too.
+  revocation endpoint (RFC 7009) and deletes the entry. After five tries it is deleted too. The worker
+  sends the mails first. A pass of revocations has a limit and ends at the first failure, so a provider that does not answer
+  delays no mail.
 - An unlink does this only if the token is of the identity that goes.
 - Without such a login, the action still works, and the person removes the permission at the provider.
 

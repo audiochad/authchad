@@ -21,7 +21,8 @@ provider alone" under "Refused". It also replaces the last paragraph of [007](00
   ends its sessions and no others.
 - **A new login at the provider can confirm one named action** for a person who has no passkey and no address that gets
   an emailed proof. It has its own type, as the emailed proof has.
-- **The first passkey replaces the provider**, unless every method without a passkey has "with passkey" on.
+- **The first passkey replaces the provider**, unless every method without a passkey has "with passkey" on. It also unlinks
+  the identities that did not open the session and did not prove the action.
 - **The last way in cannot be removed.** An unlink is refused with `last_sign_in`.
 - **No token of a provider is stored.** The one exception is a token that waits for its own revocation, encrypted.
 - **A company login stays an addition.** A provider in `policy.external` is no sign-in, also if it is turned on.
@@ -49,6 +50,7 @@ weaker than a passkey, and the application accepts it for its people.
 | "With passkey" counts only if every method without a passkey has it | A weaker method could link the stronger one, and go around its own switch | One switch can turn the others off |
 | A token is exchanged again when the account is deleted | A stored refresh token is a secret for years, and serves only this | The person logs in at the provider before the deletion. Without that login the deletion works, and the person removes the permission by hand, as Apple's TN3194 allows |
 | `consent-revoked` ends the sessions and keeps the link | The person can give the permission again and has the same account | The row stays until the account is deleted |
+| The first passkey unlinks the other identities that could sign in | A thief can have linked one. It would open the account again if "with passkey" is turned on later | The person links a second provider again |
 | Keys are fetched at most once in a minute | A token with an unknown key ID must not make the server fetch | A new key of the provider can be refused for up to a minute |
 | Only the exact issuer | Google also wrote `accounts.google.com` without `https://` in the past. Two names for one issuer make two accounts | A provider with a different text is refused |
 
@@ -65,6 +67,7 @@ Read on 2026-12-09.
 | Revocation needs a refresh or an access token, which a new code gives. Without a token, the account is deleted too, and the person is told how to remove the permission | [Apple: TN3194](https://developer.apple.com/documentation/technotes/tn3194-handling-account-deletions-and-revoking-tokens-for-sign-in-with-apple), [revoke tokens](https://developer.apple.com/documentation/signinwithapplerestapi/revoke-tokens), [generate and validate tokens](https://developer.apple.com/documentation/signinwithapplerestapi/generate-and-validate-tokens) |
 | The notifications: `email-disabled`, `email-enabled`, `consent-revoked`, `account-deleted`. There is none for a changed address | [Apple: processing changes](https://developer.apple.com/documentation/signinwithapple/processing-changes-for-sign-in-with-apple-accounts) |
 | `sub` is the key of the account; Google is authoritative for `@gmail.com`, and for a verified address with `hd` | [Google: verify the ID token](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token), [OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect) |
+| Google sends `iss` in the callback (RFC 9207): `authorization_response_iss_parameter_supported` is `true`. So `External::google` requires it | [Google: discovery document](https://accounts.google.com/.well-known/openid-configuration) |
 | The nonce and the server client ID of a native app | [Google: Android](https://developer.android.com/identity/sign-in/credential-manager-siwg-implementation), [iOS](https://developers.google.com/identity/sign-in/ios/backend-auth) |
 
 Google also has notifications ([RISC](https://developers.google.com/identity/protocols/risc)). They are optional there, and

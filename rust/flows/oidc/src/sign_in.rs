@@ -148,7 +148,7 @@ pub async fn confirm(
     identity: &Identity,
 ) -> Result<Decision<Confirmed>, Error> {
     let user = who.in_person()?;
-    let bound = identity.0.bound.as_ref().ok_or(Code::Ceremony)?;
+    let bound = identity.0.bound.as_ref().filter(|_| identity.purpose() == CONFIRM).ok_or(Code::Ceremony)?;
     if bound.user != user || Some(bound.session) != who.session() {
         return Err(Code::Ceremony.into());
     }
@@ -156,7 +156,8 @@ pub async fn confirm(
     let found = stored(reader, identity).await?.filter(|i| i.row.user == user).ok_or(Code::External)?;
     let next = checked_again(ctx, &found.row, identity)?;
     let proves = proves(ctx, reader, &owner.row, identity.issuer()).await?;
-    let proof = proves.then(|| ProviderProof::assert(user, bound.session, &bound.action, identity.issuer()));
+    let proof = proves
+        .then(|| ProviderProof::assert(user, bound.session, &bound.action, identity.issuer(), identity.subject()));
     let revocation = identity.0.token.as_ref().map(|token| Revocation::new(identity, &bound.action, token));
     Ok(Decision { out: Confirmed { proof, revocation }, writes: [found.replace(next), owner.require()].into() })
 }

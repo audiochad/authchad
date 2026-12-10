@@ -24,10 +24,15 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.1", fea
   `external-proof`. `Confirmed<A>` accepts it. It adds the first passkey, links, unlinks, and deletes the account if
   `ProviderSignIn::delete_account` is on. The deletion then also revokes the permission at the provider. **API additions:** `ProviderProof`, `ActionProof`,
   `Caller::revocation`.
+- **`deliver_pass` and `Pass` of `auth-chad-recovery`** send a part of the outbox, with a limit. `auth_chad_axum::deliver` sends at most
+  200 mails in one call, and `work` revokes at most 20 tokens of providers after them.
+- **The end of a session clears the logins at other providers** that wait in the browser, and an identity for a link works only in the
+  session that started it, if there was one. A link changes the version of the account.
 - **The crate `auth-chad-oidc-http`** (feature `oidc-http`): the requests to other providers with limits, and Apple's client
   secret. `SigningKey::es256_pem` (feature `pem` of `auth-chad-keys`) reads Apple's key.
 - **The library keeps the keys of other providers** for an hour, and calls `Hooks::provider_keys` at most once in a minute for each
-  provider. A cache in that hook is not needed any more.
+  provider. A cache in that hook is not needed any more. The fetch runs in its own task, for at most 10 seconds, so a runtime that you build
+  yourself needs Tokio's timer (`enable_all`).
 - **Unlinking an identity ends the sessions that it opened**, and a link or unlink of a provider that signs people in
   queues `Mail::Identity`.
 - **Provider sign-in in the clients:** the script has `signInWithProvider`, `finishSignIn` and `confirmWithProvider`, and a `proof` for

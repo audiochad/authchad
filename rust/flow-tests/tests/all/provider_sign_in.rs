@@ -308,6 +308,11 @@ fn claims_are_given_as_the_provider_said_them() {
         assert_eq!(named(" Jane\n\u{202E}\tDoe ").as_deref(), Some("Jane Doe"));
         assert_eq!(named(&"x".repeat(1000)).unwrap().len(), 64);
         assert_eq!(named("\u{200B}\0"), None);
+        for c in "\u{AD}\u{61C}\u{115F}\u{180E}\u{3164}\u{FFA0}\u{E0000}\u{E0001}\u{E0041}\u{E007F}".chars() {
+            assert_eq!(named(&format!("Ja{c}ne")).as_deref(), Some("Jane"), "{c:?} shows nothing");
+            assert_eq!(named(&c.to_string()), None, "{c:?}");
+        }
+        assert_eq!(named("Zo\u{EB} \u{645}\u{62D}").as_deref(), Some("Zo\u{EB} \u{645}\u{62D}"));
         assert!(!format!("{who:?}").contains("jane"), "no personal data in debug output");
     });
 }
@@ -550,6 +555,51 @@ fn the_first_passkey_ends_what_the_provider_opened() {
             assert_eq!(code(off), Some(Code::StepUp));
             assert_eq!(sign_in_at(&w, ONE, "1").await.is_ok(), keep);
         }
+    });
+}
+
+#[test]
+fn the_first_passkey_unlinks_the_identities_that_did_not_open_the_session_or_prove_it() {
+    block_on(async {
+        for (setting, prover, left) in [(ALL, ONE, [true, false]), (ALL, TWO, [true, true]), (BOTH, ONE, [true, true])]
+        {
+            let w = world(setting);
+            let (id, _, who) = two_ways(&w).await;
+            let company =
+                ExternalIdentity { issuer: "https://company.example".into(), ..row(&w, ONE, "1").await.unwrap() };
+            w.store.commit(vec![Write::insert(company)]).await.unwrap();
+            let right = proof(&w, &who, prover, "1", FIRST_PASSKEY).await;
+            let (ctx, mut draws) = (w.ctx(), w.draws());
+            let options = first_passkey_start(&ctx, &w.store, &mut draws, &right, NAMES).await.unwrap();
+            let new = new_credential(&World::passkey(3), &options);
+            let to = Some("user@example.com");
+            let made = first_passkey_finish(&ctx, &w.store, &mut draws, &who, &options.ceremony, &new, None, to).await;
+            attempt(&w, made).await.unwrap();
+            assert_eq!([row(&w, ONE, "1").await.is_some(), row(&w, TWO, "1").await.is_some()], left);
+            let rows = w.store.find_by::<ExternalIdentity>("user", id.store()).await.unwrap();
+            assert!(rows.iter().any(|r| r.row.issuer == "https://company.example"), "a company login is no sign-in");
+            let mails = w.store.find_by::<Outbox>("attempts", 0_u32.store()).await.unwrap();
+            let gone = mails.iter().filter(|m| m.row.data == format!("removed {}", TWO.issuer)).count();
+            assert_eq!(gone, usize::from(!left[1]), "the owner gets a notice");
+        }
+    });
+}
+
+#[test]
+fn a_link_at_the_same_moment_as_the_first_passkey_does_not_survive_it() {
+    block_on(async {
+        let w = world(ALL);
+        let (_, _, who) = enter(&w, ONE, "1").await;
+        let right = proof(&w, &who, ONE, "1", FIRST_PASSKEY).await;
+        let linking = proof(&w, &who, ONE, "1", LINK_ACTION).await;
+        let second = trip(&w, TWO, "link", "1", |_| ()).await;
+        let (ctx, mut draws) = (w.ctx(), w.draws());
+        let options = first_passkey_start(&ctx, &w.store, &mut draws, &right, NAMES).await.unwrap();
+        let new = new_credential(&World::passkey(3), &options);
+        let made = first_passkey_finish(&ctx, &w.store, &mut draws, &who, &options.ceremony, &new, None, None).await;
+        let link = oidc::link_confirmed(&ctx, &w.store, &mut draws, &linking, &second).await;
+        attempt(&w, link).await.unwrap();
+        assert_eq!(code(attempt(&w, made).await), Some(Code::Conflict));
     });
 }
 
