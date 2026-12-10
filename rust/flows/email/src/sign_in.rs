@@ -1,0 +1,251 @@
+//! Sign-in by email link, for accounts whose identifier is a proved address ([`EmailLinks`], spec 19).
+//!
+//! [`start`] answers a sealed state and reads nothing about the address. [`mail`] does everything that depends on the
+//! address: run it after the answer. The mail has a link with a random token, stored as a hash, and a code for the
+//! client that asked. [`finish`] takes either, and the row of the token makes both single use.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use auth_chad_core::email::{self, Address};
+use auth_chad_core::row::Field;
+use auth_chad_core::rows::{AuthCode, CodeKind, Passkey, Used, User};
+use auth_chad_core::shared::{counted, ip_bucket, mark};
+use auth_chad_core::{
+    Code, Ctx, Decision, Draws, EmailLinks, Error, Keys, Method, Proved, Reader, SignupMode, Stored, UnixTime, UserId,
+    Write, token_hash,
+};
+
+use crate::{
+    Checked, HOUR, LABEL, Mailing, Mails, OpenSignup, Purpose, State, address_allowed, by_key, new_address_allowed,
+    open, same, seal, used_mark, wrong_mark,
+};
+
+/// Links that one client can ask for in an hour, for all addresses together.
+pub const LINKS_PER_CLIENT_PER_HOUR: usize = 30;
+/// 32 characters without I, L, O and U: 5 bits each.
+const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/// The settings, or `not_found` while sign-in by email link is off.
+pub fn settings(ctx: &Ctx<'_>) -> Result<EmailLinks, Error> {
+    ctx.config.email_links.ok_or_else(|| Code::NotFound.into())
+}
+
+/// How long a link and its code work, in minutes.
+pub fn minutes(ctx: &Ctx<'_>) -> u64 {
+    (ctx.config.limits.email_link / 60).max(1)
+}
+
+/// A link that was asked for and not mailed yet. It has the secrets of the mail.
+pub struct Asked {
+    address: Address,
+    token: String,
+    code: String,
+    expires: u64,
+}
+
+impl Asked {
+    pub const fn address(&self) -> &Address {
+        &self.address
+    }
+}
+
+/// Eight characters, 40 bits, from a MAC over the address and the hash of the token. Stored nowhere.
+fn code_of(keys: &Keys, state: &State, key: &str) -> Result<String, Error> {
+    let mac =
+        keys.ceremony_mac(&[LABEL, b"code", Purpose::SignIn.name().as_bytes(), key.as_bytes(), &state.challenge])?;
+    let chars = mac.iter().take(8).filter_map(|b| ALPHABET.get(usize::from(b % 32)));
+    Ok(chars.map(|c| char::from(*c)).collect())
+}
+
+/// What a person typed, without spaces and dashes, and with the characters that look alike as the alphabet has them.
+fn typed(code: &str) -> String {
+    let kept = code.chars().filter(|c| !c.is_whitespace() && *c != '-').map(|c| c.to_ascii_uppercase());
+    kept.map(|c| match c {
+        'O' => '0',
+        'I' | 'L' => '1',
+        c => c,
+    })
+    .collect()
+}
+
+/// Asks for a link. The answer, the reads and the writes are the same for every address. Commit the writes, answer the
+/// state, and then give [`Asked`] to [`mail`].
+pub async fn start(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    client: Option<&str>,
+    address: &str,
+) -> Result<Decision<(String, Asked)>, Error> {
+    settings(ctx)?;
+    let address = email::parse(address).ok_or(Code::InvalidRequest)?;
+    let by_client = format!("sign_in_ip.{}", ip_bucket(client));
+    if counted(reader, &by_client, ctx.now, LINKS_PER_CLIENT_PER_HOUR).await? >= LINKS_PER_CLIENT_PER_HOUR {
+        return Err(Code::RateLimited.into());
+    }
+    let token = draws.token("sign_in");
+    let state = State {
+        user: None,
+        address: address.display.clone(),
+        challenge: token_hash(&token),
+        expires: ctx.now.plus(ctx.config.limits.email_link).0,
+    };
+    let code = code_of(ctx.keys, &state, &address.key)?;
+    let sealed = seal(ctx.keys, Purpose::SignIn, &state)?;
+    let asked = Asked { address, token, code, expires: state.expires };
+    Ok(Decision { out: (sealed, asked), writes: [mark(&by_client, ctx.now, HOUR, draws)].into() })
+}
+
+async fn has_passkey(reader: &impl Reader, user: UserId) -> Result<bool, Error> {
+    Ok(!reader.find_by::<Passkey>("user", user.store()).await?.is_empty())
+}
+
+/// Queues the mail of a link that was asked for, after the answer. An account that logs in with its passkey gets
+/// [`Mailing::Known`]. A disabled account, a limited address, and an unknown address without permission get no mail.
+/// `may_join` is the application's decision about an address without an account; `limits` are those of open signup, for
+/// such an address.
+#[allow(clippy::too_many_arguments)]
+pub async fn mail(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    mails: &impl Mails,
+    limits: &OpenSignup,
+    client: Option<&str>,
+    asked: &Asked,
+    may_join: bool,
+) -> Result<Decision<()>, Error> {
+    let links = settings(ctx)?;
+    let address = &asked.address;
+    let mut writes = Vec::from(address_allowed(reader, draws, address, client, ctx.now).await?);
+    let user = by_key(reader, &address.key).await?;
+    match &user {
+        Some(u) if u.row.disabled => return Ok(Decision { out: (), writes: Vec::new() }),
+        Some(u) if !links.with_passkey && has_passkey(reader, u.row.id).await? => {
+            writes.push(mails.queue(ctx, draws, Purpose::SignIn, address, Mailing::Known));
+            return Ok(Decision { out: (), writes });
+        }
+        Some(_) => {}
+        None if may_join && joins(ctx, links) => {
+            writes.extend(new_address_allowed(reader, draws, limits, client, address, ctx.now).await?);
+        }
+        None => return Ok(Decision { out: (), writes: Vec::new() }),
+    }
+    let mailing = Mailing::Link { token: &asked.token, code: &asked.code, minutes: minutes(ctx) };
+    writes.push(mails.queue(ctx, draws, Purpose::SignIn, address, mailing));
+    writes.push(Write::insert(AuthCode {
+        hash: token_hash(&asked.token),
+        kind: CodeKind::SignIn,
+        tenant: ctx.tenant,
+        user: user.map(|u| u.row.id),
+        client: String::new(),
+        data: address.display.clone(),
+        grant: None,
+        expires: UnixTime(asked.expires),
+    }));
+    Ok(Decision { out: (), writes })
+}
+
+fn joins(ctx: &Ctx<'_>, links: EmailLinks) -> bool {
+    links.new_accounts && ctx.config.policy.allows(SignupMode::App)
+}
+
+/// What a client gives back from the mail.
+#[derive(Clone, Copy)]
+pub enum Answer<'a> {
+    /// The link, after the person pressed the button of its page. The session opens where the button is. `state` shows
+    /// that this client asked for the link; another client needs the `address` that the person typed. So a link that
+    /// someone else sent cannot sign a person in to a strange account.
+    Link { token: &'a str, state: Option<&'a str>, address: Option<&'a str> },
+    /// The code, in the client that asked for it.
+    Code { state: &'a str, code: &'a str },
+}
+
+/// A person who proved an address. `proved` opens a session in the same commit.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SignedIn {
+    pub user: User,
+    /// The address, which this sign-in proved.
+    pub address: Address,
+    /// The account is new, in the same commit.
+    pub created: bool,
+    pub proved: Proved,
+}
+
+async fn link(ctx: &Ctx<'_>, reader: &impl Reader, hash: [u8; 32]) -> Result<Stored<AuthCode>, Error> {
+    let found = reader.get::<AuthCode>(&[hash.store()]).await?;
+    let ok = |c: &AuthCode| c.kind == CodeKind::SignIn && c.tenant == ctx.tenant && c.expires > ctx.now;
+    found.filter(|c| ok(&c.row)).ok_or_else(|| Code::Ceremony.into())
+}
+
+/// Signs a person in with the link or the code. The row of the token goes, so each works once, and one ends the other. A
+/// link that is refused with `unconfirmed` still works. A wrong code uses up the state of its client and counts, and the
+/// link still works. Commit the writes in both cases.
+pub async fn finish(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    client: Option<&str>,
+    answer: Answer<'_>,
+) -> Result<Decision<Checked<SignedIn>>, Error> {
+    let links = settings(ctx)?;
+    let (found, address, used) = match answer {
+        Answer::Link { token, state, address } => {
+            let hash = token_hash(token);
+            let found = link(ctx, reader, hash).await?;
+            let mailed = email::parse(&found.row.data).ok_or(Code::Ceremony)?;
+            let asked = state.and_then(|s| open(ctx, Purpose::SignIn, s).ok()).is_some_and(|s| s.challenge == hash);
+            if !asked && address.and_then(email::parse).is_none_or(|a| a.key != mailed.key) {
+                return Err(Code::Unconfirmed.into());
+            }
+            (found, mailed, None)
+        }
+        Answer::Code { state, code } => {
+            let state = open(ctx, Purpose::SignIn, state)?;
+            let used = used_mark(&state.challenge, state.expires);
+            if reader.get::<Used>(&[used.hash.store()]).await?.is_some() {
+                return Err(Code::Ceremony.into());
+            }
+            let address = email::parse(&state.address).ok_or(Code::Ceremony)?;
+            if !same(&typed(code), &code_of(ctx.keys, &state, &address.key)?) {
+                let writes = [Write::insert(used), wrong_mark(&address, client, ctx.now, draws)].into();
+                return Ok(Decision { out: Checked::Wrong, writes });
+            }
+            (link(ctx, reader, state.challenge).await?, address, Some(Write::insert(used)))
+        }
+    };
+    let refused = Error(Code::Ceremony);
+    let mut writes = Vec::from([found.delete()]);
+    writes.extend(used);
+    let known = by_key(reader, &address.key).await?;
+    let created = known.is_none();
+    let user = if let Some(u) = known {
+        let same_user = found.row.user.is_none_or(|id| id == u.row.id);
+        if u.row.disabled || !same_user || (!links.with_passkey && has_passkey(reader, u.row.id).await?) {
+            return Err(refused);
+        }
+        writes.push(u.require());
+        u.row
+    } else {
+        if found.row.user.is_some() || !joins(ctx, links) {
+            return Err(refused);
+        }
+        let user = User {
+            id: UserId(draws.bytes("user")),
+            identifier: Some(address.key.clone()),
+            created: ctx.now,
+            disabled: false,
+            hold_until: None,
+            recovered_at: None,
+        };
+        writes.push(Write::insert(user.clone()));
+        user
+    };
+    let mut event = ctx.event(draws, Some(user.id), if created { "signup" } else { "login" });
+    event.target = Some("email_link".into());
+    writes.push(Write::insert(event));
+    let proved = Proved::without_passkey(user.id, Method::EmailLink);
+    Ok(Decision { out: Checked::Right(SignedIn { user, address, created, proved }), writes })
+}

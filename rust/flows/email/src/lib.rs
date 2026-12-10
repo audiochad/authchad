@@ -8,9 +8,13 @@
 //!
 //! Open signup works the same way: a proved address gets a short invite for itself, and the person signs up with it
 //! and a passkey as with any invite.
+//!
+//! [`sign_in`] opens an account with a mail alone, if the configuration allows it.
 #![no_std]
 
 extern crate alloc;
+
+pub mod sign_in;
 
 use alloc::format;
 use alloc::string::String;
@@ -42,8 +46,9 @@ const MINUTE: u64 = 60;
 const DAY: u64 = 24 * 60 * 60;
 const LABEL: &[u8] = b"email code";
 
-/// Kinds of the outbox entries of [`Outbox`]. `EMAIL_CODE` has a secret: the entry is removed when it is sent.
+/// Kinds of the outbox entries of [`Outbox`]. `EMAIL_CODE` and `EMAIL_SIGN_IN` have a secret: the entry is removed when it is sent.
 pub const EMAIL_CODE: &str = auth_chad_recovery::EMAIL_CODE;
+pub const EMAIL_SIGN_IN: &str = auth_chad_recovery::EMAIL_SIGN_IN;
 pub const EMAIL_KNOWN: &str = auth_chad_recovery::EMAIL_KNOWN;
 pub const EMAIL_CHANGED: &str = auth_chad_recovery::EMAIL_CHANGED;
 
@@ -54,6 +59,8 @@ pub enum Purpose {
     Identifier,
     /// The address of a new account.
     Signup,
+    /// The address of an account, to open a session.
+    SignIn,
 }
 
 impl Purpose {
@@ -61,6 +68,7 @@ impl Purpose {
         match self {
             Self::Identifier => "identifier",
             Self::Signup => "signup",
+            Self::SignIn => "sign_in",
         }
     }
 }
@@ -70,7 +78,9 @@ impl Purpose {
 pub enum Mailing<'a> {
     /// The code, which works for `minutes`.
     Code { code: &'a str, minutes: u64 },
-    /// The address has an account: no code. For [`Purpose::Signup`], say how to log in; for [`Purpose::Identifier`],
+    /// A sign-in link and its code, which work for `minutes`.
+    Link { token: &'a str, code: &'a str, minutes: u64 },
+    /// The address has an account: no code. For [`Purpose::Signup`] and [`Purpose::SignIn`], say how to log in; for [`Purpose::Identifier`],
     /// say that the address belongs to an account.
     Known,
     /// To the old address of an account: the account now has the address `new`, shortened (`j…@example.org`).
@@ -99,6 +109,7 @@ impl Mails for Outbox {
     ) -> Write {
         let (kind, data) = match mail {
             Mailing::Code { code, minutes } => (EMAIL_CODE, format!("{} {code} {minutes}", purpose.name())),
+            Mailing::Link { token, code, minutes } => (EMAIL_SIGN_IN, format!("{token} {code} {minutes}")),
             Mailing::Known => (EMAIL_KNOWN, purpose.name().into()),
             Mailing::Changed { new } => (EMAIL_CHANGED, new.into()),
         };
@@ -375,6 +386,31 @@ fn wide(n: u32) -> usize {
     usize::try_from(n).unwrap_or(usize::MAX)
 }
 
+/// The limits of mails to addresses that may have no account yet. Returns the marks that such a mail writes.
+async fn new_address_allowed(
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    settings: &OpenSignup,
+    client: Option<&str>,
+    address: &Address,
+    now: UnixTime,
+) -> Result<[Write; 3], Error> {
+    let by_ip = format!("signup_ip.{}", ip_bucket(client));
+    let (per_ip, all) = (wide(settings.per_ip_per_hour), wide(settings.per_hour));
+    if counted(reader, &by_ip, now, per_ip).await? >= per_ip || counted(reader, "signup", now, all).await? >= all {
+        return Err(Code::RateLimited.into());
+    }
+    if !settings.allows(address.domain()) {
+        return Err(Code::DomainRefused.into());
+    }
+    let by_domain = format!("signup_domain.{}", address.domain());
+    let per_domain = wide(settings.per_domain_per_hour);
+    if counted(reader, &by_domain, now, per_domain).await? >= per_domain {
+        return Err(Code::RateLimited.into());
+    }
+    Ok([mark(&by_ip, now, HOUR, draws), mark("signup", now, HOUR, draws), mark(&by_domain, now, HOUR, draws)])
+}
+
 /// Mails a signup code to `address`, or, if an account has it, a mail that says so. Both answer a state of the same
 /// form, and both write the same marks, so the answer tells nobody whether the address has an account. `client` is the
 /// client address for the limits.
@@ -387,22 +423,8 @@ pub async fn signup_start(
     client: Option<&str>,
     address: &str,
 ) -> Result<Decision<String>, Error> {
-    let by_ip = format!("signup_ip.{}", ip_bucket(client));
-    let (per_ip, all) = (wide(settings.per_ip_per_hour), wide(settings.per_hour));
-    if counted(reader, &by_ip, ctx.now, per_ip).await? >= per_ip
-        || counted(reader, "signup", ctx.now, all).await? >= all
-    {
-        return Err(Code::RateLimited.into());
-    }
     let address = email::parse(address).ok_or(Code::InvalidRequest)?;
-    if !settings.allows(address.domain()) {
-        return Err(Code::DomainRefused.into());
-    }
-    let by_domain = format!("signup_domain.{}", address.domain());
-    let per_domain = wide(settings.per_domain_per_hour);
-    if counted(reader, &by_domain, ctx.now, per_domain).await? >= per_domain {
-        return Err(Code::RateLimited.into());
-    }
+    let signup_marks = new_address_allowed(reader, draws, settings, client, &address, ctx.now).await?;
     let marks = address_allowed(reader, draws, &address, client, ctx.now).await?;
     let state = State {
         user: None,
@@ -417,12 +439,8 @@ pub async fn signup_start(
     } else {
         Mailing::Code { code: &code, minutes: CODE_MINUTES }
     };
-    let mut writes = Vec::from([
-        mails.queue(ctx, draws, Purpose::Signup, &address, mailing),
-        mark(&by_ip, ctx.now, HOUR, draws),
-        mark("signup", ctx.now, HOUR, draws),
-        mark(&by_domain, ctx.now, HOUR, draws),
-    ]);
+    let mut writes = Vec::from([mails.queue(ctx, draws, Purpose::Signup, &address, mailing)]);
+    writes.extend(signup_marks);
     writes.extend(marks);
     Ok(Decision { out: token, writes })
 }

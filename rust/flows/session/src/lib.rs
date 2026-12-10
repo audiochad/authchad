@@ -16,7 +16,7 @@ use auth_chad_core::rows::{
     TokenKind, User,
 };
 use auth_chad_core::{
-    Authenticated, Binding, Code, Ctx, Decision, Draws, Error, Fresh, Level, Proved, Reader, SessionId, Stored,
+    Authenticated, Binding, Code, Ctx, Decision, Draws, Error, Fresh, Level, Method, Proved, Reader, SessionId, Stored,
     Subject, Tenant, UnixTime, UserId, View, Write, token_hash,
 };
 use auth_chad_dpop::Proof;
@@ -52,17 +52,29 @@ pub struct Opened {
     pub expires_in: u64,
 }
 
-fn limits(ctx: &Ctx<'_>, kind: SessionKind) -> (u64, u64) {
+/// The longest time without use, and the longest life. A session without a passkey has its own limits.
+fn limits(ctx: &Ctx<'_>, s: &Session) -> (u64, u64) {
     let l = &ctx.config.limits;
-    match kind {
-        SessionKind::Browser | SessionKind::Cookie => (l.browser_idle, l.browser_absolute),
-        SessionKind::Native => (l.native_idle, u64::MAX),
+    match (Method::of(&s.credential), s.kind) {
+        (Some(Method::Passkey), SessionKind::Browser | SessionKind::Cookie) => (l.browser_idle, l.browser_absolute),
+        (Some(Method::Passkey), SessionKind::Native) => (l.native_idle, u64::MAX),
+        (_, SessionKind::Native) => (l.native_idle.min(l.without_passkey_idle), l.without_passkey_absolute),
+        (_, _) => (l.without_passkey_idle, l.without_passkey_absolute),
+    }
+}
+
+/// Does the configuration still accept how this session was opened?
+fn accepted(ctx: &Ctx<'_>, credential: &[u8]) -> bool {
+    match Method::of(credential) {
+        Some(Method::Passkey) => true,
+        Some(Method::EmailLink) => ctx.config.email_links.is_some() && !ctx.config.policy.device_bound_passkeys,
+        None => false,
     }
 }
 
 /// The last moment of a session that is not renewed again.
 fn end(ctx: &Ctx<'_>, s: &Session) -> UnixTime {
-    let (idle, absolute) = limits(ctx, s.kind);
+    let (idle, absolute) = limits(ctx, s);
     let end = s.renewed.plus(idle).0.min(s.created.0.saturating_add(absolute));
     UnixTime(if s.actor.is_some() { end.min(s.created.plus(ctx.config.limits.view).0) } else { end })
 }
@@ -74,16 +86,21 @@ fn renewed(ctx: &Ctx<'_>, s: &Session) -> Session {
 }
 
 fn alive(ctx: &Ctx<'_>, s: &Session) -> bool {
-    let (idle, absolute) = limits(ctx, s.kind);
+    let (idle, absolute) = limits(ctx, s);
     let proof_ok = s.proved_at.age(ctx.now) <= ctx.config.policy.max_proof_age;
     let key_ok = s.kind != SessionKind::Cookie || !ctx.config.policy.key_bound;
     let view_ok = s.actor.is_none() || s.created.age(ctx.now) < ctx.config.limits.view;
-    s.renewed.age(ctx.now) < idle && s.created.age(ctx.now) < absolute && proof_ok && key_ok && view_ok
+    s.renewed.age(ctx.now) < idle
+        && s.created.age(ctx.now) < absolute
+        && proof_ok
+        && key_ok
+        && view_ok
+        && accepted(ctx, &s.credential)
 }
 
 fn token_row(ctx: &Ctx<'_>, token: &str, s: &Session) -> Token {
     let (kind, lifetime) = match s.kind {
-        SessionKind::Cookie => (TokenKind::Cookie, ctx.config.limits.browser_absolute),
+        SessionKind::Cookie => (TokenKind::Cookie, limits(ctx, s).1),
         _ => (TokenKind::Access, ctx.config.limits.access_token),
     };
     Token {
@@ -102,13 +119,13 @@ fn token_row(ctx: &Ctx<'_>, token: &str, s: &Session) -> Token {
 
 fn opened(ctx: &Ctx<'_>, session: &Session, token: String) -> Opened {
     let expires_in = match session.kind {
-        SessionKind::Cookie => ctx.config.limits.browser_absolute,
+        SessionKind::Cookie => limits(ctx, session).1,
         _ => ctx.config.limits.access_token,
     };
     Opened { session: session.id, token, expires_in }
 }
 
-/// Opens a session for a proved user.
+/// Opens a session for a proved user. Refused when the policy does not accept how the user was proved.
 pub async fn open(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
@@ -145,6 +162,9 @@ pub async fn open(
         read_only: false,
         expires: ctx.now,
     };
+    if !alive(ctx, &session) {
+        return Err(Code::Forbidden.into());
+    }
     session.expires = end(ctx, &session);
     let token = draws.token("token");
     let mut writes = Vec::from([Write::insert(token_row(ctx, &token, &session)), Write::insert(session.clone())]);
@@ -351,8 +371,9 @@ fn first_party(s: &Session, binding: Binding) -> Authenticated {
         binding,
         session: Some(s.id),
         device: None,
-        // A viewer did not prove to be this user.
-        proved_at: s.actor.is_none().then_some(s.proved_at),
+        // A viewer did not prove to be this user. Time 0 is no passkey use yet.
+        proved_at: (s.actor.is_none() && s.proved_at.0 > 0).then_some(s.proved_at),
+        method: Method::of(&s.credential).filter(|_| s.actor.is_none()),
         scopes: Vec::new(),
         view: s.actor.zip(s.parent).map(|(by, parent)| View { by, parent, read_only: s.read_only }),
     })
@@ -370,6 +391,7 @@ async fn connected(ctx: &Ctx<'_>, reader: &impl Reader, t: &Token, binding: Bind
         session: None,
         device: None,
         proved_at: None,
+        method: None,
         view: None,
         scopes: grant.scope.split(' ').filter(|s| !s.is_empty()).map(Into::into).collect(),
     }))
@@ -407,6 +429,7 @@ pub async fn authenticate_key(
                 session: None,
                 device: Some(device),
                 proved_at: None,
+                method: None,
                 scopes: Vec::new(),
                 view: None,
             }))
@@ -477,7 +500,8 @@ async fn renew_root(ctx: &Ctx<'_>, reader: &impl Reader, s: &Session) -> Result<
     Ok((root.row.renewed.age(ctx.now) >= TOUCH_SECS).then(|| root.replace(renewed(ctx, &root.row))))
 }
 
-/// Records a new assertion in the session. A cookie gets a new value.
+/// Records a new assertion in the session. A cookie gets a new value. A session that was opened without a passkey keeps its
+/// method and its limits.
 pub async fn step_up(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
@@ -489,7 +513,9 @@ pub async fn step_up(
     let session = load_session(ctx, reader, id).await?;
     let mut next = session.row.clone();
     next.proved_at = proved.at();
-    next.credential = proved.credential().to_vec();
+    if Method::of(&next.credential) == Some(Method::Passkey) {
+        next.credential = proved.credential().to_vec();
+    }
     let mut writes = Vec::from([session.replace(next)]);
     let out = (session.row.kind == SessionKind::Cookie).then(|| {
         let token = draws.token("token");

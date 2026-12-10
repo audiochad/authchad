@@ -1,16 +1,21 @@
 use std::sync::Arc;
 
 use auth_chad_core::Tenant;
-use auth_chad_core::{Code, Store as _};
-use auth_chad_email::{self as email, CODE_MINUTES, Checked, Outbox, SIGNUP_INVITE_MINUTES};
+use auth_chad_core::{Code, EmailLinks, Store as _};
+use auth_chad_email::sign_in::{self, Answer, Asked};
+use auth_chad_email::{self as email, CODE_MINUTES, Checked, OpenSignup, Outbox, SIGNUP_INVITE_MINUTES};
+use auth_chad_session as session;
 use axum::extract::State;
+use axum::http::HeaderMap;
+use axum::response::Response;
 use axum::routing::post;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
-use crate::extract::{FreshLogin, InPerson, Public, Seen};
-use crate::routes::SENSITIVE;
-use crate::{Hooks, Refusal, Refused, Service};
+use crate::extract::{FreshLogin, InPerson, MaybeProof, Public, Seen};
+use crate::place::{PlaceBy, new_place};
+use crate::routes::{SENSITIVE, opened, page};
+use crate::{Hooks, Parts, Refusal, Refused, Service, deliver};
 
 type St<A> = State<Arc<A>>;
 type Result<T> = core::result::Result<T, Refused>;
@@ -21,6 +26,8 @@ pub(crate) fn routes<A: Service>(router: Router<Arc<A>>) -> Router<Arc<A>> {
         .route("/me/identifier", post(finish::<A>))
         .route("/signup/code/start", post(signup_start::<A>))
         .route("/signup/code", post(signup_finish::<A>))
+        .route("/sign-in/email", post(sign_in_start::<A>))
+        .route("/sign-in/email/finish", post(sign_in_finish::<A>))
 }
 
 #[derive(Deserialize)]
@@ -116,4 +123,89 @@ async fn signup_finish<A: Service>(ip: Public, State(auth): St<A>, Json(b): Json
         Checked::Wrong => Err(Refused(Code::WrongCode)),
         Checked::Right(invite) => Ok(Json(Invited { invite, minutes: SIGNUP_INVITE_MINUTES })),
     }
+}
+
+/// Sign-in by email link needs the setting and email identity, so that every identifier is a proved address.
+pub(crate) fn links<A: Service>(p: &Parts<'_, A>) -> Result<EmailLinks> {
+    p.config.email_links.filter(|_| p.email.is_some()).ok_or(Refused(Code::NotFound))
+}
+
+async fn mail_link<A: Service>(auth: &A, ip: Option<&str>, asked: &Asked) -> Result<()> {
+    let p = auth.auth();
+    let may_join = p.hooks.may_join(p.store, asked.address()).await;
+    let defaults = OpenSignup::default();
+    let limits = p.email.and_then(|e| e.signup.as_ref()).unwrap_or(&defaults);
+    let ctx = p.ctx(Tenant::ROOT, ip);
+    let made = sign_in::mail(&ctx, p.store, &mut p.draws(), &Outbox, limits, ip, asked, may_join).await?;
+    p.store.commit(made.writes).await?;
+    deliver(auth).await?;
+    Ok(())
+}
+
+/// Answers before the work that depends on the address, so that neither the answer nor its time shows if there is an
+/// account.
+async fn sign_in_start<A: Service>(
+    State(auth): St<A>,
+    Public(ip): Public,
+    Json(b): Json<StartBody>,
+) -> Result<Json<Started>> {
+    let p = auth.auth();
+    links(&p)?;
+    let ctx = p.ctx(Tenant::ROOT, ip.as_deref());
+    let made = sign_in::start(&ctx, p.store, &mut p.draws(), ip.as_deref(), &b.address).await?;
+    p.store.commit(made.writes).await?;
+    let (state, asked) = made.out;
+    let answer = Started { state, minutes: sign_in::minutes(&ctx) };
+    let worker = Arc::clone(&auth);
+    tokio::spawn(async move { mail_link(worker.as_ref(), ip.as_deref(), &asked).await.ok() });
+    Ok(Json(answer))
+}
+
+/// The link: `token`, with the `state` of the client that asked or the typed `address`. The code: `state` and `code`.
+#[derive(Deserialize)]
+struct SignInBody {
+    #[serde(default)]
+    token: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    address: Option<String>,
+    #[serde(default)]
+    code: Option<String>,
+    /// The application's own data, for [`Hooks::commit_sign_in`].
+    #[serde(default)]
+    app: serde_json::Value,
+}
+
+async fn sign_in_finish<A: Service>(
+    State(auth): St<A>,
+    Public(ip): Public,
+    proof: MaybeProof,
+    headers: HeaderMap,
+    Json(b): Json<SignInBody>,
+) -> core::result::Result<Response, Refusal> {
+    let p = auth.auth();
+    links(&p)?;
+    let answer = match (&b.token, &b.code, &b.state) {
+        (Some(token), None, state) => Answer::Link { token, state: state.as_deref(), address: b.address.as_deref() },
+        (None, Some(code), Some(state)) => Answer::Code { state, code },
+        _ => return Err(Code::InvalidRequest.into()),
+    };
+    let bind = page(&p, &headers, &proof)?;
+    let ctx = p.ctx(Tenant::ROOT, ip.as_deref());
+    let mut draws = p.draws();
+    let done = sign_in::finish(&ctx, p.store, &mut draws, ip.as_deref(), answer).await?;
+    let mut writes = done.writes;
+    let Checked::Right(signed_in) = done.out else {
+        p.store.commit(writes).await?;
+        return Err(Code::WrongCode.into());
+    };
+    let user = signed_in.user.id;
+    let next = session::open(&ctx, p.store, &mut draws, &signed_in.proved, bind).await?;
+    writes.extend(next.writes);
+    if signed_in.created {
+        writes.extend(new_place(&p, &ctx, PlaceBy::User, user.0).await?);
+    }
+    p.hooks.commit_sign_in(p.store, &signed_in, &b.app, writes).await?;
+    Ok(opened(&p, user, next.out, bind, None))
 }

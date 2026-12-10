@@ -202,6 +202,12 @@ impl Hooks<SeaOrmStore> for Accounts {
             Mail::Code { to, code, minutes, .. } => {
                 (to, "Your code", format!("Your code is {code}. It works for {minutes} minutes."))
             }
+            Mail::SignIn { to, token, code, minutes } => {
+                let link = format!("http://localhost:5150/sign-in#{token}");
+                let text =
+                    format!("Open {link}\nOr type {code} where you asked for it. Both work for {minutes} minutes.");
+                (to, "Sign in", text)
+            }
             Mail::Known { to, .. } => (to, "This address has an account", "Log in with your passkey.".into()),
             Mail::Changed { to, new } => (
                 to,

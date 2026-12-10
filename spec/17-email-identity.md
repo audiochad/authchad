@@ -2,7 +2,8 @@
 
 An application MAY make the identifier of an account an email address. The library then checks addresses, gives each a
 lookup key, and proves a new address with an emailed code. An application without email identity uses none of this. An
-address is a contact and a lookup key: it never logs anyone in and never recovers an account.
+address is a contact and a lookup key. It logs nobody in and recovers no account, unless the application turns on
+sign-in by email link ([19](19-email-links.md)).
 
 ## Addresses
 
@@ -87,5 +88,5 @@ domain raises `per_domain_per_hour` and `per_hour`, or puts a bot check in front
 ## Mail
 
 The library's mail kinds are `email_code` (data `<purpose> <code> <minutes>`, a secret), `email_known` (data
-`<purpose>`), with the purpose `identifier` or `signup`, and `email_changed` (data: the new address, shortened). An
-application MAY queue its own kinds instead.
+`<purpose>`), with the purpose `identifier`, `signup` or `sign_in` (`email_known` only), and `email_changed` (data: the new address, shortened). An
+application MAY queue its own kinds instead. [19](19-email-links.md#mail) adds `email_sign_in`.

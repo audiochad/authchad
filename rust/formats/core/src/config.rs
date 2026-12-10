@@ -30,6 +30,12 @@ pub struct Limits {
     pub device_code: u64,
     pub fresh: u64,
     pub link: u64,
+    /// How long an emailed sign-in link and its code work ([`EmailLinks`]).
+    pub email_link: u64,
+    /// How long a session that was opened without a passkey lives without use.
+    pub without_passkey_idle: u64,
+    /// The longest life of a session that was opened without a passkey.
+    pub without_passkey_absolute: u64,
     /// How long a person can view as another user.
     pub view: u64,
     /// Waiting time before an email recovery works. A lower limit, not an upper one.
@@ -56,6 +62,9 @@ impl Limits {
         device_code: 15 * MINUTE,
         fresh: 15 * MINUTE,
         link: 10 * MINUTE,
+        email_link: 10 * MINUTE,
+        without_passkey_idle: 30 * DAY,
+        without_passkey_absolute: 365 * DAY,
         view: HOUR,
         recovery_wait: DAY,
         recovery_hold: 3 * DAY,
@@ -78,11 +87,23 @@ impl Limits {
             device_code: self.device_code.min(other.device_code),
             fresh: self.fresh.min(other.fresh),
             link: self.link.min(other.link),
+            email_link: self.email_link.min(other.email_link),
+            without_passkey_idle: self.without_passkey_idle.min(other.without_passkey_idle),
+            without_passkey_absolute: self.without_passkey_absolute.min(other.without_passkey_absolute),
             view: self.view.min(other.view),
             recovery_wait: self.recovery_wait.max(other.recovery_wait),
             recovery_hold: self.recovery_hold.max(other.recovery_hold),
         }
     }
+}
+
+/// Sign-in by email link ([`Config::with_email_links`], spec 19). Every field is off by default.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct EmailLinks {
+    /// A proved address without an account gets one. The policy must allow [`SignupMode::App`].
+    pub new_accounts: bool,
+    /// An account that has a passkey can sign in by email link too. Then its mailbox alone opens it.
+    pub with_passkey: bool,
 }
 
 /// One realm. Build it with [`Config::new`], which applies the profile's limits.
@@ -102,6 +123,8 @@ pub struct Config {
     pub policy: Policy,
     /// Recovery by email is off unless the application turns it on.
     pub email_recovery: bool,
+    /// Sign-in by email link is off unless the application turns it on. Off also ends the sessions that it opened.
+    pub email_links: Option<EmailLinks>,
     /// From then on, a recovery key verifier of Ed25519 only is refused: a new one, and a stored one in a recovery.
     /// `None`: no end date yet.
     pub ed25519_verifier_until: Option<UnixTime>,
@@ -164,6 +187,7 @@ impl Config {
             limits: Limits::PROFILE,
             policy: Policy::default(),
             email_recovery: false,
+            email_links: None,
             ed25519_verifier_until: None,
         })
     }
@@ -184,6 +208,14 @@ impl Config {
     #[must_use]
     pub const fn with_email_recovery(mut self) -> Self {
         self.email_recovery = true;
+        self
+    }
+
+    /// Sign-in by email link, for a realm whose identifiers are proved email addresses. Never with end-to-end
+    /// encryption: a mailbox cannot open the identity key.
+    #[must_use]
+    pub const fn with_email_links(mut self, links: EmailLinks) -> Self {
+        self.email_links = Some(links);
         self
     }
 

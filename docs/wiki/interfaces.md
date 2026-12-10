@@ -82,8 +82,9 @@ impl Hooks<SqliteStore> for Rules {
 |---|---|---|
 | Signup | `commit_signup`, `valid_names`, `invite_data`, `may_invite` | Who may join, your first rows |
 | Devices | `may_request_device`, `may_approve`, `device_kind`, `commit_approve`, `commit_revoke`, `commit_rename` | Which devices, who approves, your rows |
-| Email identity | `commit_identifier`, `open_invite_data` |
-| Account | `commit_delete`, `export_data` | Your rows of a deleted account, refusals (last admin, only owner), your part of an export | Your rows for a new address |
+| Email identity | `commit_identifier`, `open_invite_data` | Your rows for a new address |
+| Email links | `may_join`, `commit_sign_in` | Which new addresses get a mail, your row of a person who signed in |
+| Account | `commit_delete`, `export_data` | Your rows of a deleted account, refusals (last admin, only owner), your part of an export |
 | Recovery | `commit_recovery`, `commit_undo`, `may_recover`, `verified_address`, `find_account` | Notices, your clean-up |
 | Notices | `notice_address` | The address of a user for notices such as a passkey change, or none. The default is the identifier with email identity |
 | Tenants | `may_create_tenant`, `may_manage` | Who runs a tenant |
@@ -184,7 +185,7 @@ impl Draws for Counting {
 | `Placement` | `choose` a place for a new tenant or user; `provision` and `remove` its data (safe to repeat) | [directory](../recipes/directory.md) |
 | `Mailer` | `send(mail) -> bool`; `false` tries again later. `Mail::App` is an entry that the application queued (`queue`) | [recovery](../recipes/recovery.md) |
 | `Columns` | Your columns of the memberships table, declared with `member_columns!` | [tenants](../recipes/tenants.md) |
-| `Mails` | `queue(ctx, draws, purpose, to, mail)`: the outbox entry of a code mail (`Mailing::Code` or `Mailing::Known`) | [email-identity](../recipes/email-identity.md) |
+| `Mails` | `queue(ctx, draws, purpose, to, mail)`: the outbox entry of a code mail (`Mailing::Code`, `Mailing::Link` or `Mailing::Known`) | [email-identity](../recipes/email-identity.md) |
 | `Transport` | `send(message)` of a rendered `Message` with its extra header fields (`Message::headers`); `smtp::Smtp` sends over SMTP, `smtp::Bounded` ends a send before the outbox lease | [mail](../recipes/mail.md) |
 
 ## The client: Http and Passkeys

@@ -17,6 +17,7 @@ pub mod __private {
     pub use alloc::vec::Vec;
 }
 pub mod member;
+mod method;
 pub mod outbox;
 pub mod policy;
 pub mod proof;
@@ -28,10 +29,11 @@ pub mod sql;
 pub mod store;
 pub mod time;
 
-pub use config::{Config, Limits, SignupMode};
+pub use config::{Config, EmailLinks, Limits, SignupMode};
 pub use crypto::{Keys, token_hash};
 pub use error::{Code, Error};
 pub use id::{DeviceId, GrantId, KeyId, SessionId, Tenant, UserId};
+pub use method::Method;
 pub use proof::{Authenticated, Binding, Fresh, Level, Proved, Subject, View};
 pub use row::{Row, Value};
 pub use schema::Prefix;

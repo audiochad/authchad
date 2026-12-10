@@ -38,4 +38,5 @@ that creates the user checks the policy itself, so no route or adapter can skip 
 ## Verifying an email address
 
 A link with a single-use token. Opening the link shows a page with a button; only the button's request uses the token,
-because mail scanners open links. A verified address is a claim, not a login.
+because mail scanners open links. A verified address is a claim. It is a login only with
+sign-in by email link ([19](19-email-links.md)), which can also create the account.

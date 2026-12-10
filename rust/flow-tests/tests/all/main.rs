@@ -9,5 +9,6 @@ mod provider;
 mod recovery;
 mod session;
 mod shared;
+mod sign_in;
 mod tenant;
 mod view;

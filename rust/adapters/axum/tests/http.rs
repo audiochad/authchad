@@ -170,6 +170,7 @@ impl Hooks<MemStore> for App {
             Mail::Notice { to, ready_at } => format!("notice {to} {}", ready_at.0),
             Mail::App { kind, to, data } => format!("{kind} {to} {data}"),
             Mail::Code { to, purpose, code, minutes } => format!("code {purpose} {to} {code} {minutes}"),
+            Mail::SignIn { to, token, code, minutes } => format!("sign_in {to} {token} {code} {minutes}"),
             Mail::Known { to, purpose } => format!("known {purpose} {to}"),
             Mail::Changed { to, new } => format!("changed {to} {new}"),
             Mail::Passkey { to, added } => format!("passkey {to} {added}"),

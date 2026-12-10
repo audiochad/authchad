@@ -1,7 +1,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::{Code, DeviceId, Error, GrantId, KeyId, SessionId, Tenant, UnixTime, UserId};
+use crate::{Code, DeviceId, Error, GrantId, KeyId, Method, SessionId, Tenant, UnixTime, UserId};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Subject {
@@ -48,6 +48,7 @@ pub struct Authenticated {
     session: Option<SessionId>,
     device: Option<DeviceId>,
     proved_at: Option<UnixTime>,
+    method: Option<Method>,
     scopes: Vec<String>,
     view: Option<View>,
 }
@@ -61,6 +62,7 @@ pub struct Claims {
     pub session: Option<SessionId>,
     pub device: Option<DeviceId>,
     pub proved_at: Option<UnixTime>,
+    pub method: Option<Method>,
     pub scopes: Vec<String>,
     pub view: Option<View>,
 }
@@ -77,6 +79,7 @@ impl Authenticated {
             session: c.session,
             device: c.device,
             proved_at: c.proved_at,
+            method: c.method,
             scopes: c.scopes,
             view: c.view,
         }
@@ -106,8 +109,14 @@ impl Authenticated {
         self.device
     }
 
+    /// The last passkey use in this session. `None` while it had none.
     pub const fn proved_at(&self) -> Option<UnixTime> {
         self.proved_at
+    }
+
+    /// How the person opened this session. `None` without a session, and for someone who views as the user.
+    pub const fn method(&self) -> Option<Method> {
+        self.method
     }
 
     pub fn has_scope(&self, scope: &str) -> bool {
@@ -154,7 +163,8 @@ impl Authenticated {
     }
 }
 
-/// A passkey assertion that was checked a moment ago. Only passkey code makes one.
+/// A user who was proved a moment ago, by a passkey assertion or by another [`Method`]. Only authentication code makes
+/// one, and it opens a session.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Proved {
     user: UserId,
@@ -169,6 +179,12 @@ impl Proved {
     #[doc(hidden)]
     pub const fn assert(user: UserId, credential: Vec<u8>, at: UnixTime) -> Self {
         Self { user, credential, at, external: None, joined: None }
+    }
+
+    /// For sign-in code without a passkey. The session that it opens has no passkey use, so it is never fresh.
+    #[doc(hidden)]
+    pub fn without_passkey(user: UserId, method: Method) -> Self {
+        Self::assert(user, method.mark().into(), UnixTime(0))
     }
 
     /// For signup code: the issuer that gave the permission. Its row is in the same commit, so a reader cannot see it.
@@ -199,6 +215,7 @@ impl Proved {
         self.user
     }
 
+    /// The ID of the passkey, or the mark of another [`Method`].
     pub fn credential(&self) -> &[u8] {
         &self.credential
     }
@@ -238,6 +255,7 @@ mod tests {
             session: None,
             device: None,
             proved_at: proved_at.map(UnixTime),
+            method: None,
             scopes: Vec::new(),
             view: None,
         })

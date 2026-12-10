@@ -132,10 +132,15 @@ fn the_owner_can_take_the_account_back() {
         let made = api_key::create(&w.ctx(), &w.store, &mut draws, &keys, fresh, wanted).await;
         let secret = attempt(&w, made).await.unwrap().secret;
         assert_eq!(code(recovery::undo(&w.ctx(), &w.store, &mut draws, &theirs).await), Some(Code::Forbidden));
+        w.config.email_links = Some(auth_chad_core::EmailLinks::default());
+        let mailed = auth_chad_core::Proved::without_passkey(p.id, auth_chad_core::Method::EmailLink);
+        let by_link = session::open(&w.ctx(), &w.store, &mut draws, &mailed, bind).await;
+        let by_link = attempt(&w, by_link).await.unwrap().token;
         let mine = p.login(&w, &p.soft, bind, 1).await.unwrap().token;
         let mine = session::authenticate_cookie(&w.ctx(), &w.store, &mine).await.unwrap().out;
         attempt(&w, recovery::undo(&w.ctx(), &w.store, &mut draws, &mine).await).await.unwrap();
         assert!(session::authenticate_cookie(&w.ctx(), &w.store, &stolen).await.is_err());
+        assert!(session::authenticate_cookie(&w.ctx(), &w.store, &by_link).await.is_err(), "also without a passkey");
         let by_key = api_key::authenticate(&w.ctx(), &w.store, &mut draws, &keys, &secret).await;
         assert_eq!(code(by_key), Some(Code::Unauthenticated));
         assert_eq!(code(p.login(&w, &thief, bind, 2).await), Some(Code::Passkey));

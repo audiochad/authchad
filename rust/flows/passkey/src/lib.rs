@@ -10,8 +10,8 @@ use auth_chad_core::outbox::{PASSKEY_CHANGED, queue};
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::{Event, Passkey, Session, Token, User};
 use auth_chad_core::{
-    Authenticated, Code, CommitError, Ctx, Decision, Draws, Error, Fresh, Proved, Reader, SessionId, Store, Stored,
-    UserId, Write,
+    Authenticated, Code, CommitError, Ctx, Decision, Draws, Error, Fresh, Method, Proved, Reader, SessionId, Store,
+    Stored, UnixTime, UserId, Write,
 };
 use auth_chad_webauthn::{AssertionInput, RelyingParty, WebauthnError, verify_assertion, verify_registration};
 use serde::{Deserialize, Serialize};
@@ -109,7 +109,11 @@ pub fn check_new(ctx: &Ctx<'_>, challenge: &[u8; 32], new: &NewCredential, user:
     let refused = Error(Code::Passkey);
     let checked = relying(ctx, |rp| verify_registration(rp, challenge, &new.client_data_json, &new.attestation_object))
         .map_err(|_| refused)?;
-    if checked.credential_id != new.id || (ctx.config.policy.device_bound_passkeys && checked.backup_eligible) {
+    let reserved = Method::reserved(&new.id);
+    if checked.credential_id != new.id
+        || reserved
+        || (ctx.config.policy.device_bound_passkeys && checked.backup_eligible)
+    {
         return Err(refused);
     }
     Ok(Passkey {
@@ -349,6 +353,13 @@ pub async fn remove<const S: u64>(
         if Some(session.row.id) != fresh.session() {
             writes.push(Write::delete_where::<Token>("session", session.row.id.store()));
             writes.push(session.delete());
+        }
+    }
+    // A session without a passkey does not say which passkey made it fresh, so it loses that.
+    for session in reader.find_by::<Session>("user", user.store()).await? {
+        let other = Method::of(&session.row.credential) != Some(Method::Passkey);
+        if other && session.row.proved_at.0 > 0 && Some(session.row.id) != fresh.session() {
+            writes.push(session.replace(Session { proved_at: UnixTime(0), ..session.row.clone() }));
         }
     }
     writes.push(Write::insert(ctx.event(draws, Some(user), "passkey_remove")));

@@ -159,6 +159,7 @@ pub async fn authenticate(
         session: None,
         device: None,
         proved_at: None,
+        method: None,
         scopes: row.scope.split(' ').filter(|s| keys.offers(s)).map(Into::into).collect(),
         view: None,
     });

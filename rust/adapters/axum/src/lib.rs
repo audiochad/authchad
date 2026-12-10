@@ -38,6 +38,7 @@ use auth_chad_recovery::Mailer;
 use auth_chad_signup::Created;
 
 pub use auth_chad_email::OpenSignup;
+pub use auth_chad_email::sign_in::SignedIn;
 pub use auth_chad_place::Done;
 pub use auth_chad_recovery::Mail;
 pub use error::{Refusal, Refused, RefusedApp, status};
@@ -249,6 +250,34 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
     /// The data of the invite that a proved address gets in an open signup ([`Auth::with_open_signup`]).
     fn open_invite_data(&self, _address: &auth_chad_core::email::Address) -> String {
         String::new()
+    }
+
+    /// May this address, which has no account, get one by email link (`EmailLinks::new_accounts`)? Asked before the mail,
+    /// after the answer, also for an address that has an account. `false` sends no mail, and the answer does not show
+    /// it. A condition that the person brings, for example an invite, belongs in [`Hooks::commit_sign_in`].
+    fn may_join(&self, _store: &S, _address: &auth_chad_core::email::Address) -> impl Future<Output = bool> + Send {
+        std::future::ready(true)
+    }
+
+    /// Commits a sign-in by email link. The address in `signed_in` is proved now. `created` says that the account is new:
+    /// add your own row, or connect a row that you had for this address, in the same transaction, or refuse. `app` is the
+    /// request's own `app` field, `null` without one. A refusal commits nothing, so the link still works. The default
+    /// gives a new account to [`Hooks::commit_signup`], without a display name and an invite.
+    fn commit_sign_in(
+        &self,
+        store: &S,
+        signed_in: &SignedIn,
+        app: &serde_json::Value,
+        writes: Writes,
+    ) -> impl Future<Output = Result<(), Refusal>> + Send {
+        async move {
+            if !signed_in.created {
+                return Ok(store.commit(writes).await?);
+            }
+            let (user, proved) = (signed_in.user.clone(), signed_in.proved.clone());
+            let created = Created { user, display_name: String::new(), proved, invite: None };
+            self.commit_signup(store, &created, app, writes).await
+        }
     }
 
     /// Commits a recovery. Add a notice to every address of the user.
@@ -617,12 +646,14 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
     }
 
     /// End-to-end encryption: signup, passkeys, the recovery key and approved user devices carry the envelopes of the
-    /// identity key, and recovery by email or by owners is refused, because it cannot restore the key. See spec 12.
+    /// identity key, and recovery by email or by owners is refused, because it cannot restore the key. Sign-in by email
+    /// link is off too. See spec 12.
     /// Needs the `e2ee` feature.
     #[cfg(feature = "e2ee")]
     #[must_use]
     pub const fn with_e2ee(mut self) -> Self {
         self.e2ee = true;
+        self.config.email_links = None;
         self
     }
 

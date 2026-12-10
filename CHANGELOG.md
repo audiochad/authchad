@@ -10,6 +10,15 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.0", fea
 
 ## Unreleased
 
+- **Sign-in by email link, as an opt-in** (spec 19, decision 007, recipe `email-links`): `Config::with_email_links` with
+  email identity turns on `POST sign-in/email` and `POST sign-in/email/finish`. The mail has a link and a code, for 10
+  minutes and one use. `EmailLinks::new_accounts` creates accounts, and `EmailLinks::with_passkey` lets an account with a
+  passkey use it too. The session has the method `email_link`, 30 days without use, one year in all, and is never fresh.
+  Off by default, never with end-to-end encryption, no schema change. **API additions:** `EmailLinks`, `Method`,
+  `Authenticated::method`, `Proved::without_passkey`, `Limits::{email_link, without_passkey_idle,
+  without_passkey_absolute}`, `Hooks::{may_join, commit_sign_in}`, `SignedIn`, `auth_chad_email::sign_in`,
+  `CodeKind::SignIn`. `GET session` and `GET sessions` have the field `method`. **Breaking (minor version):** `Mail` has
+  the variant `SignIn`, and `Mailing`, `Purpose` and `Claims` have new members: a full `match` or literal needs them.
 - **A device that polls while the person decides:** the poll and the decision change the same row. An approval or a
   denial at that moment was `conflict`, or the device got `invalid_grant` and its login failed. Now the routes decide
   again when only a poll changed the request, and the device gets `authorization_pending`. `Hooks::commit_approve` can

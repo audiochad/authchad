@@ -84,6 +84,8 @@ an account exists MUST have the same code, the same shape and comparable work.
 | First-party access token | 15 minutes |
 | Browser session | 1 day idle, 7 days absolute |
 | Native or CLI session, key-bound | 90 days idle |
+| Session without a passkey ([19](19-email-links.md)) | 30 days idle, 365 days absolute |
+| Emailed sign-in link and its code | 10 minutes |
 | Connected-app access token | 1 hour |
 | Connected-app refresh token | 90 days idle, one use |
 | Invite | 7 days |

@@ -334,6 +334,9 @@ struct Me {
     tenant: Tenant,
     session: Option<SessionId>,
     proved_at: Option<UnixTime>,
+    /// How the person opened this session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    method: Option<auth_chad_core::Method>,
     /// Someone views as this user. Show it on every page.
     #[serde(skip_serializing_if = "Option::is_none")]
     view: Option<ViewBody>,
@@ -348,7 +351,14 @@ struct ViewBody {
 async fn me<A: Service>(who: FirstParty, State(_): St<A>) -> Result<Json<Me>> {
     let w = &who.0;
     let view = w.view().map(|v| ViewBody { by: v.by, read_only: v.read_only });
-    Ok(Json(Me { user: w.user()?, tenant: w.tenant(), session: w.session(), proved_at: w.proved_at(), view }))
+    Ok(Json(Me {
+        user: w.user()?,
+        tenant: w.tenant(),
+        session: w.session(),
+        proved_at: w.proved_at(),
+        method: w.method(),
+        view,
+    }))
 }
 
 /// A key-bound token renews in its own tenant, at any path: the proof of its key is the condition.
@@ -484,6 +494,9 @@ struct SessionRow {
     current: bool,
     /// Someone else views as this user.
     view: bool,
+    /// How the person opened it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    method: Option<auth_chad_core::Method>,
     /// The passkey that opened it, as in the list of passkeys.
     #[serde(skip_serializing_if = "Option::is_none")]
     passkey: Option<String>,
@@ -500,9 +513,15 @@ async fn sessions<A: Service>(who: InPerson, State(auth): St<A>) -> Result<Json<
         renewed: s.renewed,
         current: Some(s.id) == who.0.session(),
         view: s.actor.is_some(),
-        passkey: (s.actor.is_none() && !s.credential.is_empty()).then(|| b64(&s.credential)),
+        method: method_of(&s),
+        passkey: (method_of(&s) == Some(auth_chad_core::Method::Passkey) && !s.credential.is_empty())
+            .then(|| b64(&s.credential)),
     };
     Ok(Json(rows.into_iter().map(|s| row(s.row)).collect()))
+}
+
+fn method_of(s: &auth_chad_core::rows::Session) -> Option<auth_chad_core::Method> {
+    auth_chad_core::Method::of(&s.credential).filter(|_| s.actor.is_none())
 }
 
 #[derive(Deserialize)]

@@ -1,0 +1,102 @@
+# Sign in with an email link
+
+Turn this on when people should sign in without a passkey. The mailbox is then the credential of these accounts. Read
+[decision 007](../decisions/007-email-links.md) first. It needs [email identity](email-identity.md), and it does not
+work with end-to-end encryption.
+
+```rust
+use std::sync::Arc;
+
+use auth_chad::axum::{Auth, Hooks, Mail, Refusal, SignedIn};
+use auth_chad::core::EmailLinks;
+use auth_chad::core::email::Address;
+use auth_chad::sqlite::SqliteStore;
+use auth_chad::{Config, Error, Store as _, Write};
+
+struct App;
+
+impl Hooks<SqliteStore> for App {
+    // Before the mail, for an address without an account: is it one that may join?
+    async fn may_join(&self, _store: &SqliteStore, address: &Address) -> bool {
+        address.domain() == "example.com" // or: is there an old row or an invite for it?
+    }
+
+    // The person proved `signed_in.address`. Commit the writes, with your own rows in the same transaction.
+    async fn commit_sign_in(
+        &self,
+        store: &SqliteStore,
+        signed_in: &SignedIn,
+        app: &serde_json::Value,
+        writes: Vec<Write>,
+    ) -> Result<(), Refusal> {
+        if signed_in.created {
+            // Find your row with `signed_in.address.key`, and store `signed_in.user.id` in it. No row: make one, or
+            // refuse, for example without the right invite in `app`.
+            let _ = app;
+        }
+        Ok(store.commit(writes).await?) // commit_with: your SQL in the same transaction
+    }
+
+    async fn send(&self, mail: Mail<'_>) -> bool {
+        match mail {
+            Mail::SignIn { to, token, code, minutes } => {
+                let link = format!("https://app.example.com/sign-in#token={token}");
+                let _text = format!("Sign in: {link}\nOr type this code where you asked for it: {code}\n{minutes} minutes");
+                let _ = to;
+                false // true when it is sent
+            }
+            // The purpose `sign_in`: this account logs in with its passkey.
+            Mail::Known { .. } => false,
+            _ => false,
+        }
+    }
+}
+
+fn auth(config: Config, master: &[u8; 32], store: SqliteStore) -> Result<Arc<Auth<SqliteStore, App>>, Error> {
+    let config = config.with_email_links(EmailLinks { new_accounts: true, ..EmailLinks::default() });
+    Ok(Arc::new(Auth::new(config, master, store)?.with_hooks(App).with_email_identity()))
+}
+```
+
+| Route below `/auth` | Body | Answer |
+|---|---|---|
+| `POST sign-in/email` | `{"address"}` | `{"state", "minutes"}`, the same for every address |
+| `POST sign-in/email/finish` | `{"token", "state"}`, `{"token", "address"}` or `{"state", "code"}`, and `app` | A session, as after a login |
+
+## The pages
+
+1. The page with the address field keeps `state`, for example in `localStorage`, and shows a field for the code.
+2. The page of the link reads the token after the `#`, removes it from the address bar, and shows a button. Do not send
+   the token before the person presses the button: mail scanners open links.
+3. With a `state` in the same browser, the button sends it with the token. Without one, or after `unconfirmed`, ask the
+   person to type the address, and send that. Never fill the address in from the link: the typed address is what stops
+   a link of somebody else's account.
+
+A person who asked on a computer and reads the mail on a phone has two ways. The code signs in the computer. The link
+signs in the phone. A native app uses the code, and its session is bound to its key.
+
+Write in the mail: "Type this code only where you asked for it. Nobody from us asks for it." Leave the code out of the
+mail if you accept the link only.
+
+## The settings
+
+- `new_accounts`: the policy must allow `SignupMode::App`. Without the hook `commit_sign_in`, a new account goes to your
+  `commit_signup`, with an empty display name.
+- `with_passkey`: off, an account with a passkey gets a mail that says so. Turn it on only if every identifier of your
+  accounts is proved. An invite that names an address must go to that address alone: otherwise its receiver can make an
+  account for an address of somebody else, who later signs in to it.
+- The limits and domain lists of `with_open_signup` also apply to mails to addresses without an account.
+
+## The session
+
+`GET session` and `GET sessions` have `method`: `passkey` or `email_link`; `Authenticated::method` in a handler. A
+session without a passkey lasts 30 days without use and one year in all. `Limits::without_passkey_idle` and
+`without_passkey_absolute` shorten this. `FreshLogin` refuses it with `step_up_required`.
+
+Turn the setting off, and these sessions end at once.
+
+## Accounts from before
+
+People of an application with its own users table need no import. Let `may_join` accept the addresses in your table. At
+the first sign-in, `commit_sign_in` gets `created: true` and the proved address: connect the row there. Use your stored
+addresses only if their lower-case form is unique.

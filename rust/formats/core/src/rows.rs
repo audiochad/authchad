@@ -276,17 +276,18 @@ table! {
     }
 }
 
-text_enum! { CodeKind { Request => "request", Code => "code", Enter => "enter" } }
+text_enum! { CodeKind { Request => "request", Code => "code", Enter => "enter", SignIn => "sign_in" } }
 
 table! {
-    /// Pushed authorization requests, authorization codes, and codes that enter a tenant on its own host.
+    /// Pushed authorization requests, authorization codes, codes that enter a tenant on its own host, and emailed
+    /// sign-in links.
     AuthCode = "codes", unique(), index(user, expires) {
         key { hash: [u8; 32] }
         kind: CodeKind,
         tenant: Tenant,
         user: Option<UserId>,
         client: String,
-        /// The request, as JSON.
+        /// The request, as JSON. For a sign-in link, the address.
         data: String,
         /// Set when the code was used, so that reuse revokes the grant.
         grant: Option<GrantId>,

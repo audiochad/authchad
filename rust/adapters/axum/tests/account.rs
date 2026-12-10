@@ -16,6 +16,7 @@ use tower::ServiceExt;
 #[derive(Clone, Default)]
 struct App {
     mails: Arc<Mutex<Vec<String>>>,
+    signed_in: Arc<Mutex<Vec<(String, bool)>>>,
 }
 
 impl Hooks<MemStore> for App {
@@ -34,6 +35,25 @@ impl Hooks<MemStore> for App {
         Ok(auth_chad_core::Store::commit(store, writes).await?)
     }
 
+    async fn may_join(&self, _: &MemStore, address: &auth_chad_core::email::Address) -> bool {
+        address.domain() != "example.org"
+    }
+
+    async fn commit_sign_in(
+        &self,
+        store: &MemStore,
+        signed_in: &auth_chad_axum::SignedIn,
+        app: &Value,
+        writes: Vec<auth_chad_core::Write>,
+    ) -> Result<(), auth_chad_axum::Refusal> {
+        if signed_in.created && app["invite"] != "right" {
+            return Err(auth_chad_axum::Refusal::App(StatusCode::FORBIDDEN, "invite_needed"));
+        }
+        auth_chad_core::Store::commit(store, writes).await?;
+        self.signed_in.lock().unwrap().push((signed_in.address.display.clone(), signed_in.created));
+        Ok(())
+    }
+
     async fn export_data(&self, _: &MemStore, _: auth_chad_core::UserId) -> Value {
         json!({ "projects": ["one"] })
     }
@@ -41,6 +61,7 @@ impl Hooks<MemStore> for App {
     async fn send(&self, mail: Mail<'_>) -> bool {
         let text = match mail {
             Mail::Code { to, purpose, code, minutes } => format!("code {purpose} {to} {code} {minutes}"),
+            Mail::SignIn { to, token, code, minutes } => format!("sign_in {to} {token} {code} {minutes}"),
             Mail::Known { to, purpose } => format!("known {purpose} {to}"),
             Mail::Changed { to, new } => format!("changed {to} {new}"),
             Mail::Passkey { to, added } => format!("passkey {to} {added}"),
@@ -407,4 +428,171 @@ async fn the_policy_needs_a_recovery_key_in_the_signup_with_and_without_e2ee() {
             assert_eq!((s.store.count("users"), s.store.count("recovery_keys")), (1, 0));
         }
     }
+}
+
+fn links_site(links: auth_chad_core::EmailLinks) -> Site {
+    let config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap().with_email_links(links);
+    site_of(config, false, true, None, true)
+}
+
+const NEW: auth_chad_core::EmailLinks = auth_chad_core::EmailLinks { new_accounts: true, with_passkey: false };
+
+/// Asks for a link and waits for the work after the answer. Answers the state and the secrets of the last mail.
+async fn ask(s: &Site, address: &str) -> (Value, String, String) {
+    let asked = s.call("POST", "/auth/sign-in/email", "", json!({ "address": address })).await;
+    assert_eq!((asked.status, &asked.body["minutes"]), (StatusCode::OK, &json!(10)), "{}", asked.body);
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    let mail =
+        s.app.mails.lock().unwrap().iter().rev().find(|m| m.starts_with("sign_in ")).cloned().unwrap_or_default();
+    let part = |n| mail.split(' ').nth(n).unwrap_or_default().to_owned();
+    (asked.body["state"].clone(), part(2), part(3))
+}
+
+#[tokio::test]
+async fn sign_in_by_email_link_is_off_by_default_and_with_e2ee() {
+    let links = |c: Config| c.with_email_links(NEW);
+    let config = || Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap();
+    let mut sites = vec![site(false, true), site_of(links(config()), false, false, None, false)];
+    if cfg!(feature = "e2ee") {
+        sites.push(site_of(links(config()), true, true, None, false));
+    }
+    for s in sites {
+        let asked = s.call("POST", "/auth/sign-in/email", "", json!({ "address": "jane@example.com" })).await;
+        assert_eq!((asked.status, &asked.body["error"]), (StatusCode::NOT_FOUND, &json!("not_found")));
+        let body = json!({ "token": "x", "address": "jane@example.com" });
+        assert_eq!(s.call("POST", "/auth/sign-in/email/finish", "", body).await.status, StatusCode::NOT_FOUND);
+        assert_eq!((s.store.count("limits"), s.store.count("codes")), (0, 0));
+    }
+}
+
+#[tokio::test]
+async fn an_email_link_creates_an_account_and_a_session_without_a_passkey() {
+    let s = links_site(NEW);
+    let finish = |body: Value| s.call("POST", "/auth/sign-in/email/finish", "", body);
+    let (state, token, _) = ask(&s, "Jane@Example.com").await;
+    let refused = finish(json!({ "token": token, "state": state })).await;
+    assert_eq!((refused.status, &refused.body["error"]), (StatusCode::FORBIDDEN, &json!("invite_needed")));
+    assert_eq!(s.store.count("users"), 0);
+    let app = json!({ "invite": "right" });
+    let strange = finish(json!({ "token": token, "app": app })).await;
+    assert_eq!((strange.status, &strange.body["error"]), (StatusCode::BAD_REQUEST, &json!("unconfirmed")));
+    let done = finish(json!({ "token": token, "address": "jane@example.com", "app": app })).await;
+    assert_eq!(done.status, StatusCode::OK, "a refusal uses nothing: {}", done.body);
+    assert_eq!(*s.app.signed_in.lock().unwrap(), [("Jane@example.com".to_owned(), true)]);
+    let cookie = done.cookie.unwrap();
+    let me = s.call("GET", "/auth/session", &cookie, json!(null)).await;
+    assert_eq!((&me.body["method"], &me.body["proved_at"]), (&json!("email_link"), &json!(null)));
+    let rows = s.call("GET", "/auth/sessions", &cookie, json!(null)).await;
+    assert_eq!((&rows.body[0]["method"], &rows.body[0]["passkey"]), (&json!("email_link"), &json!(null)));
+    let used = finish(json!({ "token": token, "state": state })).await;
+    assert_eq!((used.status, &used.body["error"]), (StatusCode::BAD_REQUEST, &json!("ceremony_invalid")));
+
+    for (path, body) in [
+        ("/auth/passkeys/start", json!({ "user_name": "jane", "display_name": "Jane" })),
+        ("/auth/me/identifier/start", json!({ "address": "new@example.com" })),
+        ("/auth/me/delete", json!({ "confirm": "jane@example.com" })),
+    ] {
+        let strict = s.call("POST", path, &cookie, body).await;
+        assert_eq!(
+            (strict.status, &strict.body["error"]),
+            (StatusCode::UNAUTHORIZED, &json!("step_up_required")),
+            "{path}"
+        );
+    }
+
+    let (state, _, code) = ask(&s, "jane@example.com").await;
+    let wrong = finish(json!({ "state": state, "code": "00000000" })).await;
+    assert_eq!((wrong.status, &wrong.body["error"]), (StatusCode::BAD_REQUEST, &json!("wrong_code")));
+    assert_eq!(finish(json!({ "state": state, "code": code })).await.body["error"], "ceremony_invalid");
+    s.clock.advance(60);
+    let (state, _, code) = ask(&s, "jane@example.com").await;
+    assert_eq!(finish(json!({ "state": state, "code": code })).await.status, StatusCode::OK);
+    assert_eq!(s.store.count("users"), 1);
+    let both = finish(json!({ "state": state, "code": code, "token": "x" })).await;
+    assert_eq!(both.body["error"], "invalid_request");
+}
+
+#[tokio::test]
+async fn asking_for_a_link_answers_before_the_work_for_every_address() {
+    let s = links_site(NEW);
+    let jane = join(&s, 1, "").await;
+    prove(&s, &jane.cookie, "jane@example.com").await;
+    s.app.mails.lock().unwrap().clear();
+    let mut sizes = Vec::new();
+    for address in ["jane@example.com", "nobo@example.com", "nobo@example.org"] {
+        let before = (s.store.count("limits"), s.store.count("outbox"), s.store.count("codes"));
+        let asked = s.call("POST", "/auth/sign-in/email", "", json!({ "address": address })).await;
+        assert_eq!(asked.status, StatusCode::OK);
+        assert_eq!(
+            (s.store.count("limits") - before.0, s.store.count("outbox"), s.store.count("codes")),
+            (1, before.1, before.2)
+        );
+        sizes.push(asked.body.to_string().len());
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+    }
+    assert!(sizes.iter().all(|n| *n == sizes[0]), "{sizes:?}");
+    let mails = s.app.mails.lock().unwrap().clone();
+    assert_eq!(mails.len(), 2, "the hook refused the third: {mails:?}");
+    assert_eq!(mails[0], "known sign_in jane@example.com", "the account has a passkey");
+    assert!(mails[1].starts_with("sign_in nobo@example.com "));
+}
+
+#[tokio::test]
+async fn a_page_of_another_site_cannot_use_a_link() {
+    let s = links_site(NEW);
+    let (_, token, _) = ask(&s, "jane@example.com").await;
+    let body = json!({ "token": token, "address": "jane@example.com", "app": { "invite": "right" } }).to_string();
+    for (origin, site) in
+        [("https://evil.example", "cross-site"), (ORIGIN, "cross-site"), ("https://evil.example", "same-origin")]
+    {
+        let mut req = Request::builder()
+            .method("POST")
+            .uri("/auth/sign-in/email/finish")
+            .header("origin", origin)
+            .header("sec-fetch-site", site)
+            .header("content-type", "application/json")
+            .body(Body::from(body.clone()))
+            .unwrap();
+        req.extensions_mut().insert(std::net::IpAddr::from([192, 0, 2, 1]));
+        let res = s.router.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        assert!(res.headers().get("set-cookie").is_none());
+    }
+    assert_eq!(s.store.count("codes"), 1, "the link was not used");
+}
+
+#[tokio::test]
+async fn a_native_app_signs_in_by_email_with_its_key() {
+    let s = links_site(NEW);
+    let key = auth_chad_keys::SigningKey::ed25519(&[5; 32]);
+    let send = async |method: &'static str, path: &'static str, token: Option<&str>, body: Value, nonce: &str| {
+        let target = auth_chad_dpop::Target { method, path, token };
+        let now = auth_chad_core::Clock::now(&s.clock);
+        let nonce = Some(nonce).filter(|n| !n.is_empty());
+        let mut draws = auth_chad_axum::OsDraws;
+        let proof = auth_chad_dpop::prove(&key, now, &mut draws, ISSUER, target, nonce).unwrap();
+        let mut req = Request::builder().method(method).uri(path).header("content-type", "application/json");
+        req = req.header("dpop", proof);
+        if let Some(token) = token {
+            req = req.header("authorization", format!("DPoP {token}"));
+        }
+        let mut req = req.body(Body::from(body.to_string())).unwrap();
+        req.extensions_mut().insert(std::net::IpAddr::from([192, 0, 2, 1]));
+        let res = s.router.clone().oneshot(req).await.unwrap();
+        let nonce = res.headers().get("dpop-nonce").unwrap().to_str().unwrap().to_owned();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        (nonce, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
+    };
+    let (state, _, code) = ask(&s, "jane@example.com").await;
+    let body = json!({ "state": state, "code": code, "app": { "invite": "right" } });
+    let (nonce, asked) = send("POST", "/auth/sign-in/email/finish", None, body.clone(), "").await;
+    assert_eq!(asked["error"], "use_dpop_nonce");
+    let (nonce, opened) = send("POST", "/auth/sign-in/email/finish", None, body, &nonce).await;
+    let token = opened["access_token"].as_str().unwrap();
+    let (_, rows) = send("GET", "/auth/sessions", Some(token), Value::Null, &nonce).await;
+    assert_eq!((&rows[0]["kind"], &rows[0]["method"]), (&json!("native"), &json!("email_link")));
 }
