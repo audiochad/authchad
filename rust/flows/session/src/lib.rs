@@ -354,8 +354,8 @@ pub async fn end_in_tenant(reader: &impl Reader, tenant: Tenant, user: UserId) -
         writes.push(d.replace(Device { revoked: true, ..d.row.clone() }));
     }
     for g in reader.find_by::<Grant>("user", user.store()).await?.into_iter().filter(|g| g.row.tenant == tenant) {
-        writes.push(Write::delete_where::<Token>("grant", g.row.id.store()));
         writes.push(g.delete());
+        writes.push(Write::delete_where::<Token>("grant", g.row.id.store()));
     }
     for c in reader.find_by::<AuthCode>("user", user.store()).await?.into_iter().filter(|c| c.row.tenant == tenant) {
         writes.push(c.delete());

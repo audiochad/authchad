@@ -284,7 +284,7 @@ pub(crate) async fn from_device(
     let found = reader.get::<AuthCode>(&[token_hash(device_code).store()]).await?;
     let found = found.filter(|f| mine(&f.row) && may_start(c)).ok_or(refused)?;
     if let Some(grant) = found.row.grant {
-        return used_twice(reader, grant).await;
+        return Ok(used_twice(grant));
     }
     let polled: Polled = from_json(&found.row.data)?;
     if polled.expires <= ctx.now {

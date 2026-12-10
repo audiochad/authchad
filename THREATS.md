@@ -132,6 +132,7 @@ The application that turns it on accepts that the person is the only check of wh
 | Guessing user codes | 34 bits, 15 minutes, only with a login, 20 wrong codes in an hour for one account. With open signup, an attacker can have many accounts; a hit only gives the fixation above |
 | Somebody starts many flows | 30 in an hour for one client address, and the general limit. The rows go after 20 minutes |
 | A thief of the device code | Gets the tokens if the thief also knows the `client_id` and polls first after the consent. The poll of the app then ends the grant |
+| A thief refreshes at the moment when reuse of the code ends the grant | The end wins. The same for the authorization code, for reuse of a refresh token and for a revocation |
 | A lost answer, or two polls at once | One grant. A second use of the code ends it |
 | The person ends all sessions after the consent and before the poll, or at the moment of the consent | The consent ends too |
 | A thief of the session | Can connect an app for read scopes, as on the consent page. Write scopes need a fresh login |

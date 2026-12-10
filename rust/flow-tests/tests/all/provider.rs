@@ -347,6 +347,53 @@ fn refresh_tokens_work_once_and_reuse_ends_the_grant() {
 }
 
 #[test]
+fn the_end_of_a_grant_wins_over_a_refresh_at_the_same_moment() {
+    block_on(async {
+        let s = set().await;
+        let (w, app) = (&s.w, agent(&s).await);
+        for case in ["code", "device code", "refresh token", "revoke", "person"] {
+            let start = s.start(&app.id, "read", Some(API)).await.unwrap();
+            s.choose(&start.user_code, Choice::Allow).await.unwrap();
+            let code = s.code(&ask_as(&app)).await;
+            let auth = ClientAuth { client_id: &app.id, ..AUTH };
+            let first = match case {
+                "device code" => TokenRequest::Device { device_code: &start.device_code },
+                _ => TokenRequest::Code { code: &code, verifier: VERIFIER, redirect_uri: CB },
+            };
+            let mut old = s.exchange(auth, first, None).await.unwrap().refresh_token.unwrap();
+            let again = if case == "refresh token" {
+                let used = old.clone();
+                old = s
+                    .exchange(auth, TokenRequest::Refresh { refresh_token: &used }, None)
+                    .await
+                    .unwrap()
+                    .refresh_token
+                    .unwrap();
+                Some(used)
+            } else {
+                None
+            };
+            let request = again.as_ref().map_or(first, |used| TokenRequest::Refresh { refresh_token: used });
+            let grant = provider::grants(&w.store, s.p.id).await.unwrap().remove(0).id;
+            let (ctx, mut draws) = (w.ctx(), w.draws());
+            let end = match case {
+                "revoke" => provider::revoke(&ctx, &w.store, &app.id, &old).await.unwrap().writes,
+                "person" => provider::revoke_grant(&ctx, &w.store, &mut draws, s.p.id, grant).await.unwrap().writes,
+                _ => {
+                    let call = Exchange { auth, request, proof: None };
+                    provider::exchange(&ctx, &w.store, &mut draws, &s.offers, call).await.unwrap().writes
+                }
+            };
+            let thief = s.exchange(auth, TokenRequest::Refresh { refresh_token: &old }, None).await.unwrap();
+            assert_eq!(w.store.commit(end).await, Ok(()), "{case}");
+            assert_eq!(s.bearer(&thief.access_token, API).await.err().map(Error::code), Some(Code::Unauthenticated));
+            assert_eq!(provider::grants(&w.store, s.p.id).await.unwrap(), [], "{case}");
+            assert_eq!(w.store.find_by::<Token>("grant", grant.store()).await.unwrap(), [], "{case}");
+        }
+    });
+}
+
+#[test]
 fn write_scopes_need_a_fresh_login() {
     block_on(async {
         let s = set().await;

@@ -102,8 +102,10 @@ struct IdToken<'a> {
     nonce: Option<&'a str>,
 }
 
-fn end_grant(id: GrantId) -> Write {
-    Write::delete_where::<Token>("grant", id.store())
+/// The end of a grant wins over a refresh at the same moment, so it does not depend on the grant's version. The grant is
+/// first, here and in a refresh: the second commit waits for the row, and then sees the tokens of the first.
+fn end_grant(id: GrantId) -> [Write; 2] {
+    [Write::delete_where::<Grant>("id", id.store()), Write::delete_where::<Token>("grant", id.store())]
 }
 
 /// `out` is the response or the error of the token endpoint. Commit the decision in both cases: reuse of a code or of a
@@ -164,7 +166,7 @@ async fn from_code(
     let found = reader.get::<AuthCode>(&[token_hash(code).store()]).await?;
     let found = found.filter(|f| f.row.kind == CodeKind::Code && f.row.tenant == ctx.tenant).ok_or(refused)?;
     if let Some(grant) = found.row.grant {
-        return used_twice(reader, grant).await;
+        return Ok(used_twice(grant));
     }
     let saved: Saved = serde_json::from_str(&found.row.data).map_err(|_| Code::Backend)?;
     let r = &saved.request;
@@ -190,11 +192,8 @@ pub(crate) fn used(ctx: &Ctx<'_>, code: &AuthCode, user: UserId, grant: GrantId)
 }
 
 /// The second use of a code ends the grant that the first one gave.
-pub(crate) async fn used_twice(reader: &impl Reader, grant: GrantId) -> Result<Answer, Error> {
-    let found = reader.get::<Grant>(&[grant.store()]).await?;
-    let mut writes = Vec::from([end_grant(grant)]);
-    writes.extend(found.map(|g| g.delete()));
-    Ok(Decision { out: Err(Code::InvalidGrant), writes })
+pub(crate) fn used_twice(grant: GrantId) -> Answer {
+    Decision { out: Err(Code::InvalidGrant), writes: end_grant(grant).into() }
 }
 
 /// What a person consented to.
@@ -271,8 +270,7 @@ async fn from_refresh(
     if found.row.used {
         let mut event = ctx.event(draws, Some(grant.row.user), "refresh_reuse");
         event.target = Some(grant.row.client.clone());
-        let writes = [end_grant(id), grant.delete(), Write::insert(event)].into();
-        return Ok(Decision { out: Err(Code::InvalidGrant), writes });
+        return Ok(used_twice(id).and([Write::insert(event)]));
     }
     if found.row.expires <= ctx.now || (grant.row.jkt.is_some() && grant.row.jkt != proof.map(|p| p.jkt)) {
         return Err(refused);
@@ -281,7 +279,7 @@ async fn from_refresh(
     let next = Grant { last_used: ctx.now, jkt: proof.map_or(grant.row.jkt, |p| Some(p.jkt)), ..grant.row.clone() };
     let (out, writes) = issue(ctx, draws, &next);
     let mut all =
-        Vec::from([owner.require(), found.replace(Token { used: true, ..found.row.clone() }), grant.replace(next)]);
+        Vec::from([owner.require(), grant.replace(next), found.replace(Token { used: true, ..found.row.clone() })]);
     all.extend(writes);
     Ok(Decision { out: Ok(out), writes: all })
 }
@@ -291,11 +289,11 @@ pub async fn revoke(ctx: &Ctx<'_>, reader: &impl Reader, client_id: &str, token:
     let nothing = Decision { out: (), writes: Vec::new() };
     let Some(found) = reader.get::<Token>(&[token_hash(token).store()]).await? else { return Ok(nothing) };
     let Some(id) = found.row.grant.filter(|_| found.row.tenant == ctx.tenant) else { return Ok(nothing) };
-    let Some(grant) = reader.get::<Grant>(&[id.store()]).await?.filter(|g| g.row.client == client_id) else {
+    if reader.get::<Grant>(&[id.store()]).await?.is_none_or(|g| g.row.client != client_id) {
         return Ok(nothing);
-    };
+    }
     let writes = match found.row.kind {
-        TokenKind::Refresh => [end_grant(id), grant.delete()].into(),
+        TokenKind::Refresh => end_grant(id).into(),
         _ => [found.delete()].into(),
     };
     Ok(Decision { out: (), writes })
@@ -317,5 +315,5 @@ pub async fn revoke_grant(
     let grant = reader.get::<Grant>(&[id.store()]).await?.filter(|g| g.row.user == user).ok_or(Code::NotFound)?;
     let mut event = ctx.event(draws, Some(user), "grant_revoke");
     event.target = Some(grant.row.client.clone());
-    Ok(Decision { out: (), writes: [end_grant(id), grant.delete(), Write::insert(event)].into() })
+    Ok(Decision { out: (), writes: end_grant(id).into() }.and([Write::insert(event)]))
 }

@@ -5,6 +5,8 @@ An OAuth 2.1 authorization server with two fixed levels ([decision 001](../docs/
 ## Both levels
 
 - Authorization code with PKCE `S256` only. A code lives 60 seconds, works once, and reuse revokes what it gave.
+- The end of a grant (reuse, a revocation by the app or by the person) wins over a refresh at the same moment. It does not depend
+  on the version of the grant, and the tokens of that refresh end too.
 - Redirect URIs match exactly. Loopback addresses (RFC 8252) may differ in port only.
 - A bad request shows an error page and never redirects: anyone can register a client, so a redirect without the user's
   choice would make the server an open redirector.
