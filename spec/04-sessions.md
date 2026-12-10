@@ -68,8 +68,8 @@ application turned on `approve_access` for its method, and only for an action th
 - The name is `<kind>_` and the first 32 hexadecimal digits of SHA-256 of `<kind>` and each detail, each after a line feed.
 - An API key: the kind `api_key`, and the name without the spaces around it, the scopes sorted and without repeats with one
   space between them, and the lifetime in seconds.
-- A consent: the kind `connect_app`, and the request ID or the user code as the device page shows it, and the granted
-  scopes in the same form.
+- A consent: the kind `connect_app`, and the request ID or the user code in its canonical form (without `-` and spaces, in
+  capital letters, so that every spelling gives one action), and the granted scopes in the same form.
 - A proof of other details is `step_up_required`. So is a proof of an account that has a passkey by then: the first passkey
   changes the version of the user, which the approval touches.
 - The mail of an emailed proof names the action with its digest. The application shows the details on its page, and in

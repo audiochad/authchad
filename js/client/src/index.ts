@@ -4,6 +4,7 @@ export {
   apiKeyAction,
   consentAction,
   createClient,
+  deviceConsentAction,
   proofHeaders,
   type Binding,
   type ClientConfig,

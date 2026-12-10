@@ -243,8 +243,8 @@ pub(crate) fn needs_fresh(provider: &Provider, scope: &str) -> bool {
 /// asks here, and commits these writes with the consent: an operation that ends the person's access, everywhere or in the
 /// tenant, changes one of the rows.
 ///
-/// Write scopes need a recent passkey use or, for a person without a passkey, a proof of [`consent_action`] for `id` and
-/// `scope`, in the caller's session.
+/// Write scopes need a recent passkey use or, for a person without a passkey, a proof of [`consent_action`] for `id` (a
+/// request ID, or a user code in its canonical form) and `scope`, in the caller's session.
 pub(crate) async fn consenting(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
@@ -269,7 +269,8 @@ pub(crate) async fn consenting(
 }
 
 /// The action that a proof without a passkey confirms for a consent: `connect_app_` and a digest of the request ID, or of
-/// the user code as the device page shows it, and of the granted scopes, sorted, with one space between them.
+/// the user code in its canonical form ([`device_consent_action`](crate::device_consent_action)), and of the granted
+/// scopes, sorted, with one space between them.
 pub fn consent_action(id: &str, scopes: &[&str]) -> String {
     let mut sorted = scopes.to_vec();
     sorted.sort_unstable();

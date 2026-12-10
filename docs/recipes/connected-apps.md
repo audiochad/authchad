@@ -90,7 +90,7 @@ method. A person without a passkey then gives write scopes with a proof of exact
 import { confirmByEmail, consentAction, proofHeaders } from "/auth/auth-chad.js";
 
 const scopes = ["notes:read", "notes:write"];
-const { state } = await confirmByEmail(await consentAction(requestId, scopes)); // or the user_code of the device page
+const { state } = await confirmByEmail(await consentAction(requestId, scopes)); // deviceConsentAction(userCode, scopes) for a device code
 // the person types the code of the mail
 await fetch(`/auth/consent/${requestId}`, {
   method: "POST",

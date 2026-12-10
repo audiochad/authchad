@@ -420,8 +420,8 @@ mod tests {
             "api_key_4e48399cd31ba82bd59be530669f9d23"
         );
         assert_eq!(
-            action_for("connect_app", &["BCDF-GHJK", "read write"]),
-            "connect_app_62eff8c7d8a736b7980e278b2af32a7f"
+            action_for("connect_app", &["BCDFGHJK", "read write"]),
+            "connect_app_c8820d189e4d2a8961166481f5b75ce6"
         );
     }
 

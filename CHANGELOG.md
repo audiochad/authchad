@@ -12,8 +12,9 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", fea
 
 - **A person without a passkey can make an API key and give an app write scopes, as an opt-in** (spec 04, 08, 13, 19, 20):
   with `EmailLinks::approve_access` or `ProviderSignIn::approve_access`, an emailed proof or a new login at the provider
-  approves exactly one key or one consent. The action names its details: `api_key::action`, `provider::consent_action`, and
-  `apiKeyAction`, `consentAction` and `actionFor` in both JavaScript clients. Someone with a passkey still uses it.
+  approves exactly one key or one consent. The action names its details: `api_key::action`, `provider::consent_action`,
+  `provider::device_consent_action` (every spelling of a user code gives one action), and `apiKeyAction`, `consentAction`,
+  `deviceConsentAction` and `actionFor` in both JavaScript clients. Someone with a passkey still uses it.
   **API additions:** `Approval`, `proof::action_for`, `owner::approving`, `ActionProof::approves_access`,
   `Caller::action_proof`, `Caller` as an extractor. **Breaking (minor version):** `api_key::create` takes
   `impl Into<Approval>` (a `Fresh` still works), and a literal of `EmailLinks` or `ProviderSignIn` needs `approve_access`.

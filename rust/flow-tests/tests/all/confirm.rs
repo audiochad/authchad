@@ -466,7 +466,7 @@ fn a_recovery_from_before_the_first_passkey_does_not_take_the_account() {
 fn a_proof_approves_the_key_or_the_consent_that_it_names() {
     use auth_chad_api_key::{self as api_key, ApiKeys, Request};
     use auth_chad_core::ActionProof;
-    use auth_chad_provider::{self as provider, Choice, Parameters, Provider, Scope};
+    use auth_chad_provider::{self as provider, Choice, DeviceAsk, Parameters, Provider, Scope};
     let fresh_proof = async |w: &World, who: &Authenticated, action: &str| {
         w.clock.advance(60);
         proof(w, who, action).await
@@ -493,6 +493,7 @@ fn a_proof_approves_the_key_or_the_consent_that_it_names() {
         let offers = Provider {
             scopes: vec![scope("read", false), scope("write", true)],
             audiences: vec!["https://api.example.com/mcp".into()],
+            device_flow: true,
             ..Provider::default()
         };
         let doc = "https://app.example.org/client.json";
@@ -539,6 +540,22 @@ fn a_proof_approves_the_key_or_the_consent_that_it_names() {
             "read",
             "reading needs no proof"
         );
+
+        // A device code: the proof names the code, in any spelling.
+        let text = r#"{"client_name":"Agent","redirect_uris":["https://app.example.org/cb"]}"#;
+        let agent = done(&w, provider::register(&w.ctx(), &mut w.draws(), &offers, text).unwrap()).await;
+        let from =
+            DeviceAsk { client_id: &agent.id, scope: "read write", resource: Some("https://api.example.com/mcp") };
+        let started = provider::device_start(&w.ctx(), &w.store, &mut w.draws(), &offers, None, from).await;
+        let started = done(&w, started.unwrap()).await;
+        let spelled = started.user_code.to_lowercase().replace('-', " ");
+        let action = provider::device_consent_action(&spelled, &["read", "write"]).unwrap();
+        assert_eq!(Some(&action), provider::device_consent_action(&started.user_code, &["write", "read"]).as_ref());
+        let for_device = fresh_proof(&w, &jane, &action).await;
+        let choice = Choice::Allow { scopes: None, proof: Some(ActionProof::from(&for_device)) };
+        let (ctx, mut draws) = (w.ctx(), w.draws());
+        let d = provider::device_decide(&ctx, &w.store, &mut draws, &offers, &jane, &started.user_code, choice).await;
+        assert_eq!(done(&w, d.unwrap()).await.unwrap().unwrap().scope, "read write");
 
         // A session that stays after the first passkey, with a proof from before it.
         w.config.email_links = Some(EmailLinks { approve_access: true, with_passkey: true, ..EmailLinks::default() });

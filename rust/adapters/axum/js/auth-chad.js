@@ -127,9 +127,13 @@ const sorted = (scopes) => [...new Set(scopes)].sort().join(" ");
 // The action that a person without a passkey confirms for a new API key.
 export const apiKeyAction = ({ name, scopes, days }) => actionFor("api_key", [name.trim(), sorted(scopes), String(days * 86400)]);
 
-// The action that a person without a passkey confirms for a consent with write scopes: `id` is the `request` of the consent
-// page, or the `user_code` that the device page got. `scopes` are the ones that the person grants.
-export const consentAction = (id, scopes) => actionFor("connect_app", [id, sorted(scopes)]);
+// The action that a person without a passkey confirms for a consent with write scopes: `request` is the ID of the consent
+// page. `scopes` are the ones that the person grants.
+export const consentAction = (request, scopes) => actionFor("connect_app", [request, sorted(scopes)]);
+
+// `consentAction` for a device code, in any spelling: without `-` and spaces, in capital letters.
+export const deviceConsentAction = (userCode, scopes) =>
+  consentAction(userCode.replace(/[-\s]/g, "").replace(/[a-z]/g, (c) => c.toUpperCase()), scopes);
 
 // The headers that carry a proof to the route of its action, for `fetch`. It works once. `proof` has the `state` and `code`
 // of a mail, or `external: true` after `confirmWithProvider`, or all of them.

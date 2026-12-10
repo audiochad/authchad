@@ -21,7 +21,7 @@ An OAuth 2.1 authorization server with two fixed levels ([decision 001](../docs/
   scope or with another one is `invalid_scope`. The token answer names the granted scopes (RFC 6749, section 5.1).
 - Write scopes need a fresh login. A person without a passkey can use instead a proof of the action `connect_app_<digest>`
   ([04](04-sessions.md#approval-without-a-passkey)) if the application turned it on for the method of the proof. The details
-  are the request ID, or the user code as the device page shows it, and the granted scopes.
+  are the request ID, or the user code in its canonical form, and the granted scopes.
 
 ## First-party clients
 

@@ -142,7 +142,6 @@ export interface ProviderProof extends Partial<EmailProof> {
   external: true | string;
 }
 
-/** The headers that carry a proof, for {@link AuthClient.fetch} to the application's own route. */
 /** The name of an action with its details, for {@link AuthClient.confirmByEmail} and {@link AuthClient.confirmWithProvider}:
  * the proof then confirms only these details. `kind`, `_`, and 32 hexadecimal digits of SHA-256 of `kind` and the parts,
  * each after a line feed. */
@@ -158,12 +157,18 @@ export function apiKeyAction(ask: { name: string; scopes: string[]; days: number
   return actionFor("api_key", [ask.name.trim(), sortedScopes(ask.scopes), String(ask.days * 86400)]);
 }
 
-/** The action that a person without a passkey confirms for a consent with write scopes: `id` is the `request` of the
- * consent page, or the `user_code` that the device page got. `scopes` are the ones that the person grants. */
-export function consentAction(id: string, scopes: string[]): Promise<string> {
-  return actionFor("connect_app", [id, sortedScopes(scopes)]);
+/** The action that a person without a passkey confirms for a consent with write scopes: `request` is the ID of the consent
+ * page. `scopes` are the ones that the person grants. */
+export function consentAction(request: string, scopes: string[]): Promise<string> {
+  return actionFor("connect_app", [request, sortedScopes(scopes)]);
 }
 
+/** {@link consentAction} for a device code, in any spelling: without `-` and spaces, in capital letters. */
+export function deviceConsentAction(userCode: string, scopes: string[]): Promise<string> {
+  return consentAction(userCode.replace(/[-\s]/g, "").replace(/[a-z]/g, (c) => c.toUpperCase()), scopes);
+}
+
+/** The headers that carry a proof, for {@link AuthClient.fetch} to the application's own route. */
 export function proofHeaders(proof?: EmailProof | ProviderProof): Record<string, string> {
   const headers: Record<string, string> = {};
   if (proof?.state !== undefined && proof.code !== undefined) headers["email-proof"] = `${proof.state}:${proof.code.replace(/[^0-9A-Za-z]/g, "")}`;

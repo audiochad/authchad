@@ -22,7 +22,10 @@ pub use authorize::{
     resume,
 };
 pub use client::{check_client, client, configured, from_document, redirect_ok, register};
-pub use device::{DeviceAsk, DeviceConsent, DeviceStart, device_consent, device_decide, device_start, is_device_code};
+pub use device::{
+    DeviceAsk, DeviceConsent, DeviceStart, device_consent, device_consent_action, device_decide, device_start,
+    is_device_code,
+};
 pub use metadata::{authorization_server, protected_resource};
 pub use token::{ClientAuth, Exchange, TokenRequest, TokenResponse, exchange, grants, revoke, revoke_grant};
 
