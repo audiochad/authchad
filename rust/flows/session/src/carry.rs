@@ -33,6 +33,9 @@ pub async fn carry_over(
     old: CheckedOldSession<'_>,
     bind: Bind,
 ) -> Result<Decision<Opened>, Error> {
+    if !ctx.config.carry_over {
+        return Err(Code::NotFound.into());
+    }
     let last = ctx.now.plus(ctx.config.limits.without_passkey_absolute);
     if old.id.is_empty() || old.ends > last {
         return Err(Code::InvalidRequest.into());

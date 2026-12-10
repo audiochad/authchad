@@ -368,3 +368,15 @@ fn a_grant_with_a_key_stays_with_it() {
         assert_eq!(attempt(&w, d).await.unwrap().unwrap().token_type, "DPoP");
     });
 }
+
+#[test]
+fn with_the_setting_off_no_session_is_carried_over() {
+    block_on(async {
+        let mut w = world().await;
+        w.config.carry_over = false;
+        for (id, secs) in [(&b"1"[..], 0), (b"", DAY), (b"1", 400 * DAY)] {
+            let old = CheckedOldSession { id, ..old(&w, b"1", secs) };
+            assert_eq!(code(carry(&w, old, Bind::Cookie).await), Some(Code::NotFound), "{secs}");
+        }
+    });
+}
