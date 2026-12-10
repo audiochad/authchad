@@ -89,6 +89,21 @@ pair and the token survive a page load: the token is encrypted with a non-extrac
 Store keys name the server's origin and mount, so clients of two servers can share one store. The
 first request gets the server's nonce and sends the proof again, as the Rust client does.
 
+### Renewal in several tabs
+
+The tabs of one origin share one `indexedDbStore()` session: one key pair and the last token. Each client renews one
+token at a time, and requests that need a renewal wait for the one that runs. Before a renewal, and before it deletes the
+session, a client reads the store again (spec 04):
+
+| The store holds | The client |
+|---|---|
+| Its own token | Renews it |
+| A newer token of the same account | Uses that token, without a renewal |
+| A session of another account | Ends its session in this tab with `unauthenticated`, and leaves the store as it is |
+
+After `conflict` (409), another renewal of the same session at the same moment, the client reads the store and asks
+again once. A refused renewal (401) deletes the stored session only if the store holds no newer token of that session.
+
 ## Flows
 
 Call every flow that opens a passkey prompt from a click. A browser can refuse a prompt without a user gesture, and the

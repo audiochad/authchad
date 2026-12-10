@@ -520,3 +520,119 @@ test("a native app signs in with an ID token and its key", async () => {
   assert.equal(s.seen.at(-1).headers.get("authorization"), "DPoP t1", "the session that links");
   await assert.rejects(client.externalStart("apple", "sign_in"), { code: "unsupported" });
 });
+
+/** A server that renews as spec 04 says: a renewal keeps the token that asked and deletes the other old tokens. The
+ * login's token ends within the renewal margin. `expiresIn` gives the lifetime of each renewed token. */
+function renewing({ user = USER, expiresIn = () => 900, renewal } = {}) {
+  let n = 0;
+  const live = new Set();
+  const s = server({
+    "POST /auth/login/start": () => request,
+    "POST /auth/login/finish": () => {
+      const token = `t${++n}`;
+      live.add(token);
+      return { ...opened(token), user: typeof user === "function" ? user() : user, session: `s${n}`, expires_in: 20 };
+    },
+    "POST /auth/session": async (r) => {
+      const asked = r.headers.get("authorization").slice("DPoP ".length);
+      const early = renewal && (await renewal(asked));
+      if (early) return early;
+      if (!live.has(asked)) return json(401, { error: "unauthenticated" });
+      const token = `t${++n}`;
+      live.clear();
+      live.add(asked).add(token);
+      return { ...opened(token), expires_in: expiresIn() };
+    },
+    "GET /app": (r) => (live.has(r.headers.get("authorization").slice("DPoP ".length)) ? { ok: true } : json(401, { error: "unauthenticated" })),
+  });
+  const renewals = () => s.seen.filter((r) => r.method === "POST" && r.path === "/auth/session");
+  return { ...s, renewals };
+}
+
+test("two requests at once renew once", async () => {
+  const s = renewing();
+  const client = new AuthClient({ baseUrl: ORIGIN, fetch: s.fetch, passkeys: passkeys() });
+  await client.login();
+  const answers = await Promise.all([client.fetch("/app"), client.fetch("/app")]);
+  assert.deepEqual(answers.map((r) => r.status), [200, 200]);
+  assert.equal(s.renewals().length, 1, "the second request waits for the first renewal");
+  assert.deepEqual(s.seen.filter((r) => r.path === "/app").map((r) => r.headers.get("authorization")), ["DPoP t2", "DPoP t2"]);
+});
+
+test("a tab with an old token takes the newer session from the shared store, and keeps it", async () => {
+  const lifetimes = [20, 900];
+  const s = renewing({ expiresIn: () => lifetimes.shift() ?? 900 });
+  const store = memoryStore();
+  const a = new AuthClient({ baseUrl: ORIGIN, fetch: s.fetch, passkeys: passkeys(), store });
+  await a.login();
+  const b = new AuthClient({ baseUrl: ORIGIN, fetch: s.fetch, passkeys: passkeys(), store });
+  assert.equal(await b.hasSession(), true, "tab B holds t1");
+  await a.fetch("/app");
+  await a.fetch("/app");
+  assert.equal(s.renewals().length, 2, "tab A renewed twice: t1 is gone");
+  assert.equal((await b.fetch("/app")).status, 200);
+  assert.equal(s.seen.at(-1).headers.get("authorization"), "DPoP t3", "tab B uses the token of tab A");
+  assert.equal(s.renewals().length, 2, "tab B did not renew");
+  const reloaded = new AuthClient({ baseUrl: ORIGIN, fetch: s.fetch, passkeys: passkeys(), store });
+  assert.equal((await reloaded.fetch("/app")).status, 200, "the stored session lives after a reload");
+});
+
+test("a refused renewal does not forget a newer session that another tab saved", async () => {
+  const lifetimes = [20, 900];
+  let racing = false;
+  let a;
+  const s = renewing({
+    expiresIn: () => lifetimes.shift() ?? 900,
+    // While the renewal of tab B with t1 is on its way, tab A renews twice: t1 is gone, and tab B gets 401.
+    renewal: async () => {
+      if (racing) return undefined;
+      racing = true;
+      await a.fetch("/app");
+      await a.fetch("/app");
+    },
+  });
+  const store = memoryStore();
+  a = new AuthClient({ baseUrl: ORIGIN, fetch: s.fetch, passkeys: passkeys(), store });
+  await a.login();
+  const b = new AuthClient({ baseUrl: ORIGIN, fetch: s.fetch, passkeys: passkeys(), store });
+  assert.equal((await b.fetch("/app")).status, 200);
+  assert.equal(s.seen.at(-1).headers.get("authorization"), "DPoP t3", "tab B took the token of tab A");
+  assert.notEqual(await store.get(a.storageKey("session")), undefined, "the stored session stays");
+  assert.equal((await a.fetch("/app")).status, 200, "tab A still has its session");
+});
+
+test("a tab does not switch to a session of another account in the shared store", async () => {
+  let user = USER;
+  const s = renewing({ user: () => user });
+  const store = memoryStore();
+  const a = new AuthClient({ baseUrl: ORIGIN, fetch: s.fetch, passkeys: passkeys(), store });
+  await a.login();
+  const b = new AuthClient({ baseUrl: ORIGIN, fetch: s.fetch, passkeys: passkeys(), store });
+  await b.hasSession();
+  user = b64(new Uint8Array(16).fill(2));
+  await a.login();
+  await assert.rejects(b.fetch("/app"), { code: "unauthenticated" });
+  assert.equal(await b.hasSession(), false, "tab B has no session now");
+  assert.equal(s.renewals().length, 0, "tab B sent nothing");
+  const reloaded = new AuthClient({ baseUrl: ORIGIN, fetch: s.fetch, passkeys: passkeys(), store });
+  assert.equal((await reloaded.fetch("/app")).status, 200, "the other account's session stays in the store");
+  assert.equal(s.seen.at(-1).headers.get("authorization"), "DPoP t3");
+});
+
+test("conflict on a renewal: the client reads the store and asks once more, and only once", async () => {
+  let conflicts = 1;
+  const s = renewing({ renewal: () => (conflicts-- > 0 ? json(409, { error: "conflict" }) : undefined) });
+  const client = new AuthClient({ baseUrl: ORIGIN, fetch: s.fetch, passkeys: passkeys() });
+  await client.login();
+  assert.equal((await client.fetch("/app")).status, 200);
+  assert.equal(s.renewals().length, 2, "one more renewal after conflict");
+  assert.deepEqual(s.renewals().map((r) => r.headers.get("authorization")), ["DPoP t1", "DPoP t1"], "with the same token");
+
+  conflicts = Infinity;
+  const again = renewing({ renewal: () => json(409, { error: "conflict" }) });
+  const stuck = new AuthClient({ baseUrl: ORIGIN, fetch: again.fetch, passkeys: passkeys() });
+  await stuck.login();
+  await assert.rejects(stuck.fetch("/app"), { code: "conflict", status: 409 });
+  assert.equal(again.renewals().length, 2, "one retry, no more");
+  assert.equal(await stuck.hasSession(), true, "conflict keeps the session");
+});
