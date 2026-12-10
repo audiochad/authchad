@@ -1,11 +1,11 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use auth_chad_core::row::Field;
-use auth_chad_core::rows::{AuthCode, Outbox as Entry, Session, User};
+use auth_chad_core::rows::{AuthCode, Outbox as Entry, Session, Token, User};
 use auth_chad_core::store::settle;
 use auth_chad_core::{
     Authenticated, Code, Config, EmailLinks, Error, Limits, Method, Proved, Reader as _, Store as _, Stored, UnixTime,
-    UserId, Write, token_hash,
+    UserId, WithoutPasskey, Write, token_hash,
 };
 use auth_chad_email::sign_in::{self, Answer, LINKS_PER_CLIENT_PER_HOUR, SignedIn};
 use auth_chad_email::{CODES_PER_MINUTE, Checked, EMAIL_KNOWN, EMAIL_SIGN_IN, OpenSignup, Outbox, WRONG_CODES_PER_DAY};
@@ -80,7 +80,7 @@ async fn signed_in(w: &World, answer: Answer<'_>) -> SignedIn {
 }
 
 async fn open_session(w: &World, user: UserId, bind: Bind) -> Result<Opened, Error> {
-    let proved = Proved::without_passkey(user, Method::EmailLink);
+    let proved = Proved::without_passkey(user, WithoutPasskey::EmailLink);
     settle(&w.store, session::open(&w.ctx(), &w.store, &mut w.draws(), &proved, bind).await?).await
 }
 
@@ -413,12 +413,8 @@ fn strict_policies_and_the_switch_end_the_sessions() {
             w.config = config.clone();
             assert!(cookie(&w, &opened).await.is_ok());
         }
-        let found = row(&w, &opened).await;
-        w.store
-            .commit(vec![found.replace(Session { credential: b"method:later".to_vec(), ..found.row.clone() })])
-            .await
-            .unwrap();
-        assert_eq!(code(cookie(&w, &opened).await), Some(Code::Unauthenticated), "a method that it does not know");
+        let stored = row(&w, &opened).await.row;
+        assert_eq!((stored.method, stored.credential.as_slice()), (Method::EmailLink, [].as_slice()));
     });
 }
 
@@ -447,5 +443,65 @@ fn a_passkey_makes_the_session_fresh_and_keeps_its_method() {
         done(&w, passkey::remove(&ctx, &w.store, &mut draws, fresh, &alice.soft.credential_id, None).await.unwrap())
             .await;
         assert_eq!(row(&w, &next).await.row.proved_at, UnixTime(0), "the removed passkey does not keep it fresh");
+    });
+}
+
+#[test]
+fn a_policy_with_another_provider_ends_the_session_with_the_browser_limits() {
+    block_on(async {
+        let mut w = open();
+        let jane = signed_in(&w, mailed(&w, JANE).await.link()).await.user;
+        let key = SigningKey::ed25519(&[5; 32]);
+        let native = Bind::Key { jkt: key.public().thumbprint(), native: true };
+        let l = w.config.limits;
+        assert!(l.browser_idle < l.without_passkey_idle && l.browser_absolute < l.without_passkey_absolute);
+        let alive = async |w: &World, o: &Opened, bind: Bind| match bind {
+            Bind::Cookie => cookie(w, o).await.is_ok(),
+            Bind::Key { .. } => {
+                let proof = proof(w, &key, Some(&o.token));
+                session::authenticate_key(&w.ctx(), &w.store, &o.token, &proof).await.is_ok()
+            }
+        };
+        for bind in [Bind::Cookie, native] {
+            for age in [l.browser_idle, l.browser_absolute] {
+                w.config.policy.external.clear();
+                let opened = open_session(&w, jane.id, bind).await.unwrap();
+                let found = row(&w, &opened).await;
+                let now = w.ctx().now;
+                let (created, renewed) = if age == l.browser_idle { (now, now) } else { (now, now.plus(age)) };
+                w.store.commit(vec![found.replace(Session { created, renewed, ..found.row.clone() })]).await.unwrap();
+                let tokens = w.store.find_by::<Token>("session", Some(opened.session).store()).await.unwrap();
+                let long = |t: &Stored<Token>| t.replace(Token { expires: now.plus(365 * DAY), ..t.row.clone() });
+                w.store.commit(tokens.iter().map(long).collect()).await.unwrap();
+                w.clock.advance(age);
+                w.config.policy.external = vec!["https://id.example.com".into()];
+                assert!(!alive(&w, &opened, bind).await, "{bind:?} {age}");
+                w.config.policy.external.clear();
+                assert!(alive(&w, &opened, bind).await, "{bind:?} {age}: only because of the policy");
+            }
+        }
+    });
+}
+
+#[test]
+fn without_the_setting_a_session_ends_soon_when_the_account_has_a_passkey() {
+    block_on(async {
+        let mut w = world(EmailLinks { with_passkey: true, ..EmailLinks::default() });
+        let alice = Person::join(&w, 1, "alice@example.com").await;
+        let key = SigningKey::ed25519(&[5; 32]);
+        let bind = Bind::Key { jkt: key.public().thumbprint(), native: true };
+        let page = open_session(&w, alice.id, Bind::Cookie).await.unwrap();
+        let app = open_session(&w, alice.id, bind).await.unwrap();
+        let renew = async |w: &World| {
+            let proof = proof(w, &key, Some(&app.token));
+            session::renew(&w.ctx(), &w.store, &mut w.draws(), &app.token, &proof).await.map(|_| ())
+        };
+        w.clock.advance(300);
+        assert!(cookie(&w, &page).await.is_ok() && renew(&w).await.is_ok());
+        w.config.email_links = Some(EmailLinks::default());
+        assert_eq!(code(renew(&w).await), Some(Code::Unauthenticated), "the access token is the last one");
+        w.clock.advance(300);
+        assert_eq!(code(cookie(&w, &page).await), Some(Code::Unauthenticated), "at most 5 minutes");
+        assert!(alice.who(&w).await.is_ok(), "a session with the passkey stays");
     });
 }

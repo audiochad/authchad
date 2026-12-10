@@ -339,8 +339,7 @@ struct Me {
     tenant: Tenant,
     session: Option<SessionId>,
     proved_at: Option<UnixTime>,
-    /// How the person opened this session.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// How the person opened this session. `null` for a device and a view.
     method: Option<auth_chad_core::Method>,
     /// Someone views as this user. Show it on every page.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -499,8 +498,7 @@ struct SessionRow {
     current: bool,
     /// Someone else views as this user.
     view: bool,
-    /// How the person opened it.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// How the person opened it. `null` for a view.
     method: Option<auth_chad_core::Method>,
     /// The passkey that opened it, as in the list of passkeys.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -518,15 +516,10 @@ async fn sessions<A: Service>(who: InPerson, State(auth): St<A>) -> Result<Json<
         renewed: s.renewed,
         current: Some(s.id) == who.0.session(),
         view: s.actor.is_some(),
-        method: method_of(&s),
-        passkey: (method_of(&s) == Some(auth_chad_core::Method::Passkey) && !s.credential.is_empty())
-            .then(|| b64(&s.credential)),
+        method: s.actor.is_none().then_some(s.method),
+        passkey: (s.actor.is_none() && !s.credential.is_empty()).then(|| b64(&s.credential)),
     };
     Ok(Json(rows.into_iter().map(|s| row(s.row)).collect()))
-}
-
-fn method_of(s: &auth_chad_core::rows::Session) -> Option<auth_chad_core::Method> {
-    auth_chad_core::Method::of(&s.credential).filter(|_| s.actor.is_none())
 }
 
 #[derive(Deserialize)]
@@ -648,17 +641,21 @@ struct AddFinish {
     recovery_verifier_mldsa: Option<String>,
 }
 
-/// The first passkey of an account: the ceremony carries the permission of the emailed proof.
-async fn add_first<A: Service>(p: &Parts<'_, A>, seen: &Seen, who: &Authenticated, b: &AddFinish) -> Result<()> {
+/// The first passkey of an account: the ceremony carries the permission of the emailed proof. The answer is a new session,
+/// as after a signup.
+async fn add_first<A: Service>(p: &Parts<'_, A>, seen: &Seen, who: &Authenticated, b: &AddFinish) -> Result<Response> {
     crate::email::links(p)?;
     let mldsa = b.recovery_verifier_mldsa.as_deref();
     let verifier = b.recovery_verifier.map(|ed25519| crate::recover::verifier(ed25519, mldsa)).transpose()?;
-    let notify = notice_address(p, who.in_person()?).await?;
+    let user = who.in_person()?;
+    let notify = notice_address(p, user).await?;
     let (ctx, mut draws) = (seen.ctx(p, Tenant::ROOT), p.draws());
     let (verifier, notify) = (verifier.as_ref(), notify.as_deref());
     let done =
-        signup::first_passkey_finish(&ctx, p.store, &mut draws, who, &b.ceremony, &b.credential, verifier, notify);
-    Ok(p.store.commit(done.await?.writes).await?)
+        signup::first_passkey_finish(&ctx, p.store, &mut draws, who, &b.ceremony, &b.credential, verifier, notify)
+            .await?;
+    p.store.commit(done.writes).await?;
+    Ok(opened(p, user, done.out.session, done.out.bind, None))
 }
 
 async fn add_finish<A: Service>(
@@ -667,15 +664,14 @@ async fn add_finish<A: Service>(
     fresh: core::result::Result<FreshLogin<SENSITIVE>, Refused>,
     State(auth): St<A>,
     Json(b): Json<AddFinish>,
-) -> Result<axum::http::StatusCode> {
+) -> Result<Response> {
     let p = auth.auth();
     e2ee::expect(p.e2ee, b.envelope.as_ref())?;
     let fresh = match fresh {
         Ok(fresh) => fresh,
         // Only an account without a passkey comes here with a ceremony that works.
         Err(Refused(Code::StepUp)) if who.0.proved_at().is_none() && crate::email::links(&p).is_ok() => {
-            add_first(&p, &seen, &who.0, &b).await?;
-            return Ok(axum::http::StatusCode::CREATED);
+            return add_first(&p, &seen, &who.0, &b).await;
         }
         Err(e) => return Err(e),
     };
@@ -689,7 +685,7 @@ async fn add_finish<A: Service>(
         done.writes.push(e2ee::passkey(&ctx, user, &b.credential.id, envelope)?);
     }
     p.store.commit(done.writes).await?;
-    Ok(axum::http::StatusCode::CREATED)
+    Ok(axum::http::StatusCode::CREATED.into_response())
 }
 
 async fn remove<A: Service>(

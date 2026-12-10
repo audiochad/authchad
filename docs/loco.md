@@ -167,6 +167,10 @@ invite mail in `Accounts::send`, and its page reads `?invite=` at `/signup`.
 
 ## Upgrading
 
+The release after 0.8.0 has schema version 10: add one more migration that calls `upgrade`, as in step 1 below, and run
+it before the new version starts ([start](recipes/start.md#upgrading-to-schema-version-10)). The example has it as
+`m20261209_000004_auth_chad_upgrade`.
+
 From 0.4.0 to 0.6.0 the schema goes from version 7 to version 9. The steps and their reasons are in
 [start](recipes/start.md#upgrading-from-040-to-060). In a Loco application:
 

@@ -169,11 +169,13 @@ mod tests {
         let up = run(&args("schema sqlite --from 7 --prefix my_")).unwrap().0;
         assert!(up.contains("ALTER TABLE \"my_device_requests\" ADD COLUMN \"enc_suite\" TEXT;"), "{up}");
         assert!(up.contains("ALTER TABLE \"my_recovery_keys\" ADD COLUMN \"mldsa\" BLOB;"), "{up}");
-        assert!(up.contains("UPDATE \"my_meta\" SET \"version\" = 9;") && !up.contains("CREATE TABLE \"my_users\""));
+        assert!(up.contains("UPDATE \"my_meta\" SET \"version\" = 10;") && !up.contains("CREATE TABLE \"my_users\""));
         let pg = run(&args("schema postgres --from 8 --schema app")).unwrap().0;
         assert!(pg.contains("ALTER TABLE \"app\".\"auth_recovery_keys\" ADD COLUMN \"mldsa\" BYTEA;"), "{pg}");
         assert!(!pg.contains("enc_suite"));
-        assert!(run(&args("schema sqlite --from 9")).unwrap().0.contains("nothing to do"));
+        let nine = run(&args("schema postgres --from 9")).unwrap().0;
+        assert!(nine.contains("\"auth_sessions\" ADD COLUMN \"method\" TEXT NOT NULL DEFAULT 'passkey';"), "{nine}");
+        assert!(run(&args("schema sqlite --from 10")).unwrap().0.contains("nothing to do"));
         for bad in [
             "schema sqlite --from 5",
             "schema sqlite --from 99",

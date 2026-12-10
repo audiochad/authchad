@@ -40,6 +40,21 @@ fn auth(master: &[u8; 32]) -> Result<Arc<Auth<SqliteStore>>, Box<dyn std::error:
 
 A whole application: `rust/examples/minimal`.
 
+## Upgrading to schema version 10
+
+The release after 0.8.0 has schema version 10, also for an application without email links. It adds the required column
+`method` to the sessions. The sessions that exist get `passkey`, and nobody has to log in again.
+
+1. **Upgrade the tables, as a deploy step.** Run `SqliteStore::create` or `auth_chad::postgres::migrate`, or the SQL of
+   `auth-chad schema sqlite --from 9` (or `postgres`). With SeaORM, add a new migration that calls
+   `auth_chad::sea_orm::upgrade(conn, &prefix, &[])` ([Loco](../loco.md#upgrading)).
+2. **Deploy the new version** on every server. A server of 0.8.0 that still runs can write sessions until it stops. It
+   cannot start again: it refuses the schema version.
+3. **Then turn on [email links](email-links.md)**, if you want them.
+
+To go back to 0.8.0, restore the backup from before step 1, or delete the sessions whose `method` is not `passkey`, drop
+the column and set `version` in `auth_meta` to 9. Without the deletion, 0.8.0 accepts the sessions by email link.
+
 ## Upgrading from 0.4.0 to 0.6.0
 
 0.4.0 has schema version 7, and 0.5.0 and 0.6.0 have schema version 9. The new columns hold the suite of device

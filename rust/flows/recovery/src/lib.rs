@@ -348,7 +348,7 @@ pub async fn undo(
         writes.push(passkey.delete());
     }
     for s in reader.find_by::<Session>("user", user.store()).await? {
-        if Method::of(&s.row.credential) != Some(Method::Passkey) && s.row.created >= at {
+        if s.row.method != Method::Passkey && s.row.created >= at {
             writes.push(Write::delete_where::<Token>("session", s.row.id.store()));
             writes.push(s.delete());
         }

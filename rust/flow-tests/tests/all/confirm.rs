@@ -2,10 +2,13 @@
 
 use auth_chad_account::{self as account, DELETE_ACTION};
 use auth_chad_core::row::Field;
-use auth_chad_core::rows::{Outbox as Entry, RecoveryKey, Session, User};
+use auth_chad_core::rows::{
+    ApiKey, AuthCode, CodeKind, Grant, Outbox as Entry, RecoveryKey, Session, Token, TokenKind, User,
+};
 use auth_chad_core::store::settle;
 use auth_chad_core::{
-    Authenticated, Code, EmailLinks, EmailProof, Error, Limits, Method, Proved, Reader as _, Store as _, UserId, Write,
+    Authenticated, Code, EmailLinks, EmailProof, Error, GrantId, KeyId, Limits, Method, Proved, Reader as _, SessionId,
+    Store as _, Tenant, UserId, WithoutPasskey, Write,
 };
 use auth_chad_email::confirm::{check, start};
 use auth_chad_email::sign_in::{self, Answer};
@@ -35,7 +38,7 @@ async fn world(links: EmailLinks) -> World {
 }
 
 async fn log_in(w: &World, user: UserId) -> Opened {
-    let proved = Proved::without_passkey(user, Method::EmailLink);
+    let proved = Proved::without_passkey(user, WithoutPasskey::EmailLink);
     done(w, session::open(&w.ctx(), &w.store, &mut w.draws(), &proved, Bind::Cookie).await.unwrap()).await
 }
 
@@ -194,13 +197,18 @@ fn the_first_passkey_replaces_the_email_link_and_ends_the_other_sessions() {
             let to = Some("jane@example.com");
             let made =
                 first_passkey_finish(&ctx, &w.store, &mut draws, &jane, &options.ceremony, &new, verifier.as_ref(), to);
-            done(&w, made.await.unwrap()).await;
-            assert_eq!(passkey::list(&w.store, JANE).await.unwrap().len(), 1);
+            let made = done(&w, made.await.unwrap()).await;
+            assert_eq!((passkey::list(&w.store, JANE).await.unwrap().len(), made.bind), (1, Bind::Cookie));
             let key = w.store.get::<RecoveryKey>(&[JANE.store()]).await.unwrap();
             assert_eq!(key.is_some(), !keep);
-            assert!(who(&w, &here).await.is_ok(), "the session that added it stays");
+            assert_eq!(code(who(&w, &here).await), Some(Code::Unauthenticated), "its cookie has a new value");
             assert_eq!(who(&w, &there).await.is_ok(), keep);
-            assert_eq!(who(&w, &here).await.unwrap().fresh::<900>(ctx.now), Err(Error(Code::StepUp)));
+            let next = who(&w, &made.session).await.unwrap();
+            assert_eq!((next.method(), next.proved_at()), (Some(Method::Passkey), Some(ctx.now)), "as after a signup");
+            let row = w.store.get::<Session>(&[made.session.session.store()]).await.unwrap().unwrap().row;
+            assert_eq!(row.credential, soft.credential_id);
+            let left = if keep { 2 } else { 1 };
+            assert_eq!((w.store.count("sessions"), w.store.count("tokens")), (left, left));
             let again = first_passkey_start(&ctx, &w.store, &mut draws, &right, NAMES).await;
             assert_eq!(code(again), Some(Code::StepUp), "only the first");
         }
@@ -240,5 +248,119 @@ fn a_sign_in_and_the_first_passkey_at_the_same_moment_do_not_both_succeed() {
             assert!(w.store.commit(two).await.is_err(), "a new session must not survive the first passkey unseen");
             assert_eq!(w.store.find_by::<Session>("user", JANE.store()).await.unwrap().len(), 1);
         }
+    });
+}
+
+/// What a thief of the mailbox can leave behind: a connected app with its refresh token, a code of another one, a
+/// sign-in mail, and, if the application makes one, an API key.
+async fn leave_behind(w: &World) {
+    let now = w.ctx().now;
+    let later = now.plus(Limits::PROFILE.email_link);
+    let grant = Grant {
+        id: GrantId([3; 16]),
+        tenant: Tenant::ROOT,
+        user: JANE,
+        client: "reader".into(),
+        scope: "notes:read".into(),
+        audience: "https://api.example.com".into(),
+        jkt: None,
+        created: now,
+        last_used: now,
+    };
+    let token = Token {
+        hash: [4; 32],
+        kind: TokenKind::Refresh,
+        tenant: Tenant::ROOT,
+        user: Some(JANE),
+        device: None,
+        session: None,
+        grant: Some(grant.id),
+        jkt: None,
+        used: false,
+        expires: later,
+    };
+    let waiting = |n, kind| AuthCode {
+        hash: [n; 32],
+        kind,
+        tenant: Tenant::ROOT,
+        user: Some(JANE),
+        client: String::new(),
+        data: "jane@example.com".into(),
+        grant: None,
+        expires: later,
+    };
+    let key = ApiKey {
+        hash: [7; 32],
+        id: KeyId([7; 16]),
+        tenant: Tenant::ROOT,
+        user: JANE,
+        name: "script".into(),
+        scope: String::new(),
+        created: now,
+        expires: later,
+        last_used: None,
+        last_ip: None,
+    };
+    let codes = [waiting(5, CodeKind::Code), waiting(6, CodeKind::SignIn)];
+    let mut writes = vec![Write::insert(grant), Write::insert(token), Write::insert(key)];
+    writes.extend(codes.map(Write::insert));
+    w.store.commit(writes).await.unwrap();
+}
+
+#[test]
+fn the_first_passkey_ends_what_the_mailbox_opened() {
+    block_on(async {
+        for keep in [false, true] {
+            let w = world(EmailLinks { with_passkey: keep, ..EmailLinks::default() }).await;
+            let jane = who(&w, &log_in(&w, JANE).await).await.unwrap();
+            leave_behind(&w).await;
+            let right = proof(&w, &jane, FIRST_PASSKEY).await;
+            let (ctx, mut draws) = (w.ctx(), w.draws());
+            let options = first_passkey_start(&ctx, &w.store, &mut draws, &right, NAMES).await.unwrap();
+            let new = new_credential(&World::passkey(3), &options);
+            let key = RECOVERY;
+            let made =
+                first_passkey_finish(&ctx, &w.store, &mut draws, &jane, &options.ceremony, &new, key.as_ref(), None);
+            done(&w, made.await.unwrap()).await;
+            let left = ["grants", "codes", "api_keys"].map(|t| w.store.count(t));
+            assert_eq!(left, if keep { [1, 2, 1] } else { [0, 0, 0] });
+            let refresh = w.store.get::<Token>(&[[4u8; 32].store()]).await.unwrap();
+            assert_eq!(refresh.is_some(), keep, "the refresh token of the connected app");
+        }
+    });
+}
+
+#[test]
+fn a_session_in_a_tenant_does_not_add_the_first_passkey() {
+    block_on(async {
+        let w = world(EmailLinks::default()).await;
+        let opened = log_in(&w, JANE).await;
+        let found = w.store.get::<Session>(&[opened.session.store()]).await.unwrap().unwrap();
+        let child = Session { id: SessionId([8; 16]), parent: Some(opened.session), ..found.row.clone() };
+        w.store.commit(vec![Write::insert(child)]).await.unwrap();
+        let right = EmailProof::assert(JANE, SessionId([8; 16]), FIRST_PASSKEY);
+        let refused = first_passkey_start(&w.ctx(), &w.store, &mut w.draws(), &right, NAMES).await;
+        assert_eq!(code(refused), Some(Code::Forbidden));
+    });
+}
+
+#[test]
+fn a_passkey_since_the_proof_stops_the_deletion() {
+    block_on(async {
+        let w = world(EmailLinks { delete_account: true, ..EmailLinks::default() }).await;
+        let jane = who(&w, &log_in(&w, JANE).await).await.unwrap();
+        let right = proof(&w, &jane, DELETE_ACTION).await;
+        let first = proof(&w, &jane, FIRST_PASSKEY).await;
+        let (ctx, mut draws) = (w.ctx(), w.draws());
+        let typed = "jane@example.com";
+        let before = account::delete_confirmed(&ctx, &w.store, &mut draws, &right, typed).await.unwrap();
+        let options = first_passkey_start(&ctx, &w.store, &mut draws, &first, NAMES).await.unwrap();
+        let (new, key) = (new_credential(&World::passkey(3), &options), RECOVERY);
+        let made = first_passkey_finish(&ctx, &w.store, &mut draws, &jane, &options.ceremony, &new, key.as_ref(), None);
+        done(&w, made.await.unwrap()).await;
+        assert_eq!(code(settle(&w.store, before).await), Some(Code::Conflict), "at the same moment");
+        let after = account::delete_confirmed(&ctx, &w.store, &mut draws, &right, typed).await;
+        assert_eq!(code(after), Some(Code::StepUp));
+        assert_eq!(w.store.count("users"), 1);
     });
 }

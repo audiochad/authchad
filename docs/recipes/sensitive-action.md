@@ -63,3 +63,21 @@ passkey gets `step_up_required` there: use `stepUp`.
 
 This is weaker than a passkey: whoever has the session and the mailbox can do the action. Keep `FreshLogin` for what the
 mailbox must not decide. Queue your own notice mail in the commit of the action, see [mail](mail.md).
+
+The proof is checked before your handler runs. The person can add a first passkey between that check and your commit, and
+the proof still counts. If the mailbox must not decide the action then, read the passkeys again in the handler, and
+require the version of the user in your commit. The first passkey changes that version, so one of the two commits fails:
+
+```rust
+use auth_chad::core::row::Field as _;
+use auth_chad::core::rows::User;
+use auth_chad::{Code, Error, Store, UserId, Write, passkey};
+
+async fn still_without_passkey(store: &impl Store, user: UserId) -> Result<Write, Error> {
+    let owner = store.get::<User>(&[user.store()]).await?.ok_or(Code::NotFound)?;
+    if !passkey::list(store, user).await?.is_empty() {
+        return Err(Code::StepUp.into());
+    }
+    Ok(owner.require()) // commit it with the writes of the action
+}
+```

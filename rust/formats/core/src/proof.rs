@@ -1,7 +1,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::{Code, DeviceId, Error, GrantId, KeyId, Method, SessionId, Tenant, UnixTime, UserId};
+use crate::{Code, DeviceId, Error, GrantId, KeyId, Method, SessionId, Tenant, UnixTime, UserId, WithoutPasskey};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Subject {
@@ -168,6 +168,7 @@ impl Authenticated {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Proved {
     user: UserId,
+    method: Method,
     credential: Vec<u8>,
     at: UnixTime,
     external: Option<String>,
@@ -178,13 +179,13 @@ impl Proved {
     /// For passkey code and tests. An application never calls this.
     #[doc(hidden)]
     pub const fn assert(user: UserId, credential: Vec<u8>, at: UnixTime) -> Self {
-        Self { user, credential, at, external: None, joined: None }
+        Self { user, method: Method::Passkey, credential, at, external: None, joined: None }
     }
 
     /// For sign-in code without a passkey. The session that it opens has no passkey use, so it is never fresh.
     #[doc(hidden)]
-    pub fn without_passkey(user: UserId, method: Method) -> Self {
-        Self::assert(user, method.mark().into(), UnixTime(0))
+    pub fn without_passkey(user: UserId, method: WithoutPasskey) -> Self {
+        Self { method: method.into(), ..Self::assert(user, Vec::new(), UnixTime(0)) }
     }
 
     /// For signup code: the issuer that gave the permission. Its row is in the same commit, so a reader cannot see it.
@@ -215,7 +216,11 @@ impl Proved {
         self.user
     }
 
-    /// The ID of the passkey, or the mark of another [`Method`].
+    pub const fn method(&self) -> Method {
+        self.method
+    }
+
+    /// The ID of the passkey. Empty for another [`Method`].
     pub fn credential(&self) -> &[u8] {
         &self.credential
     }

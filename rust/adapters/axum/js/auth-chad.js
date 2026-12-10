@@ -94,7 +94,7 @@ export async function stepUp(action) {
 }
 
 // Adds a passkey. Needs a recent passkey. The first one of an account takes `proof`, the `{ state, code }` of
-// `confirmByEmail("add_passkey")`, and the answer can have a `recovery_key` to show once, as at a signup.
+// `confirmByEmail("add_passkey")`. A new session then replaces this one, and the answer can have a `recovery_key` to show once, as at a signup.
 export async function addPasskey({ userName, displayName, proof }) {
   const options = await call("POST", "passkeys/start", { user_name: userName, display_name: displayName }, proofHeaders(proof));
   return finishNew("passkeys", options);

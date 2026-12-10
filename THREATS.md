@@ -59,13 +59,16 @@ that turns it on accepts that the mailbox is the credential of an account withou
 | A thief of a database copy | Only hashes of tokens. A mail that waits in the outbox is readable for some seconds, at most some minutes |
 | A thief of the link, for example from a forwarded mail | Signs in within 10 minutes if the link was not used. The thief knows the address |
 | A phisher who asks for a mail and for the code on a look-alike page | **Not stopped.** The person gives the code away. The link has no such path; a passkey stops it |
-| A thief of the mailbox | **Not stopped** for an account without a passkey. An account with a passkey is safe while `with_passkey` is off |
+| A thief of the mailbox | **Not stopped** for an account without a passkey. While `with_passkey` is off, the first passkey of the owner ends what the thief opened: sessions, connected apps with their refresh tokens, and codes and links that wait. After it, the mailbox opens nothing |
+| `with_passkey` is turned off later | The sessions by email link of accounts with a passkey end at their next renewal, in 5 to 15 minutes. Connected apps stay until the application ends them |
+| The option is turned off | Its sessions are refused at once. **Connected apps stay**, and their refresh has no end. The application ends them ([recipe](docs/recipes/email-links.md#turning-it-off)) |
+| An older server runs after a rollback | It refuses the schema version, so it does not accept sessions by email link as passkey sessions |
 | Somebody makes an account for another person's address first | An account by email link needs the mail. An invite that names an address must go to that address alone, above all with `with_passkey` |
 | A thief of the session | 30 days without use and one year in all; no fresh login. The owner sees the session and can end it. A sensitive action also needs the code of a second mail |
 | A thief of the session asks for a code and waits for the owner to type it | The code works only with the state that the thief has, and the mail names the action. **Not stopped** if the owner gives the code away |
 | A proof for one action is used for another, in another session, or twice | Refused: the MAC covers the session and the action, and the first use commits a mark |
 | A thief of the mailbox and the session adds a passkey | **Not stopped** for an account without a passkey. The notice goes to the same mailbox. With a passkey, the mailbox alone adds none |
-| A sign-in by mail at the moment of the first passkey | One of the two commits fails, so no session escapes the end of the others |
+| A sign-in by mail, a consent or a deletion by mail at the moment of the first passkey | One of the two commits fails, so nothing escapes the end of the others. An action of the application with `Confirmed` needs its own check for this |
 
 ## Weakest links, in order
 

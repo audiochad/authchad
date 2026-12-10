@@ -701,10 +701,14 @@ async fn a_person_adds_the_first_passkey_with_an_emailed_proof() {
     assert_eq!(bare.body["error"], "recovery_key_required");
     body["recovery_verifier"] = verifier(4);
     let added = s.call("POST", "/auth/passkeys", &cookie, body).await;
-    assert_eq!(added.status, StatusCode::CREATED, "{}", added.body);
+    assert_eq!(added.status, StatusCode::OK, "{}", added.body);
+    let next = added.cookie.unwrap();
     assert_eq!(s.mails().await.last().unwrap(), "passkey jane@example.com true");
-    assert_eq!(s.call("GET", "/auth/session", &cookie, json!(null)).await.status, StatusCode::OK);
-    assert_eq!(s.call("GET", "/auth/session", &other, json!(null)).await.status, StatusCode::UNAUTHORIZED);
+    let me = s.call("GET", "/auth/session", &next, json!(null)).await;
+    assert_eq!((&me.body["method"], me.body["proved_at"].is_u64()), (&json!("passkey"), true));
+    for old in [&cookie, &other] {
+        assert_eq!(s.call("GET", "/auth/session", old, json!(null)).await.status, StatusCode::UNAUTHORIZED);
+    }
     s.clock.advance(60);
     ask(&s, "jane@example.com").await;
     assert_eq!(s.app.mails.lock().unwrap().last().unwrap(), "known sign_in jane@example.com");

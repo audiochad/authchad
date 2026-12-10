@@ -11,7 +11,8 @@ A person deletes their own account. It is optional for an application, and off u
   account's identifier as the person typed it (case and spaces around it do not matter). An account without an
   identifier types `delete`. Another text is refused with `unconfirmed`.
 - An application MAY also accept an emailed proof of the action `delete_account` from a person without a passkey
-  ([19](19-email-links.md#emailed-proof)). It is off by default.
+  ([19](19-email-links.md#emailed-proof)). It is off by default. If the account has a passkey by then, the answer is
+  `step_up_required`.
 - One commit deletes the library's rows of the account: sessions, tokens, user devices and their tokens, passkeys,
   envelopes ([12](12-e2ee.md)) and the recovery key where they exist, recoveries, grants and codes of connected apps,
   API keys, outside identities, the open invites that the user made, memberships ([14](14-tenants.md)), the user's

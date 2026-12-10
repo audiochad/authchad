@@ -15,8 +15,7 @@ WebAuthn Level 3, with the following policy.
 - `residentKey: required`, `userVerification: required`, `attestation: none`.
 - The public key has exactly the required COSE parameters.
 - The client sends `excludeCredentials` for a user that has passkeys.
-- A credential ID is unique in the realm, at most 1023 bytes. One that starts with `method:` is refused: sessions use
-  these values for other methods ([19](19-email-links.md#the-session)).
+- A credential ID is unique in the realm, at most 1023 bytes.
 - The WebAuthn user handle is the user ID. It is not personal data.
 
 ## Registration and the recovery key

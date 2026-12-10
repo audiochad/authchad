@@ -10,23 +10,29 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.0", fea
 
 ## Unreleased
 
+- **Schema version 10, for every application:** the required column `sessions.method` (spec 10 and 19). Existing sessions
+  get `passkey`. Run the migration step before the new version starts; a server of an older release then refuses to
+  start. Recipe `start`, section "Upgrading to schema version 10". With SeaORM or Loco, add a migration that calls
+  `upgrade`. **Breaking (minor version):** a literal of `rows::Session` needs `method`.
 - **Email links in the clients:** the script `auth-chad.js` and the TypeScript client have `signInByEmail`,
   `signInWithLink`, `signInWithCode`, `confirmByEmail` and `proofHeaders`, and a `proof` for `addPasskey` and
   `deleteAccount` (new in the script). The Rust client has `sign_in_by_email`, `sign_in_with_code` and
-  `confirm_by_email`. In TypeScript, `addPasskey` answers `{ recoveryKey? }`, and `Me` and `SessionRow` have `method`. The
+  `confirm_by_email`. In TypeScript, `addPasskey` answers `{ recoveryKey? }`, and `Me` and `SessionRow` have `method` (`null`
+  for a device, a view and a server from before). The
   minimal example has a page for it (`MINIMAL_LINKS=1`), and the Loco example connects rows from before.
 - **A fresh proof by email, for people without a passkey** (spec 19): `POST confirm/email` mails a code for one named
   action of one session, and the request for the action carries it in the header `email-proof`. The extractor
   `Confirmed<A>` accepts it or a recent passkey use; `FreshLogin` never does. It adds the first passkey of an account
   through `passkeys/start` and `passkeys`, and deletes an account if `EmailLinks::delete_account` is on. The first
-  passkey stops the email link for the account unless `EmailLinks::with_passkey` is on. **API additions:** `Action`,
+  passkey opens a new session with it. Unless `EmailLinks::with_passkey` is on, it also stops the email link for the
+  account, and ends its other sessions, connected apps and API keys. **API additions:** `Action`,
   `Confirmed`, `Confirmation`, `Caller::confirmed`, `EmailProof`, `auth_chad_email::confirm`,
   `auth_chad_account::delete_confirmed`, `auth_chad_signup::{first_passkey_start, first_passkey_finish}`.
 - **Sign-in by email link, as an opt-in** (spec 19, decision 007, recipe `email-links`): `Config::with_email_links` with
   email identity turns on `POST sign-in/email` and `POST sign-in/email/finish`. The mail has a link and a code, for 10
   minutes and one use. `EmailLinks::new_accounts` creates accounts, and `EmailLinks::with_passkey` lets an account with a
   passkey use it too. The session has the method `email_link`, 30 days without use, one year in all, and is never fresh.
-  Off by default, never with end-to-end encryption, no schema change. **API additions:** `EmailLinks`, `Method`,
+  Off by default, never with end-to-end encryption. **API additions:** `EmailLinks`, `Method`, `WithoutPasskey`,
   `Authenticated::method`, `Proved::without_passkey`, `Limits::{email_link, without_passkey_idle,
   without_passkey_absolute}`, `Hooks::{may_join, commit_sign_in}`, `SignedIn`, `auth_chad_email::sign_in`,
   `CodeKind::SignIn`. `GET session` and `GET sessions` have the field `method`. **Breaking (minor version):** `Mail` has

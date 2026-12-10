@@ -133,7 +133,7 @@ fn the_owner_can_take_the_account_back() {
         let secret = attempt(&w, made).await.unwrap().secret;
         assert_eq!(code(recovery::undo(&w.ctx(), &w.store, &mut draws, &theirs).await), Some(Code::Forbidden));
         w.config.email_links = Some(auth_chad_core::EmailLinks::default());
-        let mailed = auth_chad_core::Proved::without_passkey(p.id, auth_chad_core::Method::EmailLink);
+        let mailed = auth_chad_core::Proved::without_passkey(p.id, auth_chad_core::WithoutPasskey::EmailLink);
         let by_link = session::open(&w.ctx(), &w.store, &mut draws, &mailed, bind).await;
         let by_link = attempt(&w, by_link).await.unwrap().token;
         let mine = p.login(&w, &p.soft, bind, 1).await.unwrap().token;

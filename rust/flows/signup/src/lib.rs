@@ -18,7 +18,7 @@ use auth_chad_passkey::{CreationOptions, Names, NewCredential, check_new, creati
 use auth_chad_recovery::Verifier;
 use serde::{Deserialize, Serialize};
 
-pub use first::{FIRST_PASSKEY, first_passkey_finish, first_passkey_start, needs_recovery_key};
+pub use first::{Added, FIRST_PASSKEY, first_passkey_finish, first_passkey_start, needs_recovery_key};
 
 const MAX_IDENTIFIER: usize = 254;
 const MAX_NAME: usize = 64;

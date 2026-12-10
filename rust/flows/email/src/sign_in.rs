@@ -13,8 +13,8 @@ use auth_chad_core::row::Field;
 use auth_chad_core::rows::{AuthCode, CodeKind, Passkey, Used, User};
 use auth_chad_core::shared::{counted, ip_bucket, mark};
 use auth_chad_core::{
-    Code, Ctx, Decision, Draws, EmailLinks, Error, Keys, Method, Proved, Reader, SignupMode, Stored, UnixTime, UserId,
-    Write, token_hash,
+    Code, Ctx, Decision, Draws, EmailLinks, Error, Keys, Proved, Reader, SignupMode, Stored, UnixTime, UserId,
+    WithoutPasskey, Write, token_hash,
 };
 
 use crate::{
@@ -254,6 +254,6 @@ pub async fn finish(
     let mut event = ctx.event(draws, Some(user.id), if created { "signup" } else { "login" });
     event.target = Some("email_link".into());
     writes.push(Write::insert(event));
-    let proved = Proved::without_passkey(user.id, Method::EmailLink);
+    let proved = Proved::without_passkey(user.id, WithoutPasskey::EmailLink);
     Ok(Decision { out: Checked::Right(SignedIn { user, address, created, proved }), writes })
 }

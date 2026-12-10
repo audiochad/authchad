@@ -23,7 +23,8 @@ session too. A script on another origin uses a key-bound session.
 
 - Name `__Host-…`, with `Secure`, `HttpOnly`, `Path=/`, `SameSite=Strict`. An application that needs to arrive
   logged in from a link MAY use `Lax`.
-- The value is 256 random bits, stored as a hash. It changes at login, at step-up and when the tenant changes.
+- The value is 256 random bits, stored as a hash. It changes at login, at step-up, at the first passkey of an
+  account ([19](19-email-links.md#the-first-passkey)) and when the tenant changes.
 - A request that can change state MUST have an allowed `Origin`, and `Sec-Fetch-Site: same-origin` if the header is
   present. `GET` changes nothing.
 - A cookie session reaches sensitive handlers only with a fresh login.

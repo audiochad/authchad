@@ -12,8 +12,8 @@ use auth_chad_core::member;
 use auth_chad_core::proof::Claims;
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::{
-    ApiKey, AuthCode, CodeKind, Device, DeviceKind, Envelope, ExternalIdentity, Grant, Session, SessionKind, Token,
-    TokenKind, User,
+    ApiKey, AuthCode, CodeKind, Device, DeviceKind, Envelope, ExternalIdentity, Grant, Passkey, Session, SessionKind,
+    Token, TokenKind, User,
 };
 use auth_chad_core::{
     Authenticated, Binding, Code, Ctx, Decision, Draws, Error, Fresh, Level, Method, Proved, Reader, SessionId, Stored,
@@ -52,24 +52,42 @@ pub struct Opened {
     pub expires_in: u64,
 }
 
-/// The longest time without use, and the longest life. A session without a passkey has its own limits.
+/// The longest time without use, and the longest life. A session without a passkey has its own limits. While the policy
+/// needs a login at another provider, it also has those of a browser session: they decide how often that login is asked.
 fn limits(ctx: &Ctx<'_>, s: &Session) -> (u64, u64) {
     let l = &ctx.config.limits;
-    match (Method::of(&s.credential), s.kind) {
-        (Some(Method::Passkey), SessionKind::Browser | SessionKind::Cookie) => (l.browser_idle, l.browser_absolute),
-        (Some(Method::Passkey), SessionKind::Native) => (l.native_idle, u64::MAX),
+    let browser = (l.browser_idle, l.browser_absolute);
+    let (idle, absolute) = match (s.method, s.kind) {
+        (Method::Passkey, SessionKind::Browser | SessionKind::Cookie) => return browser,
+        (Method::Passkey, SessionKind::Native) => return (l.native_idle, u64::MAX),
         (_, SessionKind::Native) => (l.native_idle.min(l.without_passkey_idle), l.without_passkey_absolute),
         (_, _) => (l.without_passkey_idle, l.without_passkey_absolute),
+    };
+    if ctx.config.policy.external.is_empty() {
+        (idle, absolute)
+    } else {
+        (idle.min(browser.0), absolute.min(browser.1))
     }
 }
 
 /// Does the configuration still accept how this session was opened?
-fn accepted(ctx: &Ctx<'_>, credential: &[u8]) -> bool {
-    match Method::of(credential) {
-        Some(Method::Passkey) => true,
-        Some(Method::EmailLink) => ctx.config.email_links.is_some() && !ctx.config.policy.device_bound_passkeys,
-        None => false,
+const fn accepted(ctx: &Ctx<'_>, method: Method) -> bool {
+    match method {
+        Method::Passkey => true,
+        Method::EmailLink => ctx.config.email_links.is_some() && !ctx.config.policy.device_bound_passkeys,
     }
+}
+
+/// Unless `EmailLinks::with_passkey` is on, a session by email link ends when its account has a passkey. Checked when a
+/// session is renewed or opens another one, so that a request does not need one more read.
+async fn still_without_passkey(ctx: &Ctx<'_>, reader: &impl Reader, s: &Session) -> Result<(), Error> {
+    let both = ctx.config.email_links.is_some_and(|l| l.with_passkey);
+    // The method of a view is the viewer's, whose own session is checked.
+    if s.method == Method::Passkey || s.actor.is_some() || both {
+        return Ok(());
+    }
+    let passkeys = reader.find_by::<Passkey>("user", s.user.store()).await?;
+    if passkeys.is_empty() { Ok(()) } else { Err(Code::Unauthenticated.into()) }
 }
 
 /// The last moment of a session that is not renewed again.
@@ -95,7 +113,7 @@ fn alive(ctx: &Ctx<'_>, s: &Session) -> bool {
         && proof_ok
         && key_ok
         && view_ok
-        && accepted(ctx, &s.credential)
+        && accepted(ctx, s.method)
 }
 
 fn token_row(ctx: &Ctx<'_>, token: &str, s: &Session) -> Token {
@@ -125,6 +143,25 @@ fn opened(ctx: &Ctx<'_>, session: &Session, token: String) -> Opened {
     Opened { session: session.id, token, expires_in }
 }
 
+/// The logins at other providers that the policy needs are recent. `proved` is an issuer whose login is in this commit.
+pub async fn recent_external(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    user: UserId,
+    proved: Option<&str>,
+) -> Result<(), Error> {
+    for issuer in ctx.config.policy.external.iter().filter(|i| proved != Some(i.as_ref())) {
+        let found = reader.find_by::<ExternalIdentity>("user", user.store()).await?;
+        let recent = |i: &Stored<ExternalIdentity>| {
+            i.row.issuer.as_str() == issuer.as_ref() && i.row.checked.age(ctx.now) <= EXTERNAL_MAX_AGE_SECS
+        };
+        if !found.iter().any(recent) {
+            return Err(Code::External.into());
+        }
+    }
+    Ok(())
+}
+
 /// Opens a session for a proved user. Refused when the policy does not accept how the user was proved.
 pub async fn open(
     ctx: &Ctx<'_>,
@@ -133,15 +170,7 @@ pub async fn open(
     proved: &Proved,
     bind: Bind,
 ) -> Result<Decision<Opened>, Error> {
-    for issuer in ctx.config.policy.external.iter().filter(|i| proved.external() != Some(i.as_ref())) {
-        let found = reader.find_by::<ExternalIdentity>("user", proved.user().store()).await?;
-        let recent = |i: &Stored<ExternalIdentity>| {
-            i.row.issuer.as_str() == issuer.as_ref() && i.row.checked.age(ctx.now) <= EXTERNAL_MAX_AGE_SECS
-        };
-        if !found.iter().any(recent) {
-            return Err(Code::External.into());
-        }
-    }
+    recent_external(ctx, reader, proved.user(), proved.external()).await?;
     let member = match proved.joined() {
         Some(t) if t == ctx.tenant => None,
         _ => member::active(ctx, reader, proved.user()).await?,
@@ -153,6 +182,7 @@ pub async fn open(
         tenant: ctx.tenant,
         kind,
         jkt,
+        method: proved.method(),
         credential: proved.credential().to_vec(),
         created: ctx.now,
         renewed: ctx.now,
@@ -220,6 +250,7 @@ async fn enter_from(
     bind: Bind,
 ) -> Result<Decision<Opened>, Error> {
     let parent = root_session(ctx, reader, user, id).await?;
+    still_without_passkey(ctx, reader, &parent.row).await?;
     let member = member::active(ctx, reader, user).await?.ok_or(Code::NotFound)?;
     let (kind, jkt) = kind_of(ctx, bind)?;
     let mut session = Session {
@@ -373,7 +404,7 @@ fn first_party(s: &Session, binding: Binding) -> Authenticated {
         device: None,
         // A viewer did not prove to be this user. Time 0 is no passkey use yet.
         proved_at: (s.actor.is_none() && s.proved_at.0 > 0).then_some(s.proved_at),
-        method: Method::of(&s.credential).filter(|_| s.actor.is_none()),
+        method: s.actor.is_none().then_some(s.method),
         scopes: Vec::new(),
         view: s.actor.zip(s.parent).map(|(by, parent)| View { by, parent, read_only: s.read_only }),
     })
@@ -468,6 +499,7 @@ pub async fn authenticate_cookie(
     still_member(ctx, reader, session.row.user).await?;
     let mut writes = Vec::new();
     if session.row.renewed.age(ctx.now) >= TOUCH_SECS {
+        still_without_passkey(ctx, reader, &session.row).await?;
         writes.push(session.replace(renewed(ctx, &session.row)));
         writes.extend(renew_root(ctx, reader, &session.row).await?);
     }
@@ -486,6 +518,7 @@ pub async fn renew(
     let id = t.session.filter(|_| t.jkt == Some(proof.jkt)).ok_or(Code::Unauthenticated)?;
     let session = load_session(ctx, reader, id).await?;
     still_member(ctx, reader, session.row.user).await?;
+    still_without_passkey(ctx, reader, &session.row).await?;
     let next = draws.token("token");
     let mut writes =
         Vec::from([session.replace(renewed(ctx, &session.row)), Write::insert(token_row(ctx, &next, &session.row))]);
@@ -513,7 +546,7 @@ pub async fn step_up(
     let session = load_session(ctx, reader, id).await?;
     let mut next = session.row.clone();
     next.proved_at = proved.at();
-    if Method::of(&next.credential) == Some(Method::Passkey) {
+    if next.method == Method::Passkey {
         next.credential = proved.credential().to_vec();
     }
     let mut writes = Vec::from([session.replace(next)]);

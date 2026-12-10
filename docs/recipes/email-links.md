@@ -30,8 +30,9 @@ impl Hooks<SqliteStore> for App {
         writes: Vec<Write>,
     ) -> Result<(), Refusal> {
         if signed_in.created {
-            // Find your row with `signed_in.address.key`, and store `signed_in.user.id` in it. No row: make one, or
-            // refuse, for example without the right invite in `app`.
+            // Find your row with `signed_in.address.key`, and store `signed_in.user.id` in it, only if it has no user ID:
+            // `UPDATE … SET user_id = ? WHERE email = ? AND user_id IS NULL`, and refuse unless it changed one row. Never
+            // replace a user ID. No row: make one, or refuse, for example without the right invite in `app`.
             let _ = app;
         }
         Ok(store.commit(writes).await?) // commit_with: your SQL in the same transaction
@@ -95,11 +96,33 @@ mail if you accept the link only.
 
 ## The session
 
-`GET session` and `GET sessions` have `method`: `passkey` or `email_link`; `Authenticated::method` in a handler. A
-session without a passkey lasts 30 days without use and one year in all. `Limits::without_passkey_idle` and
+`GET session` and `GET sessions` have `method`: `passkey`, `email_link`, or `null` for a device and a view;
+`Authenticated::method` in a handler. A session without a passkey lasts 30 days without use and one year in all. `Limits::without_passkey_idle` and
 `without_passkey_absolute` shorten this. `FreshLogin` refuses it with `step_up_required`.
 
-Turn the setting off, and these sessions end at once.
+While `policy.external` names a provider, these sessions also have the limits of a browser session.
+
+## Turning it on
+
+Turn the setting on only when every server runs a release with schema version 10 ([start](start.md#upgrading-to-schema-version-10)).
+
+## Turning it off
+
+Turn the setting off, and these sessions are refused at once. Turn only `with_passkey` off, and
+the sessions by email link of accounts with a passkey end at their next renewal, after 5 to 15 minutes. Both leave the
+connected apps, because their grants do not record a method. End them for each account that has no passkey, or for every
+account that could sign in by mail. This ends the sessions, tokens, connected apps and API keys of one user:
+
+```rust
+use auth_chad::core::CommitError;
+use auth_chad::{Store, UserId, session};
+
+async fn end_all(store: &impl Store, user: UserId) -> Result<(), CommitError> {
+    store.commit(session::end_everything(user).into()).await
+}
+```
+
+`SELECT id FROM auth_users WHERE id NOT IN (SELECT "user" FROM auth_passkeys)` finds the accounts without a passkey.
 
 ## Sensitive actions
 
@@ -113,13 +136,17 @@ Changing the address, approving a device and consent to write scopes still need 
 1. `POST confirm/email` with `{"action": "add_passkey"}`. The person types the code of the mail.
 2. `POST passkeys/start` with the header `email-proof: <state>:<code>`.
 3. `POST passkeys`, as for any passkey. If the answer of step 2 has `recovery_key: true`, also send the
-   `recovery_verifier` of a new recovery key, as at a signup, and show the key to the person.
+   `recovery_verifier` of a new recovery key, as at a signup, and show the key to the person. The answer is a new
+   session with the passkey, as after a login. It replaces the session that asked, so use its cookie or access token.
 
-With `with_passkey` off, the email link then stops for this account, and its other sessions without a passkey end. With
-`with_passkey` on, both ways stay, and the account is as strong as the mailbox.
+Do this in a session of the realm: a session in a tenant is refused.
+
+With `with_passkey` off, the email link then stops for this account. Its other sessions, connected apps and API keys end:
+the person connects an app again. With `with_passkey` on, all of them stay, and the account is as strong as the mailbox.
 
 ## Accounts from before
 
 People of an application with its own users table need no import. Let `may_join` accept the addresses in your table. At
 the first sign-in, `commit_sign_in` gets `created: true` and the proved address: connect the row there. Use your stored
-addresses only if their lower-case form is unique.
+addresses only if their lower-case form is unique. Connect only a row that has no user ID, and never replace one: the
+row of somebody else could get the new account.

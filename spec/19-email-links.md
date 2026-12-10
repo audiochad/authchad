@@ -63,8 +63,9 @@ so the link still works. The event is `signup` or `login`, with the target `emai
 
 ## The session
 
-A session records its **method**: `passkey` or `email_link`. The credential column holds the ID of the passkey, or the
-mark `method:email_link`. A passkey whose ID starts with `method:` is refused. A session with an unknown mark is refused.
+A session records its **method** in a required column: `passkey` or `email_link`. The credential column holds the ID of
+the passkey, and is empty for `email_link`. A session with another method is refused. `GET session` and `GET sessions`
+always have the field `method`. It is `null` for a device and for a view.
 
 | Limit | Upper limit † |
 |---|---|
@@ -73,7 +74,14 @@ mark `method:email_link`. A passkey whose ID starts with `method:` is refused. A
 
 - It has no time of a passkey use, so it never satisfies a fresh login, and a policy with a longest age of the passkey
   use refuses it. A policy that needs passkeys that do not sync refuses it too.
+- While the policy needs a login at another provider ([09](09-external-identity.md)), the limits of a browser session
+  apply too: the lower value counts, also for a native session.
+- While the setting "with passkey" is off, a session of an account that has a passkey is refused. The server checks this
+  when it renews the session and when the session opens one in a tenant. So after a change of the setting, a cookie
+  session works for at most 5 minutes, and a key-bound one until its access token ends (at most 15 minutes).
 - A step-up with a passkey of the account makes it fresh as usual. The method and the limits stay.
+- While the option is off, these sessions are refused. The connected apps that they consented to ([08](08-provider.md))
+  stay: the application ends them if it does not want them.
 - The removal of a passkey ends that freshness in the user's other sessions of this kind. The undo of a recovery
   ([06](06-recovery.md)) ends those that were opened since the recovery.
 
@@ -96,21 +104,30 @@ so the proof is used up also if the action then fails. Of two uses at once, one 
 `ceremony_invalid`. A proof of another action is `step_up_required`. If the account got a passkey since the mail, the
 proof is refused with `step_up_required`.
 
+The account can get a passkey between this check and the commit of the action. The deletion of an account checks it again
+and requires the version of the account. Other actions SHOULD do this if the mailbox must not decide them then.
+
 ## The first passkey
 
 An account without a passkey adds its first one with an emailed proof of the action `add_passkey`. The proof starts the
-ceremony, and the ceremony works in that session only. An account with a passkey needs a fresh login instead: its mailbox
-alone MUST NOT add one. The notice of a new passkey is sent ([03](03-passkeys.md)).
+ceremony, and the ceremony works in that session only. A session in a tenant is refused (`forbidden`). An account with a
+passkey needs a fresh login instead: its mailbox alone MUST NOT add one. The notice of a new passkey is sent
+([03](03-passkeys.md)).
 
 The commit changes the version of the account, as a sign-in by email link does. So of a sign-in and a first passkey at
 the same moment, one fails. What follows depends on the setting "with passkey":
 
-| With passkey | Sign-in by email link | Other sessions without a passkey | Recovery key |
+| With passkey | Sign-in by email link | Other sessions, connected apps, API keys, codes and links that wait | Recovery key |
 |---|---|---|---|
-| off | Stops for this account | End in the same commit | Needed with the passkey if the policy `recovery_key_required` is on and the account has none. Otherwise `recovery_key_required` |
+| off | Stops for this account | End in the same commit, with their tokens | Needed with the passkey if the policy `recovery_key_required` is on and the account has none. Otherwise `recovery_key_required` |
 | on | Goes on | Stay | Not needed |
 
-The session that added the passkey stays, with its method and limits. It is not fresh until the person uses the passkey.
+The session that added the passkey ends, with its sessions in tenants. The same commit opens a new one with the same
+binding, the method `passkey` and the new credential, as after a signup: it is fresh, and it has the limits of a passkey
+session. The answer is this session, with a new cookie value or access token. A policy that needs a login at another
+provider applies to it ([09](09-external-identity.md)): without a recent one, the ceremony does not start.
+
+Devices need no rule here: their approval needs a fresh login, so an account without a passkey has none.
 
 ## Mail
 

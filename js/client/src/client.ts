@@ -44,7 +44,7 @@ export interface Me {
   session: string | null;
   /** When the user last used a passkey in this session. */
   provedAt: number | null;
-  /** How the session was opened; `null` for a device. */
+  /** How the session was opened; `null` for a device, a view, and a server from before this field. */
   method: SessionMethod | null;
   /** Someone views as this user: show it on every page. */
   view?: { by: string; readOnly: boolean };
@@ -86,7 +86,8 @@ export interface SessionRow {
   renewed: number;
   current: boolean;
   view: boolean;
-  method: SessionMethod;
+  /** `null` for a view, and from a server from before this field. */
+  method: SessionMethod | null;
   passkey?: string;
 }
 
@@ -137,7 +138,7 @@ export function proofHeaders(proof?: EmailProof): Record<string, string> {
   return proof ? { "email-proof": `${proof.state}:${proof.code.replace(/[^0-9A-Za-z]/g, "")}` } : {};
 }
 
-/** How a person opened a session. A server from before the email links names none: `passkey`. */
+/** How a person opened a session. */
 export type SessionMethod = "passkey" | "email_link";
 
 export type Json = Record<string, unknown>;
@@ -412,7 +413,7 @@ export class AuthClient {
     if (!(await this.hasSession())) return null;
     try {
       const me = await this.call<{ user: string; tenant: string; session: string | null; proved_at: number | null; method?: SessionMethod | null; view?: { by: string; read_only: boolean } }>("GET", "/session");
-      const out: Me = { user: me.user, tenant: me.tenant, session: me.session, provedAt: me.proved_at, method: me.method === undefined ? "passkey" : me.method };
+      const out: Me = { user: me.user, tenant: me.tenant, session: me.session, provedAt: me.proved_at, method: me.method ?? null };
       if (me.view) out.view = { by: me.view.by, readOnly: me.view.read_only };
       return out;
     } catch (e) {
@@ -442,7 +443,7 @@ export class AuthClient {
   async sessions(): Promise<SessionRow[]> {
     const rows = await this.call<Array<SessionRow & Json>>("GET", "/sessions");
     return rows.map((r) => {
-      const row: SessionRow = { id: r.id, tenant: r.tenant, kind: r.kind, created: r.created, renewed: r.renewed, current: r.current, view: r.view, method: r.method ?? "passkey" };
+      const row: SessionRow = { id: r.id, tenant: r.tenant, kind: r.kind, created: r.created, renewed: r.renewed, current: r.current, view: r.view, method: r.method ?? null };
       if (r.passkey) row.passkey = r.passkey;
       return row;
     });
@@ -459,14 +460,15 @@ export class AuthClient {
 
   /** Adds a passkey. Call it from a click. Needs a fresh login: call {@link stepUp} from an earlier click, because a
    * browser may refuse a second prompt from one click. The first passkey of an account takes the `proof` of
-   * {@link confirmByEmail} with the action `add_passkey` instead. Its answer has `recoveryKey` when the server's policy
+   * {@link confirmByEmail} with the action `add_passkey` instead, and a new session replaces this one. Its answer has `recoveryKey` when the server's policy
    * needs one: show it once. */
   async addPasskey(names: { userName: string; displayName: string; proof?: EmailProof }): Promise<{ recoveryKey?: string }> {
     const options = await this.call<CreationOptions & { recovery_key?: boolean; namespace?: string }>("POST", "/passkeys/start", { user_name: names.userName, display_name: names.displayName }, proofHeaders(names.proof));
     const made = await this.passkeys.create(options);
     const body: Json = { ceremony: options.ceremony, credential: made.credential };
     const recoveryKey = options.recovery_key ? await this.#addRecoveryKey(body, options.namespace) : undefined;
-    await this.call("POST", "/passkeys", body);
+    const opened = await this.call<SessionBody | null>("POST", "/passkeys", body);
+    if (opened) await this.adopt(opened);
     return recoveryKey === undefined ? {} : { recoveryKey };
   }
 

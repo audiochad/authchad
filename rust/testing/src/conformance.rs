@@ -3,7 +3,7 @@
 use auth_chad_core::row::Value;
 use auth_chad_core::rows::{Event, ExternalIdentity, Invite, Session, SessionKind, Token, TokenKind, Used, User};
 use auth_chad_core::store::Query;
-use auth_chad_core::{CommitError, Row, SessionId, Store, Stored, Tenant, UnixTime, UserId, Write};
+use auth_chad_core::{CommitError, Method, Row, SessionId, Store, Stored, Tenant, UnixTime, UserId, Write};
 
 /// Makes one test for each rule. `conformance!(async { store })`, or `conformance!(optional async { Option<store> })`.
 #[macro_export]
@@ -69,6 +69,7 @@ pub async fn rows_round_trip(store: impl Store) {
         tenant: Tenant([9; 16]),
         kind: SessionKind::Cookie,
         jkt: None,
+        method: Method::EmailLink,
         credential: vec![1, 2, 3],
         created: UnixTime(1),
         renewed: UnixTime(2),

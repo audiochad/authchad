@@ -69,7 +69,7 @@ pub async fn delete<const S: u64>(
 }
 
 /// [`delete`] for a person without a passkey, with an emailed proof of [`DELETE_ACTION`]. Refused unless
-/// `EmailLinks::delete_account` is on.
+/// `EmailLinks::delete_account` is on, and if the account has a passkey by now.
 pub async fn delete_confirmed(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
@@ -79,6 +79,10 @@ pub async fn delete_confirmed(
 ) -> Result<Decision<Deleted>, Error> {
     let on = ctx.config.email_links.is_some_and(|l| l.delete_account);
     if !on || proof.action() != DELETE_ACTION {
+        return Err(Code::StepUp.into());
+    }
+    // The account can have a passkey since the proof. The deletion depends on the user's version, which the first one changes.
+    if !reader.find_by::<Passkey>("user", proof.user().store()).await?.is_empty() {
         return Err(Code::StepUp.into());
     }
     remove(ctx, reader, draws, proof.user(), confirm).await

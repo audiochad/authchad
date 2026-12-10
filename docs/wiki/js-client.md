@@ -109,7 +109,7 @@ await auth.logout();
 | The current user | `session()`: `{ user, tenant, session, provedAt, method, view? }` or `null` |
 | Sessions | `sessions()`, `endSession(id)` |
 | A fresh login for one action | `stepUp(action)`, `withStepUp(action, f)` |
-| Passkeys | `passkeyList()`, `addPasskey({ userName, displayName, proof? })`, `removePasskey(id)` |
+| Passkeys | `passkeyList()`, `addPasskey({ userName, displayName, proof? })` (with a `proof`, the client also takes over the new session), `removePasskey(id)` |
 | A new recovery key | `newRecoveryKey()`: the text to show once |
 | Make an older recovery key's verifier composite | `upgradeRecoveryKey(text)`: the person types the key once; ask when `recovery()` has `has_key` and not `key_composite`. Needs a fresh login |
 | Recovery with the key | `recoverWithKey({ identifier, displayName, key })` |

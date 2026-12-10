@@ -531,6 +531,10 @@ impl<const SECS: u64> Confirmation<SECS> {
 /// A passkey use in the last `SECS` seconds, or, for a person without a passkey, an emailed proof of the action `A` in the
 /// header `email-proof`. Otherwise the answer is `step_up_required`. It is weaker than [`FreshLogin`]: name it only for an
 /// action that the mailbox may confirm.
+///
+/// The proof is checked before the handler runs. The account can get its first passkey between the check and the handler's
+/// commit. If the mailbox must not decide the action then, read the passkeys again and require the user's version in that
+/// commit, as `auth_chad_account::delete_confirmed` does.
 #[derive(Clone, Debug)]
 pub struct Confirmed<A, const SECS: u64 = 900>(pub Confirmation<SECS>, PhantomData<fn() -> A>);
 

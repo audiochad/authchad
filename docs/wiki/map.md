@@ -94,7 +94,7 @@ flowchart TB
 
 1. `formats` depend on `formats` only. `flows` depend on `formats`. Adapters depend on both.
 2. A flow depends on no other flow, with these exceptions: `signup` and `recovery` use `passkey`; `recovery` and
-   `tenant` use `session` to end sessions; `email` uses `recovery` to queue mail; `account` uses `session` and `device` to disable an account. Shared types are in `core`.
+   `tenant` use `session` to end sessions; `signup` uses `session` and `recovery` for the first passkey of an account; `email` uses `recovery` to queue mail; `account` uses `session` and `device` to disable an account. Shared types are in `core`.
 3. `formats` and `flows` are `no_std` with `alloc`: no async runtime, clock, randomness or environment.
 4. Only adapters name a database, a web framework or an async runtime.
 5. No crate knows an application's domain.

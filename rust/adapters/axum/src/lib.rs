@@ -263,7 +263,8 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
     }
 
     /// Commits a sign-in by email link. The address in `signed_in` is proved now. `created` says that the account is new:
-    /// add your own row, or connect a row that you had for this address, in the same transaction, or refuse. `app` is the
+    /// add your own row, or connect a row that you had for this address, in the same transaction, or refuse. Connect only a
+    /// row that has no user yet, and never replace a user ID: that row belongs to another account. `app` is the
     /// request's own `app` field, `null` without one. A refusal commits nothing, so the link still works. The default
     /// gives a new account to [`Hooks::commit_signup`], without a display name and an invite.
     fn commit_sign_in(

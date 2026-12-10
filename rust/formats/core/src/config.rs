@@ -102,7 +102,8 @@ impl Limits {
 pub struct EmailLinks {
     /// A proved address without an account gets one. The policy must allow [`SignupMode::App`].
     pub new_accounts: bool,
-    /// An account that has a passkey can sign in by email link too. Then its mailbox alone opens it.
+    /// An account that has a passkey can sign in by email link too. Then its mailbox alone opens it. Turned off
+    /// later, the sessions by email link of such accounts end at their next renewal; their connected apps stay.
     pub with_passkey: bool,
     /// A person without a passkey can delete the account with an emailed proof. Needs account deletion to be on.
     pub delete_account: bool,

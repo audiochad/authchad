@@ -434,6 +434,7 @@ dependencies = [
  "auth-chad-core",
  "auth-chad-passkey",
  "auth-chad-recovery",
+ "auth-chad-session",
  "serde",
 ]
 

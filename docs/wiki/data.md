@@ -38,7 +38,7 @@ erDiagram
 
 | Table | One row is | Notes |
 |---|---|---|
-| `sessions` | A login | Tenant, kind (`browser`, `cookie`, `native`), key thumbprint, the passkey or the mark of another method (`method:email_link`), last passkey use (0: none), expiry |
+| `sessions` | A login | Tenant, kind (`browser`, `cookie`, `native`), key thumbprint, `method` (`passkey` or `email_link`), the ID of the passkey (empty without one), last passkey use (0: none), expiry |
 | `tokens` | An access, cookie, refresh or connected-app token | Stored as a hash. A used refresh token stays, so reuse is detected |
 | `devices` | An approved CLI, app or machine | Public key, kind (`user` or `machine`), scope, your `data` |
 | `device_requests` | A device waiting for approval, or an approved device that asks to be approved again | User code (hash), address, state, with e2ee the device's encryption key (`enc_key`) and its suite (`enc_suite`: `xwing` or `x25519`) |

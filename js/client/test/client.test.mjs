@@ -145,7 +145,7 @@ test("dpop: a session in a store survives a new client", async () => {
   const first = new AuthClient({ baseUrl: ORIGIN, fetch: s.fetch, passkeys: passkeys(), store });
   await first.login();
   const second = new AuthClient({ baseUrl: ORIGIN, fetch: s.fetch, passkeys: passkeys(), store });
-  assert.deepEqual(await second.session(), { user: USER, tenant: "root", session: "s1", provedAt: 5, method: "passkey" });
+  assert.deepEqual(await second.session(), { user: USER, tenant: "root", session: "s1", provedAt: 5, method: null });
   assert.equal(s.seen.at(-1).headers.get("authorization"), "DPoP t1");
   const proofs = await Promise.all(s.seen.slice(-2).map((r) => claims(r.headers.get("dpop"))));
   assert.equal(proofs[0].jkt, proofs[1].jkt, "the same key after a reload");
@@ -409,7 +409,7 @@ test("an emailed proof goes in its header, for the first passkey and a deletion"
   const s = server({
     "POST /auth/confirm/email": () => ({ state: "a.b", minutes: 10 }),
     "POST /auth/passkeys/start": () => ({ ...creation, recovery_key: true, namespace: NAMESPACE }),
-    "POST /auth/passkeys": (r) => ((added = r.body), json(201)),
+    "POST /auth/passkeys": (r) => ((added = r.body), opened()),
     "POST /auth/me/delete": () => new Response(null, { status: 204 }),
   });
   const client = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: s.fetch, passkeys: passkeys() });
@@ -423,4 +423,22 @@ test("an emailed proof goes in its header, for the first passkey and a deletion"
   await client.deleteAccount("jane@example.com", undefined, proof);
   assert.equal(s.seen.at(-1).headers.get("email-proof"), "a.b:abcdefgh");
   assert.deepEqual(proofHeaders(), {});
+});
+
+test("the first passkey replaces the key-bound session, and another one does not", async () => {
+  let first = true;
+  const s = server({
+    "POST /auth/sign-in/email/finish": () => opened("t1"),
+    "POST /auth/passkeys/start": () => creation,
+    "POST /auth/passkeys": () => (first ? ((first = false), opened("t2")) : new Response(null, { status: 201 })),
+    "GET /auth/sessions": () => [{ id: "s1", tenant: "root", kind: "browser", created: 1, renewed: 2, current: true, view: false }],
+  });
+  const client = new AuthClient({ baseUrl: ORIGIN, binding: "dpop", fetch: s.fetch, passkeys: passkeys() });
+  await client.signInWithCode({ state: "st", code: "ABCDEFGH" });
+  const names = { userName: "jane", displayName: "Jane Doe" };
+  for (let n = 0; n < 2; n++) {
+    await client.addPasskey({ ...names, proof: { state: "a.b", code: "ABCDEFGH" } });
+    assert.equal((await client.sessions())[0].method, null, "a server from before the field");
+    assert.equal(s.seen.at(-1).headers.get("authorization"), "DPoP t2");
+  }
 });

@@ -1,5 +1,5 @@
 CREATE TABLE "auth_meta" ("version" INTEGER NOT NULL);
-INSERT INTO "auth_meta" VALUES (9);
+INSERT INTO "auth_meta" VALUES (10);
 
 CREATE TABLE "auth_users" (
     "id" BLOB NOT NULL,
@@ -33,6 +33,7 @@ CREATE TABLE "auth_sessions" (
     "tenant" BLOB NOT NULL,
     "kind" TEXT NOT NULL,
     "jkt" BLOB,
+    "method" TEXT NOT NULL,
     "credential" BLOB NOT NULL,
     "created" INTEGER NOT NULL,
     "renewed" INTEGER NOT NULL,
