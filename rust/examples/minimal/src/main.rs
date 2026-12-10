@@ -3,7 +3,7 @@ mod fake;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use auth_chad::axum::{Auth, External, FirstParty, FreshLogin, Hooks, Mail, Tokens};
+use auth_chad::axum::{About, Auth, External, FirstParty, FreshLogin, Hooks, Mail, Tokens};
 use auth_chad::core::config::SignupMode;
 use auth_chad::core::{EmailLinks, ProviderSignIn};
 use auth_chad::oidc::KeySet;
@@ -44,8 +44,13 @@ impl Hooks<SqliteStore> for Terminal {
             Mail::SignIn { to, token, code, minutes } => {
                 format!("mail to {to}: open {}/sign-in#token={token} or type {code}, {minutes} minutes\n", self.url)
             }
-            Mail::Confirm { to, action, code, minutes } => {
-                format!("mail to {to}: type {code} to confirm {action}, {minutes} minutes\n")
+            Mail::Confirm { to, action, about, code, minutes } => {
+                let what = match about {
+                    Some(About::ApiKey { name, scopes, .. }) => format!("the API key \"{name}\" with {scopes}"),
+                    Some(About::ConnectApp { app, scopes }) => format!("the app \"{app}\" with {scopes}"),
+                    None => action.into(),
+                };
+                format!("mail to {to}: type {code} to confirm {what}, {minutes} minutes\n")
             }
             Mail::Known { to, .. } => format!("mail to {to}: log in with your passkey\n"),
             Mail::Passkey { to, .. } => format!("mail to {to}: your passkeys changed\n"),

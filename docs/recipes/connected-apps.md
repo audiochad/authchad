@@ -87,10 +87,10 @@ With [email links](email-links.md) or [sign-in with another provider](provider-s
 method. A person without a passkey then gives write scopes with a proof of exactly this consent:
 
 ```js
-import { confirmByEmail, consentAction, proofHeaders } from "/auth/auth-chad.js";
+import { confirmConsent, proofHeaders } from "/auth/auth-chad.js";
 
 const scopes = ["notes:read", "notes:write"];
-const { state } = await confirmByEmail(await consentAction(requestId, scopes)); // deviceConsentAction(userCode, scopes) for a device code
+const { state } = await confirmConsent({ request: requestId, scopes }); // { userCode, scopes } for a device code
 // the person types the code of the mail
 await fetch(`/auth/consent/${requestId}`, {
   method: "POST",
@@ -99,6 +99,8 @@ await fetch(`/auth/consent/${requestId}`, {
 });
 ```
 
-The action names the request and the granted scopes, so the proof approves no other app and no other scopes. The mail names
-the action as `connect_app_` and a digest: say "connecting an app" in it, and show the details on the page.
+The action names the request and the granted scopes, so the proof approves no other app and no other scopes. Your mailer gets
+`Mail::Confirm` with `about: Some(About::ConnectApp { app, scopes })`: say in the mail which app gets which scopes. The app
+chose its name: quote it, escape it in HTML, and never make a link of it. For a new login at a provider, use
+`consentAction(requestId, scopes)` or `deviceConsentAction(userCode, scopes)` as the action of `confirmWithProvider`.
 

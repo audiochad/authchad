@@ -17,7 +17,7 @@ use auth_chad_core::{
 };
 
 use crate::sign_in::{has_passkey, minutes, settings, short_code, typed};
-use crate::{Checked, DAY, Mailing, Mails, Purpose, State, open, same, seal, sender_allowed, used_mark};
+use crate::{About, Checked, DAY, Mailing, Mails, Purpose, State, open, same, seal, sender_allowed, used_mark};
 
 const MAX_ACTION: usize = 64;
 /// Codes that all sessions of one account get in a day together. One session gets [`CODES_PER_DAY`](crate::CODES_PER_DAY).
@@ -41,7 +41,16 @@ async fn session_of(reader: &impl Reader, who: &Authenticated) -> Result<(UserId
     if has_passkey(reader, user).await? { Err(Code::StepUp.into()) } else { Ok((user, session)) }
 }
 
-/// Mails a code that confirms `action` in the session of the caller. The limits of codes count for
+/// The kind of an action with details (`api_key_` or `connect_app_` and 32 hexadecimal digits), if it is one.
+fn detailed(action: &str) -> Option<&'static str> {
+    let digest = |rest: &str| rest.len() == 32 && rest.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    ["api_key", "connect_app"]
+        .into_iter()
+        .find(|kind| action.strip_prefix(kind).and_then(|r| r.strip_prefix('_')).is_some_and(digest))
+}
+
+/// Mails a code that confirms `action` in the session of the caller. An action with details, of an API key or a consent,
+/// needs `about` of its kind, and no other action has it: check first that `action` is the action of these details. The limits of codes count for
 /// the session, so that a stolen session cannot use up the codes of the owner's other sessions.
 pub async fn start(
     ctx: &Ctx<'_>,
@@ -50,9 +59,10 @@ pub async fn start(
     mails: &impl Mails,
     who: &Authenticated,
     action: &str,
+    about: Option<About<'_>>,
 ) -> Result<Decision<String>, Error> {
     settings(ctx)?;
-    if !valid_action(action) {
+    if !valid_action(action) || detailed(action) != about.map(|a| a.kind()) {
         return Err(Code::InvalidRequest.into());
     }
     let (user, session) = session_of(reader, who).await?;
@@ -75,7 +85,7 @@ pub async fn start(
     };
     let code = code_of(ctx.keys, &state, user, session, action)?;
     let sealed = seal(ctx.keys, Purpose::Confirm, &state)?;
-    let mailing = Mailing::Confirm { action, code: &code, minutes: minutes(ctx) };
+    let mailing = Mailing::Confirm { action, about, code: &code, minutes: minutes(ctx) };
     let mut event = ctx.event(draws, Some(user), "email_confirm");
     event.target = Some(action.into());
     let writes = [

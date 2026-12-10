@@ -677,6 +677,17 @@ export class AuthClient {
     return this.call("POST", "/confirm/email", { action });
   }
 
+  /** {@link confirmByEmail} for a new API key: the mail names the key and its scopes. Send the code to {@link newApiKey}. */
+  confirmApiKey(ask: { name: string; scopes: string[]; days: number }): Promise<CodeSent> {
+    return this.call("POST", "/confirm/email", { api_key: { name: ask.name, scopes: ask.scopes, lifetime: ask.days * 86400 } });
+  }
+
+  /** {@link confirmByEmail} for a consent with write scopes: the mail names the app and the granted `scopes`. Give the
+   * `request` of the consent page, or the `userCode` of the device page. */
+  confirmConsent(ask: { request?: string; userCode?: string; scopes: string[] }): Promise<CodeSent> {
+    return this.call("POST", "/confirm/email", { connect_app: { request: ask.request, user_code: ask.userCode, scopes: ask.scopes } });
+  }
+
   // ---- other providers ----
 
   /** Where the browser must go for a login at another provider: `location.assign(redirect)`. It comes back to the server's

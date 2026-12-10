@@ -1,7 +1,7 @@
 //! The application's side of its accounts: one row in `users` for each authchad user.
 
 use auth_chad::account::Deleted;
-use auth_chad::axum::{By, Hooks, Mail, Refusal, SignedIn, ViewMode};
+use auth_chad::axum::{About, By, Hooks, Mail, Refusal, SignedIn, ViewMode};
 use auth_chad::core::config::SignupMode;
 use auth_chad::core::email::{self, Address};
 use auth_chad::core::{CommitError, EmailLinks};
@@ -246,10 +246,17 @@ impl Hooks<SeaOrmStore> for Accounts {
                     format!("Open {link}\nOr type {code} where you asked for it. Both work for {minutes} minutes.");
                 (to, "Sign in", text)
             }
-            Mail::Confirm { to, action, code, minutes } => {
-                let what = match action {
-                    "delete_account" => "delete your account",
-                    "add_passkey" => "add a passkey to your account",
+            Mail::Confirm { to, action, about, code, minutes } => {
+                // A plain text mail. The names are untrusted: quote them, and never make a link of them.
+                let what = match (action, about) {
+                    (_, Some(About::ApiKey { name, scopes, .. })) => {
+                        format!("create the API key \"{name}\" with the scopes {scopes}")
+                    }
+                    (_, Some(About::ConnectApp { app, scopes })) => {
+                        format!("let the app that calls itself \"{app}\" use the scopes {scopes}")
+                    }
+                    ("delete_account", None) => "delete your account".into(),
+                    ("add_passkey", None) => "add a passkey to your account".into(),
                     _ => return false,
                 };
                 let text = format!(

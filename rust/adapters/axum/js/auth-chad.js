@@ -115,6 +115,16 @@ export const signInWithCode = ({ state, code, app }) => call("POST", "sign-in/em
 // Mails a code that confirms one action, for a person without a passkey. The answer has a `state`.
 export const confirmByEmail = (action) => call("POST", "confirm/email", { action });
 
+// Mails a code for a new API key, for a person without a passkey: the mail names the key and its scopes. Send the code
+// with `newApiKey({ name, scopes, days, proof: { state, code } })`.
+export const confirmApiKey = ({ name, scopes, days }) =>
+  call("POST", "confirm/email", { api_key: { name, scopes, lifetime: days * 86400 } });
+
+// Mails a code for a consent with write scopes, for a person without a passkey: the mail names the app and the scopes.
+// `request` is the ID of the consent page, or `userCode` the code of the device page. `scopes` are the granted ones.
+export const confirmConsent = ({ request, userCode, scopes }) =>
+  call("POST", "confirm/email", { connect_app: { request, user_code: userCode, scopes } });
+
 // The name of an action with its details, for `confirmByEmail` and `confirmWithProvider`: the proof then confirms only
 // these details. `kind`, `_`, and 32 hexadecimal digits of SHA-256 of `kind` and the parts, each after a line feed.
 export async function actionFor(kind, parts) {

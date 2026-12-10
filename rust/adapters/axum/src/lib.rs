@@ -44,7 +44,7 @@ pub use auth_chad_oidc::events::{EventKind, ProviderEvent};
 pub use auth_chad_oidc::sign_in::SignedIn as ExternalSignedIn;
 pub use auth_chad_oidc::{Revocation, Tokens};
 pub use auth_chad_place::Done;
-pub use auth_chad_recovery::Mail;
+pub use auth_chad_recovery::{About, Mail};
 pub use error::{Refusal, Refused, RefusedApp, status};
 pub use external::{External, ExternalEvents};
 pub use extract::{

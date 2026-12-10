@@ -109,6 +109,14 @@ server names that action for it. Every action that needs a fresh login refuses i
    as its target.
 3. The client sends `<state>:<code>` in the header `email-proof` of the request for the action.
 
+The actions of a new API key and of a consent ([04](04-sessions.md#approval-without-a-passkey)) need their details in the
+request of the mail, in place of the name or with it: the key's name, scopes and lifetime, or the consent's request ID or
+user code and the granted scopes. The server computes the action from them. A name that is not theirs is
+`invalid_request`, and so is such an action without details. For a consent, the server reads the app's name from its own
+row, and a scope that the app did not ask for is `invalid_scope`; a user code counts as a typed code. The mail has the
+details, so the person sees what the code approves. The names are untrusted text: the server removes control and
+invisible characters and keeps at most 100† characters of each, and the mail shows them as quoted text, never as a link.
+
 The code has the form of a sign-in code, from a MAC over the purpose, the account, the session, the action and the
 challenge. It works for 10 minutes†, in that session only. The server commits its single-use mark before the action runs,
 so the proof is used up also if the action then fails. Of two uses at once, one gets `conflict`. A wrong code is

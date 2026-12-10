@@ -18,6 +18,12 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", fea
   **API additions:** `Approval`, `proof::action_for`, `owner::approving`, `ActionProof::approves_access`,
   `Caller::action_proof`, `Caller` as an extractor. **Breaking (minor version):** `api_key::create` takes
   `impl Into<Approval>` (a `Fresh` still works), and a literal of `EmailLinks` or `ProviderSignIn` needs `approve_access`.
+- **The mail of a key or a consent says what its code approves:** `POST /auth/confirm/email` takes `api_key` or
+  `connect_app` details and computes the action; the server reads the app's name from its row. `Mail::Confirm` has
+  `about: Option<About>` (the key, or the app and its scopes, cleaned of control and invisible characters).
+  `confirmApiKey` and `confirmConsent` in both JavaScript clients. **Breaking (minor version):** a match on
+  `Mail::Confirm` or `Mailing::Confirm` needs `about`, `confirm::start` takes it, and an action `api_key_<digest>` or
+  `connect_app_<digest>` without details is `invalid_request`.
 - **A person can grant some of the scopes that an app asked for**, on the consent page and for a device code: `"scopes"` in
   the body. Never more, and never none. The token answer names the granted scopes. **Breaking (minor version):**
   `provider::Choice` has the fields `scopes` and `proof` (`Choice::ALLOW` grants everything), `provider::decide` answers

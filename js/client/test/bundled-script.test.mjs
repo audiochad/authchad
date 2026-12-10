@@ -116,3 +116,11 @@ test("a proof goes in the header of its kind, and a login that proves nothing ke
   assert.equal(await script.confirmWithProvider("apple", "delete_account", { anyway: true }), true);
   assert.deepEqual(went, ["https://idp.example/go"]);
 });
+
+test("the script mails the details of a key or a consent", async () => {
+  const seen = serve({ "POST confirm/email": { state: "a.b", minutes: 10 } });
+  await script.confirmApiKey({ name: "deploy", scopes: ["write"], days: 1 });
+  assert.deepEqual(seen["POST confirm/email"], { api_key: { name: "deploy", scopes: ["write"], lifetime: 86400 } });
+  await script.confirmConsent({ request: "r1", scopes: ["write"] });
+  assert.deepEqual(seen["POST confirm/email"], { connect_app: { request: "r1", scopes: ["write"] } });
+});

@@ -95,7 +95,9 @@ impl Hooks<MemStore> for App {
         let text = match mail {
             Mail::Code { to, purpose, code, minutes } => format!("code {purpose} {to} {code} {minutes}"),
             Mail::SignIn { to, token, code, minutes } => format!("sign_in {to} {token} {code} {minutes}"),
-            Mail::Confirm { to, action, code, minutes } => format!("confirm {to} {action} {code} {minutes}"),
+            Mail::Confirm { to, action, about, code, minutes } => {
+                format!("confirm {to} {action} {code} {minutes} {about:?}")
+            }
             Mail::Known { to, purpose } => format!("known {purpose} {to}"),
             Mail::Changed { to, new } => format!("changed {to} {new}"),
             Mail::Passkey { to, added } => format!("passkey {to} {added}"),
@@ -650,12 +652,19 @@ async fn by_mail(s: &Site, address: &str) -> String {
 
 /// The value of the header `email-proof` for an action.
 async fn confirm(s: &Site, cookie: &str, action: &str) -> String {
-    let asked = s.call("POST", "/auth/confirm/email", cookie, json!({ "action": action })).await;
+    let (proof, mail) = confirm_with(s, cookie, json!({ "action": action })).await;
+    assert_eq!(mail.split(' ').nth(2), Some(action));
+    proof
+}
+
+/// The value of the header `email-proof` for the action of a body, and the mail.
+async fn confirm_with(s: &Site, cookie: &str, body: Value) -> (String, String) {
+    let asked = s.call("POST", "/auth/confirm/email", cookie, body).await;
     assert_eq!(asked.status, StatusCode::OK, "{}", asked.body);
-    let mails = s.mails().await;
-    let parts: Vec<&str> = mails.last().unwrap().split(' ').collect();
-    assert_eq!((parts[0], parts[2]), ("confirm", action));
-    format!("{}:{}", asked.body["state"].as_str().unwrap(), parts[3])
+    let mail = s.mails().await.pop().unwrap();
+    let parts: Vec<&str> = mail.split(' ').collect();
+    assert_eq!(parts[0], "confirm");
+    (format!("{}:{}", asked.body["state"].as_str().unwrap(), parts[3]), mail)
 }
 
 async fn send(router: &Router, path: &str, cookie: &str, proof: &str, body: Value) -> (StatusCode, Value) {
@@ -897,17 +906,25 @@ async fn without_a_passkey_a_mail_approves_a_key_and_write_scopes() {
     let refused = s.call("POST", "/auth/keys", &cookie, body.clone()).await;
     assert_eq!((refused.status, &refused.body["error"]), (StatusCode::UNAUTHORIZED, &json!("step_up_required")));
     let key = auth_chad_api_key::Request { name: "deploy", scopes: &["write"], lifetime: 3600 };
-    let other =
-        confirm(&s, &cookie, &auth_chad_api_key::action(&auth_chad_api_key::Request { lifetime: 60, ..key })).await;
+    let action = auth_chad_api_key::action(&key);
+    for wrong in [json!({ "action": action }), json!({ "action": "add_passkey", "api_key": body })] {
+        let asked = s.call("POST", "/auth/confirm/email", &cookie, wrong).await;
+        assert_eq!(asked.body["error"], "invalid_request", "the mail names what the code approves");
+    }
+    let (other, _) =
+        confirm_with(&s, &cookie, json!({ "api_key": { "name": "deploy", "scopes": ["write"], "lifetime": 60 } }))
+            .await;
     let (status, _) = send(&s.router, "/auth/keys", &cookie, &other, body.clone()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "a proof of another key");
     s.clock.advance(60);
-    let proof = confirm(&s, &cookie, &auth_chad_api_key::action(&key)).await;
+    let spelled = json!({ "name": " deploy ", "scopes": ["write", "write"], "lifetime": 3600 });
+    let (proof, mail) = confirm_with(&s, &cookie, json!({ "action": action, "api_key": spelled })).await;
+    assert!(mail.ends_with(r#"Some(ApiKey { name: "deploy", scopes: "write", lifetime: 3600 })"#), "{mail}");
     let (status, made) = send(&s.router, "/auth/keys", &cookie, &proof, body).await;
     assert_eq!(status, StatusCode::CREATED, "{made}");
 
     let doc = "https://app.example.org/client.json";
-    let text = r#"{"client_id":"https://app.example.org/client.json","redirect_uris":["https://app.example.org/cb"]}"#;
+    let text = r#"{"client_id":"https://app.example.org/client.json","client_name":"Notes","redirect_uris":["https://app.example.org/cb"]}"#;
     let p = s.auth.auth();
     let ctx = p.ctx(auth_chad_core::Tenant::ROOT, None);
     let client = provider::from_document(&ctx, doc, text).unwrap();
@@ -928,7 +945,13 @@ async fn without_a_passkey_a_mail_approves_a_key_and_write_scopes() {
     let shown = s.call("GET", &path, &cookie, json!(null)).await.body;
     assert_eq!(shown["needs_fresh"], true);
     s.clock.advance(60);
-    let proof = confirm(&s, &cookie, &provider::consent_action(&made.out, &["write"])).await;
+    let more = json!({ "connect_app": { "request": made.out, "scopes": ["write", "admin"] } });
+    let asked = s.call("POST", "/auth/confirm/email", &cookie, more).await;
+    assert_eq!(asked.body["error"], "invalid_scope", "only scopes that the app asked for");
+    let (proof, mail) =
+        confirm_with(&s, &cookie, json!({ "connect_app": { "request": made.out, "scopes": ["write"] } })).await;
+    assert!(mail.ends_with(r#"Some(ConnectApp { app: "Notes", scopes: "write" })"#), "{mail}");
+    assert_eq!(mail.split(' ').nth(2), Some(provider::consent_action(&made.out, &["write"]).as_str()));
     let (status, out) = send(&s.router, &path, &cookie, &proof, json!({ "allow": true, "scopes": ["write"] })).await;
     assert_eq!(status, StatusCode::OK, "{out}");
     assert!(out["redirect"].as_str().unwrap().starts_with("https://app.example.org/cb?code="));

@@ -40,8 +40,9 @@ async fn reports(key: ApiKey) -> Result<String, auth_chad::axum::Refused> {
 In the browser: `newApiKey({ name, scopes, days })`, `apiKeys()`, `endApiKey(id)`. Show the secret once, and keep it nowhere.
 
 A person without a passkey needs `approve_access` on for the method of the proof, in `EmailLinks` or `ProviderSignIn`, and a
-proof of exactly this key: `confirmByEmail(await apiKeyAction(ask))`, then `newApiKey({ ...ask, proof: { state, code } })`.
-The mail names the action as `api_key_` and a digest of the name, the scopes and the lifetime.
+proof of exactly this key: `confirmApiKey(ask)`, then `newApiKey({ ...ask, proof: { state, code } })`. Your mailer gets
+`Mail::Confirm` with `about: Some(About::ApiKey { name, scopes, lifetime })`: name the key in the mail, as quoted text. For a
+new login at a provider, `apiKeyAction(ask)` is the action of `confirmWithProvider`.
 
 `Hooks::commit_api_key` gets each new key (its ID, name, scopes and end, never the secret): add the row of your activity log
 to the same commit.

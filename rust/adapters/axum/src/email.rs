@@ -1,12 +1,15 @@
 use std::sync::Arc;
 
+use auth_chad_api_key as api_key;
 use auth_chad_core::Tenant;
 use auth_chad_core::{Code, CommitError, EmailLinks, Store as _};
+use auth_chad_email::About;
 use auth_chad_email::confirm;
 use auth_chad_email::sign_in::{self, Answer, Asked};
 use auth_chad_email::{
     self as email, CODE_MINUTES, CODES_PER_MINUTE, Checked, OpenSignup, Outbox, SIGNUP_INVITE_MINUTES,
 };
+use auth_chad_provider as provider;
 use auth_chad_session as session;
 use axum::extract::State;
 use axum::http::HeaderMap;
@@ -16,9 +19,10 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
 use crate::extract::{FreshLogin, InPerson, MaybeProof, Public, Seen};
+use crate::oauth::per_user;
 use crate::place::{PlaceBy, new_place};
 use crate::routes::{SENSITIVE, opened, page};
-use crate::{Hooks, Parts, Refusal, Refused, Service, deliver};
+use crate::{DECISIONS, Hooks, Parts, Refusal, Refused, Service, committed, deliver};
 
 type St<A> = State<Arc<A>>;
 type Result<T> = core::result::Result<T, Refused>;
@@ -225,7 +229,114 @@ async fn sign_in_finish<A: Service>(
 
 #[derive(Deserialize)]
 struct ConfirmBody {
-    action: String,
+    /// Without details: the name of the action. With them, it is optional, and it must be theirs.
+    #[serde(default)]
+    action: Option<String>,
+    #[serde(default)]
+    api_key: Option<KeyAsk>,
+    #[serde(default)]
+    connect_app: Option<AppAsk>,
+}
+
+/// The details of a new API key, as `POST /keys` gets them.
+#[derive(Deserialize)]
+struct KeyAsk {
+    name: String,
+    scopes: Vec<String>,
+    lifetime: u64,
+}
+
+/// The details of a consent: the request of the consent page or a user code, and the scopes that the person grants.
+#[derive(Deserialize)]
+struct AppAsk {
+    #[serde(default)]
+    request: Option<String>,
+    #[serde(default)]
+    user_code: Option<String>,
+    scopes: Vec<String>,
+}
+
+/// What a confirmed action approves, as the mail shows it.
+enum Details {
+    Key { name: String, scopes: String, lifetime: u64 },
+    App { app: String, scopes: String },
+}
+
+impl Details {
+    fn about(&self) -> About<'_> {
+        match self {
+            Self::Key { name, scopes, lifetime } => About::ApiKey { name, scopes, lifetime: *lifetime },
+            Self::App { app, scopes } => About::ConnectApp { app, scopes },
+        }
+    }
+}
+
+fn sorted(scopes: &[String]) -> Vec<&str> {
+    let mut out: Vec<&str> = scopes.iter().map(String::as_str).collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// The action of the details in the body and what the mail shows, from the server's own rows: the name of an app is
+/// the one that it registered.
+async fn details<A: Service>(
+    p: &Parts<'_, A>,
+    seen: &Seen,
+    who: &InPerson,
+    b: &ConfirmBody,
+) -> Result<(String, Option<Details>)> {
+    let ctx = seen.ctx(p, Tenant::ROOT);
+    let (action, details) = match (&b.api_key, &b.connect_app) {
+        (None, None) => return b.action.clone().map(|a| (a, None)).ok_or(Refused(Code::InvalidRequest)),
+        (Some(k), None) => {
+            let scopes = sorted(&k.scopes);
+            let action = api_key::action(&api_key::Request { name: &k.name, scopes: &scopes, lifetime: k.lifetime });
+            let name = k.name.trim().into();
+            (action, Details::Key { name, scopes: scopes.join(" "), lifetime: k.lifetime })
+        }
+        (None, Some(a)) => {
+            let scopes = sorted(&a.scopes);
+            let (action, app, asked) = match (&a.request, &a.user_code) {
+                (Some(id), None) => {
+                    let c = provider::consent(&ctx, p.store, p.provider, id).await?;
+                    (provider::consent_action(id, &scopes), c.client.name, c.scopes)
+                }
+                (None, Some(code)) => {
+                    per_user(p, who).await?;
+                    let c = device_shown(p, &ctx, who, code).await?;
+                    let action = provider::device_consent_action(code, &scopes).ok_or(Code::NotFound)?;
+                    (action, c.client.name, c.scopes)
+                }
+                _ => return Err(Refused(Code::InvalidRequest)),
+            };
+            if scopes.is_empty() || !scopes.iter().all(|s| asked.iter().any(|a| a.name == *s)) {
+                return Err(Refused(Code::InvalidScope));
+            }
+            (action, Details::App { app, scopes: scopes.join(" ") })
+        }
+        (Some(_), Some(_)) => return Err(Refused(Code::InvalidRequest)),
+    };
+    match &b.action {
+        Some(named) if *named != action => Err(Refused(Code::InvalidRequest)),
+        _ => Ok((action, Some(details))),
+    }
+}
+
+/// The request of a user code, as its consent page shows it. It counts wrong codes.
+async fn device_shown<A: Service>(
+    p: &Parts<'_, A>,
+    ctx: &auth_chad_core::Ctx<'_>,
+    who: &InPerson,
+    code: &str,
+) -> Result<provider::DeviceConsent> {
+    for _ in 0..DECISIONS {
+        let made = provider::device_consent(ctx, p.store, p.provider, who.user()?, code).await?;
+        if let Some(found) = committed(p.store, made).await? {
+            return found.map_err(Refused);
+        }
+    }
+    Err(Refused(Code::Conflict))
 }
 
 /// Mails a code that confirms an action. The client sends `<state>:<code>` in the header `email-proof` of that action.
@@ -237,8 +348,10 @@ async fn confirm_start<A: Service>(
 ) -> Result<Json<Started>> {
     let p = auth.auth();
     links(&p)?;
+    let (action, details) = details(&p, &seen, &who, &b).await?;
     let ctx = seen.ctx(&p, who.0.tenant());
-    let made = confirm::start(&ctx, p.store, &mut p.draws(), &Outbox, &who.0, &b.action).await?;
+    let about = details.as_ref().map(Details::about);
+    let made = confirm::start(&ctx, p.store, &mut p.draws(), &Outbox, &who.0, &action, about).await?;
     p.store.commit(made.writes).await?;
     Ok(Json(Started { state: made.out, minutes: sign_in::minutes(&ctx) }))
 }

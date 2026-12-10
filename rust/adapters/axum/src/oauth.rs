@@ -815,7 +815,7 @@ async fn waiting<A: Service>(
 }
 
 /// Looking up user codes is limited for each user, so that nobody can try many.
-async fn per_user<A: Service>(p: &crate::Parts<'_, A>, who: &InPerson) -> Result<()> {
+pub(crate) async fn per_user<A: Service>(p: &crate::Parts<'_, A>, who: &InPerson) -> Result<()> {
     let key = format!("user.{}", who.user()?);
     match p.limit {
         Some(n) if !shared::allow(p.store, &mut p.draws(), &key, p.now, n).await? => Err(Refused(Code::RateLimited)),
