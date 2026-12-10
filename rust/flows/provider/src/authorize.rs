@@ -3,8 +3,10 @@ use alloc::vec::Vec;
 
 use auth_chad_core::encoding::b64;
 use auth_chad_core::row::Field;
-use auth_chad_core::rows::{AuthCode, Client, ClientKind, CodeKind, User};
-use auth_chad_core::{Authenticated, Code, Ctx, Decision, Draws, Error, Reader, Stored, Write, owner, token_hash};
+use auth_chad_core::rows::{AuthCode, Client, ClientKind, CodeKind};
+use auth_chad_core::{
+    Authenticated, Code, Ctx, Decision, Draws, Error, Reader, Stored, Write, member, owner, token_hash,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::client::{allows_redirect, client};
@@ -229,20 +231,23 @@ pub(crate) fn needs_fresh(provider: &Provider, scope: &str) -> bool {
     names(scope).any(|n| provider.scope(n).is_some_and(|s| s.write))
 }
 
-/// The person who consents to `scope`, with the proof that this needs. Every flow that gives a grant to an app asks
-/// here. Commit [`Stored::touch`] of the user with the consent.
+/// Checks that the person may consent to `scope`, with the proof that this needs. Every flow that gives a grant to an app
+/// asks here, and commits these writes with the consent: an operation that ends the person's access, everywhere or in the
+/// tenant, changes one of the rows.
 pub(crate) async fn consenting(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
     provider: &Provider,
     who: &Authenticated,
     scope: &str,
-) -> Result<Stored<User>, Error> {
+) -> Result<Vec<Write>, Error> {
     let recent = || who.proved_at().is_some_and(|at| at.age(ctx.now) <= ctx.config.limits.fresh);
     if needs_fresh(provider, scope) && !recent() {
         return Err(Code::StepUp.into());
     }
-    owner::acting(reader, who).await
+    let owner = owner::acting(reader, who).await?;
+    let member = member::active(ctx, reader, owner.row.id).await?;
+    Ok([owner.touch()].into_iter().chain(member.map(|m| m.require())).collect())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -268,7 +273,7 @@ pub async fn decide(
         let url = answer(ctx, r, &[("error", "access_denied")]);
         return Ok(Decision { out: url, writes: [found.delete()].into() });
     }
-    let owner = consenting(ctx, reader, provider, who, &r.scope).await?;
+    let mut writes = consenting(ctx, reader, provider, who, &r.scope).await?;
     let code = draws.token("code");
     let row = AuthCode {
         hash: token_hash(&code),
@@ -283,7 +288,8 @@ pub async fn decide(
     let mut event = ctx.event(draws, Some(user), "consent");
     event.target = Some(found.row.client.clone());
     let url = answer(ctx, r, &[("code", &code)]);
-    Ok(Decision { out: url, writes: [owner.touch(), found.delete(), Write::insert(row), Write::insert(event)].into() })
+    writes.extend([found.delete(), Write::insert(row), Write::insert(event)]);
+    Ok(Decision { out: url, writes })
 }
 
 pub(crate) fn challenge(verifier: &str) -> Option<String> {

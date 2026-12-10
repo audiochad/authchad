@@ -133,7 +133,7 @@ The application that turns it on accepts that the person is the only check of wh
 | Somebody starts many flows | 30 in an hour for one client address, and the general limit. The rows go after 20 minutes |
 | A thief of the device code | Gets the tokens if the thief also knows the `client_id` and polls first after the consent. The poll of the app then ends the grant |
 | A lost answer, or two polls at once | One grant. A second use of the code ends it |
-| The person ends all sessions after the consent and before the poll | The consent ends too |
+| The person ends all sessions after the consent and before the poll, or at the moment of the consent | The consent ends too |
 | A thief of the session | Can connect an app for read scopes, as on the consent page. Write scopes need a fresh login |
 | A thief of a database copy | Hashes and MACs only. The address of the request is in the row for at most 15 minutes, if the application keeps addresses |
 

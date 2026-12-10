@@ -20,7 +20,7 @@ use crate::extract::{
 };
 use crate::place::{PlaceBy, new_place};
 use crate::tenant::{Here, cookie_for, signup_tenant};
-use crate::{Hooks, Parts, Refusal, Refused, Service, ViewMode};
+use crate::{DECISIONS, Hooks, Parts, Refusal, Refused, Service, ViewMode, committed};
 
 type St<A> = State<Arc<A>>;
 type Result<T> = core::result::Result<T, Refused>;
@@ -489,9 +489,14 @@ async fn end_session<A: Service>(
 
 async fn logout_everywhere<A: Service>(seen: Seen, who: InPerson, here: Here, State(auth): St<A>) -> Result<Response> {
     let p = auth.auth();
-    let done = session::logout_everywhere(&seen.ctx(&p, Tenant::ROOT), &mut p.draws(), &who.0)?;
-    p.store.commit(done.writes).await?;
-    Ok(forget(&p, &here))
+    let ctx = seen.ctx(&p, Tenant::ROOT);
+    for _ in 0..DECISIONS {
+        let made = session::logout_everywhere(&ctx, p.store, &mut p.draws(), &who.0).await?;
+        if committed(p.store, made).await?.is_some() {
+            return Ok(forget(&p, &here));
+        }
+    }
+    Err(Refused(Code::Conflict))
 }
 
 #[derive(Serialize)]

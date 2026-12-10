@@ -11,6 +11,8 @@ An OAuth 2.1 authorization server with two fixed levels ([decision 001](../docs/
 - `iss` in every authorization response (RFC 9207). Metadata per RFC 8414.
 - `resource` (RFC 8707) is required in an authorization request. A token has one audience, and an API MUST check it.
 - Tokens are opaque. ID tokens exist only for `openid` requests, are signed, and are for the client only.
+- A consent changes the version of the user, and in a tenant it depends on the membership. So a consent at the same moment as
+  the end of the person's sessions, or of the membership, does not survive it.
 - The user is asked for consent by the login origin. No consent is remembered for write scopes of connected apps.
 
 ## First-party clients

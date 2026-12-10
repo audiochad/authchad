@@ -116,7 +116,7 @@ fn logout() {
         assert!(session::authenticate_cookie(&w.ctx(), &w.store, &cookie.token).await.is_err());
         assert!(p.who(&w).await.is_ok());
         p.login(&w, &p.soft, Bind::Cookie, 2).await.unwrap();
-        done(&w, session::logout_everywhere(&w.ctx(), &mut w.draws(), &who).unwrap()).await;
+        attempt(&w, session::logout_everywhere(&w.ctx(), &w.store, &mut w.draws(), &who).await).await.unwrap();
         assert!(p.who(&w).await.is_err() && bob.who(&w).await.is_ok());
         assert_eq!(session::list(&w.store, p.id).await.unwrap().len(), 0);
     });

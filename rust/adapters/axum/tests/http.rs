@@ -514,7 +514,8 @@ async fn key_bound_sessions() {
 
 #[tokio::test]
 async fn passkeys_sessions_and_events() {
-    let s = site();
+    let store = MemStore::default();
+    let s = site_offering(store.clone(), |c| c, None, None, false, false);
     let j = join(&s).await;
     let second = World::passkey(2);
     let names = json!({ "user_name": "jane", "display_name": "Jane" });
@@ -541,7 +542,10 @@ async fn passkeys_sessions_and_events() {
         events.body.as_array().unwrap().iter().map(|e| e["action"].as_str().unwrap()).collect();
     actions.sort_unstable();
     assert_eq!(actions, ["login", "logout", "passkey_add", "passkey_remove", "signup"]);
-    assert_eq!(s.call("DELETE", "/auth/sessions", &j.cookie, json!(null)).await.status, StatusCode::NO_CONTENT);
+    let user = auth_chad_core::row::Field::store(UserId::parse(&j.user).unwrap());
+    store.race(store.get::<User>(&[user]).await.unwrap().unwrap().touch());
+    let out = s.call("DELETE", "/auth/sessions", &j.cookie, json!(null)).await;
+    assert_eq!(out.status, StatusCode::NO_CONTENT, "also with another change of the account at that moment");
     assert_eq!(s.call("GET", "/hello", &j.cookie, json!(null)).await.status, StatusCode::UNAUTHORIZED);
 }
 

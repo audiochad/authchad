@@ -49,7 +49,8 @@ link**: one path, one method, one subject, at most 10 minutes†, MAC with a pur
 ## Ending
 
 Logout ends one session, and the sessions in tenants that it is the root session of ([14](14-tenants.md)). "Log out everywhere" ends all sessions, tokens, connected-app grants and API keys of the user, and can
-keep device keys. Both are commits: after them, no token works.
+keep device keys. Both are commits: after them, no token works. "Log out everywhere" also changes the version of the user, and so
+do a consent and a new API key. Of two at the same moment one commit fails, so nothing that a session gave survives.
 
 ## Refused
 

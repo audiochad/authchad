@@ -245,7 +245,7 @@ pub async fn device_decide(
     };
     let mut writes = Vec::new();
     let action = if choice == Choice::Allow {
-        writes.push(consenting(ctx, reader, provider, who, &w.asked.scope).await?.touch());
+        writes.extend(consenting(ctx, reader, provider, who, &w.asked.scope).await?);
         "device_consent"
     } else {
         "device_consent_deny"

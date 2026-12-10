@@ -2,7 +2,7 @@
 
 use auth_chad_core::encoding::b64;
 use auth_chad_core::row::Field;
-use auth_chad_core::rows::{Client, DeviceKind, Grant, Token};
+use auth_chad_core::rows::{Client, DeviceKind, Grant, MemberState, Token};
 use auth_chad_core::{Authenticated, Code, Error, Level, Limits, Reader, Store, Write};
 use auth_chad_device as device;
 use auth_chad_dpop::Proof;
@@ -15,6 +15,7 @@ use auth_chad_provider::{
 };
 use auth_chad_recovery as recovery;
 use auth_chad_session::{self as session, Bind};
+use auth_chad_tenant as tenant;
 use serde_json::{Value, json};
 
 const API: &str = "https://api.example.com/mcp";
@@ -120,6 +121,11 @@ impl Set {
         self.exchange(AUTH, TokenRequest::Refresh { refresh_token }, None).await
     }
 
+    async fn logout_everywhere(&self) {
+        let w = &self.w;
+        attempt(w, session::logout_everywhere(&w.ctx(), &w.store, &mut w.draws(), &self.who).await).await.unwrap();
+    }
+
     async fn bearer(&self, token: &str, audience: &str) -> Result<Authenticated, Error> {
         session::authenticate_bearer(&self.w.ctx(), &self.w.store, token, audience).await
     }
@@ -187,7 +193,7 @@ fn logout_everywhere_ends_open_codes() {
     block_on(async {
         let s = set().await;
         let open = s.code(&ask()).await;
-        done(&s.w, session::logout_everywhere(&s.w.ctx(), &mut s.w.draws(), &s.who).unwrap()).await;
+        s.logout_everywhere().await;
         assert_eq!(s.redeem(&open).await.err(), Some(Code::InvalidGrant));
     });
 }
@@ -204,6 +210,38 @@ fn consent_and_a_change_of_the_account_at_once() {
         assert_eq!(code(attempt(&s.w, yes).await), Some(Code::Conflict));
         let late = provider::decide(&ctx, &s.w.store, &mut draws, &s.offers, &s.who, &id, Choice::Allow).await;
         assert_eq!(code(late), Some(Code::Forbidden));
+    });
+}
+
+#[test]
+fn no_consent_survives_the_end_of_all_sessions_at_the_same_moment() {
+    block_on(async {
+        let s = set().await;
+        let (app, id) = (agent(&s).await, s.authorize(&ask()).await.unwrap());
+        let waiting = s.start(&app.id, "read", Some(API)).await.unwrap().user_code;
+        let (ctx, store, mut draws) = (s.w.ctx(), &s.w.store, s.w.draws());
+        let page = provider::decide(&ctx, store, &mut draws, &s.offers, &s.who, &id, Choice::Allow).await;
+        let device = provider::device_decide(&ctx, store, &mut draws, &s.offers, &s.who, &waiting, Choice::Allow).await;
+        s.logout_everywhere().await;
+        assert_eq!(code(attempt(&s.w, page).await), Some(Code::Conflict));
+        assert_eq!(code(attempt(&s.w, device).await), Some(Code::Conflict));
+    });
+}
+
+#[test]
+fn no_consent_survives_the_end_of_a_membership_at_the_same_moment() {
+    block_on(async {
+        let s = set().await;
+        let (w, mut draws) = (&s.w, s.w.draws());
+        let t = done(w, tenant::create(&w.ctx(), &w.store, &mut draws, "acme", Some(s.p.id)).await.unwrap()).await.id;
+        let ctx = w.ctx_in(t);
+        let id = provider::authorize(&ctx, &w.store, &mut draws, &s.offers, &ask()).await.unwrap();
+        let id = done(w, id).await;
+        let yes = provider::decide(&ctx, &w.store, &mut draws, &s.offers, &s.who, &id, Choice::Allow).await;
+        for state in [MemberState::Suspended, MemberState::Active] {
+            attempt(w, tenant::set_state(&ctx, &w.store, &mut draws, None, s.p.id, state).await).await.unwrap();
+        }
+        assert_eq!(code(attempt(w, yes).await), Some(Code::Conflict), "also when the person is a member again");
     });
 }
 
@@ -725,7 +763,7 @@ fn device_codes_of_apps_are_denied_expire_and_end_with_the_sessions() {
 
         let open = s.start(&app.id, "read", Some(API)).await.unwrap();
         s.choose(&open.user_code, Choice::Allow).await.unwrap();
-        done(&s.w, session::logout_everywhere(&s.w.ctx(), &mut s.w.draws(), &s.who).unwrap()).await;
+        s.logout_everywhere().await;
         assert_eq!(s.poll(&app.id, &open.device_code).await, Err(Code::InvalidGrant));
         assert_eq!(provider::grants(&s.w.store, s.p.id).await.unwrap(), []);
     });

@@ -30,7 +30,8 @@ use auth_chad_core::member::Columns;
 use auth_chad_core::rows::{Device, DeviceKind, DeviceRequest, User};
 use auth_chad_core::schema::Feature;
 use auth_chad_core::{
-    Authenticated, Clock, CommitError, Config, Ctx, Draws, Error, Keys, Store, Tenant, UnixTime, UserId, Writes,
+    Authenticated, Clock, Code, CommitError, Config, Ctx, Decision, Draws, Error, Keys, Store, Tenant, UnixTime,
+    UserId, Writes,
 };
 use auth_chad_jose::KeySet;
 use auth_chad_provider::Provider;
@@ -989,6 +990,18 @@ pub async fn deliver<A: Service>(auth: &A) -> Result<u32, Error> {
 async fn revoke<A: Service>(auth: &A) -> Result<u32, Error> {
     let tokens = |kind: &str| kind == auth_chad_oidc::EXTERNAL_REVOKE;
     deliver_pass(auth.auth().store, &Sender(auth), &Now(auth), tokens, REVOCATIONS).await
+}
+
+/// How often a handler decides again when [`committed`] gives `None`. Each time, another commit succeeded.
+pub(crate) const DECISIONS: usize = 32;
+
+/// Commits a decision. `None` after a conflict: decide again, from what is in the store then.
+pub(crate) async fn committed<T>(store: &impl Store, made: Decision<T>) -> Result<Option<T>, Error> {
+    match store.commit(made.writes).await {
+        Ok(()) => Ok(Some(made.out)),
+        Err(CommitError::Backend) => Err(Code::Backend.into()),
+        Err(CommitError::Duplicate(_) | CommitError::Stale(_)) => Ok(None),
+    }
 }
 
 /// The clock of a running [`Auth`], read again for each use.
