@@ -4,7 +4,7 @@ A new application: `auth-chad new <dir>` (add `--postgres` for PostgreSQL) write
 
 ```toml
 [dependencies]
-auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.1", features = ["axum", "sqlite"] }
+auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", features = ["axum", "sqlite"] }
 ```
 
 ```rust,no_run
@@ -42,23 +42,23 @@ A whole application: `rust/examples/minimal`.
 
 ## Upgrading to schema version 10
 
-0.8.1 has schema version 9. The release after it has schema version 10, also for an application without email links. It adds the required column
+0.8.2 has schema version 9. The release after it has schema version 10, also for an application without email links. It adds the required column
 `method` to the sessions, and the optional column `revoked` to the identities. The sessions that exist get `passkey`, and nobody has to log in again.
 
 1. **Upgrade the tables, as a deploy step.** Run `SqliteStore::create` or `auth_chad::postgres::migrate`, or the SQL of
    `auth-chad schema sqlite --from 9` (or `postgres`). With SeaORM, add a new migration that calls
    `auth_chad::sea_orm::upgrade(conn, &prefix, &[])` ([Loco](../loco.md#upgrading)).
 2. **With [email identity](email-identity.md), check the stored identifiers.** Every application that uses
-   `with_email_identity` or `with_open_signup` must do this, also without email links: 0.8.1 and older releases stored the
+   `with_email_identity` or `with_open_signup` must do this, also without email links: 0.8.2 and older releases stored the
    address of an invite as written. Follow [identifiers from before](email-identity.md#identifiers-from-before).
-3. **Deploy the new version** on every server. A server of 0.8.1 that still runs can write sessions until it stops. It
+3. **Deploy the new version** on every server. A server of 0.8.2 that still runs can write sessions until it stops. It
    cannot start again: it refuses the schema version.
 4. **Then turn on [email links](email-links.md)** or [sign-in with Apple or Google](provider-sign-in.md), if you want them.
 
-To go back to 0.8.1:
+To go back to 0.8.2:
 
 1. Turn email links and sign-in with other providers off, and end the connected apps of people without a passkey
-   ([turning it off](email-links.md#turning-it-off)): 0.8.1 does not know how they were connected.
+   ([turning it off](email-links.md#turning-it-off)): 0.8.2 does not know how they were connected.
 2. Stop every server of the new version. One that still runs could open more sessions without a passkey.
 3. Make a backup. Run these statements, with your table prefix, in one transaction:
 
@@ -74,7 +74,7 @@ To go back to 0.8.1:
    COMMIT;
    ```
 
-4. Start 0.8.1. Without the first two deletions, it would accept the sessions without a passkey as passkey sessions. A person
+4. Start 0.8.2. Without the first two deletions, it would accept the sessions without a passkey as passkey sessions. A person
    without a passkey can sign in again only after a recovery.
 
 ## Upgrading from 0.4.0 to 0.6.0
