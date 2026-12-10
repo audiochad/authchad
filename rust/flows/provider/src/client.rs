@@ -1,12 +1,16 @@
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use auth_chad_core::device_code::DEVICE_CODE_GRANT;
+use auth_chad_core::encoding::invisible;
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::{Client, ClientKind};
 use auth_chad_core::{Code, Ctx, Decision, Draws, Error, Reader, Store, Stored, UnixTime, Write};
 use auth_chad_dpop::verify_assertion;
 use auth_chad_jose::{KeySet, Unverified};
 use serde::Deserialize;
+
+use crate::Provider;
 
 const DOCUMENT_SECS: u64 = 24 * 60 * 60;
 /// A registered client that never got a token. Anyone can register one.
@@ -96,7 +100,10 @@ struct Metadata {
     client_id: Option<String>,
     #[serde(default)]
     client_name: Option<String>,
+    #[serde(default)]
     redirect_uris: Vec<String>,
+    #[serde(default)]
+    grant_types: Option<Vec<String>>,
     #[serde(default)]
     token_endpoint_auth_method: Option<String>,
     #[serde(default)]
@@ -107,8 +114,7 @@ struct Metadata {
 
 fn build(m: Metadata, id: String, kind: ClientKind, now: UnixTime, lifetime: u64) -> Result<Client, Error> {
     let refused = Error(Code::InvalidClient);
-    let uris_ok =
-        (1..=MAX_REDIRECTS).contains(&m.redirect_uris.len()) && m.redirect_uris.iter().all(|u| redirect_ok(u));
+    let uris_ok = m.redirect_uris.len() <= MAX_REDIRECTS && m.redirect_uris.iter().all(|u| redirect_ok(u));
     let method = m.token_endpoint_auth_method.as_deref().unwrap_or("none");
     let keys_ok = m.jwks.as_ref().is_some_and(|k| !k.keys.is_empty() && k.keys.iter().all(|j| j.key().is_ok()));
     let method_ok = match method {
@@ -116,7 +122,8 @@ fn build(m: Metadata, id: String, kind: ClientKind, now: UnixTime, lifetime: u64
         "private_key_jwt" => keys_ok,
         _ => false,
     };
-    let name: String = m.client_name.unwrap_or_default().chars().filter(|c| !c.is_control()).take(80).collect();
+    let seen = |c: &char| !c.is_control() && !invisible(*c);
+    let name: String = m.client_name.unwrap_or_default().chars().filter(seen).take(80).collect();
     if !uris_ok || !method_ok || m.client_secret.is_some() {
         return Err(refused);
     }
@@ -138,21 +145,38 @@ pub fn from_document(ctx: &Ctx<'_>, url: &str, document: &str) -> Result<Client,
     let u = parse(url).filter(|u| u.scheme == "https" && u.port.is_none() && u.rest.len() > 1).ok_or(refused)?;
     let dots = u.rest.split('/').any(|s| s == "." || s == "..");
     let metadata: Metadata = serde_json::from_str(document).map_err(|_| refused)?;
-    if dots || u.rest.contains('?') || metadata.client_id.as_deref() != Some(url) {
+    if dots || u.rest.contains('?') || metadata.redirect_uris.is_empty() || metadata.client_id.as_deref() != Some(url) {
         return Err(refused);
     }
     build(metadata, url.into(), ClientKind::Document, ctx.now, DOCUMENT_SECS)
 }
 
-/// RFC 7591. Public clients only.
-pub fn register(ctx: &Ctx<'_>, draws: &mut impl Draws, document: &str) -> Result<Decision<Client>, Error> {
-    let row = registered(ctx, draws.token("client"), document)?;
+/// Does the client ask for the device flow, and for no flow with a redirect? Without `grant_types` it asks for the
+/// authorization code flow (RFC 7591).
+fn only_device_flow(m: &Metadata) -> bool {
+    let grants = m.grant_types.as_deref().unwrap_or_default();
+    grants.iter().any(|g| g == DEVICE_CODE_GRANT)
+        && grants.iter().all(|g| g == DEVICE_CODE_GRANT || g == "refresh_token")
+}
+
+/// RFC 7591. Public clients only. While [`Provider::device_flow`] is on, a client that asks only for this flow needs no redirect
+/// URI. Without one, every authorization request of it is refused.
+pub fn register(
+    ctx: &Ctx<'_>,
+    draws: &mut impl Draws,
+    provider: &Provider,
+    document: &str,
+) -> Result<Decision<Client>, Error> {
+    let row = registered(ctx, draws.token("client"), provider, document)?;
     Ok(Decision { out: row.clone(), writes: [Write::insert(row)].into() })
 }
 
-pub(crate) fn registered(ctx: &Ctx<'_>, id: String, document: &str) -> Result<Client, Error> {
+pub(crate) fn registered(ctx: &Ctx<'_>, id: String, provider: &Provider, document: &str) -> Result<Client, Error> {
     let metadata: Metadata = serde_json::from_str(document).map_err(|_| Code::InvalidRequest)?;
     if metadata.token_endpoint_auth_method.as_deref().is_some_and(|m| m != "none") || metadata.client_id.is_some() {
+        return Err(Code::InvalidRequest.into());
+    }
+    if metadata.redirect_uris.is_empty() && !(provider.device_flow && only_device_flow(&metadata)) {
         return Err(Code::InvalidRequest.into());
     }
     build(metadata, id, ClientKind::Registered, ctx.now, UNUSED_SECS)

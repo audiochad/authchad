@@ -50,6 +50,7 @@ pub enum Carried {
 pub async fn carry_over_client(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
+    provider: &Provider,
     id: &str,
     document: &str,
 ) -> Result<Decision<()>, Error> {
@@ -57,7 +58,7 @@ pub async fn carry_over_client(
     if !id_ok || id.contains("://") {
         return Err(Code::InvalidClient.into());
     }
-    let row = registered(ctx, id.into(), document)?;
+    let row = registered(ctx, id.into(), provider, document)?;
     let writes = match reader.get::<Client>(&[id.to_string().store()]).await? {
         None => [Write::insert(row)].into(),
         Some(known) if known.row.kind != ClientKind::Registered => return Err(Code::InvalidClient.into()),

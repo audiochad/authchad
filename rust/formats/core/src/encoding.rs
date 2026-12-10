@@ -42,6 +42,36 @@ pub fn labelled(label: &[&str], parts: &[&[u8]]) -> Vec<u8> {
     out
 }
 
+/// Characters that change how the text around them shows without showing themselves. A name that a person reads before
+/// a decision has none of them: the format characters (Unicode category Cf: bidirectional controls, zero-width
+/// characters, tags) and the line and paragraph separators (Zl, Zp). The table is Cf of Unicode 16.0.
+pub const fn invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{AD}'
+            | '\u{600}'..='\u{605}'
+            | '\u{61C}'
+            | '\u{6DD}'
+            | '\u{70F}'
+            | '\u{890}'..='\u{891}'
+            | '\u{8E2}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{110BD}'
+            | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0001}'
+            | '\u{E0020}'..='\u{E007F}'
+    )
+}
+
 pub mod serde_b64 {
     use alloc::borrow::Cow;
     use alloc::string::String;

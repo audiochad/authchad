@@ -183,7 +183,7 @@ fn grant(w: &World) -> OldGrant<'static> {
 
 async fn client(w: &World, id: &str) -> Result<(), Error> {
     let document = r#"{"client_name":"App","redirect_uris":["https://app.example.org/cb"]}"#;
-    attempt(w, provider::carry_over_client(&w.ctx(), &w.store, id, document).await).await
+    attempt(w, provider::carry_over_client(&w.ctx(), &w.store, &offers(), id, document).await).await
 }
 
 async fn bring(w: &World, old: OldGrant<'_>) -> Result<Carried, Error> {

@@ -372,8 +372,8 @@ pub async fn end_in_tenant(reader: &impl Reader, tenant: Tenant, user: UserId) -
         writes.push(d.replace(Device { revoked: true, ..d.row.clone() }));
     }
     for g in reader.find_by::<Grant>("user", user.store()).await?.into_iter().filter(|g| g.row.tenant == tenant) {
-        writes.push(Write::delete_where::<Token>("grant", g.row.id.store()));
         writes.push(g.delete());
+        writes.push(Write::delete_where::<Token>("grant", g.row.id.store()));
     }
     for c in reader.find_by::<AuthCode>("user", user.store()).await?.into_iter().filter(|c| c.row.tenant == tenant) {
         writes.push(c.delete());
@@ -620,7 +620,8 @@ pub async fn logout(
     Ok(Decision { out: (), writes })
 }
 
-/// Ends every session, token, connected-app grant and API key of a user. Device keys stay.
+/// Ends every session, token, connected-app grant and API key of a user. Device keys stay. Commit a change or
+/// [`Stored::touch`] of the user with it: otherwise a consent at the same moment survives.
 pub fn end_everything(user: UserId) -> [Write; 5] {
     [
         Write::delete_where::<Token>("user", user.store()),
@@ -631,10 +632,18 @@ pub fn end_everything(user: UserId) -> [Write; 5] {
     ]
 }
 
-/// Ends every session, token, connected-app grant and API key of the caller.
-pub fn logout_everywhere(ctx: &Ctx<'_>, draws: &mut impl Draws, who: &Authenticated) -> Result<Decision<()>, Error> {
+/// Ends every session, token, connected-app grant and API key of the caller. A consent or a new API key at the same moment
+/// depends on the user's version, so it does not survive. Decide again after a conflict.
+pub async fn logout_everywhere(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    who: &Authenticated,
+) -> Result<Decision<()>, Error> {
     let user = who.in_person()?;
-    let mut writes = Vec::from(end_everything(user));
+    let owner = reader.get::<User>(&[user.store()]).await?.ok_or(Code::NotFound)?;
+    let mut writes = Vec::from([owner.touch()]);
+    writes.extend(end_everything(user));
     writes.push(Write::insert(ctx.event(draws, Some(user), "logout_everywhere")));
     Ok(Decision { out: (), writes })
 }

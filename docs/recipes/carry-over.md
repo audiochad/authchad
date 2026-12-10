@@ -90,7 +90,7 @@ async fn connected_app(
 ) -> Result<Carried, Error> {
     let p = auth.auth();
     let ctx = p.ctx(Tenant::ROOT, None);
-    let client = provider::carry_over_client(&ctx, p.store, old.client, registration).await?;
+    let client = provider::carry_over_client(&ctx, p.store, offers, old.client, registration).await?;
     p.store.commit(client.writes).await?;
     let grant = provider::carry_over(&ctx, p.store, &mut p.draws(), offers, old).await?;
     p.store.commit(grant.writes).await?;

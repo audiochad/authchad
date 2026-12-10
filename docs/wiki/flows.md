@@ -275,6 +275,33 @@ Ed25519 only is refused, except on the upgrade route.
 2. The person logs in and consents to named scopes, which creates a **grant**.
 3. The app receives short-lived tokens for one audience. These tokens cannot change passkeys, sessions or recovery.
 
+**An app without a browser,** for example an agent on a server, can connect with a code if `Provider::device_flow` is on
+([spec 08](../../spec/08-provider.md#apps-without-a-browser)). It is off by default.
+
+```mermaid
+sequenceDiagram
+    participant A as App (registered, no key)
+    participant S as Server
+    participant P as Person's browser
+    A->>S: device_authorization (client_id, scope, resource)
+    S-->>A: device code + user code + link to the connect page
+    A->>P: shows the link and the code
+    P->>S: GET consent/device/{code}: name, scopes, code
+    P->>S: POST consent/device/{code} (fresh login for write scopes)
+    loop until the choice
+        A->>S: token (device code, client_id)
+    end
+    S-->>A: access token + refresh token of a new grant
+```
+
+| | The application's own device | A connected app |
+|---|---|---|
+| Crate | `auth-chad-device` | `auth-chad-provider` |
+| Starts with | A `DPoP` proof | A `client_id` of a registered public client |
+| Rows | `device_requests` | Two rows of `codes`: the polls change one, the choice changes the other |
+| Page and routes | `Paths::device`, `device/{code}` | `Paths::app_device`, `consent/device/{code}` |
+| Gets | A first-party token, or the token of a machine | A grant with scopes and one audience |
+
 ## Carrying over an old login
 
 An application that moves to authchad can keep its sessions and connected apps. It has no route of the library.

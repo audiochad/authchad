@@ -31,7 +31,8 @@ use auth_chad_core::member::Columns;
 use auth_chad_core::rows::{Device, DeviceKind, DeviceRequest, User};
 use auth_chad_core::schema::Feature;
 use auth_chad_core::{
-    Authenticated, Clock, CommitError, Config, Ctx, Draws, Error, Keys, Store, Tenant, UnixTime, UserId, Writes,
+    Authenticated, Clock, Code, CommitError, Config, Ctx, Decision, Draws, Error, Keys, Store, Tenant, UnixTime,
+    UserId, Writes,
 };
 use auth_chad_jose::KeySet;
 use auth_chad_provider::Provider;
@@ -436,7 +437,12 @@ pub struct SystemClock;
 
 impl Clock for SystemClock {
     fn now(&self) -> UnixTime {
-        UnixTime(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()))
+        self.now_millis().0
+    }
+
+    fn now_millis(&self) -> (UnixTime, u16) {
+        let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        (UnixTime(since.as_secs()), u16::try_from(since.subsec_millis()).unwrap_or(0))
     }
 }
 
@@ -463,6 +469,8 @@ pub struct Paths {
     pub consent: Box<str>,
     /// The page that approves devices. It gets `?user_code=<code>`.
     pub device: Box<str>,
+    /// The page that connects an app with a code, for `Provider::device_flow`. It gets `?user_code=<code>`.
+    pub app_device: Box<str>,
     /// The page that continues after another provider. It gets `?purpose=<purpose>`, or `?error=<code>`.
     pub external: Box<str>,
     /// The audience of bearer tokens that [`ConnectedApp`] accepts.
@@ -514,6 +522,7 @@ impl<S: Store> Auth<S> {
             mount: "/auth".into(),
             consent: "/consent".into(),
             device: "/device".into(),
+            app_device: "/connect".into(),
             external: "/".into(),
             audience: config.issuer.as_ref().into(),
             login: "/".into(),
@@ -703,6 +712,14 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
     pub fn with_pages(mut self, consent: &str, device: &str) -> Self {
         self.paths.consent = consent.into();
         self.paths.device = device.into();
+        self
+    }
+
+    /// The page that connects an app with a code, for `Provider::device_flow`: `/connect` by default. It is another page than
+    /// the one that approves the application's own devices.
+    #[must_use]
+    pub fn with_app_device_page(mut self, page: &str) -> Self {
+        self.paths.app_device = page.into();
         self
     }
 
@@ -925,7 +942,7 @@ where
     type Placement = P;
 
     fn auth(&self) -> Parts<'_, Self> {
-        let millis = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.subsec_millis());
+        let (now, millis) = self.clock.now_millis();
         Parts {
             config: &self.config,
             keys: &self.keys,
@@ -936,8 +953,8 @@ where
             external_keys: &self.external_keys,
             api_keys: self.api_keys.as_ref(),
             paths: &self.paths,
-            now: self.clock.now(),
-            millis: u16::try_from(millis).unwrap_or(0),
+            now,
+            millis,
             tenancy: &self.tenancy,
             placement: &self.placement,
             limit: self.limit,
@@ -981,6 +998,18 @@ pub async fn deliver<A: Service>(auth: &A) -> Result<u32, Error> {
 async fn revoke<A: Service>(auth: &A) -> Result<u32, Error> {
     let tokens = |kind: &str| kind == auth_chad_oidc::EXTERNAL_REVOKE;
     deliver_pass(auth.auth().store, &Sender(auth), &Now(auth), tokens, REVOCATIONS).await
+}
+
+/// How often a handler decides again when [`committed`] gives `None`. Each time, another commit succeeded.
+pub(crate) const DECISIONS: usize = 32;
+
+/// Commits a decision. `None` after a conflict: decide again, from what is in the store then.
+pub(crate) async fn committed<T>(store: &impl Store, made: Decision<T>) -> Result<Option<T>, Error> {
+    match store.commit(made.writes).await {
+        Ok(()) => Ok(Some(made.out)),
+        Err(CommitError::Backend) => Err(Code::Backend.into()),
+        Err(CommitError::Duplicate(_) | CommitError::Stale(_)) => Ok(None),
+    }
 }
 
 /// The clock of a running [`Auth`], read again for each use.
