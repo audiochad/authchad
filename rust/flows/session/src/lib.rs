@@ -2,6 +2,8 @@
 
 extern crate alloc;
 
+mod carry;
+
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -17,10 +19,12 @@ use auth_chad_core::rows::{
 };
 use auth_chad_core::{
     Authenticated, Binding, Code, Ctx, Decision, Draws, Error, Fresh, Level, Method, Proved, Reader, SessionId, Stored,
-    Subject, Tenant, UnixTime, UserId, View, Write, token_hash,
+    Subject, Tenant, UnixTime, UserId, View, Write, carried_end, token_hash,
 };
 use auth_chad_dpop::Proof;
 use serde::{Deserialize, Serialize};
+
+pub use carry::{CheckedOldSession, carry_over};
 
 /// How long a code to enter a tenant on its own host works.
 const ENTER_CODE_SECS: u64 = 60;
@@ -69,6 +73,12 @@ fn limits(ctx: &Ctx<'_>, s: &Session) -> (u64, u64) {
         (_, SessionKind::Native) => (l.native_idle.min(l.without_passkey_idle), l.without_passkey_absolute),
         (_, _) => (l.without_passkey_idle, l.without_passkey_absolute),
     };
+    let absolute = if s.method == Method::CarriedOver {
+        let end = carried_end(&s.credential).map_or(0, |end| end.0);
+        absolute.min(end.saturating_sub(s.created.0))
+    } else {
+        absolute
+    };
     if ctx.config.policy.external.is_empty() {
         (idle, absolute)
     } else {
@@ -83,6 +93,7 @@ fn accepted(ctx: &Ctx<'_>, s: &Session) -> bool {
         Method::EmailLink => ctx.config.email_links.is_some() && !ctx.config.policy.device_bound_passkeys,
         // The session of a viewer has the viewer's method, and the viewer's own session is checked too.
         Method::External => ctx.config.signed_in_by(&s.credential).is_some(),
+        Method::CarriedOver => ctx.config.carry_over && !ctx.config.policy.device_bound_passkeys,
     }
 }
 
@@ -93,6 +104,7 @@ async fn still_without_passkey(ctx: &Ctx<'_>, reader: &impl Reader, s: &Session)
         Method::Passkey => true,
         Method::EmailLink => ctx.config.email_links.is_some_and(|l| l.with_passkey),
         Method::External => ctx.config.signed_in_by(&s.credential).is_some_and(|p| p.with_passkey),
+        Method::CarriedOver => !ctx.config.first_passkey_replaces(),
     };
     // The method of a view is the viewer's, whose own session is checked.
     if s.actor.is_some() || both {
@@ -344,7 +356,8 @@ pub async fn enter_with_code(
 }
 
 /// Ends the access of a user to one tenant: sessions, tokens, devices of the user and their envelopes of the identity
-/// key, connected-app grants and API keys. Machines that the user approved stay: they act as themselves.
+/// key, connected-app grants and API keys. Machines that the user approved stay: they act as themselves. Commit
+/// [`auth_chad_core::carry::close`] for the tenant with it: otherwise an old login can still be carried over there.
 pub async fn end_in_tenant(reader: &impl Reader, tenant: Tenant, user: UserId) -> Result<Vec<Write>, Error> {
     let mut writes = Vec::new();
     for s in reader.find_by::<Session>("user", user.store()).await?.into_iter().filter(|s| s.row.tenant == tenant) {
@@ -609,7 +622,8 @@ pub async fn logout(
 }
 
 /// Ends every session, token, connected-app grant and API key of a user. Device keys stay. Commit a change or
-/// [`Stored::touch`] of the user with it: otherwise a consent at the same moment survives.
+/// [`Stored::touch`] of the user with it: otherwise a consent at the same moment survives. Commit
+/// [`auth_chad_core::carry::close`] with it too: otherwise an old login can still be carried over.
 pub fn end_everything(user: UserId) -> [Write; 5] {
     [
         Write::delete_where::<Token>("user", user.store()),
@@ -632,6 +646,7 @@ pub async fn logout_everywhere(
     let owner = reader.get::<User>(&[user.store()]).await?.ok_or(Code::NotFound)?;
     let mut writes = Vec::from([owner.touch()]);
     writes.extend(end_everything(user));
+    writes.extend(auth_chad_core::carry::close(ctx, reader, Tenant::ROOT, user).await?);
     writes.push(Write::insert(ctx.event(draws, Some(user), "logout_everywhere")));
     Ok(Decision { out: (), writes })
 }
@@ -708,6 +723,7 @@ pub async fn set_disabled(
     let mut writes = Vec::from([found.replace(User { disabled, ..found.row.clone() })]);
     if disabled {
         writes.extend(end_everything(user));
+        writes.extend(auth_chad_core::carry::close(ctx, reader, Tenant::ROOT, user).await?);
     }
     writes.push(Write::insert(ctx.event(draws, Some(user), if disabled { "disable" } else { "enable" })));
     Ok(Decision { out: (), writes })

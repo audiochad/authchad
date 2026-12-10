@@ -29,6 +29,23 @@ struct Mark {
     filter: &'static str,
 }
 
+/// How much longer than its refresh tokens a registered client lives. `auth_chad_provider` keeps a client in use so.
+const CLIENT_SPARE_SECS: u64 = 30 * 24 * 60 * 60;
+
+/// Before version 10, a registered client could expire before the refresh tokens of its grants. Every migration to version 10
+/// makes it live as long as the last of them, and 30 days more.
+fn keep_clients(place: &str, prefix: &Prefix) -> String {
+    let (clients, grants, tokens) = (prefix.name("clients"), prefix.name("grants"), prefix.name("tokens"));
+    let last = format!(
+        "(SELECT MAX(t.\"expires\") FROM {place}\"{tokens}\" t JOIN {place}\"{grants}\" g ON g.\"id\" = t.\"grant\" \
+         WHERE g.\"client\" = \"{clients}\".\"id\" AND t.\"kind\" = 'refresh')"
+    );
+    format!(
+        "UPDATE {place}\"{clients}\" SET \"expires\" = {last} + {CLIENT_SPARE_SECS} \
+         WHERE \"kind\" = 'registered' AND \"expires\" < {last} + {CLIENT_SPARE_SECS};\n"
+    )
+}
+
 /// Nullable columns that every migration adds.
 const OPTIONAL: &[(&Table, &str)] = &[(ExternalIdentity::TABLE, "revoked")];
 
@@ -231,6 +248,7 @@ pub fn upgrade(dialect: Dialect, place: &str, prefix: &Prefix, from: u32) -> Opt
         let (table, column, value, filter) = (prefix.name(m.table.name), m.column, m.value, m.filter);
         writeln!(out, "UPDATE {place}\"{table}\" SET \"{column}\" = '{value}' WHERE {filter};").ok();
     }
+    out += &keep_clients(place, prefix);
     writeln!(out, "UPDATE {place}\"{}\" SET \"version\" = {VERSION};", prefix.name("meta")).ok();
     Some(out)
 }
@@ -297,7 +315,9 @@ mod tests {
         let nine = upgrade(Dialect::Postgres, "\"s\".", &Prefix::default(), 9).unwrap_or_default();
         let method = "ALTER TABLE \"s\".\"auth_sessions\" ADD COLUMN \"method\" TEXT NOT NULL DEFAULT 'passkey';\n";
         let revoked = "ALTER TABLE \"s\".\"auth_identities\" ADD COLUMN \"revoked\" BIGINT;\n";
-        assert_eq!(nine, format!("{revoked}{method}UPDATE \"s\".\"auth_meta\" SET \"version\" = 10;\n"));
+        let clients = keep_clients("\"s\".", &Prefix::default());
+        assert_eq!(nine, format!("{revoked}{method}{clients}UPDATE \"s\".\"auth_meta\" SET \"version\" = 10;\n"));
+        assert!([&up, &six, &seven, &eight].iter().all(|from| from.contains("\"auth_clients\" SET \"expires\"")));
         assert!([&up, &six, &seven, &eight].iter().all(|from| from.matches("\"method\" TEXT NOT NULL").count() == 1));
         assert!([&up, &six, &seven, &eight].iter().all(|from| from.matches("\"revoked\" ").count() == 1));
         for none in [0, 3, 5, 10, 11] {

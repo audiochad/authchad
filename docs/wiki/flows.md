@@ -305,6 +305,16 @@ sequenceDiagram
 | Page and routes | `Paths::device`, `device/{code}` | `Paths::app_device`, `consent/device/{code}` |
 | Gets | A first-party token, or the token of a machine | A grant with scopes and one audience |
 
+## Carrying over an old login
+
+An application that moves to authchad can keep its sessions and connected apps. It has no route of the library.
+
+- **A session:** your route checks the old session, and `carry_over_session` decides a session with the method
+  `carried_over` for the same client. You commit it with the end of the old one.
+- **A connected app:** a script gives `provider::carry_over` the hash of each refresh token. It can run again.
+
+The rules are in [spec 21](../../spec/21-carry-over.md), the code in the [recipe](../recipes/carry-over.md).
+
 ## After the commit: outbox and worker
 
 `work(&auth)` runs every few seconds, in the web process or in a separate worker process. It:

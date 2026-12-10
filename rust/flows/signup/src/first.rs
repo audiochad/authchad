@@ -112,6 +112,7 @@ pub async fn first_passkey_finish(
     writes.push(own.delete());
     if ctx.config.first_passkey_replaces() {
         writes.extend(session::end_everything(user));
+        writes.extend(auth_chad_core::carry::close(ctx, reader, auth_chad_core::Tenant::ROOT, user).await?);
         // A link that the mailbox asked for before would otherwise take the account from the passkey, without a new wait.
         writes.push(Write::delete_where::<Recovery>("user", user.store()));
         let opened = (own.row.method == Method::External).then_some(&own.row.credential);

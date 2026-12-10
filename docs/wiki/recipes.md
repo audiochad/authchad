@@ -26,6 +26,7 @@ copy the code, and adapt the names. The table lists the `auth-chad` crate featur
 | Mail from the outbox, branded, over SMTP | [mail](../recipes/mail.md) | `axum`, `smtp` |
 | "Sign in with Apple", "Sign in with Google", without a passkey | [provider-sign-in](../recipes/provider-sign-in.md) | `axum`, `oidc-http` |
 | A company login in addition to a passkey | [external-login](../recipes/external-login.md) | `axum` |
+| Keep sessions and connected apps when an existing application moves to authchad | [carry-over](../recipes/carry-over.md) | `axum` |
 | Organizations with members (tenants) | [tenants](../recipes/tenants.md) | `axum` |
 | Data of each tenant or user in its own database | [directory](../recipes/directory.md) | `axum`, `postgres` |
 | Many processes, a load balancer, the worker | [load-balancer](../recipes/load-balancer.md) | `axum` |

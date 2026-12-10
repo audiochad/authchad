@@ -7,6 +7,7 @@ extern crate alloc;
 extern crate std;
 
 mod authorize;
+mod carry;
 mod client;
 mod device;
 mod metadata;
@@ -18,6 +19,7 @@ use alloc::vec::Vec;
 use auth_chad_keys::SigningKey;
 
 pub use authorize::{AuthorizeError, Choice, Consent, Parameters, authorize, consent, decide, push, resume};
+pub use carry::{Carried, OldGrant, OldToken, carry_over, carry_over_client};
 pub use client::{check_client, client, configured, from_document, redirect_ok, register};
 pub use device::{DeviceAsk, DeviceConsent, DeviceStart, device_consent, device_decide, device_start, is_device_code};
 pub use metadata::{authorization_server, protected_resource};

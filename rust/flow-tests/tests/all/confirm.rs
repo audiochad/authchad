@@ -460,3 +460,22 @@ fn a_recovery_from_before_the_first_passkey_does_not_take_the_account() {
         }
     });
 }
+
+#[test]
+fn a_first_passkey_that_replaces_the_mailbox_ends_the_old_logins_too() {
+    block_on(async {
+        let mut w = world(EmailLinks::default()).await;
+        w.config = w.config.clone().with_carry_over();
+        let jane = who(&w, &log_in(&w, JANE).await).await.unwrap();
+        let right = proof(&w, &jane, FIRST_PASSKEY).await;
+        let (ctx, mut draws) = (w.ctx(), w.draws());
+        let options = first_passkey_start(&ctx, &w.store, &mut draws, &right, NAMES).await.unwrap();
+        let new = new_credential(&World::passkey(3), &options);
+        let added = first_passkey_finish(&ctx, &w.store, &mut draws, &jane, &options.ceremony, &new, None, None).await;
+        done(&w, added.unwrap()).await;
+        w.config.email_links = Some(EmailLinks { with_passkey: true, ..EmailLinks::default() });
+        let old = session::CheckedOldSession { user: JANE, id: b"1", ends: w.ctx().now.plus(60) };
+        let carried = session::carry_over(&w.ctx(), &w.store, &mut w.draws(), old, Bind::Cookie).await;
+        assert_eq!(code(carried), Some(Code::Unauthenticated));
+    });
+}

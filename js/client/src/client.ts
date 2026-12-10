@@ -202,7 +202,7 @@ export interface ExternalRow {
 }
 
 /** How a person opened a session. */
-export type SessionMethod = "passkey" | "email_link" | "external";
+export type SessionMethod = "passkey" | "email_link" | "external" | "carried_over";
 
 export type Json = Record<string, unknown>;
 

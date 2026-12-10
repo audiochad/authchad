@@ -25,5 +25,6 @@ Draft 0, profile `AC1`. The key words MUST, MUST NOT, SHOULD and MAY are used as
 | [18-account](18-account.md) | Deleting and exporting an account |
 | [19-email-links](19-email-links.md) | Sign-in by email link, without a passkey (optional) |
 | [20-provider-sign-in](20-provider-sign-in.md) | Sign-in with another provider, without a passkey (optional) |
+| [21-carry-over](21-carry-over.md) | Sessions and connected apps of the login that an application had before (optional) |
 
 Values marked † are proposals that need a review before the profile is final.
