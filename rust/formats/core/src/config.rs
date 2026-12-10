@@ -166,6 +166,9 @@ pub struct Config {
     /// Issuers that can sign people in. Empty unless the application turns one on. Read it with
     /// [`Config::signs_in`], which also looks at the policy.
     pub provider_sign_in: Vec<(Box<str>, ProviderSignIn)>,
+    /// Web sessions with a passkey have the limits of sessions without one. [`Config::with_long_passkey_sessions`] sets it.
+    /// Read it with [`Config::passkey_sessions_are_long`], which also looks at the other settings.
+    pub long_passkey_sessions: bool,
     /// From then on, a recovery key verifier of Ed25519 only is refused: a new one, and a stored one in a recovery.
     /// `None`: no end date yet.
     pub ed25519_verifier_until: Option<UnixTime>,
@@ -181,6 +184,10 @@ pub enum ConfigError {
     RpId(String),
     #[error("at least one origin is needed")]
     NoOrigin,
+    #[error(
+        "long passkey sessions need email links or a provider that signs in, each with with_passkey, and a policy that accepts them without limits of its own"
+    )]
+    LongPasskeySessions,
 }
 
 fn host(origin: &str) -> Option<&str> {
@@ -231,6 +238,7 @@ impl Config {
             email_identity: false,
             email_links: None,
             provider_sign_in: Vec::new(),
+            long_passkey_sessions: false,
             ed25519_verifier_until: None,
         })
     }
@@ -305,6 +313,33 @@ impl Config {
         none || !self.providers_with_passkey()
     }
 
+    /// Web sessions that a passkey opened live as long as those without one: [`Limits::without_passkey_idle`] and
+    /// [`Limits::without_passkey_absolute`], and not [`Limits::browser_idle`] and [`Limits::browser_absolute`]. For an
+    /// application where the other methods open an account with a passkey too, for longer. A stolen cookie then also works
+    /// for longer. Fresh logins and native sessions do not change.
+    ///
+    /// Call it after the methods and the policy. It is refused unless a method without a passkey is on, every such method
+    /// has `with_passkey`, and the policy has no `device_bound_passkeys`, `external` or `max_proof_age`. If a later change
+    /// breaks this, the shorter limits apply again.
+    pub fn with_long_passkey_sessions(mut self) -> Result<Self, ConfigError> {
+        self.long_passkey_sessions = true;
+        if self.opens_without_passkey(true) { Ok(self) } else { Err(ConfigError::LongPasskeySessions) }
+    }
+
+    /// [`Config::with_long_passkey_sessions`] is on, and its conditions hold.
+    pub fn passkey_sessions_are_long(&self) -> bool {
+        self.long_passkey_sessions && self.opens_without_passkey(self.email_identity)
+    }
+
+    /// Can each method without a passkey open an account that has one, with a session that has the full limits? Email links
+    /// need email identity, which is set after the configuration.
+    fn opens_without_passkey(&self, email_identity: bool) -> bool {
+        let p = &self.policy;
+        let full = !p.device_bound_passkeys && p.external.is_empty() && p.max_proof_age == u64::MAX;
+        let some = (email_identity && self.email_links.is_some()) || !self.provider_sign_in.is_empty();
+        full && some && self.providers_with_passkey()
+    }
+
     /// The end date of recovery key verifiers of Ed25519 only ([`Config::ed25519_verifier_until`]).
     #[must_use]
     pub const fn with_ed25519_verifier_until(mut self, end: UnixTime) -> Self {
@@ -371,6 +406,33 @@ mod tests {
         for c in weaker {
             assert_eq!((c.signs_in(a), c.first_passkey_replaces()), (Some(ProviderSignIn::default()), true));
         }
+    }
+
+    #[test]
+    fn long_passkey_sessions_need_methods_that_open_the_account_anyway() {
+        let c = config("https://example.com").unwrap();
+        let refused = |c: &Config| {
+            assert_eq!(c.clone().with_long_passkey_sessions().err(), Some(ConfigError::LongPasskeySessions));
+            assert!(!Config { long_passkey_sessions: true, ..c.clone() }.passkey_sessions_are_long());
+        };
+        let provider = ProviderSignIn { with_passkey: true, ..ProviderSignIn::default() };
+        let on = c.clone().with_provider_sign_in("https://a.example", provider);
+        assert!(!on.passkey_sessions_are_long(), "off by default");
+        assert!(on.clone().with_long_passkey_sessions().unwrap().passkey_sessions_are_long());
+        refused(&c);
+        refused(&on.clone().with_email_links(EmailLinks::default()));
+        for policy in [
+            Policy { device_bound_passkeys: true, ..Policy::default() },
+            Policy { external: ["https://b.example".into()].into(), ..Policy::default() },
+            Policy { max_proof_age: DAY, ..Policy::default() },
+        ] {
+            refused(&on.clone().with_policy(policy));
+        }
+        let links = EmailLinks { with_passkey: true, ..EmailLinks::default() };
+        let mut mail = c.with_email_links(links).with_long_passkey_sessions().unwrap();
+        assert!(!mail.passkey_sessions_are_long(), "without email identity, no link signs in");
+        mail.email_identity = true;
+        assert!(mail.passkey_sessions_are_long());
     }
 
     #[test]

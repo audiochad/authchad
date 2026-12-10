@@ -149,7 +149,7 @@ async fn has_two_passkeys<R: Reader>(db: &R, user: UserId) -> bool {
 | `Reader::get::<T>(key)` | One row and its version |
 | `Reader::find_by::<T>(column, value)` | Rows by an indexed column |
 | `Store::commit(writes)` | All or nothing, in order |
-| `Store::prune(now)` | Removes expired rows (the worker calls it) |
+| `Store::prune(now)` | Removes expired rows (the worker calls it). An expired token whose session has not expired stays |
 | `commit_with(writes, f)` (SQLite, PostgreSQL) | Your SQL in the same transaction |
 
 ## Clock and Draws
@@ -178,7 +178,8 @@ impl Draws for Counting {
 }
 ```
 
-`Auth::new(...).with_sources(clock, draws)` puts them in.
+`Auth::new(...).with_sources(clock, draws)` puts them in. `Clock::now_millis` gives the time with its milliseconds, for the
+order of events and of the outbox. Without an own one, a clock gives 0 milliseconds. `FakeClock` counts its readings there.
 
 ## Placement, Mailer, Columns, Transport
 

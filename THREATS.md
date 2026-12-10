@@ -12,8 +12,8 @@ the users' identity keys.
 | Phisher with a look-alike page | Show any page, relay messages live | Log in as the user | Passkeys are bound to the RP ID and origin |
 | Thief of a database copy | Read every row | Log in, or call an API | Public keys and hashes only; no reusable secret at rest |
 | Thief of a log | Read metadata | Log in | The library writes no logs; tokens are never in URLs, except single-use links |
-| Thief of a first-party token | Replay it | Use it | DPoP with server nonces |
-| Thief of a session cookie | Use it until it ends | Change credentials, stay forever | Short life, hashed, fresh proof for sensitive actions |
+| Thief of a first-party token | Replay it | Use it, or renew the session with it when it is expired | DPoP with server nonces |
+| Thief of a session cookie | Use it until it ends | Change credentials, stay forever | Short life (longer with [long passkey sessions](#long-passkey-sessions)), hashed, fresh proof for sensitive actions |
 | Thief of a connected-app token | Use its scopes at one audience until it ends | Change the account, use another API, renew after reuse | Audience, scope, one-use refresh tokens |
 | Thief of an API key | Use its scopes until it ends or the owner ends it | Change the account, reach a first-party route | Off by default, own level, hashed, at most 90 days, last use and address shown |
 | Malicious connected app | Ask for consent | Get more than the consent, pose as another app | Verified client identity, exact redirect URIs, consent page. With the [device flow of connected apps](#device-flow-of-connected-apps), it can choose any name |
@@ -138,6 +138,17 @@ The application that turns it on accepts that the person is the only check of wh
 | The person ends all sessions after the consent and before the poll, or at the moment of the consent | The consent ends too |
 | A thief of the session | Can connect an app for read scopes, as on the consent page. Write scopes need a fresh login |
 | A thief of a database copy | Hashes and MACs only. The address of the request is in the row for at most 15 minutes, if the application keeps addresses |
+
+## Long passkey sessions
+
+Off by default ([spec 04](spec/04-sessions.md#long-passkey-sessions)). The other sign-in methods of such an application open
+the same accounts for 30 days without use and one year in all.
+
+| Case | Result |
+|---|---|
+| A thief of the cookie of a session with a passkey | Has it for as long as one without a passkey, and not for 1 day without use and 7 days in all. No fresh login. The owner sees the session and can end it |
+| An account with a passkey has no linked provider, and email links are off | Only its passkey opens it, but its sessions are long too: the setting is for the whole realm |
+| A method, its "with passkey" or the policy changes later | The shorter limits apply at once, also to open sessions |
 
 ## Weakest links, in order
 

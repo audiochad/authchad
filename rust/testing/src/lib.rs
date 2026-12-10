@@ -158,33 +158,51 @@ impl Store for MemStore {
         let mut tables = self.tables.lock().unwrap();
         let mut removed = 0;
         for table in TABLES {
-            let (Some(at), Some(rows)) = (table.position("expires"), tables.get_mut(table.name)) else { continue };
+            let Some(at) = table.position("expires") else { continue };
+            let over = |v: &[Value]| matches!(v[at], Value::Int(e) if e <= i64::try_from(now.0).unwrap());
+            // `sessions` comes before `tokens`, so the ones that are left live.
+            let renews = table.position("session").map(|at| (at, tables.get("sessions").cloned().unwrap_or_default()));
+            let kept = |v: &[Value]| renews.as_ref().is_some_and(|(at, s)| s.contains_key(&v[*at..=*at]));
+            let Some(rows) = tables.get_mut(table.name) else { continue };
             let before = rows.len();
-            rows.retain(|_, (v, _)| !matches!(v[at], Value::Int(e) if e <= i64::try_from(now.0).unwrap()));
+            rows.retain(|_, (v, _)| !over(v) || kept(v));
             removed += (before - rows.len()) as u64;
         }
         Ok(removed)
     }
 }
 
+/// The seconds stand still until [`FakeClock::advance`]. The milliseconds count the readings in the second, so what a test
+/// does later also sorts later.
 #[derive(Clone, Debug)]
-pub struct FakeClock(Arc<AtomicU64>);
+pub struct FakeClock {
+    secs: Arc<AtomicU64>,
+    readings: Arc<AtomicU64>,
+}
 
 impl Default for FakeClock {
     fn default() -> Self {
-        Self(Arc::new(AtomicU64::new(NOW.0)))
+        Self { secs: Arc::new(AtomicU64::new(NOW.0)), readings: Arc::default() }
     }
 }
 
 impl FakeClock {
     pub fn advance(&self, secs: u64) {
-        self.0.fetch_add(secs, Ordering::Relaxed);
+        self.secs.fetch_add(secs, Ordering::Relaxed);
+        if secs > 0 {
+            self.readings.store(0, Ordering::Relaxed);
+        }
     }
 }
 
 impl Clock for FakeClock {
     fn now(&self) -> UnixTime {
-        UnixTime(self.0.load(Ordering::Relaxed))
+        UnixTime(self.secs.load(Ordering::Relaxed))
+    }
+
+    fn now_millis(&self) -> (UnixTime, u16) {
+        let reading = self.readings.fetch_add(1, Ordering::Relaxed).min(999);
+        (self.now(), u16::try_from(reading).unwrap())
     }
 }
 
@@ -213,7 +231,6 @@ pub struct World {
     pub store: MemStore,
     pub clock: FakeClock,
     pub draws: SeqDraws,
-    ticks: AtomicU64,
     pub config: Config,
     pub keys: Keys,
 }
@@ -224,7 +241,6 @@ impl Default for World {
             store: MemStore::default(),
             clock: FakeClock::default(),
             draws: SeqDraws::default(),
-            ticks: AtomicU64::new(0),
             config: Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap().with_policy(lax()),
             keys: Keys::new(&[7; 32], "test/v1").unwrap(),
         }
@@ -237,16 +253,8 @@ impl World {
     }
 
     pub fn ctx_in(&self, tenant: Tenant) -> Ctx<'_> {
-        let millis = u16::try_from(self.ticks.fetch_add(1, Ordering::Relaxed) % 1000).unwrap();
-        Ctx {
-            now: self.clock.now(),
-            millis,
-            tenant,
-            config: &self.config,
-            keys: &self.keys,
-            ip: Some("203.0.113.7"),
-            device: None,
-        }
+        let (now, millis) = self.clock.now_millis();
+        Ctx { now, millis, tenant, config: &self.config, keys: &self.keys, ip: Some("203.0.113.7"), device: None }
     }
 
     pub fn draws(&self) -> SeqDraws {

@@ -145,7 +145,8 @@ sequenceDiagram
 - The session opens in the client that sends the link or the code, and nowhere else.
 - `commit_sign_in` connects or makes your own row in the same commit, or refuses.
 - The session has the method `email_link`, lasts 30 days without use and a year in all, and is never fresh.
-- An account with a passkey gets a mail that says so, unless `EmailLinks::with_passkey` is on.
+- An account with a passkey gets a mail that says so, unless `EmailLinks::with_passkey` is on. With it on for every
+  method, `Config::with_long_passkey_sessions` can give web sessions with a passkey the same limits.
 
 A second mail confirms a sensitive action: `confirm/email` mails a code for one action of this session, and the request
 for the action carries it. `Confirmed<A>` accepts it; `FreshLogin` does not. It also starts the first passkey of the
@@ -305,7 +306,8 @@ sequenceDiagram
 
 `work(&auth)` runs every few seconds, in the web process or in a separate worker process. It:
 
-- removes expired rows (limits, single-use marks, sessions, codes);
+- removes expired rows (limits, single-use marks, sessions, codes). An expired token whose session lives stays, so that an
+  application that was not used for days can renew its session;
 - sends mail from the outbox and retries failures: the library's own mail, and the entries that your application
   queues with `queue` in the commit of its change, which reach `Hooks::send` as `Mail::App`. `auth-chad-mail` renders
   a message from templates and sends it over SMTP (feature `smtp`), with a timeout below the lease;
