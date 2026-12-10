@@ -166,6 +166,21 @@ fn undo_of_a_recovery_ends_connected_apps_and_open_codes() {
 }
 
 #[test]
+fn a_session_that_an_undo_ended_connects_no_app() {
+    block_on(async {
+        let mut s = set().await;
+        s.w.clock.advance(1);
+        s.who = recovered(&s).await;
+        let id = s.authorize(&ask()).await.unwrap();
+        let me = cookie(&s, &s.p.soft).await;
+        attempt(&s.w, recovery::undo(&s.w.ctx(), &s.w.store, &mut s.w.draws(), &me).await).await.unwrap();
+        assert_eq!(code(s.decide(&id, Choice::Allow).await), Some(Code::Unauthenticated));
+        s.who = me;
+        assert!(s.decide(&id, Choice::Allow).await.is_ok());
+    });
+}
+
+#[test]
 fn logout_everywhere_ends_open_codes() {
     block_on(async {
         let s = set().await;
@@ -484,7 +499,7 @@ fn first_party_apps_push_their_requests_and_bind_tokens() {
 fn id_tokens_can_use_rs256() {
     block_on(async {
         let mut s = set().await;
-        let key = SigningKey::rs256(include_bytes!("rsa2048.p8")).unwrap();
+        let key = SigningKey::rs256(include_bytes!("../rsa2048.p8")).unwrap();
         s.offers.id_token_keys.insert(0, IdTokenKey { kid: "r1".into(), key });
         let t = s.redeem(&s.code(&Parameters { scope: "openid read".into(), ..ask() }).await).await.unwrap();
         let text = t.id_token.unwrap();

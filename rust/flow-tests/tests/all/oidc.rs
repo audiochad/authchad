@@ -41,7 +41,7 @@ fn token(w: &World, nonce: &str, edit: impl Fn(&mut Value)) -> String {
     sign(&idp(), &Header::new(&idp(), "JWT").with_kid("k1"), &claims).unwrap()
 }
 
-async fn identity(w: &World, edit: impl Fn(&mut Value)) -> Result<Identity, Error> {
+pub async fn identity(w: &World, edit: impl Fn(&mut Value)) -> Result<Identity, Error> {
     let r = oidc::start(&w.ctx(), &mut w.draws(), PROVIDER, "signup").unwrap();
     let state = param(&r.url, "state");
     let answer = Callback { code: Some("c"), state: Some(&state), iss: Some(PROVIDER.issuer) };
@@ -151,7 +151,7 @@ fn keys_and_callbacks_are_checked() {
 
 #[test]
 fn rs256_providers() {
-    let key = SigningKey::rs256(include_bytes!("rsa2048.p8")).unwrap();
+    let key = SigningKey::rs256(include_bytes!("../rsa2048.p8")).unwrap();
     let w = World::default();
     let (ctx, mut draws) = (w.ctx(), w.draws());
     let r = oidc::start(&ctx, &mut draws, PROVIDER, "x").unwrap();

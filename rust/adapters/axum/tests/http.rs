@@ -9,7 +9,7 @@ use auth_chad_axum::{
 use auth_chad_core::encoding::{b64, unb64_array};
 use auth_chad_core::policy::Policy;
 use auth_chad_core::rows::{DeviceKind, User};
-use auth_chad_core::{Authenticated, Clock as _, Config, Draws as _, Reader as _, SignupMode, UserId};
+use auth_chad_core::{Authenticated, Clock as _, Config, Draws as _, Reader as _, SignupMode, Stored, UserId};
 use auth_chad_dpop::{Target, prove};
 use auth_chad_jose::{Header, KeySet, sign};
 use auth_chad_keys::SigningKey;
@@ -568,6 +568,55 @@ async fn a_passkey_change_queues_a_notice_to_the_hook_s_address() {
     queued.sort_by_key(|r| r.row.id);
     let queued: Vec<_> = queued.iter().map(|r| (r.row.to.as_str(), r.row.data.as_str())).collect();
     assert_eq!(queued, [("jane@example.com", "added"), ("jane@example.com", "removed")], "none without an address");
+}
+
+/// A device that polls while the person decides changes the same row.
+#[tokio::test]
+async fn a_poll_and_a_decision_at_the_same_moment_both_work() {
+    use auth_chad_core::rows::{DeviceRequest, RequestState};
+    let store = MemStore::default();
+    let s = site_of(store.clone(), |c| c, None, None);
+    let j = join(&s).await;
+    let key = SigningKey::ed25519(&[33; 32]);
+    let ask = async || {
+        let asked = s.form("/oauth/device_authorization", Some(&key), &[("device_name", "laptop")]).await;
+        let text = |name: &str| asked.body[name].as_str().unwrap().to_owned();
+        let hash = auth_chad_core::token_hash(&text("device_code"));
+        let row = store.get::<DeviceRequest>(&[auth_chad_core::row::Field::store(hash)]).await.unwrap().unwrap();
+        (text("user_code"), text("device_code"), row)
+    };
+    let polls = |row: &Stored<DeviceRequest>, count: u64| {
+        for n in 0..count {
+            let polled = DeviceRequest { last_poll: Some(auth_chad_core::UnixTime(n)), ..row.row.clone() };
+            store.race(Stored { row: row.row.clone(), version: row.version + n }.replace(polled));
+        }
+    };
+    let poll = async |code: &str| {
+        let fields = [("grant_type", auth_chad_device_grant()), ("device_code", code)];
+        s.form("/oauth/token", Some(&key), &fields).await.body
+    };
+    let decide = async |code: &str, what: &str| {
+        s.call("POST", &format!("/auth/device/{code}/{what}"), &j.cookie, json!({})).await.status
+    };
+
+    let (code, device_code, row) = ask().await;
+    polls(&row, 2);
+    assert_eq!(decide(&code, "approve").await, 204, "two polls came first");
+    assert!(poll(&device_code).await["access_token"].is_string());
+
+    let (code, device_code, row) = ask().await;
+    polls(&row, 2);
+    assert_eq!(decide(&code, "deny").await, 204);
+    assert_eq!(poll(&device_code).await["error"], "access_denied");
+
+    let (_, device_code, row) = ask().await;
+    store.race(row.replace(DeviceRequest { state: RequestState::Denied, ..row.row.clone() }));
+    assert_eq!(poll(&device_code).await["error"], "authorization_pending", "the decision came first");
+    assert_eq!(poll(&device_code).await["error"], "access_denied", "the next poll sees it");
+
+    let (code, _, row) = ask().await;
+    store.race(row.replace(DeviceRequest { state: RequestState::Denied, ..row.row.clone() }));
+    assert_eq!(decide(&code, "approve").await, StatusCode::CONFLICT, "another decision is not undone");
 }
 
 #[tokio::test]

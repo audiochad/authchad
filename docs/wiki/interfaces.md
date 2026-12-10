@@ -185,7 +185,7 @@ impl Draws for Counting {
 | `Mailer` | `send(mail) -> bool`; `false` tries again later. `Mail::App` is an entry that the application queued (`queue`) | [recovery](../recipes/recovery.md) |
 | `Columns` | Your columns of the memberships table, declared with `member_columns!` | [tenants](../recipes/tenants.md) |
 | `Mails` | `queue(ctx, draws, purpose, to, mail)`: the outbox entry of a code mail (`Mailing::Code` or `Mailing::Known`) | [email-identity](../recipes/email-identity.md) |
-| `Transport` | `send(message)` of a rendered `Message`; `smtp::Smtp` sends over SMTP, `smtp::Bounded` ends a send before the outbox lease | [mail](../recipes/mail.md) |
+| `Transport` | `send(message)` of a rendered `Message` with its extra header fields (`Message::headers`); `smtp::Smtp` sends over SMTP, `smtp::Bounded` ends a send before the outbox lease | [mail](../recipes/mail.md) |
 
 ## The client: Http and Passkeys
 

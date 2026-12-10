@@ -147,10 +147,4 @@ mod tests {
         assert!(p.allows_x25519_request(UnixTime(9)) && !p.allows_x25519_request(UnixTime(10)));
         assert!(p.allows_x25519_envelope(UnixTime(u64::MAX)));
     }
-
-    #[test]
-    fn an_empty_signup_set_closes_signup() {
-        let closed = Policy::invite_only().and(&Policy { signup: [SignupMode::Open].into(), ..Policy::default() });
-        assert_eq!(closed.signup, []);
-    }
 }

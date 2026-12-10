@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use lettre::message::header::{HeaderName, HeaderValue};
 use lettre::message::{Mailbox as Address, MultiPart};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::transport::smtp::client::{Tls as ClientTls, TlsParameters};
@@ -126,12 +127,16 @@ impl Smtp {
     }
 }
 
-/// The message in the format of the mail library: plain text and HTML as alternatives.
+/// The message in the format of the mail library: plain text and HTML as alternatives, and the extra header fields.
 fn build(from: &Address, reply_to: Option<&Address>, message: &Message) -> Option<lettre::Message> {
     let to: Address = message.to.parse().ok()?;
     let mut builder = lettre::Message::builder().from(from.clone()).to(to).subject(message.subject.as_str());
     if let Some(reply_to) = reply_to {
         builder = builder.reply_to(reply_to.clone());
+    }
+    for (name, value) in message.headers.iter() {
+        let name = HeaderName::new_from_ascii(name.to_owned()).ok()?;
+        builder = builder.raw_header(HeaderValue::new(name, value.to_owned()));
     }
     let body = MultiPart::alternative_plain_html(message.text.clone(), message.html.clone());
     builder.multipart(body).ok()
@@ -169,7 +174,7 @@ mod tests {
     use super::*;
 
     fn message(to: &str) -> Message {
-        Message { to: to.into(), subject: "Test mail".into(), text: "plain".into(), html: "<p>html</p>".into() }
+        Message::new(to, "Test mail", "plain", "<p>html</p>")
     }
 
     #[test]
@@ -188,6 +193,30 @@ mod tests {
             assert!(raw.contains(part), "{part}: {raw}");
         }
         assert!(build(&from, None, &message("not an address")).is_none());
+    }
+
+    #[test]
+    fn extra_headers_are_in_the_built_message() {
+        let from = address(&Mailbox::parse("Example <app@example.com>").unwrap()).unwrap();
+        let message = message("user@example.com")
+            .with_header("List-Unsubscribe", "<https://app.example.com/unsubscribe/t0ken>")
+            .and_then(|m| m.with_header("List-Unsubscribe-Post", "List-Unsubscribe=One-Click"))
+            .and_then(|m| m.with_header("X-SES-CONFIGURATION-SET", "marketing"))
+            .and_then(|m| m.with_header("Message-ID", "<1@app.example.com>"))
+            .unwrap();
+        let raw = String::from_utf8(build(&from, None, &message).unwrap().formatted()).unwrap();
+        let head = raw.split("\r\n\r\n").next().unwrap();
+        for line in [
+            "List-Unsubscribe: <https://app.example.com/unsubscribe/t0ken>",
+            "List-Unsubscribe-Post: List-Unsubscribe=One-Click",
+            "X-SES-CONFIGURATION-SET: marketing",
+            "Message-ID: <1@app.example.com>",
+            "From: Example <app@example.com>",
+            "To: user@example.com",
+        ] {
+            assert_eq!(head.lines().filter(|l| *l == line).count(), 1, "{line}: {head}");
+        }
+        assert_eq!(head.lines().filter(|l| l.to_ascii_lowercase().starts_with("message-id:")).count(), 1);
     }
 
     struct Hangs;

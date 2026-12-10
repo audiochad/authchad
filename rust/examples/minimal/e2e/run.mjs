@@ -38,8 +38,8 @@ function server(extra = {}) {
   const cwd = mkdtempSync(join(dir, "server-"));
   if (loco) cpSync(join(root, "loco/example/config"), join(cwd, "config"), { recursive: true });
   const env = { ...process.env, AUTH_CHAD_MASTER: Buffer.alloc(32, 1).toString("base64url"), MINIMAL_PORT: String(port), ...extra };
-  const [bin, args] = loco ? ["loco/target/debug/example-loco", ["start"]] : ["target/debug/example-minimal", []];
-  const child = spawn(join(root, bin), args, { cwd, env, stdio: "inherit" });
+  const [bin, args] = loco ? ["loco/target/debug/example-loco", ["start"]] : [process.env.MINIMAL_BIN ?? "target/debug/example-minimal", []];
+  const child = spawn(resolve(root, bin), args, { cwd, env, stdio: "inherit" });
   child.once("exit", (code, signal) => { if (!child.stopping) died = new Error(`the server stopped: ${signal ?? code}`); });
   children.push(child);
   return child;
@@ -57,7 +57,7 @@ try {
   let running = server();
   await until("server", async () => (await fetch(url)).ok);
   const flags = ["--headless=new", "--remote-debugging-port=0", "--no-first-run", "--no-sandbox", `--user-data-dir=${join(dir, "chrome")}`, "about:blank"];
-  children.push(spawn(process.env.CHROMIUM ?? "chromium", flags, { stdio: "ignore" }));
+  children.push(spawn(process.env.CHROMIUM ?? "chromium", flags, { stdio: "ignore", env: { ...process.env, TMPDIR: dir } }));
   const port = await until("devtools", () => readFileSync(join(dir, "chrome/DevToolsActivePort"), "utf8").split("\n")[0], 90);
   const target = await until("page", async () => (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === "page"));
   const ws = new WebSocket(target.webSocketDebuggerUrl);

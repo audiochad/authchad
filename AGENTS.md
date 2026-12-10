@@ -34,6 +34,9 @@ Product name: authchad (no dash); the CLI binary is `auth-chad`.
 - A flow decides and returns writes. It reads through `Reader`, takes time from `Ctx` and random bytes from `Draws`.
 - Every read that a security decision depends on has a write with its version in the same commit (`require`, `replace`,
   `touch`), or cannot become harmful.
+- `require` guards one row. It does not guard a list: an insert at the same moment changes no row that the list has. So
+  a flow that adds a credential of a user reads the user with `owner::adding` and commits `touch`, and a flow that reads
+  a list of credentials and decides changes or touches the user.
 - Refusals that could show if an account exists have one code.
 - No logging, no `unsafe`, no `unwrap` outside tests, no comments that repeat the code.
 - Static dispatch. Borrow before own.
@@ -42,12 +45,14 @@ Product name: authchad (no dash); the CLI binary is `auth-chad`.
 ## Checks
 
 ```sh
+scripts/test.sh     # every test: Rust, doctests, PostgreSQL in a throwaway container, Loco, TypeScript, browser
 cd rust
 cargo fmt --all && cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo nextest run --workspace --all-features     # PostgreSQL tests run if AUTH_CHAD_TEST_PG is set
-cargo build -p example-minimal && node examples/minimal/e2e/run.mjs
-cd loco && cargo clippy --workspace --all-targets -- -D warnings && cargo test
+cd loco && cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings
 ```
+
+One crate: `cargo nextest run -p <crate> --all-features` in `rust`. The PostgreSQL tests check nothing without
+`AUTH_CHAD_TEST_PG`. A new file in a `tests/all` directory needs its `mod` line in `tests/all/main.rs`.
 
 ## Releases
 

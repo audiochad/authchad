@@ -18,6 +18,7 @@ pub mod __private {
 }
 pub mod member;
 pub mod outbox;
+pub mod owner;
 pub mod policy;
 pub mod proof;
 pub mod row;

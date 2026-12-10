@@ -361,7 +361,7 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "auth-chad"
-version = "0.7.0"
+version = "0.8.2"
 dependencies = [
  "auth-chad-account",
  "auth-chad-api-key",
@@ -384,7 +384,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-account"
-version = "0.7.0"
+version = "0.8.2"
 dependencies = [
  "auth-chad-core",
  "auth-chad-device",
@@ -395,7 +395,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-api-key"
-version = "0.7.0"
+version = "0.8.2"
 dependencies = [
  "auth-chad-core",
  "serde",
@@ -403,7 +403,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-axum"
-version = "0.7.0"
+version = "0.8.2"
 dependencies = [
  "auth-chad-account",
  "auth-chad-api-key",
@@ -429,7 +429,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-core"
-version = "0.7.0"
+version = "0.8.2"
 dependencies = [
  "base64 0.23.1",
  "hkdf",
@@ -443,7 +443,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-device"
-version = "0.7.0"
+version = "0.8.2"
 dependencies = [
  "auth-chad-core",
  "auth-chad-dpop",
@@ -453,7 +453,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-doctor"
-version = "0.7.0"
+version = "0.8.2"
 dependencies = [
  "rustls",
  "serde_json",
@@ -463,7 +463,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-dpop"
-version = "0.7.0"
+version = "0.8.2"
 dependencies = [
  "auth-chad-core",
  "auth-chad-jose",
@@ -473,7 +473,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-email"
-version = "0.7.0"
+version = "0.8.2"
 dependencies = [
  "auth-chad-core",
  "auth-chad-recovery",
@@ -483,7 +483,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-jose"
-version = "0.7.0"
+version = "0.8.2"
 dependencies = [
  "auth-chad-core",
  "auth-chad-keys",
@@ -494,7 +494,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-keys"
-version = "0.7.0"
+version = "0.8.2"
 dependencies = [
  "auth-chad-core",
  "ed25519-dalek",
@@ -511,7 +511,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-loco"
-version = "0.7.0"
+version = "0.8.2"
 dependencies = [
  "async-trait",
  "auth-chad-account",
@@ -530,7 +530,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-oidc"
-version = "0.7.0"
+version = "0.8.2"
 dependencies = [
  "auth-chad-core",
  "auth-chad-jose",
@@ -540,7 +540,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-passkey"
-version = "0.7.0"
+version = "0.8.2"
 dependencies = [
  "auth-chad-core",
  "auth-chad-webauthn",
@@ -549,14 +549,14 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-place"
-version = "0.7.0"
+version = "0.8.2"
 dependencies = [
  "auth-chad-core",
 ]
 
 [[package]]
 name = "auth-chad-provider"
-version = "0.7.0"
+version = "0.8.2"
 dependencies = [
  "auth-chad-core",
  "auth-chad-dpop",
@@ -568,7 +568,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-recovery"
-version = "0.7.0"
+version = "0.8.2"
 dependencies = [
  "auth-chad-core",
  "auth-chad-keys",
@@ -579,7 +579,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-sea-orm"
-version = "0.7.0"
+version = "0.8.2"
 dependencies = [
  "auth-chad-core",
  "sea-orm",
@@ -588,7 +588,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-session"
-version = "0.7.0"
+version = "0.8.2"
 dependencies = [
  "auth-chad-core",
  "auth-chad-dpop",
@@ -598,7 +598,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-signup"
-version = "0.7.0"
+version = "0.8.2"
 dependencies = [
  "auth-chad-core",
  "auth-chad-passkey",
@@ -608,7 +608,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-tenant"
-version = "0.7.0"
+version = "0.8.2"
 dependencies = [
  "auth-chad-core",
  "auth-chad-session",
@@ -616,7 +616,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-testing"
-version = "0.7.0"
+version = "0.8.2"
 dependencies = [
  "auth-chad-core",
  "auth-chad-webauthn",
@@ -624,7 +624,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-webauthn"
-version = "0.7.0"
+version = "0.8.2"
 dependencies = [
  "auth-chad-core",
  "auth-chad-keys",
@@ -1497,9 +1497,9 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "ecdsa"
-version = "0.17.0"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0681a4fc24c767085329728d8dfba959af91228aa4610cca4f8ce317ba46ae0"
+checksum = "b31635845eb6b8be1cc614f7362b617641f5cac177e88da15cc759461c832d53"
 dependencies = [
  "der",
  "digest 0.11.3",
@@ -1638,7 +1638,7 @@ dependencies = [
 
 [[package]]
 name = "example-loco"
-version = "0.7.0"
+version = "0.8.2"
 dependencies = [
  "async-trait",
  "auth-chad",
@@ -3623,9 +3623,9 @@ dependencies = [
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -3633,18 +3633,18 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3653,9 +3653,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",

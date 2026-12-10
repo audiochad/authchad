@@ -5,8 +5,36 @@ version (0.x) may change the API. The spec has its own draft number and profile 
 a git tag `vX.Y.Z`. Depend on a tag:
 
 ```toml
-auth-chad = { git = "https://github.com/audiochad/auth-chad", tag = "v0.7.0", features = ["axum", "sqlite"] }
+auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", features = ["axum", "sqlite"] }
 ```
+
+## 0.8.2 (2026-12-10)
+
+- **Security: a credential that is added at the same moment as the undo of a recovery does not survive** (spec 06). A
+  passkey, a device or an external identity could stay in the account if its request and the undo ran at the same time.
+  A request that was authenticated before the undo could also make an API key, set a recovery key or connect an app after
+  it. Now one of the two requests is `conflict`, or the addition is `unauthenticated` because its session ended. A login at
+  the same moment as an addition can be `conflict` too. Every application with recovery needs this version. **API
+  additions:** `auth_chad_core::owner::{adding, acting}`.
+
+## 0.8.1 (2026-12-09)
+
+- **A device that polls while the person decides:** the poll and the decision change the same row. An approval or a
+  denial at that moment was `conflict`, or the device got `invalid_grant` and its login failed. Now the routes decide
+  again when only a poll changed the request, and the device gets `authorization_pending`. `Hooks::commit_approve` can
+  be called again after a conflict. **API additions:** `auth_chad_device::Waiting::after_poll`,
+  `auth_chad_testing::MemStore::race`.
+
+## 0.8.0 (2026-12-07)
+
+- **Extra header fields on mail:** `auth_chad_mail::Message` has a field `headers` (`Headers`), empty by default, for
+  fields such as `List-Unsubscribe`, `List-Unsubscribe-Post` (RFC 8058), `X-SES-CONFIGURATION-SET` and `Message-ID`.
+  `smtp::Smtp` puts them on the sent message. A name must be an RFC 5322 field name of at most 76 characters; a value
+  must have no CR, LF or other control character except tab; the fields that the transport sets (`From`, `Sender`,
+  `To`, `Cc`, `Bcc`, `Reply-To`, `Subject`, `Date`, `MIME-Version`, `Content-*`) and a second field of the same name are
+  refused, in any case. **API additions:** `Message::{new, with_header}`, `Headers::{insert, get, iter, len,
+  is_empty}`, `HeaderError`, `RESERVED_HEADERS`, `Default` for `Message`. **Breaking (minor version):** a struct
+  literal of `Message` needs the new field: use `Message::new`, or add `..Default::default()`.
 
 ## 0.7.0 (2026-12-06)
 

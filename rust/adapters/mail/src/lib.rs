@@ -11,13 +11,102 @@ pub mod smtp;
 use auth_chad_core::UnixTime;
 use auth_chad_core::email;
 
-/// A message to send: one recipient, a plain-text part and an HTML part.
-#[derive(Clone, PartialEq, Eq, Debug)]
+/// A message to send: one recipient, a plain-text part, an HTML part and extra header fields.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Message {
     pub to: String,
     pub subject: String,
     pub text: String,
     pub html: String,
+    /// Header fields besides the ones that the transport sets. Empty by default.
+    pub headers: Headers,
+}
+
+impl Message {
+    /// A message without extra header fields.
+    pub fn new(
+        to: impl Into<String>,
+        subject: impl Into<String>,
+        text: impl Into<String>,
+        html: impl Into<String>,
+    ) -> Self {
+        Self {
+            to: to.into(),
+            subject: subject.into(),
+            text: text.into(),
+            html: html.into(),
+            headers: Headers::default(),
+        }
+    }
+
+    /// The message with one more header field. The rules are those of [`Headers::insert`].
+    pub fn with_header(mut self, name: &str, value: &str) -> Result<Self, HeaderError> {
+        self.headers.insert(name, value)?;
+        Ok(self)
+    }
+}
+
+/// A header field that [`Headers`] refuses.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, thiserror::Error)]
+pub enum HeaderError {
+    #[error("a header name is 1 to 76 printable US-ASCII characters without a colon")]
+    Name,
+    #[error("a header value has no line breaks and no control characters except tab")]
+    Value,
+    #[error("the transport sets this header")]
+    Reserved,
+    #[error("the message has this header already")]
+    Duplicate,
+}
+
+/// Header fields that the transport sets. Names compare without case; every `Content-` field is reserved too.
+pub const RESERVED_HEADERS: &[&str] =
+    &["from", "sender", "to", "cc", "bcc", "reply-to", "subject", "date", "mime-version"];
+
+/// Extra header fields of a [`Message`], in the order of insertion, for example `List-Unsubscribe` or `Message-ID`.
+/// Every field in it passed the checks of [`Headers::insert`].
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Headers(Vec<(String, String)>);
+
+impl Headers {
+    /// Adds a field. The name is an RFC 5322 field name (printable US-ASCII from 33 to 126 except `:`) of at most 76
+    /// characters, and not one of [`RESERVED_HEADERS`] or `Content-*`. The value has no CR, LF or other control
+    /// character except tab; the transport encodes non-ASCII text. A name can occur once.
+    pub fn insert(&mut self, name: &str, value: &str) -> Result<(), HeaderError> {
+        if name.is_empty() || name.len() > 76 || !name.bytes().all(|b| (33..=126).contains(&b) && b != b':') {
+            return Err(HeaderError::Name);
+        }
+        let lower = name.to_ascii_lowercase();
+        if RESERVED_HEADERS.contains(&lower.as_str()) || lower.starts_with("content-") {
+            return Err(HeaderError::Reserved);
+        }
+        if value.chars().any(|c| c.is_control() && c != '\t') {
+            return Err(HeaderError::Value);
+        }
+        if self.get(name).is_some() {
+            return Err(HeaderError::Duplicate);
+        }
+        self.0.push((name.to_owned(), value.to_owned()));
+        Ok(())
+    }
+
+    /// The value of a field; the name compares without case.
+    pub fn get(&self, name: &str) -> Option<&str> {
+        self.0.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+    }
+
+    /// The fields as name and value, in the order of insertion.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0.iter().map(|(n, v)| (n.as_str(), v.as_str()))
+    }
+
+    pub const fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
 }
 
 /// The mail server did not take the message.
@@ -25,7 +114,7 @@ pub struct Message {
 #[error("the mail server did not take the message")]
 pub struct MailError;
 
-/// Sends one message.
+/// Sends one message, with its [`Headers`].
 pub trait Transport: Send + Sync {
     fn send(&self, message: &Message) -> impl Future<Output = Result<(), MailError>> + Send;
 }
@@ -289,7 +378,7 @@ pub fn render(sender: &Sender<'_>, to: &str, time: UnixTime, content: &Content<'
     let mut text_vars = page.clone();
     text_vars.extend([("body", body.as_str()), ("action", text_action.as_str())]);
     let text = fill(layout.text, &text_vars, &[], false);
-    Message { to: to.into(), subject, text, html }
+    Message::new(to, subject, text, html)
 }
 
 #[cfg(test)]
@@ -375,6 +464,69 @@ mod tests {
         for bad in ["nobody", "Name <nobody>", "Na\"me <a@example.com>", "<a@example.com"] {
             assert_eq!(Mailbox::parse(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_rendered_mail_has_no_headers_and_takes_some() {
+        let content = Content { template: INVITE, values: &[("by", "x")], action: Action::None };
+        let m = render(&SENDER, "user@example.com", UnixTime(0), &content);
+        assert!(m.headers.is_empty());
+        let m = m
+            .with_header("List-Unsubscribe", "<https://app.example.com/unsubscribe/t0ken>")
+            .and_then(|m| m.with_header("List-Unsubscribe-Post", "List-Unsubscribe=One-Click"))
+            .and_then(|m| m.with_header("X-SES-CONFIGURATION-SET", "marketing"))
+            .and_then(|m| m.with_header("Message-ID", "<1@app.example.com>"))
+            .unwrap();
+        let names: Vec<&str> = m.headers.iter().map(|(n, _)| n).collect();
+        assert_eq!(names, ["List-Unsubscribe", "List-Unsubscribe-Post", "X-SES-CONFIGURATION-SET", "Message-ID"]);
+        assert_eq!(m.headers.get("list-unsubscribe-post"), Some("List-Unsubscribe=One-Click"));
+        assert_eq!(m.headers.len(), 4);
+        assert_eq!(Message { headers: Headers::default(), ..m.clone() }, Message::new(m.to, m.subject, m.text, m.html));
+    }
+
+    #[test]
+    fn header_names_are_rfc_5322_field_names() {
+        let long = "X".repeat(77);
+        for bad in ["", "X Space", "X:Colon", "X-\u{e9}", "X-\t", "X-\r", "X-\n", "X-\u{7f}", long.as_str()] {
+            assert_eq!(Headers::default().insert(bad, "v"), Err(HeaderError::Name), "{bad:?}");
+        }
+        let mut h = Headers::default();
+        assert_eq!(h.insert("X-!#~", "v"), Ok(()));
+        assert_eq!(h.insert(&"X".repeat(76), "v"), Ok(()));
+    }
+
+    #[test]
+    fn header_values_refuse_line_breaks_and_controls() {
+        for bad in ["a\r\nBcc: user@example.com", "a\rb", "a\nb", "a\0b", "a\u{7f}b", "a\u{85}b"] {
+            assert_eq!(Headers::default().insert("X-Test", bad), Err(HeaderError::Value), "{bad:?}");
+        }
+        let mut h = Headers::default();
+        assert_eq!(h.insert("X-Test", "a\tb \u{e9}"), Ok(()));
+        assert_eq!(h.insert("X-Empty", ""), Ok(()));
+    }
+
+    #[test]
+    fn headers_that_the_transport_sets_are_refused_in_any_case() {
+        for name in [
+            "From",
+            "to",
+            "CC",
+            "Bcc",
+            "Sender",
+            "Reply-To",
+            "SUBJECT",
+            "Date",
+            "MIME-Version",
+            "Content-Type",
+            "content-transfer-encoding",
+            "Content-Disposition",
+        ] {
+            assert_eq!(Headers::default().insert(name, "v"), Err(HeaderError::Reserved), "{name}");
+        }
+        let mut h = Headers::default();
+        assert_eq!(h.insert("Message-ID", "<1@example.com>"), Ok(()));
+        assert_eq!(h.insert("message-id", "<2@example.com>"), Err(HeaderError::Duplicate));
+        assert_eq!(h.get("MESSAGE-ID"), Some("<1@example.com>"));
     }
 
     #[test]

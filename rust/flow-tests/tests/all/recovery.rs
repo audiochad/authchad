@@ -449,10 +449,10 @@ fn after_the_end_date_a_verifier_of_ed25519_only_is_refused() {
         let composite = recovery::Verifier::of("test/v1", &[6; 32]).unwrap();
         let set = recovery::set_key(&w.ctx(), &w.store, &mut w.draws(), fresh, &composite).await;
         attempt(&w, set).await.unwrap();
-        assert!(key_recovery(&w, &p, 6, true, 3).await.is_ok());
         let bad = recovery::Verifier { mldsa: Some(vec![0; 12]), ..composite };
         let set = recovery::set_key(&w.ctx(), &w.store, &mut w.draws(), fresh, &bad).await;
         assert_eq!(code(set), Some(Code::InvalidRequest), "an ML-DSA-65 key has 1,952 bytes");
+        assert!(key_recovery(&w, &p, 6, true, 3).await.is_ok());
     });
 }
 
@@ -619,5 +619,137 @@ fn a_slow_send_does_not_let_another_sender_take_the_next_entry() {
         assert_eq!(recovery::deliver(&w.store, &slow, &w.clock).await.unwrap(), 2);
         assert_eq!(slow.again.load(std::sync::atomic::Ordering::Relaxed), 0, "the lease of the second entry holds");
         assert_eq!(w.store.count("outbox"), 0);
+    });
+}
+
+/// A thief recovered the account and is logged in. The owner is logged in with the older passkey.
+async fn stolen() -> (World, Person, Fresh<900>, Authenticated) {
+    let mut w = World::default();
+    w.config.email_recovery = true;
+    let p = Person::join(&w, 1, "jane").await;
+    w.clock.advance(1);
+    let token = request(&w, &p).await.unwrap();
+    w.clock.advance(Limits::PROFILE.recovery_wait);
+    let thief = finish(&w, &token, 2).await.unwrap();
+    let theirs = cookie_login(&w, &p, &thief, 1).await.fresh::<900>(w.ctx().now).unwrap();
+    let me = cookie_login(&w, &p, &p.soft, 1).await;
+    (w, p, theirs, me)
+}
+
+/// Commits an undo that read the account before the thief added a credential: it is stale. The next undo works.
+async fn undo_again(w: &World, me: &Authenticated, stale: auth_chad_core::Writes) {
+    assert!(w.store.commit(stale).await.is_err(), "the undo did not see the new credential");
+    attempt(w, recovery::undo(&w.ctx(), &w.store, &mut w.draws(), me).await).await.unwrap();
+}
+
+#[test]
+fn a_passkey_added_between_the_read_and_the_commit_of_an_undo_does_not_survive() {
+    block_on(async {
+        let (w, p, theirs, me) = stolen().await;
+        let mut draws = w.draws();
+        let options = passkey::add_start(&w.ctx(), &w.store, &mut draws, theirs, NAMES).await.unwrap();
+        let second = World::passkey(3);
+        let new = new_credential(&second, &options);
+        let undo = recovery::undo(&w.ctx(), &w.store, &mut w.draws(), &me).await.unwrap();
+        let added = passkey::add_finish(&w.ctx(), &w.store, &mut draws, theirs, &options.ceremony, &new, None).await;
+        attempt(&w, added).await.unwrap();
+        undo_again(&w, &me, undo.writes).await;
+        assert!(p.login(&w, &second, Bind::Cookie, 1).await.is_err());
+        assert!(p.login(&w, &p.soft, Bind::Cookie, 2).await.is_ok());
+    });
+}
+
+#[test]
+fn a_device_approved_between_the_read_and_the_commit_of_an_undo_does_not_survive() {
+    block_on(async {
+        for kind in [DeviceKind::User, DeviceKind::Machine] {
+            let (w, _, theirs, me) = stolen().await;
+            let key = SigningKey::ed25519(&[42; 32]);
+            let undo = recovery::undo(&w.ctx(), &w.store, &mut w.draws(), &me).await.unwrap();
+            let issued = add_device(&w, &key, theirs, kind).await;
+            undo_again(&w, &me, undo.writes).await;
+            assert!(!uses(&w, &key, &issued.access_token).await);
+            assert_eq!(code(renew(&w, &key, &issued).await), Some(Code::InvalidGrant));
+        }
+    });
+}
+
+#[test]
+fn an_identity_linked_between_the_read_and_the_commit_of_an_undo_does_not_survive() {
+    block_on(async {
+        let (w, p, theirs, me) = stolen().await;
+        let who = crate::oidc::identity(&w, |_| ()).await.unwrap();
+        let undo = recovery::undo(&w.ctx(), &w.store, &mut w.draws(), &me).await.unwrap();
+        let linked = auth_chad_oidc::link(&w.ctx(), &w.store, &mut w.draws(), theirs, &who).await;
+        attempt(&w, linked).await.unwrap();
+        undo_again(&w, &me, undo.writes).await;
+        assert_eq!(w.store.find_by::<ExternalIdentity>("user", p.id.store()).await.unwrap(), []);
+    });
+}
+
+#[test]
+fn a_session_that_an_undo_ended_adds_nothing() {
+    block_on(async {
+        let (w, p, theirs, me) = stolen().await;
+        let mut draws = w.draws();
+        let options = passkey::add_start(&w.ctx(), &w.store, &mut draws, theirs, NAMES).await.unwrap();
+        let new = new_credential(&World::passkey(3), &options);
+        let key = SigningKey::ed25519(&[42; 32]);
+        let ask = device::Request { name: "laptop", scope: "user", data: "{}", enc_key: None };
+        let asked = done(&w, device::request(&w.ctx(), &mut draws, &proof(&w, &key, None), ask).unwrap()).await;
+        let waiting = device::find(&w.ctx(), &w.store, &asked.user_code).await.unwrap();
+        let who = crate::oidc::identity(&w, |_| ()).await.unwrap();
+        attempt(&w, recovery::undo(&w.ctx(), &w.store, &mut draws, &me).await).await.unwrap();
+        // The requests of the thief were authenticated before the undo.
+        let passkey = passkey::add_finish(&w.ctx(), &w.store, &mut draws, theirs, &options.ceremony, &new, None).await;
+        let device = device::approve(&w.ctx(), &w.store, &mut draws, theirs, &waiting, DeviceKind::User).await;
+        let linked = auth_chad_oidc::link(&w.ctx(), &w.store, &mut draws, theirs, &who).await;
+        let refused = Some(Code::Unauthenticated);
+        assert_eq!([code(passkey), code(device), code(linked)], [refused, refused, refused]);
+        assert_eq!(passkey::list(&w.store, p.id).await.unwrap().len(), 1);
+    });
+}
+
+#[test]
+fn a_session_that_an_undo_ended_makes_no_api_key_and_no_recovery_key() {
+    block_on(async {
+        let (w, p, theirs, me) = stolen().await;
+        attempt(&w, recovery::undo(&w.ctx(), &w.store, &mut w.draws(), &me).await).await.unwrap();
+        let keys = api_key::ApiKeys::new("test_", &["read"]).unwrap();
+        let ask = api_key::Request { name: "sync", scopes: &["read"], lifetime: 3600 };
+        let made = api_key::create(&w.ctx(), &w.store, &mut w.draws(), &keys, theirs, ask).await;
+        assert_eq!(code(made), Some(Code::Unauthenticated));
+        assert_eq!(code(set_key(&w, theirs, 6).await), Some(Code::Unauthenticated));
+        let mine = me.fresh::<900>(w.ctx().now).unwrap();
+        set_key(&w, mine, 5).await.unwrap();
+        assert_eq!(code(upgrade(&w, theirs, p.id, 5).await), Some(Code::Unauthenticated));
+        assert_eq!(stored_key(&w, &p).await.mldsa, None);
+        upgrade(&w, mine, p.id, 5).await.unwrap();
+    });
+}
+
+#[test]
+fn a_recovery_key_set_between_the_read_and_the_commit_of_an_undo_does_not_survive() {
+    block_on(async {
+        let (w, p, theirs, me) = stolen().await;
+        let undo = recovery::undo(&w.ctx(), &w.store, &mut w.draws(), &me).await.unwrap();
+        set_key(&w, theirs, 6).await.unwrap();
+        undo_again(&w, &me, undo.writes).await;
+        assert_eq!(key_made(&w, &p).await, None);
+    });
+}
+
+#[test]
+fn a_user_device_acts_until_an_undo_revokes_it() {
+    block_on(async {
+        let (w, _, theirs, me) = stolen().await;
+        let key = SigningKey::ed25519(&[42; 32]);
+        let issued = add_device(&w, &key, theirs, DeviceKind::User).await;
+        let token = &issued.access_token;
+        let who = session::authenticate_key(&w.ctx(), &w.store, token, &proof(&w, &key, Some(token))).await.unwrap();
+        assert_eq!((who.session(), who.device()), (None, Some(issued.device)));
+        assert!(auth_chad_core::owner::acting(&w.store, &who).await.is_ok());
+        attempt(&w, recovery::undo(&w.ctx(), &w.store, &mut w.draws(), &me).await).await.unwrap();
+        assert_eq!(code(auth_chad_core::owner::acting(&w.store, &who).await), Some(Code::Unauthenticated));
     });
 }

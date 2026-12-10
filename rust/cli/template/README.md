@@ -1,6 +1,6 @@
 # @@NAME@@
 
-An axum application with passkey accounts from [authchad](https://github.com/audiochad/auth-chad) @@TAG@@, on
+An axum application with passkey accounts from [authchad](https://github.com/audiochad/authchad) @@TAG@@, on
 @@DATABASE@@. `auth-chad new` wrote it.
 
 ## Run it

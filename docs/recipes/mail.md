@@ -67,3 +67,31 @@ impl Hooks<SqliteStore> for App {
 - The SMTP connection offers the hybrid key exchange X25519MLKEM768 first, with X25519 as fallback (rustls with
   `aws-lc-rs`).
 - Run the worker in the web process or in a process of its own: `auth_chad::axum::work` sends what waits.
+
+## Extra header fields
+
+A message can have header fields besides the ones that the transport sets, for example for a mailing list
+(RFC 2369, RFC 8058) or for Amazon SES:
+
+```rust
+use auth_chad::mail::{HeaderError, Message};
+
+fn newsletter(to: &str, unsubscribe: &str) -> Result<Message, HeaderError> {
+    Message::new(to, "News from Example", "Plain text", "<p>HTML</p>")
+        .with_header("List-Unsubscribe", &format!("<{unsubscribe}>"))?
+        .with_header("List-Unsubscribe-Post", "List-Unsubscribe=One-Click")?
+        .with_header("X-SES-CONFIGURATION-SET", "marketing")?
+        .with_header("Message-ID", "<news-1@app.example.com>")
+}
+```
+
+- `Message::headers` is empty by default, and `render` makes a message without extra fields. `with_header` and
+  `Headers::insert` add a field; `smtp::Smtp` puts every field on the sent message.
+- A name is an RFC 5322 field name: 1 to 76 printable US-ASCII characters (33 to 126) without `:`. Other names are
+  `HeaderError::Name`.
+- A value has no CR, LF or other control character except tab (`HeaderError::Value`), so a value cannot start a new
+  field. The SMTP sender encodes non-ASCII text (RFC 2047).
+- The transport sets `From`, `Sender`, `To`, `Cc`, `Bcc`, `Reply-To`, `Subject`, `Date`, `MIME-Version` and every
+  `Content-` field. These names are `HeaderError::Reserved`, in any case (`RESERVED_HEADERS`).
+- A name occurs once in a message: a second field with the same name, in any case, is `HeaderError::Duplicate`.
+- Without a `Message-ID` field, the SMTP sender sends none; the first mail server usually adds one.

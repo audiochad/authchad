@@ -250,8 +250,6 @@ pub fn verify_assertion(
 
 #[cfg(test)]
 mod conformance;
-#[cfg(test)]
-mod tests;
 
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

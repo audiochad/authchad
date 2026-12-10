@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use auth_chad_core::encoding::unb64;
 use auth_chad_core::rows::{DeviceKind, DeviceSuite};
-use auth_chad_core::{Code, DeviceId, GrantId, Store, Tenant, UnixTime, UserId, Write, shared};
+use auth_chad_core::{Code, CommitError, DeviceId, GrantId, Store, Tenant, UnixTime, UserId, Write, shared};
 use auth_chad_device::{self as device, Poll};
 use auth_chad_jose::KeySet;
 use auth_chad_provider::{
@@ -345,7 +345,10 @@ async fn token<A: Service>(
             let proof = proof.ok_or(Code::DpopProof)?;
             let code = need(&f.device_code)?;
             let d = device::poll(&ctx, p.store, &mut draws, &code, &proof).await?;
-            p.store.commit(d.writes).await?;
+            match p.store.commit(d.writes).await {
+                Err(CommitError::Stale(_)) if matches!(d.out, Poll::Pending | Poll::SlowDown) => {}
+                done => done?,
+            }
             match d.out {
                 Poll::Issued(issued) => device_token(&p, &issued).await,
                 Poll::Pending => Err(Code::Pending.into()),
@@ -667,6 +670,9 @@ struct ApproveBody {
     envelope: Option<DeviceEnvelope>,
 }
 
+/// How often a decision starts again because the device polled at the same moment.
+const POLL_RETRIES: usize = 3;
+
 async fn approve<A: Service>(
     seen: Seen,
     who: InPerson,
@@ -678,7 +684,7 @@ async fn approve<A: Service>(
     let p = auth.auth();
     per_user(&p, &who).await?;
     let ctx = seen.ctx(&p, Tenant::ROOT);
-    let w = device::find(&ctx, p.store, &code).await?;
+    let mut w = device::find(&ctx, p.store, &code).await?;
     if !p.hooks.may_approve(&who.0, &w.request().scope, &w.request().data).await {
         return Err(Code::Forbidden.into());
     }
@@ -687,12 +693,21 @@ async fn approve<A: Service>(
     let kind = p.hooks.device_kind(&ask.scope, &ask.data, asked).ok_or(Code::Forbidden)?;
     let sealed = p.e2ee && kind == DeviceKind::User && ask.enc_key.is_some();
     e2ee::expect(sealed, b.envelope.as_ref())?;
-    let mut d = device::approve(&ctx, p.store, &mut p.draws(), fresh.0, &w, kind).await?;
-    if let Some(envelope) = &b.envelope {
-        d.writes.push(e2ee::device(&ctx, p.store, d.out.user, d.out.id, w.enc_suite(), envelope).await?);
+    let mut retries = POLL_RETRIES;
+    loop {
+        let mut d = device::approve(&ctx, p.store, &mut p.draws(), fresh.0, &w, kind).await?;
+        if let Some(envelope) = &b.envelope {
+            d.writes.push(e2ee::device(&ctx, p.store, d.out.user, d.out.id, w.enc_suite(), envelope).await?);
+        }
+        let by = By { who: &who.0, ip: ctx.ip };
+        match p.hooks.commit_approve(p.store, by, w.request(), kind, &b.app, d.writes).await {
+            Err(Refusal::Auth(Code::Conflict)) if retries > 0 => {
+                w = w.after_poll(&ctx, p.store).await?.ok_or(Code::Conflict)?;
+                retries -= 1;
+            }
+            done => return done.map(|()| StatusCode::NO_CONTENT),
+        }
     }
-    p.hooks.commit_approve(p.store, By { who: &who.0, ip: ctx.ip }, w.request(), kind, &b.app, d.writes).await?;
-    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn deny<A: Service>(
@@ -704,13 +719,21 @@ async fn deny<A: Service>(
     let p = auth.auth();
     per_user(&p, &who).await?;
     let ctx = seen.ctx(&p, Tenant::ROOT);
-    let w = device::find(&ctx, p.store, &code).await?;
+    let mut w = device::find(&ctx, p.store, &code).await?;
     if !p.hooks.may_approve(&who.0, &w.request().scope, &w.request().data).await {
         return Err(Refused(Code::Forbidden));
     }
-    let d = device::deny(&ctx, &mut p.draws(), who.user()?, &w);
-    p.store.commit(d.writes).await?;
-    Ok(StatusCode::NO_CONTENT)
+    let mut retries = POLL_RETRIES;
+    loop {
+        let d = device::deny(&ctx, &mut p.draws(), who.user()?, &w);
+        match p.store.commit(d.writes).await {
+            Err(CommitError::Stale(_)) if retries > 0 => {
+                w = w.after_poll(&ctx, p.store).await?.ok_or(Code::Conflict)?;
+                retries -= 1;
+            }
+            done => return Ok(done.map(|()| StatusCode::NO_CONTENT)?),
+        }
+    }
 }
 
 #[derive(Serialize)]
