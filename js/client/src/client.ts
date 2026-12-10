@@ -35,6 +35,9 @@ export interface Session {
   session: string;
   /** Seconds until the access token (`dpop`) or the cookie ends. */
   expiresIn: number;
+  /** After a sign-in by email link that should link a login at another provider: `linked`, or the code of the refusal
+   * (`taken`, `step_up_required`, `ceremony_invalid`). */
+  link?: string;
 }
 
 /** The logged-in user, as `GET /session` answers. */
@@ -127,6 +130,26 @@ export interface DeviceRow {
 export interface CodeSent {
   state: string;
   minutes: number;
+  /** In a native app: the login at another provider that now waits for this mail. It replaces the one that it had. */
+  identity?: string;
+}
+
+/** A login at another provider that waits in this browser for a sign-in by email link. */
+export interface WaitingLogin {
+  provider: string | null;
+  /** The address, if the provider calls it verified. Show it, and fill the address field with it unless the person types
+   * another one. */
+  email: string | null;
+  privateRelay: boolean;
+  /** Its name: send it if the person agrees to link it. */
+  link: string;
+}
+
+/** The login to link in a sign-in by email link: `link` of {@link WaitingLogin} in a browser, the `identity` of
+ * {@link AuthClient.providerToken} in a native app. Send it only after the person agreed. */
+export interface LinkLogin {
+  link?: string;
+  identity?: string;
 }
 
 /** The code of a mail that {@link AuthClient.confirmByEmail} sent, with its state. It confirms one action, once. */
@@ -176,6 +199,7 @@ export interface SessionBody {
   access_token?: string;
   expires_in: number;
   envelope?: Json;
+  link?: string;
 }
 
 /** A token is renewed when it ends within this many seconds. */
@@ -196,7 +220,9 @@ const pageOrigin = () => (typeof location === "undefined" ? undefined : location
 
 function session(b: SessionBody): Session {
   if (typeof b?.user !== "string" || typeof b.session !== "string") throw new AuthError("malformed");
-  return { user: b.user, session: b.session, expiresIn: b.expires_in };
+  const out: Session = { user: b.user, session: b.session, expiresIn: b.expires_in };
+  if (typeof b.link === "string") out.link = b.link;
+  return out;
 }
 
 /** One person's connection to one authchad server, from a browser. */
@@ -628,21 +654,31 @@ export class AuthClient {
   // ---- email links ----
 
   /** Asks for a mail with a link and a code that sign in without a passkey, if the server has this. The answer is the
-   * same for every address. Keep the `state`, for example in `localStorage`. */
-  signInByEmail(address: string): Promise<CodeSent> {
-    return this.publicCall("POST", "/sign-in/email", { address });
+   * same for every address. Keep the `state`, for example in `localStorage`. `login` names a login at another provider
+   * that waits here, if the person wants to link it; without it, a login that waits in the browser ends. In a native app,
+   * keep the `identity` of the answer for the sign-in. */
+  signInByEmail(address: string, login: LinkLogin = {}): Promise<CodeSent> {
+    return this.publicCall("POST", "/sign-in/email", { address, ...login });
   }
 
   /** Uses the link's token. Call it from a click, not when the page opens: mail scanners open links. `state` shows that
    * this browser asked. Without it, and after `unconfirmed`, let the person type the `address`; never take it from the
-   * link, because the typed address is what stops a link of somebody else's account. */
-  async signInWithLink(ask: { token: string; state?: string; address?: string; app?: unknown }): Promise<Session> {
+   * link, because the typed address is what stops a link of somebody else's account. `link` or `identity`: the person
+   * agreed to link that login. The session's `link` says if it worked. */
+  async signInWithLink(ask: { token: string; state?: string; address?: string; app?: unknown } & LinkLogin): Promise<Session> {
     return this.adopt(await this.publicCall<SessionBody>("POST", "/sign-in/email/finish", { ...ask, app: ask.app ?? null }));
   }
 
   /** Uses the code of the mail, in the client that asked for it. A wrong code uses the state up. */
-  async signInWithCode(ask: { state: string; code: string; app?: unknown }): Promise<Session> {
+  async signInWithCode(ask: { state: string; code: string; app?: unknown } & LinkLogin): Promise<Session> {
     return this.adopt(await this.publicCall<SessionBody>("POST", "/sign-in/email/finish", { ...ask, app: ask.app ?? null }));
+  }
+
+  /** The login at another provider that waits in this browser for a sign-in by email link, or `null`. For the binding
+   * `cookie`: a native app has the identity itself. */
+  async waitingLogin(): Promise<WaitingLogin | null> {
+    const w = await this.publicCall<{ provider: string | null; email: string | null; private_relay?: boolean; link: string } | null>("GET", "/external/waiting");
+    return w && { provider: w.provider, email: w.email, privateRelay: w.private_relay === true, link: w.link };
   }
 
   /** Mails a code that confirms one named action of this session, for a person without a passkey. An account with a
@@ -697,9 +733,10 @@ export class AuthClient {
   }
 
   /** Links the login of `?purpose=link`, of a sign-in that the application refused, or the `identity` of a native app.
-   * Needs a fresh login, or a `proof` of the action `link_identity`. */
-  async linkExternal(ask: { identity?: string; proof?: EmailProof | ProviderProof } = {}): Promise<void> {
-    await this.call("POST", "/external/link", { identity: ask.identity }, proofHeaders(ask.proof));
+   * Needs a fresh login, or a `proof` of the action `link_identity`. `link` names a login that waited for a mail, as
+   * {@link waitingLogin} showed it. */
+  async linkExternal(ask: { identity?: string; proof?: EmailProof | ProviderProof; link?: string } = {}): Promise<void> {
+    await this.call("POST", "/external/link", { identity: ask.identity, link: ask.link }, proofHeaders(ask.proof));
   }
 
   /** Needs a fresh login, or a `proof` of the action `unlink_identity`. `last_sign_in`: it is the only way into the

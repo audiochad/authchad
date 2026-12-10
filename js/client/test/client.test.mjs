@@ -404,6 +404,21 @@ test("email links: the token or the code opens a session bound to the client's k
   await assert.rejects(client.signInWithLink({ token: "tok", address: "other@example.com" }), { code: "unconfirmed" });
 });
 
+test("a login at another provider waits for a mail, and the sign-in links it only with the person's word", async () => {
+  const s = server({
+    "GET /auth/external/waiting": () => ({ provider: "apple", email: "j@privaterelay.appleid.com", private_relay: true, link: "n1" }),
+    "POST /auth/sign-in/email": () => ({ state: "st", minutes: 10 }),
+    "POST /auth/sign-in/email/finish": (r) => ({ ...(r.body.link ? { link: "linked" } : {}), user: USER, session: "s1", expires_in: 60 }),
+  });
+  const client = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: s.fetch, passkeys: passkeys() });
+  const waiting = await client.waitingLogin();
+  assert.deepEqual(waiting, { provider: "apple", email: "j@privaterelay.appleid.com", privateRelay: true, link: "n1" });
+  const { state } = await client.signInByEmail("jane@example.com", { link: waiting.link });
+  assert.deepEqual(s.seen.at(-1).body, { address: "jane@example.com", link: "n1" });
+  assert.equal((await client.signInWithLink({ token: "tok", state, link: waiting.link })).link, "linked");
+  assert.equal((await client.signInWithCode({ state, code: "ABCDEFGH" })).link, undefined, "the person said no");
+});
+
 test("an emailed proof goes in its header, for the first passkey and a deletion", async () => {
   let added;
   const s = server({
