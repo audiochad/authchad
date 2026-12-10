@@ -42,7 +42,7 @@ struct Mailed {
 }
 
 async fn ask(w: &World, client: Option<&str>, address: &str, may_join: bool) -> Result<String, Error> {
-    let asked = sign_in::start(&w.ctx(), &w.store, &mut w.draws(), client, address).await?;
+    let asked = sign_in::start(&w.ctx(), &w.store, &mut w.draws(), client, address, None).await?;
     let (state, asked) = settle(&w.store, asked).await?;
     let limits = OpenSignup::default();
     let job = sign_in::mail(&w.ctx(), &w.store, &mut w.draws(), &Outbox, &limits, client, &asked, may_join).await;
@@ -207,7 +207,7 @@ fn asking_reads_nothing_about_the_address() {
             ("nobdy@example.com", None),
         ] {
             let before = (w.store.count("limits"), w.store.count("codes"), mails(&w).await.len());
-            let asked = sign_in::start(&w.ctx(), &w.store, &mut w.draws(), CLIENT, address).await.unwrap();
+            let asked = sign_in::start(&w.ctx(), &w.store, &mut w.draws(), CLIENT, address, None).await.unwrap();
             assert_eq!(asked.writes.len(), 1, "the same write for every address");
             lengths.push(asked.out.0.len());
             let (_, asked) = done(&w, asked).await;
@@ -556,7 +556,7 @@ fn requests_at_the_same_moment_do_not_pass_the_limit_of_an_address() {
         let (ctx, mut draws, limits) = (w.ctx(), w.draws(), OpenSignup::default());
         let mut waiting = Vec::new();
         for _ in 0..10 {
-            let asked = sign_in::start(&ctx, &w.store, &mut draws, CLIENT, JANE).await.unwrap();
+            let asked = sign_in::start(&ctx, &w.store, &mut draws, CLIENT, JANE, None).await.unwrap();
             waiting.push(done(&w, asked).await.1);
         }
         // Every round decides for all of them before it commits one.
@@ -692,7 +692,7 @@ fn a_new_address_that_signs_in_does_not_use_the_limits_of_open_signup() {
         ] {
             let w = open();
             let (ctx, mut draws) = (w.ctx(), w.draws());
-            let asked = sign_in::start(&ctx, &w.store, &mut draws, CLIENT, JANE).await.unwrap();
+            let asked = sign_in::start(&ctx, &w.store, &mut draws, CLIENT, JANE, None).await.unwrap();
             let (_, asked) = done(&w, asked).await;
             let job = sign_in::mail(&ctx, &w.store, &mut draws, &Outbox, &limits, CLIENT, &asked, true).await;
             done(&w, job.unwrap()).await;

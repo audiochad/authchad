@@ -102,15 +102,32 @@ export async function addPasskey({ userName, displayName, proof }) {
 }
 
 // Sign-in by email link, if the application has it. The answer has a `state`, the same for every address: keep it for the
-// next step, for example in `localStorage`.
-export const signInByEmail = (address) => call("POST", "sign-in/email", { address });
+// next step, for example in `localStorage`. `link` is the name of the login at another provider that waits in this browser
+// (`waitingLogin()`), if the person wants to link it. Without it, the login that waits ends.
+export const signInByEmail = (address, { link } = {}) => call("POST", "sign-in/email", { address, link });
 
 // Uses the link of the mail. Call it from a click, not when the page opens: mail scanners open links. Without the `state`
-// of this browser, and after `unconfirmed`, let the person type the `address`. Never take it from the link.
-export const signInWithLink = ({ token, state, address, app }) => call("POST", "sign-in/email/finish", { token, state, address, app });
+// of this browser, and after `unconfirmed`, let the person type the `address`. Never take it from the link. `link`: the
+// person agreed to link the login that the page showed. The answer then has `link`: `linked`, or why not.
+export const signInWithLink = ({ token, state, address, app, link }) => call("POST", "sign-in/email/finish", { token, state, address, app, link });
 
 // Uses the code of the mail, where the person asked for it. A wrong code uses the state up.
-export const signInWithCode = ({ state, code, app }) => call("POST", "sign-in/email/finish", { state, code, app });
+export const signInWithCode = ({ state, code, app, link }) => call("POST", "sign-in/email/finish", { state, code, app, link });
+
+// The login at another provider that waits in this browser for a sign-in by email link, or null: `{ provider, email,
+// private_relay, link }`. Show it, and send `link` only if the person agrees.
+export const waitingLogin = () => call("GET", "external/waiting");
+
+// Why the page must warn before the person agrees to link the login that waits, or null. A session at the provider in this
+// browser can be of somebody else, and linking it gives them the account. "private_relay": Apple hides the address, so the
+// person cannot see whose account it is. "no_address": the provider verified no address. "other_address": `address`, of
+// the account that the mail opens, is not the provider's. Show the provider's address, the warning, and a way to say no.
+export const linkWarning = (waiting, address) => {
+  if (waiting.private_relay) return "private_relay";
+  if (!waiting.email) return "no_address";
+  const same = (a) => a.trim().toLowerCase();
+  return same(waiting.email) === same(address) ? null : "other_address";
+};
 
 // Mails a code that confirms one action, for a person without a passkey. The answer has a `state`.
 export const confirmByEmail = (action) => call("POST", "confirm/email", { action });
@@ -333,8 +350,8 @@ export async function confirmWithProvider(provider, action, { anyway = false } =
 }
 
 // Links the login of `?purpose=link`, or of a sign-in that the application refused. Needs a recent passkey, or a `proof` of
-// "link_identity".
-export const linkExternal = (proof) => call("POST", "external/link", undefined, proofHeaders(proof));
+// "link_identity". `link` names a login that waited for a mail, as `waitingLogin()` showed it.
+export const linkExternal = (proof, link) => call("POST", "external/link", link === undefined ? undefined : { link }, proofHeaders(proof));
 export const externals = () => call("GET", "external");
 // Needs a recent passkey, or a `proof` of "unlink_identity". `last_sign_in`: it is the only way into the account.
 export const unlinkExternal = (issuer, subject, proof) =>
