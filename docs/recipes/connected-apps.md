@@ -101,6 +101,8 @@ await fetch(`/auth/consent/${requestId}`, {
 
 The action names the request and the granted scopes, so the proof approves no other app and no other scopes. Your mailer gets
 `Mail::Confirm` with `about: Some(About::ConnectApp { app, scopes })`: say in the mail which app gets which scopes. The app
-chose its name: quote it, escape it in HTML, and never make a link of it. For a new login at a provider, use
+chose its name: never make a link of it, and escape it so that it cannot end its quotes. In a plain text mail,
+`format!("the app {app:?}")` quotes it and escapes `"` and `\`; in an HTML mail, escape `&`, `<`, `>` and `"` and put it in
+an element of its own. For a new login at a provider, use
 `consentAction(requestId, scopes)` or `deviceConsentAction(userCode, scopes)` as the action of `confirmWithProvider`.
 

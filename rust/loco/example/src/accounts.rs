@@ -247,18 +247,7 @@ impl Hooks<SeaOrmStore> for Accounts {
                 (to, "Sign in", text)
             }
             Mail::Confirm { to, action, about, code, minutes } => {
-                // A plain text mail. The names are untrusted: quote them, and never make a link of them.
-                let what = match (action, about) {
-                    (_, Some(About::ApiKey { name, scopes, .. })) => {
-                        format!("create the API key \"{name}\" with the scopes {scopes}")
-                    }
-                    (_, Some(About::ConnectApp { app, scopes })) => {
-                        format!("let the app that calls itself \"{app}\" use the scopes {scopes}")
-                    }
-                    ("delete_account", None) => "delete your account".into(),
-                    ("add_passkey", None) => "add a passkey to your account".into(),
-                    _ => return false,
-                };
+                let Some(what) = confirmed_text(action, about) else { return false };
                 let text = format!(
                     "Type {code} to {what}. It works for {minutes} minutes.\n\
                      If you did not ask for this, somebody uses your account: end your other sessions."
@@ -290,5 +279,34 @@ impl Hooks<SeaOrmStore> for Accounts {
         let email = Email { to: to.into(), subject: subject.into(), html: text.clone(), text, ..Default::default() };
         let Some(mailer) = &self.mailer else { return false };
         mailer.mail(&email).await.is_ok()
+    }
+}
+
+/// What a code of [`Mail::Confirm`] approves, for a plain text mail. The names are untrusted: `{:?}` quotes them and
+/// escapes `"`, `\` and other characters, so a name cannot end its quotes and add text of its own. Never make a link of
+/// them. An HTML mail escapes them for HTML instead.
+fn confirmed_text(action: &str, about: Option<About<'_>>) -> Option<String> {
+    Some(match (action, about) {
+        (_, Some(About::ApiKey { name, scopes, .. })) => {
+            format!("create the API key {name:?} with the scopes {scopes}")
+        }
+        (_, Some(About::ConnectApp { app, scopes })) => {
+            format!("let the app that calls itself {app:?} use the scopes {scopes}")
+        }
+        ("delete_account", None) => "delete your account".into(),
+        ("add_passkey", None) => "add a passkey to your account".into(),
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_cannot_end_its_quotes() {
+        let about = About::ConnectApp { app: r#"Notes" and the scopes "all"#, scopes: "write" };
+        let text = confirmed_text("connect_app_x", Some(about)).unwrap();
+        assert_eq!(text, r#"let the app that calls itself "Notes\" and the scopes \"all" use the scopes write"#);
     }
 }
