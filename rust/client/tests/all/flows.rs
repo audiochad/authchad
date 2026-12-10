@@ -462,3 +462,66 @@ async fn a_native_client_signs_in_with_another_provider_and_confirms_an_action()
     let body = br#"{"confirm":"delete"}"#;
     assert_eq!(client.call_with("POST", "/auth/me/delete", &proof, Some(body)).await.unwrap().status, 204);
 }
+
+/// Mails and a provider.
+#[derive(Clone, Default)]
+struct Both(Mails);
+
+impl auth_chad_axum::Hooks<MemStore> for Both {
+    async fn send(&self, mail: auth_chad_axum::Mail<'_>) -> bool {
+        self.0.send(mail).await
+    }
+
+    async fn provider_keys(&self, p: &auth_chad_axum::External) -> Option<auth_chad_jose::KeySet> {
+        Idp.provider_keys(p).await
+    }
+}
+
+const IDP: &str = "https://idp.example";
+
+/// The checked identity of a sign-in at the provider of this file, for the key of the client.
+async fn native_login(client: &mut Client<Local, FakeClock, SeqDraws>, clock: &FakeClock) -> String {
+    let login = client.provider_nonce("idp", "sign_in", None).await.unwrap();
+    let now = auth_chad_core::Clock::now(clock).0;
+    let claims = serde_json::json!({ "iss": IDP, "sub": "1", "aud": "com.example.app", "iat": now, "exp": now + 60,
+        "nonce": login.nonce });
+    let id_token = auth_chad_jose::sign(&idp(), &auth_chad_jose::Header::new(&idp(), "JWT").with_kid("k"), &claims);
+    let given = auth_chad_client::ProviderToken { id_token: &id_token.unwrap(), ..Default::default() };
+    client.provider_token("idp", &login.state, given).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_native_client_links_a_provider_login_with_the_code_of_one_mail() {
+    let on = auth_chad_core::ProviderSignIn { link_by_email: true, ..Default::default() };
+    let links = auth_chad_core::EmailLinks { new_accounts: true, ..Default::default() };
+    let mut config = Config::new(NAMESPACE, ISSUER, RP_ID, "Test", &[ORIGIN]).unwrap();
+    config = config.with_email_links(links).with_provider_sign_in(IDP, on);
+    config.policy.signup = vec![auth_chad_core::config::SignupMode::App];
+    let provider = auth_chad_axum::External {
+        id: "idp".into(),
+        issuer: IDP.into(),
+        native_client_ids: vec!["com.example.app".into()],
+        ..Default::default()
+    };
+    let (clock, hooks) = (FakeClock::default(), Both::default());
+    let auth =
+        Auth::new(config, &[1; 32], MemStore::default()).unwrap().with_hooks(hooks.clone()).with_email_identity();
+    let auth = Arc::new(auth.with_external(vec![provider], "/").with_sources(clock.clone(), SeqDraws::default()));
+    let key = SigningKey::ed25519(&[7; 32]);
+    let mut client = Client::new(Local(auth.router()), clock.clone(), SeqDraws::default(), ISSUER, NAMESPACE, key);
+    let first = native_login(&mut client, &clock).await;
+    let refused = client.sign_in_with_provider(&first, serde_json::Value::Null).await;
+    assert_eq!(refused.err().unwrap().code(), Some("signup_closed"));
+    let sent = client.sign_in_by_email_to_link("jane@example.com", &first).await.unwrap();
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    auth_chad_axum::work(auth.as_ref()).await.unwrap();
+    let code = hooks.0.0.lock().unwrap().pop().unwrap();
+    let waits = sent.identity.as_deref();
+    let session = client.sign_in_with_code_and_link(&sent.state, &code, waits, serde_json::Value::Null).await.unwrap();
+    assert_eq!(session.link.as_deref(), Some("linked"));
+    let second = native_login(&mut client, &clock).await;
+    let again = client.sign_in_with_provider(&second, serde_json::Value::Null).await.unwrap();
+    assert_eq!(again.user, session.user, "no mail the next time");
+}

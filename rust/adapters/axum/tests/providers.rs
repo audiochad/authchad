@@ -36,7 +36,8 @@ use tower::ServiceExt;
 const APPLE: &str = "https://appleid.apple.com";
 const GOOGLE: &str = "https://accounts.google.com";
 const APP: &str = "com.example.app";
-const ON: ProviderSignIn = ProviderSignIn { new_accounts: true, with_passkey: false, delete_account: true };
+const ON: ProviderSignIn =
+    ProviderSignIn { new_accounts: true, with_passkey: false, delete_account: true, link_by_email: false };
 
 #[derive(Clone)]
 struct App {
@@ -153,6 +154,7 @@ impl Hooks<MemStore> for App {
         self.mails.lock().unwrap().push(match mail {
             Mail::Identity { to, issuer, added } => format!("identity {to} {issuer} {added}"),
             Mail::Confirm { code, .. } => format!("confirm {code}"),
+            Mail::SignIn { to, token, code, .. } => format!("sign_in {to} {token} {code}"),
             Mail::App { kind, .. } => format!("app {kind}"),
             _ => "other".into(),
         });
@@ -360,6 +362,13 @@ const BY_COOKIE: &[(&str, &str)] = &[("external-proof", "cookie")];
 
 fn param(url: &str, name: &str) -> String {
     url.split(['?', '&']).find_map(|p| p.strip_prefix(&format!("{name}="))).unwrap().to_owned()
+}
+
+fn asserted(soft: &SoftAuthenticator, user: &str, options: &Value) -> Value {
+    let got = soft.get(&unb64_array::<32>(options["challenge"].as_str().unwrap()).unwrap(), 1);
+    json!({ "ceremony": options["ceremony"], "credential": { "id": b64(&soft.credential_id), "user_handle": user,
+        "client_data_json": b64(&got.client_data_json), "authenticator_data": b64(&got.authenticator_data),
+        "signature": b64(&got.signature) } })
 }
 
 fn created(soft: &SoftAuthenticator, options: &Value) -> Value {
@@ -1116,4 +1125,319 @@ async fn a_name_that_the_application_refuses_becomes_empty() {
         assert_eq!(done.status, StatusCode::OK, "{}", done.body);
     }
     assert_eq!(*names.lock().unwrap(), ["Jane", ""]);
+}
+
+const JANE: &str = "jane@example.com";
+
+/// Email links, and logins that can wait for one. The provider makes no accounts.
+fn waiting_site(new_accounts: bool, with_passkey: bool) -> Site {
+    let on = ProviderSignIn { link_by_email: true, with_passkey, ..ProviderSignIn::default() };
+    let links = EmailLinks { new_accounts, with_passkey, ..EmailLinks::default() };
+    let mut config = config().with_email_links(links);
+    config.policy.signup.push(SignupMode::App);
+    site_full(config.with_provider_sign_in(APPLE, on).with_provider_sign_in(GOOGLE, on), false, true)
+}
+
+struct Mailed {
+    state: String,
+    token: String,
+    code: String,
+    /// The login that waits: a cookie in a browser, a text in a native app.
+    waits: String,
+}
+
+impl Site {
+    async fn mail(&self) -> (String, String) {
+        for _ in 0..1000 {
+            let mail = self.app.mails.lock().unwrap().extract_if(.., |m| m.starts_with("sign_in ")).next();
+            if let Some(mail) = mail {
+                let mut parts = mail.split(' ').skip(2).map(str::to_owned);
+                return (parts.next().unwrap(), parts.next().unwrap());
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("no mail");
+    }
+
+    /// A login at the provider that finds no account, and its name for the person.
+    async fn unknown(&self, provider: &str, subject: &str) -> (String, String) {
+        let identity = self.trip(provider, "", json!({ "purpose": "sign_in" }), subject).await;
+        let refused = self.call("POST", "/auth/sign-in/external", &identity, json!({})).await;
+        assert_eq!(refused.error(), (StatusCode::FORBIDDEN, "signup_closed"));
+        let row = self.call("GET", "/auth/external/waiting", &identity, json!(null)).await.body;
+        assert_eq!((&row["provider"], &row["email"]), (&json!(provider), &json!(JANE)));
+        (identity, row["link"].as_str().unwrap().to_owned())
+    }
+
+    async fn ask_to_link(&self, cookies: &str, link: &str, address: &str) -> Mailed {
+        let body = json!({ "address": address, "link": link });
+        let asked = self.call("POST", "/auth/sign-in/email", cookies, body).await;
+        assert_eq!(asked.status, StatusCode::OK, "{}", asked.body);
+        let (token, code) = self.mail().await;
+        let state = asked.body["state"].as_str().unwrap().to_owned();
+        Mailed { state, token, code, waits: asked.cookie("__Host-external") }
+    }
+
+    async fn finish(&self, cookies: &str, body: Value) -> Answer {
+        let done = self.call("POST", "/auth/sign-in/email/finish", cookies, body).await;
+        assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+        done
+    }
+
+    /// An account of this address, opened with a mail alone.
+    async fn member(&self, address: &str) -> Answer {
+        let asked = self.call("POST", "/auth/sign-in/email", "", json!({ "address": address })).await;
+        let (token, _) = self.mail().await;
+        self.finish("", json!({ "token": token, "state": asked.body["state"] })).await
+    }
+}
+
+fn dropped(answer: &Answer) -> bool {
+    answer.cookies().iter().any(|c| c.starts_with("__Host-external=;"))
+}
+
+#[tokio::test]
+async fn one_mail_links_the_login_that_waits_and_the_next_sign_in_needs_none() {
+    let s = waiting_site(true, false);
+    let owner = s.member("other@example.org").await.body["user"].clone();
+    let (identity, link) = s.unknown("apple", "a1").await;
+    let mailed = s.ask_to_link(&identity, &link, "other@example.org").await;
+    let early = s.call("POST", "/auth/sign-in/external", &mailed.waits, json!({})).await;
+    assert_eq!(early.error().1, "ceremony_invalid", "a login that waits signs nobody in");
+    let old = json!({ "address": JANE, "link": link });
+    let old = s.call("POST", "/auth/sign-in/email", &identity, old).await;
+    assert_eq!(old.error().1, "ceremony_invalid", "the login from before is used up");
+    s.clock.advance(9 * 60);
+    let body = json!({ "token": mailed.token, "state": mailed.state, "link": link });
+    let done = s.finish(&mailed.waits, body).await;
+    assert_eq!((&done.body["user"], &done.body["link"]), (&owner, &json!("linked")), "the mailbox decides");
+    assert!(dropped(&done));
+    s.deliver().await;
+    assert_eq!(*s.app.mails.lock().unwrap(), [format!("identity {JANE} {APPLE} true")], "one notice, no second mail");
+    let events = s.call("GET", "/auth/events", &done.cookie("__Host-session"), json!(null)).await.body;
+    assert!(events.as_array().unwrap().iter().any(|e| e["action"] == "identity_link"), "{events}");
+    let session = s.sign_in("apple", "a1").await;
+    assert_eq!(s.call("GET", "/auth/session", &session, json!(null)).await.body["user"], owner);
+}
+
+/// The main threat: an attacker leaves a login of their own in the browser of a victim. If the victim's sign-in linked it,
+/// the attacker would have the account.
+#[tokio::test]
+async fn a_login_that_an_attacker_left_in_the_browser_is_not_linked() {
+    let s = waiting_site(true, false);
+    s.member(JANE).await;
+    let opens_nothing = async || {
+        assert_eq!(s.store.count("identities"), 0);
+        s.unknown("google", "attacker").await;
+    };
+
+    // The victim uses the form for an email link, as always. That alone takes the login back.
+    let (left, _) = s.unknown("google", "attacker").await;
+    let asked = s.call("POST", "/auth/sign-in/email", &left, json!({ "address": JANE })).await;
+    assert!(dropped(&asked));
+    let (token, _) = s.mail().await;
+    let link = s.call("GET", "/auth/external/waiting", &left, json!(null)).await.body["link"].clone();
+    let body = json!({ "token": token, "state": asked.body["state"], "link": link });
+    let done = s.finish(&left, body).await;
+    assert_eq!(done.body["link"], "ceremony_invalid", "also if the browser still has it and the page asks for it");
+    opens_nothing().await;
+
+    // The attacker also asks for the mail to the victim, who then signs in and does not agree.
+    s.clock.advance(61);
+    let (left, link) = s.unknown("google", "attacker").await;
+    let mailed = s.ask_to_link(&left, &link, JANE).await;
+    // The victim asks on another device, and types the code here.
+    let elsewhere = s.call("POST", "/auth/sign-in/email", "", json!({ "address": JANE })).await;
+    let (_, code) = s.mail().await;
+    let body = json!({ "state": elsewhere.body["state"], "code": code, "link": link });
+    let done = s.finish(&mailed.waits, body).await;
+    assert_eq!(done.body["link"], "ceremony_invalid", "the mail was not asked for with this login");
+    opens_nothing().await;
+    let done = s.finish(&mailed.waits, json!({ "token": mailed.token, "state": mailed.state })).await;
+    assert!(done.body.get("link").is_none() && dropped(&done), "nothing is linked without the person's word");
+    opens_nothing().await;
+
+    // The victim agrees to their own login, and the one in the browser is another one by then.
+    s.clock.advance(61);
+    let (own, shown) = s.unknown("google", "jane").await;
+    let mailed = s.ask_to_link(&own, &shown, JANE).await;
+    s.clock.advance(61);
+    let (left, link) = s.unknown("google", "attacker").await;
+    let other = s.ask_to_link(&left, &link, JANE).await;
+    for mail in [&mailed, &other] {
+        let body = json!({ "token": mail.token, "state": mail.state, "link": shown });
+        assert_eq!(s.finish(&other.waits, body).await.body["link"], "ceremony_invalid");
+    }
+    opens_nothing().await;
+}
+
+#[tokio::test]
+async fn another_browser_signs_in_and_links_nothing() {
+    let s = waiting_site(true, false);
+    s.member(JANE).await;
+    let (identity, link) = s.unknown("google", "g1").await;
+    let mailed = s.ask_to_link(&identity, &link, JANE).await;
+    assert_eq!(s.call("GET", "/auth/external/waiting", "", json!(null)).await.body, json!(null));
+    let there = s.finish("", json!({ "token": mailed.token, "address": JANE, "link": link })).await;
+    assert_eq!((&there.body["link"], s.store.count("identities")), (&json!("ceremony_invalid"), 0));
+
+    // The first browser still has the login. A new mail is enough, until the longest wait is over.
+    let late = json!({ "state": mailed.state, "code": mailed.code, "link": link });
+    let late = s.call("POST", "/auth/sign-in/email/finish", &mailed.waits, late).await;
+    assert_eq!(late.error().1, "ceremony_invalid", "the mail is used up");
+    let mut waits = mailed.waits;
+    for _ in 0..3 {
+        s.clock.advance(9 * 60);
+        waits = s.ask_to_link(&waits, &link, JANE).await.waits;
+    }
+    s.clock.advance(4 * 60);
+    let over = s.call("POST", "/auth/sign-in/email", &waits, json!({ "address": JANE, "link": link })).await;
+    assert_eq!(over.error().1, "ceremony_invalid", "31 minutes");
+
+    let (identity, link) = s.unknown("google", "g1").await;
+    let evil = Request::post("/auth/sign-in/email")
+        .header("content-type", "application/json")
+        .header("origin", "https://evil.example")
+        .header("cookie", &identity)
+        .body(Body::from(json!({ "address": JANE, "link": link }).to_string()));
+    assert_eq!(s.send(evil.unwrap()).await.status, StatusCode::FORBIDDEN);
+    let mailed = s.ask_to_link(&identity, &link, JANE).await;
+    s.clock.advance(5 * 60);
+    let done = s.finish(&mailed.waits, json!({ "state": mailed.state, "code": mailed.code, "link": link })).await;
+    assert_eq!(done.body["link"], "linked", "the code, in the first browser");
+    let out = s.call("DELETE", "/auth/session", &done.cookie("__Host-session"), json!(null)).await;
+    assert!(dropped(&out), "a logout takes a login back");
+}
+
+#[tokio::test]
+async fn a_login_that_cannot_be_linked_does_not_stop_the_sign_in() {
+    let s = waiting_site(true, false);
+    let (first, link) = s.unknown("google", "g1").await;
+    let mailed = s.ask_to_link(&first, &link, JANE).await;
+    let (second, _) = s.unknown("google", "g1").await;
+    let faster = s.ask_to_link(&second, &link, "bob@example.com").await;
+    let body = |m: &Mailed, link: &str| json!({ "token": m.token, "state": m.state, "link": link });
+    let bob = s.finish(&faster.waits, body(&faster, &link)).await;
+    assert_eq!((&bob.body["link"], s.store.count("users")), (&json!("linked"), 1), "a new account of the mailbox");
+    let jane = s.finish(&mailed.waits, body(&mailed, &link)).await;
+    assert_eq!((&jane.body["link"], s.store.count("users")), (&json!("taken"), 2));
+
+    for (subject, rows) in [("g2", 2), ("g3", 3)] {
+        s.clock.advance(61);
+        let (identity, link) = s.unknown("google", subject).await;
+        let mailed = s.ask_to_link(&identity, &link, JANE).await;
+        let done = s.finish(&mailed.waits, body(&mailed, &link)).await;
+        assert_eq!((&done.body["link"], s.store.count("identities")), (&json!("linked"), rows), "two of one issuer");
+    }
+}
+
+#[tokio::test]
+async fn an_account_with_a_passkey_links_after_the_passkey_and_a_passkey_login_takes_the_login_back() {
+    for with_passkey in [true, false] {
+        let s = waiting_site(false, with_passkey);
+        let owner = join(&s).await;
+        let id = s.call("GET", "/auth/session", &owner, json!(null)).await.body["user"].clone();
+        let handle = id.as_str().unwrap().to_owned();
+        let id: UserId = serde_json::from_value(id).unwrap();
+        let user = s.store.get::<User>(&[id.store()]).await.unwrap().unwrap();
+        let named = User { identifier: Some(JANE.into()), ..user.row.clone() };
+        s.store.commit(vec![user.replace(named)]).await.unwrap();
+        let (identity, link) = s.unknown("google", "g1").await;
+        if !with_passkey {
+            // This person gets a mail without a link, and logs in with the passkey. That takes the login back.
+            let body = json!({ "address": JANE, "link": link });
+            let waits = s.call("POST", "/auth/sign-in/email", &identity, body).await.cookie("__Host-external");
+            let options = s.call("POST", "/auth/login/start", &waits, json!({})).await;
+            let assertion = asserted(&World::passkey(1), &handle, &options.body);
+            let login = s.call("POST", "/auth/login/finish", &waits, assertion).await;
+            assert!(login.status == StatusCode::OK && dropped(&login), "{}", login.body);
+            // The login at the provider again, now to link it, in the session that the passkey opened.
+            let session = login.cookie("__Host-session");
+            let again = s.trip("google", &session, json!({ "purpose": "link" }), "g1").await;
+            let linked = s.call("POST", "/auth/external/link", &format!("{session}; {again}"), json!({})).await;
+            assert_eq!((linked.status, s.store.count("identities")), (StatusCode::NO_CONTENT, 1), "{}", linked.body);
+            continue;
+        }
+        let waits = {
+            let mailed = s.ask_to_link(&identity, &link, JANE).await;
+            let body = json!({ "token": mailed.token, "state": mailed.state, "link": link });
+            let done = s.finish(&mailed.waits, body).await;
+            assert_eq!(done.body["link"], "step_up_required", "the mailbox alone adds no way in");
+            assert!(!dropped(&done), "the login waits for the passkey");
+            let session = done.cookie("__Host-session");
+            let bare = format!("{session}; {}", mailed.waits);
+            let bare = s.call("POST", "/auth/external/link", &bare, json!({ "link": link })).await;
+            assert_eq!(bare.error().1, "step_up_required");
+            mailed.waits
+        };
+        assert_eq!(s.store.count("identities"), 0);
+        let cookies = format!("{owner}; {waits}");
+        let unnamed = s.call("POST", "/auth/external/link", &cookies, json!({})).await;
+        assert_eq!(unnamed.error().1, "ceremony_invalid", "the page names the login that it showed");
+        let linked = s.call("POST", "/auth/external/link", &cookies, json!({ "link": link })).await;
+        assert_eq!((linked.status, s.store.count("identities")), (StatusCode::NO_CONTENT, 1), "{}", linked.body);
+    }
+}
+
+#[tokio::test]
+async fn a_native_app_links_with_the_key_that_logged_in() {
+    let s = waiting_site(true, false);
+    let (phone, thief) = (Phone { s: &s, key: SigningKey::ed25519(&[5; 32]) }, Phone { s: &s, key: idp(9) });
+    let got = phone.identity(None, json!({ "purpose": "sign_in" }), "a1", json!({})).await;
+    let ask = json!({ "address": JANE, "identity": got.body["identity"] });
+    for (who, stolen) in [
+        ("another key", thief.send("/auth/sign-in/email", None, &[], ask.clone()).await),
+        ("no key", s.call("POST", "/auth/sign-in/email", "", ask.clone()).await),
+    ] {
+        assert!(!stolen.status.is_success(), "{who}");
+    }
+    let asked = phone.send("/auth/sign-in/email", None, &[], ask).await;
+    assert_eq!(asked.status, StatusCode::OK, "{}", asked.body);
+    let (_, code) = s.mail().await;
+    let body = json!({ "state": asked.body["state"], "code": code, "identity": asked.body["identity"] });
+    let done = phone.send("/auth/sign-in/email/finish", None, &[], body).await;
+    assert_eq!((&done.body["link"], done.cookies().len()), (&json!("linked"), 0), "{}", done.body);
+    let got = phone.identity(None, json!({ "purpose": "sign_in" }), "a1", json!({})).await;
+    let again = phone.send("/auth/sign-in/external", None, &[], json!({ "identity": got.body["identity"] })).await;
+    assert_eq!(again.body["user"], done.body["user"], "no mail the next time");
+
+    let got = phone.identity(None, json!({ "purpose": "sign_in" }), "a2", json!({})).await;
+    s.clock.advance(61);
+    let asked =
+        phone.send("/auth/sign-in/email", None, &[], json!({ "address": JANE, "identity": got.body["identity"] }));
+    let asked = asked.await;
+    let (_, code) = s.mail().await;
+    let body = json!({ "state": asked.body["state"], "code": code, "identity": asked.body["identity"] });
+    let other = thief.send("/auth/sign-in/email/finish", None, &[], body).await;
+    assert_eq!((&other.body["link"], s.store.count("identities")), (&json!("ceremony_invalid"), 1), "{}", other.body);
+}
+
+#[tokio::test]
+async fn no_login_waits_for_a_mail_by_default() {
+    let s = site_full(both().with_email_links(EmailLinks { new_accounts: true, ..EmailLinks::default() }), false, true);
+    let identity = s.trip("google", "", json!({ "purpose": "sign_in" }), "g1").await;
+    let row = s.call("GET", "/auth/external/waiting", &identity, json!(null)).await;
+    assert_eq!(row.error(), (StatusCode::NOT_FOUND, "not_found"));
+    let named = json!({ "address": JANE, "link": b64(&[0; 32]) });
+    let named = s.call("POST", "/auth/sign-in/email", &identity, named).await;
+    assert_eq!(named.error(), (StatusCode::NOT_FOUND, "not_found"));
+    let plain = s.call("POST", "/auth/sign-in/email", &identity, json!({ "address": JANE })).await;
+    assert!(plain.status == StatusCode::OK && plain.cookies().is_empty(), "the login stays for external/link");
+}
+
+#[tokio::test]
+async fn a_request_that_names_the_login_badly_signs_in_and_says_why() {
+    let s = waiting_site(true, false);
+    for (login, code) in [
+        (json!({ "identity": "x" }), "invalid_dpop_proof"),
+        (json!({ "identity": "x", "link": "x" }), "invalid_request"),
+    ] {
+        let (identity, link) = s.unknown("google", "g1").await;
+        let mailed = s.ask_to_link(&identity, &link, JANE).await;
+        let mut body = json!({ "token": mailed.token, "state": mailed.state });
+        body.as_object_mut().unwrap().extend(login.as_object().unwrap().clone());
+        let done = s.finish(&mailed.waits, body).await;
+        assert_eq!((&done.body["link"], s.store.count("identities")), (&json!(code), 0));
+        s.clock.advance(61);
+    }
 }

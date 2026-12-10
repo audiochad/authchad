@@ -79,4 +79,5 @@
     - [Sign-in with another provider](docs/decisions/008-provider-sign-in.md)
     - [Device flow of connected apps](docs/decisions/009-app-device-flow.md)
     - [Carrying over an old login](docs/decisions/010-carry-over.md)
+    - [Link by email](docs/decisions/011-link-by-email.md)
 - [Index for agents](docs/wiki/INDEX.md)

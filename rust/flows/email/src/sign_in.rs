@@ -76,13 +76,15 @@ pub(crate) fn typed(code: &str) -> String {
 }
 
 /// Asks for a link. The answer, the reads and the writes are the same for every address. Commit the writes, answer the
-/// state, and then give [`Asked`] to [`mail`].
+/// state, and then give [`Asked`] to [`mail`]. `link` names a login at another provider that waits in this client, if the
+/// person wants to link it: it comes back in [`SignedIn::link`].
 pub async fn start(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
     draws: &mut impl Draws,
     client: Option<&str>,
     address: &str,
+    link: Option<[u8; 32]>,
 ) -> Result<Decision<(String, Asked)>, Error> {
     settings(ctx)?;
     let address = email::parse(address).ok_or(Code::InvalidRequest)?;
@@ -95,6 +97,7 @@ pub async fn start(
         user: None,
         session: None,
         action: None,
+        link,
         address: address.display.clone(),
         challenge: token_hash(&token),
         expires: ctx.now.plus(ctx.config.limits.email_link).0,
@@ -191,6 +194,8 @@ pub struct SignedIn {
     /// The account is new, in the same commit.
     pub created: bool,
     pub proved: Proved,
+    /// The login at another provider that the request for this mail named. `None` also if another client uses the link.
+    pub link: Option<[u8; 32]>,
 }
 
 async fn link(ctx: &Ctx<'_>, reader: &impl Reader, hash: [u8; 32]) -> Result<Stored<AuthCode>, Error> {
@@ -210,16 +215,16 @@ pub async fn finish(
     answer: Answer<'_>,
 ) -> Result<Decision<Checked<SignedIn>>, Error> {
     let links = settings(ctx)?;
-    let (found, address, used) = match answer {
+    let (found, address, used, waits) = match answer {
         Answer::Link { token, state, address } => {
             let hash = token_hash(token);
             let found = link(ctx, reader, hash).await?;
             let mailed = email::parse(&found.row.data).ok_or(Code::Ceremony)?;
-            let asked = state.and_then(|s| open(ctx, Purpose::SignIn, s).ok()).is_some_and(|s| s.challenge == hash);
-            if !asked && address.and_then(email::parse).is_none_or(|a| a.key != mailed.key) {
+            let asked = state.and_then(|s| open(ctx, Purpose::SignIn, s).ok()).filter(|s| s.challenge == hash);
+            if asked.is_none() && address.and_then(email::parse).is_none_or(|a| a.key != mailed.key) {
                 return Err(Code::Unconfirmed.into());
             }
-            (found, mailed, None)
+            (found, mailed, None, asked.and_then(|s| s.link))
         }
         Answer::Code { state, code } => {
             let state = open(ctx, Purpose::SignIn, state)?;
@@ -234,7 +239,7 @@ pub async fn finish(
             }
             let found = link(ctx, reader, state.challenge).await?;
             let mailed = email::parse(&found.row.data).ok_or(Code::Ceremony)?;
-            (found, mailed, Some(Write::insert(used)))
+            (found, mailed, Some(Write::insert(used)), state.link)
         }
     };
     let refused = Error(Code::Ceremony);
@@ -269,5 +274,5 @@ pub async fn finish(
     event.target = Some("email_link".into());
     writes.push(Write::insert(event));
     let proved = Proved::without_passkey(user.id, WithoutPasskey::EmailLink);
-    Ok(Decision { out: Checked::Right(SignedIn { user, address, created, proved }), writes })
+    Ok(Decision { out: Checked::Right(SignedIn { user, address, created, proved, link: waits }), writes })
 }

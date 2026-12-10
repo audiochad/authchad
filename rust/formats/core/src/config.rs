@@ -129,6 +129,7 @@ impl Default for EmailLinks {
 }
 
 /// Sign-in with one other provider ([`Config::with_provider_sign_in`], spec 20). Every switch is off by default.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct ProviderSignIn {
     /// An identity that is not linked gets an account. The policy must allow [`SignupMode::External`].
@@ -139,6 +140,9 @@ pub struct ProviderSignIn {
     /// A person without a passkey can delete the account after a new login at this provider. Needs account deletion to be
     /// on.
     pub delete_account: bool,
+    /// A login at this provider that matches no account can wait in its client for a sign-in by email link, which links it
+    /// to the account of the mailbox if the person agrees. Needs [`EmailLinks`].
+    pub link_by_email: bool,
 }
 
 /// One realm. Build it with [`Config::new`], which applies the profile's limits.
@@ -306,6 +310,12 @@ impl Config {
         let company = self.policy.external.iter().any(|i| i.as_ref() == issuer);
         let usable = !company && !self.policy.device_bound_passkeys;
         usable.then(|| ProviderSignIn { with_passkey: self.providers_with_passkey(), ..*found })
+    }
+
+    /// Can a login at some provider wait for a sign-in by email link ([`ProviderSignIn::link_by_email`])?
+    pub fn links_by_email(&self) -> bool {
+        let on = |issuer: &str| self.signs_in(issuer).is_some_and(|s| s.link_by_email);
+        self.email_links.is_some() && self.provider_sign_in.iter().any(|(issuer, _)| on(issuer))
     }
 
     /// [`Config::signs_in`] for the `credential` of a session with [`crate::Method::External`].
