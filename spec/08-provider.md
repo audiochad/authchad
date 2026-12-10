@@ -55,6 +55,7 @@ An application can let connected apps use RFC 8628 without a key, for example an
 | Rule | |
 |---|---|
 | Who can start | A client of RFC 7591 without keys. A first-party client, a client with a metadata document and an unknown client are `invalid_client` |
+| Registration | `redirect_uris` may be missing if `grant_types` has the device flow and, at most, `refresh_token` besides. Such a client can never use the authorization endpoint |
 | Request | `client_id`, `scope`, and `resource`, which may be missing if the server has exactly one audience. The scopes and the audience have the rules of an authorization request. No `DPoP` proof: a request with one is a request of the application's own device |
 | Limit for starting | 30† in an hour for one client address |
 | Device code | 256 random bits, at most 15 minutes, for the `client_id` that asked. Single use |

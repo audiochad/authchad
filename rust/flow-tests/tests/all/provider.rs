@@ -314,7 +314,12 @@ fn codes_are_bound_short_and_single_use() {
         assert_eq!(s.exchange(AUTH, with(&wrong, CB), None).await, refused);
         assert_eq!(s.exchange(AUTH, with("short", CB), None).await, refused);
         assert_eq!(s.exchange(AUTH, with(VERIFIER, "https://app.example.org/other"), None).await, refused);
-        let other = provider::register(&s.w.ctx(), &mut s.w.draws(), r#"{"redirect_uris":["https://b.example/cb"]}"#);
+        let other = provider::register(
+            &s.w.ctx(),
+            &mut s.w.draws(),
+            &s.offers,
+            r#"{"redirect_uris":["https://b.example/cb"]}"#,
+        );
         let other = done(&s.w, other.unwrap()).await;
         let theirs = ClientAuth { client_id: &other.id, assertion: None, token_endpoint: TOKEN_URL };
         assert_eq!(s.exchange(theirs, with(VERIFIER, CB), None).await, refused, "another client");
@@ -535,7 +540,7 @@ fn documents_are_checked() {
         assert!(!check(DOC, &document(edit)), "edit {i}");
     }
     for bad in [r#"{"redirect_uris":["https://a.b/c"],"token_endpoint_auth_method":"client_secret_basic"}"#, "{}", ""] {
-        assert!(provider::register(&w.ctx(), &mut w.draws(), bad).is_err(), "{bad}");
+        assert!(provider::register(&w.ctx(), &mut w.draws(), &offers(), bad).is_err(), "{bad}");
     }
 }
 
@@ -645,7 +650,8 @@ fn metadata() {
 fn a_registered_client_in_use_does_not_expire() {
     block_on(async {
         let s = set().await;
-        let made = provider::register(&s.w.ctx(), &mut s.w.draws(), &format!(r#"{{"redirect_uris":["{CB}"]}}"#));
+        let made =
+            provider::register(&s.w.ctx(), &mut s.w.draws(), &s.offers, &format!(r#"{{"redirect_uris":["{CB}"]}}"#));
         let c = done(&s.w, made.unwrap()).await;
         let auth = ClientAuth { client_id: &c.id, ..AUTH };
         let code = s.code(&Parameters { client_id: c.id.clone(), ..ask() }).await;
@@ -671,7 +677,7 @@ fn code_of(c: Option<auth_chad_core::Stored<Client>>, s: &Set) -> Option<()> {
 /// An agent without a browser and without a key, as it registered itself.
 async fn agent(s: &Set) -> Client {
     let text = format!(r#"{{"client_name":"Agent\u202e\u200b","redirect_uris":["{CB}"]}}"#);
-    done(&s.w, provider::register(&s.w.ctx(), &mut s.w.draws(), &text).unwrap()).await
+    done(&s.w, provider::register(&s.w.ctx(), &mut s.w.draws(), &s.offers, &text).unwrap()).await
 }
 
 impl Set {
@@ -946,5 +952,37 @@ fn the_consent_pages_show_every_scope_that_is_granted() {
             assert!(s.poll(&app.id, &r.device_code).await.unwrap().id_token.is_some());
             s.offers.scopes.push(Scope { description: "Anmelden".into(), ..scope("openid", true, false) });
         }
+    });
+}
+
+#[test]
+fn a_client_of_the_device_flow_alone_needs_no_redirect_address() {
+    block_on(async {
+        let mut s = set().await;
+        let device = "urn:ietf:params:oauth:grant-type:device_code";
+        let register = |s: &Set, grants: Value| {
+            let text = json!({ "client_name": "Agent", "grant_types": grants }).to_string();
+            provider::register(&s.w.ctx(), &mut s.w.draws(), &s.offers, &text)
+        };
+        for grants in
+            [json!([]), json!(["refresh_token"]), json!([device, "authorization_code"]), json!([device, "implicit"])]
+        {
+            assert_eq!(code(register(&s, grants.clone())), Some(Code::InvalidRequest), "{grants}");
+        }
+        let app = done(&s.w, register(&s, json!([device, "refresh_token"])).unwrap()).await;
+        let r = s.start(&app.id, "read", Some(API)).await.unwrap();
+        s.choose(&r.user_code, Choice::Allow).await.unwrap();
+        let refresh = s.poll(&app.id, &r.device_code).await.unwrap().refresh_token.unwrap();
+        let auth = ClientAuth { client_id: &app.id, ..AUTH };
+        assert!(s.exchange(auth, TokenRequest::Refresh { refresh_token: &refresh }, None).await.is_ok());
+
+        for redirect_uri in [CB, "", "http://127.0.0.1/cb"] {
+            let ask = Parameters { redirect_uri: redirect_uri.into(), ..ask_as(&app) };
+            let refused = s.authorize(&ask).await;
+            assert!(matches!(refused, Err(AuthorizeError::Page(Code::InvalidRequest))), "{redirect_uri}");
+            assert!(provider::push(&s.w.ctx(), &mut s.w.draws(), &s.offers, &app, &ask).is_err(), "{redirect_uri}");
+        }
+        s.offers.device_flow = false;
+        assert_eq!(code(register(&s, json!([device]))), Some(Code::InvalidRequest), "only when it is on");
     });
 }

@@ -48,7 +48,7 @@ fn with_codes(auth: Auth<SqliteStore>, provider: Provider) -> Auth<SqliteStore> 
 
 | Step | Who | Call |
 |---|---|---|
-| 1 | App | `POST /oauth/register` with `client_name` and `redirect_uris` |
+| 1 | App | `POST /oauth/register` with `client_name`, and `grant_types` or `redirect_uris` |
 | 2 | App | `POST /oauth/device_authorization` with `client_id`, `scope`, `resource` |
 | 3 | App | Shows `user_code` and `verification_uri`, or sends `verification_uri_complete` |
 | 4 | Page | `GET /auth/consent/device/{code}` |
@@ -69,6 +69,8 @@ The result is the same as after the consent page: a grant in `GET /auth/apps`, a
 
 Good to know:
 
+- An app that uses only codes registers with `"grant_types": ["urn:ietf:params:oauth:grant-type:device_code", "refresh_token"]` and
+  without `redirect_uris`. It can then never use the consent page with a redirect.
 - Only clients of `POST /oauth/register` can do this. A client with a metadata document uses the consent page.
 - Starting is limited to 30 in an hour for one client address. Behind a proxy, set `with_proxies` or the address header, or
   all apps share this limit.

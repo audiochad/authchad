@@ -841,6 +841,13 @@ async fn an_app_without_a_browser_connects_with_a_code() {
     assert_eq!(meta.body["device_authorization_endpoint"], format!("{ISSUER}/oauth/device_authorization"));
     let made = registered(&s).await;
     assert_eq!(made.body["grant_types"], json!(["authorization_code", "refresh_token", grant]));
+    let body = json!({ "grant_types": [grant], "client_name": "Agent" }).to_string();
+    let made = s.send(Request::post("/oauth/register").body(Body::from(body)).unwrap()).await;
+    assert_eq!((made.status, &made.body["redirect_uris"]), (StatusCode::CREATED, &json!([])), "{}", made.body);
+    assert_eq!(
+        (&made.body["grant_types"], &made.body["response_types"]),
+        (&json!(["refresh_token", grant]), &json!([]))
+    );
     let client = made.body["client_id"].as_str().unwrap().to_owned();
     let start = async || {
         let fields = [("client_id", client.as_str()), ("scope", "read"), ("resource", MCP)];

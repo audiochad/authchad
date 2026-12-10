@@ -126,6 +126,7 @@ The application that turns it on accepts that the person is the only check of wh
 | An app registers with the redirect address of a known app, so that the page shows its host | The page gets no redirect address |
 | An app uses the `client_id` of a known app with a metadata document | Refused: only registered clients can start. In this flow nothing would bind the host name of the document to the app |
 | An app uses the `client_id` of another registered app | Possible: a public client has no secret. A registration proves nothing, so nothing is gained |
+| An app without a redirect address at the authorization endpoint | Refused: no address matches |
 | A first-party client ID in this flow | Refused: `invalid_client` |
 | A code of one device flow in the other one | Unknown: other rows, another label of the MAC, other routes and another page |
 | Fixation: an attacker connects the victim's app to the attacker's account, so that the app writes the victim's data there | The attacker needs the user code while it waits. Guessing is limited. **Not stopped** if the attacker sees the code and is faster: the victim's page then says `not_found`, and the app works with the wrong account |

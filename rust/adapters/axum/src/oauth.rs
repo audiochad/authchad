@@ -444,18 +444,21 @@ async fn register<A: Service>(
         return Err(Code::InvalidRequest.into());
     }
     let ctx = p.ctx(Tenant::ROOT, ip.as_deref());
-    let d = provider::register(&ctx, &mut p.draws(), &body)?;
+    let d = provider::register(&ctx, &mut p.draws(), p.provider, &body)?;
     p.store.commit(d.writes).await?;
-    let uris: Value = serde_json::from_str(&d.out.redirect_uris).unwrap_or_default();
-    let mut grants = vec!["authorization_code", "refresh_token"];
+    let uris: Vec<String> = serde_json::from_str(&d.out.redirect_uris).unwrap_or_default();
+    let redirects = !uris.is_empty();
+    let mut grants: Vec<&str> = redirects.then_some("authorization_code").into_iter().collect();
+    grants.push("refresh_token");
     grants.extend(p.provider.device_flow.then_some(device::DEVICE_CODE_GRANT));
+    let responses: &[&str] = if redirects { &["code"] } else { &[] };
     let out = json!({
         "client_id": d.out.id,
         "client_name": d.out.name,
         "redirect_uris": uris,
         "token_endpoint_auth_method": "none",
         "grant_types": grants,
-        "response_types": ["code"],
+        "response_types": responses,
         "client_id_issued_at": d.out.created,
     });
     Ok((StatusCode::CREATED, Json(out)).into_response())

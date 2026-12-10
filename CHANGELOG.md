@@ -17,7 +17,9 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", fea
   of the application's own devices does not change. **API additions:** `Provider::device_flow`, `device_start`,
   `device_consent`, `device_decide`, `is_device_code`, `DeviceAsk`, `DeviceStart`, `DeviceConsent`, `TokenRequest::Device`,
   `Paths::app_device`, `auth_chad_core::device_code`, `auth_chad_core::encoding::invisible`, `CodeKind::{DeviceCode, UserCode}`.
+  A client that registers only for this flow needs no `redirect_uris`.
   **Breaking (minor version):** a literal of `Provider` needs `device_flow`, or `..Provider::default()`.
+  `provider::register` takes the `Provider`.
 - **The server metadata names the device flow only while `Provider::device_flow` is on.** It always had
   `device_authorization_endpoint` and the grant type, but a connected app could not use them. The endpoint
   for the application's own devices stays at `/oauth/device_authorization`. A device that reads the path from the metadata must
