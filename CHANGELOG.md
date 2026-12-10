@@ -10,6 +10,32 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", fea
 
 ## Unreleased
 
+- **A person without a passkey can make an API key and give an app write scopes, as an opt-in** (spec 04, 08, 13, 19, 20):
+  with `EmailLinks::approve_access` or `ProviderSignIn::approve_access`, an emailed proof or a new login at the provider
+  approves exactly one key or one consent. The action names its details: `api_key::action`, `provider::consent_action`,
+  `provider::device_consent_action` (every spelling of a user code gives one action), and `apiKeyAction`, `consentAction`,
+  `deviceConsentAction` and `actionFor` in both JavaScript clients, and `proof::scope_list`, `proof::api_key_action`,
+  `proof::consent_action` and `proof::device_consent_action` in the core. One rule for all of them (spec 04): ASCII
+  whitespace only, scopes in UTF-8 byte order; shared vectors in `client.json` (`actions`). A typed user code now ignores
+  only ASCII whitespace, and an API key's name loses only ASCII whitespace at its ends. Someone with a passkey still uses it.
+  **API additions:** `Approval`, `proof::action_for`, `owner::approving`, `ActionProof::approves_access`,
+  `Caller::action_proof`, `Caller` as an extractor. **Breaking (minor version):** `api_key::create` takes
+  `impl Into<Approval>` (a `Fresh` still works), and a literal of `EmailLinks` or `ProviderSignIn` needs `approve_access`.
+- **The mail of a key or a consent says what its code approves:** `POST /auth/confirm/email` takes `api_key` or
+  `connect_app` details and computes the action; the server reads the app's name from its row. `Mail::Confirm` has
+  `about: Option<About>` (the key, or the app and its scopes; names cleaned of control and invisible characters and cut
+  at 100 characters; scopes never cut: a list that does not fit is `invalid_request`).
+  `confirmApiKey` and `confirmConsent` in both JavaScript clients. **Breaking (minor version):** a match on
+  `Mail::Confirm` or `Mailing::Confirm` needs `about`, `confirm::start` takes it, and an action `api_key_<digest>` or
+  `connect_app_<digest>` without details is `invalid_request`. Details need `approve_access`, and the checks of the action
+  (`api_key::check`, shared with `create`, and `provider::needs_fresh`), so a session thief cannot mail the owner text that
+  no action accepts.
+- **A person can grant some of the scopes that an app asked for**, on the consent page and for a device code: `"scopes"` in
+  the body. Never more, and never none. The token answer names the granted scopes. **Breaking (minor version):**
+  `provider::Choice` has the fields `scopes` and `proof` (`Choice::ALLOW` grants everything), `provider::decide` answers
+  `Decided`, and `device_decide` answers the `Granted` scopes.
+- **Hooks for an activity log:** `Hooks::commit_consent` commits each consent and `Hooks::commit_api_key` each new key, so
+  that the application adds its own row to the same transaction. **API additions:** `NewKey`, `provider::Granted`.
 - **A cleanup pass with nothing to delete reads a fixed number of rows** (spec 10, issue 53). It read every expired token
   of a living session in each pass: about 2.5 seconds with 500,000 sessions, with SQLite's write lock held. Now a session that
   expires goes with all its tokens, and the pass finds the expired tokens without a session by a new index. An expired token

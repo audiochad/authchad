@@ -1,4 +1,78 @@
 {
+  "actions": {
+    "api_key": [
+      {
+        "action": "api_key_a0d2b115a286e04376a32d211d5be10d",
+        "lifetime": 86400,
+        "name": " deploy ",
+        "scopes": [
+          "write",
+          "read",
+          "read"
+        ]
+      },
+      {
+        "action": "api_key_0a9576b7042916135293006be3c91ef3",
+        "lifetime": 172800,
+        "name": "\t﻿deploy \r\n",
+        "scopes": [
+          "read"
+        ]
+      },
+      {
+        "action": "api_key_f3f23a315c6013ed6ea3c57bd80ea708",
+        "lifetime": 604800,
+        "name": "deploy",
+        "scopes": [
+          "😀",
+          "｡",
+          "a"
+        ]
+      }
+    ],
+    "consent": [
+      {
+        "action": "connect_app_d67b183de7871ab580b1ca73d56be2a0",
+        "request": "r1",
+        "scopes": [
+          "write",
+          "read"
+        ]
+      }
+    ],
+    "device_consent": [
+      {
+        "action": "connect_app_c8820d189e4d2a8961166481f5b75ce6",
+        "scopes": [
+          "read",
+          "write"
+        ],
+        "user_code": "BCDFGHJK"
+      },
+      {
+        "action": "connect_app_c8820d189e4d2a8961166481f5b75ce6",
+        "scopes": [
+          "write",
+          "read"
+        ],
+        "user_code": "\tbcdf-ghjk\r\n"
+      },
+      {
+        "action": null,
+        "scopes": [
+          "read"
+        ],
+        "user_code": "BCDF GHJK"
+      },
+      {
+        "action": null,
+        "scopes": [
+          "read"
+        ],
+        "user_code": "BCDF　GHJK"
+      }
+    ]
+  },
   "device_key_mldsa44": {
     "assertion": {
       "audience": "https://api.example.com/oauth/token",

@@ -46,8 +46,13 @@ const TWO: ExternalProvider<'static> = ExternalProvider {
     authorization_endpoint: "https://two.example.org/authorize",
     ..ONE
 };
-const ALL: ProviderSignIn =
-    ProviderSignIn { new_accounts: true, with_passkey: false, delete_account: true, link_by_email: false };
+const ALL: ProviderSignIn = ProviderSignIn {
+    new_accounts: true,
+    with_passkey: false,
+    delete_account: true,
+    link_by_email: false,
+    approve_access: false,
+};
 const BOTH: ProviderSignIn = ProviderSignIn { with_passkey: true, ..ALL };
 
 fn idp() -> SigningKey {

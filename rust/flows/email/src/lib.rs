@@ -16,6 +16,8 @@
 extern crate alloc;
 
 pub mod confirm;
+
+pub use auth_chad_recovery::About;
 pub mod sign_in;
 
 use alloc::format;
@@ -86,8 +88,8 @@ pub enum Mailing<'a> {
     Code { code: &'a str, minutes: u64 },
     /// A sign-in link and its code, which work for `minutes`.
     Link { token: &'a str, code: &'a str, minutes: u64 },
-    /// A code that confirms `action`, which works for `minutes`.
-    Confirm { action: &'a str, code: &'a str, minutes: u64 },
+    /// A code that confirms `action`, which works for `minutes`, and the details that it approves.
+    Confirm { action: &'a str, about: Option<About<'a>>, code: &'a str, minutes: u64 },
     /// The address has an account: no code. For [`Purpose::Signup`] and [`Purpose::SignIn`], say how to log in; for [`Purpose::Identifier`],
     /// say that the address belongs to an account.
     Known,
@@ -118,7 +120,12 @@ impl Mails for Outbox {
         let (kind, data) = match mail {
             Mailing::Code { code, minutes } => (EMAIL_CODE, format!("{} {code} {minutes}", purpose.name())),
             Mailing::Link { token, code, minutes } => (EMAIL_SIGN_IN, format!("{token} {code} {minutes}")),
-            Mailing::Confirm { action, code, minutes } => (EMAIL_CONFIRM, format!("{action} {code} {minutes}")),
+            Mailing::Confirm { action, about: None, code, minutes } => {
+                (EMAIL_CONFIRM, format!("{action} {code} {minutes}"))
+            }
+            Mailing::Confirm { action, about: Some(about), code, minutes } => {
+                (EMAIL_CONFIRM, format!("{action} {code} {minutes}\n{}", about.lines()))
+            }
             Mailing::Known => (EMAIL_KNOWN, purpose.name().into()),
             Mailing::Changed { new } => (EMAIL_CHANGED, new.into()),
         };

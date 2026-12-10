@@ -1,7 +1,7 @@
 # Flows
 
 > **Summary:** how data moves through authchad: the check on every request, the decide-then-commit loop, and the main journeys (signup, login, device login, recovery, connected apps).\
-> **Key terms:** request check, decide, commit, ceremony, DPoP, fresh login, device code, envelope, hold, outbox, worker.\
+> **Key terms:** request check, decide, commit, ceremony, DPoP, fresh login, approval without a passkey, action digest, granted scopes, device code, envelope, hold, outbox, worker.\
 > **Related:** [Data](data.md) · [Concepts](concepts.md) · [spec 02](../../spec/02-flows.md)
 
 Every request passes the same check. The authchad layer reads the cookie or the signed token, looks up the session in
@@ -216,6 +216,44 @@ Not committing is a dry run. Your application decides who may call it: authchad 
 2. `login/finish` verifies it and opens a session, bound to the client's key (DPoP) or, for page loads, to a cookie.
 3. A risky action requires a **fresh login**: a passkey use within the last few minutes. Without one, the response is
    `step_up_required`, and the client asks for the passkey again (`step-up`).
+4. A person without a passkey has no fresh login. An action that the application names for it accepts a proof of that
+   action instead: an emailed code or a new login at a linked provider. A new API key and a consent with write scopes
+   accept one only with `approve_access` (see [Approval without a passkey](#approval-without-a-passkey)).
+
+## API keys
+
+1. The person sends `POST keys` with a name, scopes and a lifetime. `api_key::check` checks the policy, the name, the
+   lifetime and the offered scopes, and `Hooks::may_create_key` decides who may.
+2. The key needs a fresh login, or for a person without a passkey a proof of the key's action digest.
+3. `Hooks::commit_api_key` commits the key, so that the application adds its activity row to the same transaction. The
+   secret is in the answer once.
+
+## Approval without a passkey
+
+A person who signed in with an email link or another provider has no passkey, so has no fresh login. With
+`EmailLinks::approve_access` or `ProviderSignIn::approve_access`, a proof without a passkey approves one new API key or one
+consent with write scopes ([spec 04](../../spec/04-sessions.md#approval-without-a-passkey)). The proof names an **action
+digest**: the kind, `api_key` or `connect_app`, and a hash of the details. A proof for other details, another request or
+another scope set is `step_up_required`. An account that has a passkey uses it.
+
+```mermaid
+sequenceDiagram
+    participant P as Person's browser
+    participant S as Server
+    participant M as Mailbox
+    P->>S: POST confirm/email with the details (a key, or a consent and its scopes)
+    S->>S: check the details as the action will, compute the action digest
+    S-->>P: state
+    S->>M: mail: code, and what it approves (key name, or app name and scopes)
+    M-->>P: the person types the code
+    P->>S: POST keys, or POST consent/{id}, with the header email-proof
+    S->>S: the proof names this action and this session, and the account has no passkey
+    S-->>P: the key, or the redirect to the app
+```
+
+A new login at a linked provider works in the same way: the client computes the action digest (`apiKeyAction`,
+`consentAction`, `deviceConsentAction`) and uses it as the action of `confirmWithProvider`. The rules of the digest
+(ASCII whitespace, UTF-8 order of scopes, the canonical user code) are in spec 04, and `client.json` has vectors for them.
 
 ## Device login (CLI, app, machine)
 
@@ -275,7 +313,10 @@ Ed25519 only is refused, except on the upgrade route.
 ## Connected apps (OAuth, MCP)
 
 1. The app sends the person to the login origin with a pushed authorization request.
-2. The person logs in and consents to named scopes, which creates a **grant**.
+2. The person logs in and consents to named scopes, which creates a **grant**. The person can grant some of the scopes
+   that the app asked for, at least one and never another one: the **granted scopes**. The token answer names them.
+   Write scopes need a fresh login, or an [approval without a passkey](#approval-without-a-passkey).
+   `Hooks::commit_consent` commits each consent, on both consent pages.
 3. The app receives short-lived tokens for one audience. These tokens cannot change passkeys, sessions or recovery.
 
 **An app without a browser,** for example an agent on a server, can connect with a code if `Provider::device_flow` is on
@@ -290,7 +331,7 @@ sequenceDiagram
     S-->>A: device code + user code + link to the connect page
     A->>P: shows the link and the code
     P->>S: GET consent/device/{code}: name, scopes, code
-    P->>S: POST consent/device/{code} (fresh login for write scopes)
+    P->>S: POST consent/device/{code}: granted scopes, and for write scopes a fresh login or a proof of the action
     loop until the choice
         A->>S: token (device code, client_id)
     end

@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use auth_chad_api_key::{self as api_key, ApiKeys};
 use auth_chad_core::{
-    Authenticated, Code, Ctx, Draws, EmailProof, Error, Fresh, Level, Once, ProviderProof, Store, Subject, Tenant,
-    UnixTime, UserId, shared,
+    ActionProof, Authenticated, Code, Ctx, Draws, EmailProof, Error, Fresh, Level, Once, ProviderProof, Store, Subject,
+    Tenant, UnixTime, UserId, shared,
 };
 use auth_chad_dpop::{Proof, Target};
 use auth_chad_email::Checked;
@@ -226,6 +226,19 @@ impl Caller {
                 None => Err(Refused(Code::StepUp)),
             },
             (Err(e), _) => Err(e),
+        }
+    }
+
+    /// A proof without a passkey in the request, of any action: the flow that takes it checks the action. A proof that
+    /// did not check is an error.
+    pub fn action_proof(&self) -> Result<Option<ActionProof<'_>>, Refused> {
+        if let Some(Err(e)) = &self.login {
+            return Err(*e);
+        }
+        match &self.emailed {
+            Some(Err(e)) => Err(*e),
+            Some(Ok(proof)) => Ok(Some(proof.into())),
+            None => Ok(self.login.as_ref().and_then(|l| l.as_ref().ok()?.proof.as_ref()).map(Into::into)),
         }
     }
 
@@ -497,6 +510,14 @@ impl<S: Sync> OptionalFromRequestParts<S> for FirstParty {
             Err(Refused(Code::Unauthenticated)) => Ok(None),
             Err(e) => Err(e),
         })
+    }
+}
+
+impl<S: Sync> FromRequestParts<S> for Caller {
+    type Rejection = Refused;
+
+    fn from_request_parts(parts: &mut Parts, _: &S) -> impl Future<Output = Result<Self, Refused>> + Send {
+        std::future::ready(Self::of(parts).cloned())
     }
 }
 

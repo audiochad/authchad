@@ -10,11 +10,12 @@ pub const POLL_INTERVAL_SECS: u64 = 5;
 const ALPHABET: &[u8; 20] = b"BCDFGHJKLMNPQRSTVWXZ";
 const CODE_LEN: usize = 8;
 
-/// The canonical form of a typed code: without dashes and spaces, upper case.
+/// The canonical form of a typed code: without `-` and ASCII whitespace, `a`–`z` as `A`–`Z` (spec 04). Another character
+/// makes it no code.
 pub fn normalize(code: &str) -> Option<String> {
     let text: String = code
         .chars()
-        .filter(|c| *c != '-' && !c.is_whitespace())
+        .filter(|c| *c != '-' && !c.is_ascii_whitespace())
         .map(|c| c.to_ascii_uppercase())
         .take(CODE_LEN + 1)
         .collect();

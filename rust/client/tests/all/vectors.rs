@@ -1,5 +1,6 @@
 //! Vectors for clients in other languages, in `tests/vectors/client.json`: the recovery key's text, composite verifier
-//! and signatures, device fingerprints, and an ML-DSA-44 device key with a `DPoP` proof and an assertion.
+//! and signatures, device fingerprints, an ML-DSA-44 device key with a `DPoP` proof and an assertion, and the actions of
+//! keys and consents.
 //! `AUTH_CHAD_BLESS=1` writes the file again.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
@@ -102,6 +103,28 @@ fn check_mldsa44(v: &Value) {
     assert!(auth_chad_dpop::verify_assertion(&ctx, a["text"].as_str().unwrap(), &other, sub, aud).is_err());
 }
 
+/// The actions of an API key and of consents (spec 04), with the cases where a careless client differs: whitespace that
+/// is not ASCII, and scopes above U+FFFF, whose UTF-16 order is not their UTF-8 order.
+fn actions() -> Value {
+    use auth_chad_core::proof::{api_key_action, consent_action, device_consent_action};
+    let key = |name: &str, scopes: &[&str], lifetime| json!({ "name": name, "scopes": scopes, "lifetime": lifetime, "action": api_key_action(name, scopes, lifetime) });
+    let device = |code: &str, scopes: &[&str]| json!({ "user_code": code, "scopes": scopes, "action": device_consent_action(code, scopes) });
+    json!({
+        "api_key": [
+            key(" deploy ", &["write", "read", "read"], 86400),
+            key("\t\u{feff}deploy\u{a0}\r\n", &["read"], 172_800),
+            key("deploy", &["\u{1f600}", "\u{ff61}", "a"], 604_800),
+        ],
+        "consent": [{ "request": "r1", "scopes": ["write", "read"], "action": consent_action("r1", &["write", "read"]) }],
+        "device_consent": [
+            device("BCDFGHJK", &["read", "write"]),
+            device("\tbcdf-ghjk\r\n", &["write", "read"]),
+            device("BCDF\u{a0}GHJK", &["read"]),
+            device("BCDF\u{3000}GHJK", &["read"]),
+        ],
+    })
+}
+
 fn generated() -> Value {
     let namespace = "example/v1";
     let key = RecoveryKey::from_bytes(seq(0x20));
@@ -129,6 +152,7 @@ fn generated() -> Value {
             "upgrade_signature": upgrade_signature(namespace, &key, &challenge, user),
         },
         "device_key_mldsa44": mldsa44_device(),
+        "actions": actions(),
         "fingerprints": [print(&es256, None), print(&es256, Some(&enc)), print(&ed25519, None), print(&ed25519, Some(&enc)), print(&es256, Some(&xwing)), print(&ed25519, Some(&xwing))],
     })
 }

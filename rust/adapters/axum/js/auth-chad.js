@@ -132,6 +132,49 @@ export const linkWarning = (waiting, address) => {
 // Mails a code that confirms one action, for a person without a passkey. The answer has a `state`.
 export const confirmByEmail = (action) => call("POST", "confirm/email", { action });
 
+// Mails a code for a new API key, for a person without a passkey: the mail names the key and its scopes. Send the code
+// with `newApiKey({ name, scopes, days, proof: { state, code } })`.
+export const confirmApiKey = ({ name, scopes, days }) =>
+  call("POST", "confirm/email", { api_key: { name, scopes, lifetime: days * 86400 } });
+
+// Mails a code for a consent with write scopes, for a person without a passkey: the mail names the app and the scopes.
+// `request` is the ID of the consent page, or `userCode` the code of the device page. `scopes` are the granted ones.
+export const confirmConsent = ({ request, userCode, scopes }) =>
+  call("POST", "confirm/email", { connect_app: { request, user_code: userCode, scopes } });
+
+// The name of an action with its details, for `confirmByEmail` and `confirmWithProvider`: the proof then confirms only
+// these details. `kind`, `_`, and 32 hexadecimal digits of SHA-256 of `kind` and the parts, each after a line feed.
+export async function actionFor(kind, parts) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode([kind, ...parts].join("\n")));
+  return `${kind}_${[...new Uint8Array(digest).slice(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+}
+
+// ASCII whitespace (spec 04): space, tab, line feed, form feed and carriage return. Other whitespace is a character.
+const ASCII_EDGES = /^[\t\n\f\r ]+|[\t\n\f\r ]+$/g;
+// The order of UTF-8 bytes, as Rust sorts: the UTF-16 order of `sort()` differs above U+FFFF.
+function utf8Order(a, b) {
+  const [x, y] = [new TextEncoder().encode(a), new TextEncoder().encode(b)];
+  for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i] - y[i];
+  return x.length - y.length;
+}
+
+const sorted = (scopes) => [...new Set(scopes)].sort(utf8Order).join(" ");
+
+// The action that a person without a passkey confirms for a new API key.
+export const apiKeyAction = ({ name, scopes, days }) => actionFor("api_key", [name.replace(ASCII_EDGES, ""), sorted(scopes), String(days * 86400)]);
+
+// The action that a person without a passkey confirms for a consent with write scopes: `request` is the ID of the consent
+// page. `scopes` are the ones that the person grants.
+export const consentAction = (request, scopes) => actionFor("connect_app", [request, sorted(scopes)]);
+
+// `consentAction` for a device code, in any spelling: without `-` and ASCII whitespace, in capital letters. A text that is
+// then no user code fails with `malformed`.
+export async function deviceConsentAction(userCode, scopes) {
+  const code = userCode.replace(/[-\t\n\f\r ]/g, "").replace(/[a-z]/g, (c) => c.toUpperCase());
+  if (!/^[BCDFGHJKLMNPQRSTVWXZ]{8}$/.test(code)) throw new AuthError("malformed");
+  return consentAction(code, scopes);
+}
+
 // The headers that carry a proof to the route of its action, for `fetch`. It works once. `proof` has the `state` and `code`
 // of a mail, or `external: true` after `confirmWithProvider`, or all of them.
 export const proofHeaders = (proof) => ({
@@ -365,5 +408,7 @@ export const endView = () => call("DELETE", "view");
 
 // API keys, if the application has them. `secret` is in the answer once: show it, and keep it nowhere.
 export const apiKeys = () => call("GET", "keys");
-export const newApiKey = ({ name, scopes, days }) => call("POST", "keys", { name, scopes, lifetime: days * 86400 });
+// Needs a recent passkey, or the `proof` of `apiKeyAction` with the same details, if the application accepts it.
+export const newApiKey = ({ name, scopes, days, proof }) =>
+  call("POST", "keys", { name, scopes, lifetime: days * 86400 }, proofHeaders(proof));
 export const endApiKey = (id) => call("DELETE", `keys/${id}`);

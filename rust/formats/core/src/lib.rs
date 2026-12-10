@@ -37,7 +37,9 @@ pub use crypto::{Keys, token_hash};
 pub use error::{Code, Error};
 pub use id::{DeviceId, GrantId, KeyId, SessionId, Tenant, UserId};
 pub use method::{Method, WithoutPasskey, carried_end, external_credential};
-pub use proof::{ActionProof, Authenticated, Binding, EmailProof, Fresh, Level, Proved, ProviderProof, Subject, View};
+pub use proof::{
+    ActionProof, Approval, Authenticated, Binding, EmailProof, Fresh, Level, Proved, ProviderProof, Subject, View,
+};
 pub use row::{Row, Value};
 pub use schema::Prefix;
 pub use shared::Once;

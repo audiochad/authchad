@@ -60,6 +60,29 @@ device, and consent to a connected app with write scopes. A person without a pas
 application names for it with an [emailed proof](19-email-links.md#emailed-proof) or a
 [new login at a provider](20-provider-sign-in.md#a-new-login-as-a-proof), which are weaker.
 
+### Approval without a passkey
+
+A new API key ([13](13-api-keys.md)) and a consent with write scopes ([08](08-provider.md)) accept such a proof only if the
+application turned on `approve_access` for its method, and only for an action that names the details:
+
+- The name is `<kind>_` and the first 32 hexadecimal digits of SHA-256 of `<kind>` and each detail, each after a line feed.
+- An API key: the kind `api_key`, and the name without ASCII whitespace at both ends, the scope list, and the lifetime in
+  seconds as a decimal number.
+- A consent: the kind `connect_app`, and the request ID or the user code in its canonical form, and the scope list of the
+  granted scopes.
+- ASCII whitespace is space, tab, line feed, form feed and carriage return. Other whitespace, such as U+00A0 or U+FEFF, is a
+  character like any other.
+- The scope list: the scopes sorted by their UTF-8 bytes (not by UTF-16 code units), without repeats, with one space between
+  them.
+- The canonical form of a user code: without `-` and ASCII whitespace, `a`–`z` as `A`–`Z`. A text that is then not 8
+  characters of the code alphabet is no code. The device page reads typed codes with the same rule, so every spelling of
+  one code gives one action.
+- The vectors in `rust/client/tests/vectors/client.json` (`actions`) check a client against these rules.
+- A proof of other details is `step_up_required`. So is a proof of an account that has a passkey by then: the first passkey
+  changes the version of the user, which the approval touches.
+- The mail of an emailed proof has the details: the key, or the app and the scopes
+  ([19](19-email-links.md#emailed-proof)). The person sees there that the code is for what they started.
+
 ## Media and downloads
 
 Some players and download managers send neither a proof nor a safe cookie. The application can create a **signed

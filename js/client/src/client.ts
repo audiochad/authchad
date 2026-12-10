@@ -179,6 +179,46 @@ export interface ProviderProof extends Partial<EmailProof> {
   external: true | string;
 }
 
+/** The name of an action with its details, for {@link AuthClient.confirmByEmail} and {@link AuthClient.confirmWithProvider}:
+ * the proof then confirms only these details. `kind`, `_`, and 32 hexadecimal digits of SHA-256 of `kind` and the parts,
+ * each after a line feed. */
+export async function actionFor(kind: string, parts: string[]): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode([kind, ...parts].join("\n")));
+  return `${kind}_${[...new Uint8Array(digest).slice(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+}
+
+/** ASCII whitespace (spec 04): space, tab, line feed, form feed and carriage return. Other whitespace is a character. */
+const ASCII_EDGES = /^[\t\n\f\r ]+|[\t\n\f\r ]+$/g;
+const utf8 = new TextEncoder();
+
+/** The order of UTF-8 bytes, as Rust sorts: the UTF-16 order of `sort()` differs above U+FFFF. */
+function utf8Order(a: string, b: string): number {
+  const [x, y] = [utf8.encode(a), utf8.encode(b)];
+  for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i]! - y[i]!;
+  return x.length - y.length;
+}
+
+const sortedScopes = (scopes: string[]) => [...new Set(scopes)].sort(utf8Order).join(" ");
+
+/** The action that a person without a passkey confirms for a new API key. */
+export function apiKeyAction(ask: { name: string; scopes: string[]; days: number }): Promise<string> {
+  return actionFor("api_key", [ask.name.replace(ASCII_EDGES, ""), sortedScopes(ask.scopes), String(ask.days * 86400)]);
+}
+
+/** The action that a person without a passkey confirms for a consent with write scopes: `request` is the ID of the consent
+ * page. `scopes` are the ones that the person grants. */
+export function consentAction(request: string, scopes: string[]): Promise<string> {
+  return actionFor("connect_app", [request, sortedScopes(scopes)]);
+}
+
+/** {@link consentAction} for a device code, in any spelling: without `-` and ASCII whitespace, in capital letters. A text
+ * that is then no user code fails with `malformed`. */
+export async function deviceConsentAction(userCode: string, scopes: string[]): Promise<string> {
+  const code = userCode.replace(/[-\t\n\f\r ]/g, "").replace(/[a-z]/g, (c) => c.toUpperCase());
+  if (!/^[BCDFGHJKLMNPQRSTVWXZ]{8}$/.test(code)) throw new AuthError("malformed");
+  return consentAction(code, scopes);
+}
+
 /** The headers that carry a proof, for {@link AuthClient.fetch} to the application's own route. */
 export function proofHeaders(proof?: EmailProof | ProviderProof): Record<string, string> {
   const headers: Record<string, string> = {};
@@ -701,6 +741,17 @@ export class AuthClient {
     return this.call("POST", "/confirm/email", { action });
   }
 
+  /** {@link confirmByEmail} for a new API key: the mail names the key and its scopes. Send the code to {@link newApiKey}. */
+  confirmApiKey(ask: { name: string; scopes: string[]; days: number }): Promise<CodeSent> {
+    return this.call("POST", "/confirm/email", { api_key: { name: ask.name, scopes: ask.scopes, lifetime: ask.days * 86400 } });
+  }
+
+  /** {@link confirmByEmail} for a consent with write scopes: the mail names the app and the granted `scopes`. Give the
+   * `request` of the consent page, or the `userCode` of the device page. */
+  confirmConsent(ask: { request?: string; userCode?: string; scopes: string[] }): Promise<CodeSent> {
+    return this.call("POST", "/confirm/email", { connect_app: { request: ask.request, user_code: ask.userCode, scopes: ask.scopes } });
+  }
+
   // ---- other providers ----
 
   /** Where the browser must go for a login at another provider: `location.assign(redirect)`. It comes back to the server's
@@ -817,9 +868,10 @@ export class AuthClient {
     return this.call("GET", "/keys");
   }
 
-  /** Creates an API key. Its secret is in the answer once: show it, and keep it nowhere. */
-  newApiKey(ask: { name: string; scopes: string[]; days: number }): Promise<Json> {
-    return this.call("POST", "/keys", { name: ask.name, scopes: ask.scopes, lifetime: ask.days * 86400 });
+  /** Creates an API key. Its secret is in the answer once: show it, and keep it nowhere. Needs a fresh login, or the
+   * `proof` of {@link apiKeyAction} with the same details, if the application accepts it. */
+  newApiKey(ask: { name: string; scopes: string[]; days: number }, proof?: EmailProof | ProviderProof): Promise<Json> {
+    return this.call("POST", "/keys", { name: ask.name, scopes: ask.scopes, lifetime: ask.days * 86400 }, proofHeaders(proof));
   }
 
   async endApiKey(id: string): Promise<void> {

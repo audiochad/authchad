@@ -2,10 +2,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use auth_chad_core::encoding::b64;
+pub use auth_chad_core::proof::consent_action;
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::{AuthCode, Client, ClientKind, CodeKind};
 use auth_chad_core::{
-    Authenticated, Code, Ctx, Decision, Draws, Error, Reader, Stored, Write, member, owner, token_hash,
+    ActionProof, Authenticated, Code, Ctx, Decision, Draws, Error, Reader, Stored, Write, member, owner, token_hash,
 };
 use serde::{Deserialize, Serialize};
 
@@ -234,36 +235,91 @@ pub(crate) fn asked(provider: &Provider, scope: &str) -> Vec<Scope> {
     names(scope).filter_map(|n| provider.scope(n).cloned().or_else(|| (n == OPENID).then(openid))).collect()
 }
 
-pub(crate) fn needs_fresh(provider: &Provider, scope: &str) -> bool {
+/// Do these scopes (space-separated) need a fresh login, or a proof without a passkey? Any write scope does.
+pub fn needs_fresh(provider: &Provider, scope: &str) -> bool {
     names(scope).any(|n| provider.scope(n).is_some_and(|s| s.write))
 }
 
 /// Checks that the person may consent to `scope`, with the proof that this needs. Every flow that gives a grant to an app
 /// asks here, and commits these writes with the consent: an operation that ends the person's access, everywhere or in the
 /// tenant, changes one of the rows.
+///
+/// Write scopes need a recent passkey use or, for a person without a passkey, a proof of [`consent_action`] for `id` (a
+/// request ID, or a user code in its canonical form) and `scope`, in the caller's session.
 pub(crate) async fn consenting(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
     provider: &Provider,
     who: &Authenticated,
-    scope: &str,
+    (id, scope): (&str, &str),
+    proof: Option<ActionProof<'_>>,
 ) -> Result<Vec<Write>, Error> {
     let recent = || who.proved_at().is_some_and(|at| at.age(ctx.now) <= ctx.config.limits.fresh);
-    if needs_fresh(provider, scope) && !recent() {
-        return Err(Code::StepUp.into());
-    }
-    let owner = owner::acting(reader, who).await?;
+    let owner = if !needs_fresh(provider, scope) || recent() {
+        owner::acting(reader, who).await?
+    } else {
+        let proof = proof.ok_or(Code::StepUp)?;
+        if Ok(proof.user()) != who.in_person() || Some(proof.session()) != who.session() {
+            return Err(Code::StepUp.into());
+        }
+        let scopes: Vec<&str> = names(scope).collect();
+        owner::approving(ctx, reader, proof, &consent_action(id, &scopes)).await?
+    };
     let member = member::active(ctx, reader, owner.row.id).await?;
     Ok([owner.touch()].into_iter().chain(member.map(|m| m.require())).collect())
 }
 
+/// The person's choice.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Choice {
-    Allow,
+pub enum Choice<'a> {
+    Allow {
+        /// The scopes that the person grants: some of those that the app asked for, at least one. `None` grants all.
+        scopes: Option<&'a [&'a str]>,
+        /// Without a passkey: the proof that write scopes need.
+        proof: Option<ActionProof<'a>>,
+    },
     Deny,
 }
 
-/// The user's choice. Returns the address to send the browser to.
+impl Choice<'_> {
+    /// Everything that the app asked for, with the proof of the session.
+    pub const ALLOW: Self = Self::Allow { scopes: None, proof: None };
+}
+
+/// What a person allowed an app.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Granted {
+    pub client: String,
+    pub audience: String,
+    /// Space-separated.
+    pub scope: String,
+}
+
+/// The answer of [`decide`].
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Decided {
+    /// The address to send the browser to.
+    pub redirect: String,
+    /// `None` when the person denied.
+    pub granted: Option<Granted>,
+}
+
+/// The scopes of `asked` that the person chose, in the order of the request. Never another one, and never none.
+pub(crate) fn chosen(asked: &str, scopes: Option<&[&str]>) -> Result<String, Code> {
+    let Some(scopes) = scopes else { return Ok(asked.into()) };
+    if scopes.is_empty() || !scopes.iter().all(|s| names(asked).any(|n| n == *s)) {
+        return Err(Code::InvalidScope);
+    }
+    let mut kept: Vec<&str> = Vec::new();
+    for name in names(asked).filter(|n| scopes.contains(n)) {
+        if !kept.contains(&name) {
+            kept.push(name);
+        }
+    }
+    Ok(kept.join(" "))
+}
+
+/// The user's choice, and the address to send the browser to.
 pub async fn decide(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
@@ -271,16 +327,17 @@ pub async fn decide(
     provider: &Provider,
     who: &Authenticated,
     id: &str,
-    choice: Choice,
-) -> Result<Decision<String>, Error> {
+    choice: Choice<'_>,
+) -> Result<Decision<Decided>, Error> {
     let user = who.in_person()?;
-    let (found, saved) = load(ctx, reader, id).await?;
+    let (found, mut saved) = load(ctx, reader, id).await?;
+    let Choice::Allow { scopes, proof } = choice else {
+        let redirect = answer(ctx, &saved.request, &[("error", "access_denied")]);
+        return Ok(Decision { out: Decided { redirect, granted: None }, writes: [found.delete()].into() });
+    };
+    saved.request.scope = chosen(&saved.request.scope, scopes)?;
     let r = &saved.request;
-    if choice == Choice::Deny {
-        let url = answer(ctx, r, &[("error", "access_denied")]);
-        return Ok(Decision { out: url, writes: [found.delete()].into() });
-    }
-    let mut writes = consenting(ctx, reader, provider, who, &r.scope).await?;
+    let mut writes = consenting(ctx, reader, provider, who, (id, &r.scope), proof).await?;
     let code = draws.token("code");
     let row = AuthCode {
         hash: token_hash(&code),
@@ -288,15 +345,16 @@ pub async fn decide(
         tenant: ctx.tenant,
         user: Some(user),
         client: found.row.client.clone(),
-        data: found.row.data.clone(),
+        data: serde_json::to_string(&saved).map_err(|_| Code::Backend)?,
         grant: None,
         expires: ctx.now.plus(ctx.config.limits.code),
     };
     let mut event = ctx.event(draws, Some(user), "consent");
     event.target = Some(found.row.client.clone());
-    let url = answer(ctx, r, &[("code", &code)]);
+    let redirect = answer(ctx, r, &[("code", &code)]);
+    let granted = Granted { client: found.row.client.clone(), audience: r.resource.clone(), scope: r.scope.clone() };
     writes.extend([found.delete(), Write::insert(row), Write::insert(event)]);
-    Ok(Decision { out: url, writes })
+    Ok(Decision { out: Decided { redirect, granted: Some(granted) }, writes })
 }
 
 pub(crate) fn challenge(verifier: &str) -> Option<String> {

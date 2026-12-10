@@ -9,6 +9,7 @@ turned on for each issuer. It is never on with end-to-end encryption ([12](12-e2
 | New accounts | off | An identity that is not linked gets an account. The policy must allow the signup mode `external` ([05](05-signup.md)) |
 | With passkey | off | An account that has a passkey can sign in with the provider too. It has an effect only if every issuer that is on, and sign-in by email link ([19](19-email-links.md)) if it is on, have it |
 | Delete account | off | A [new login](#a-new-login-as-a-proof) is enough to delete an account ([18](18-account.md#deletion)) |
+| Approve access | off | A new login for its details is enough for a new API key and a consent with write scopes ([04](04-sessions.md#approval-without-a-passkey)) |
 | Link by email | off | A login that finds no account can wait for a sign-in by email link in the same client, which [links it](#linking-with-the-first-email-link). Needs sign-in by email link ([19](19-email-links.md)) |
 
 An issuer is **on** if it has settings, is not in the policy's list of required external identities

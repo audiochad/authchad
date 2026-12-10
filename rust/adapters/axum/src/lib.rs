@@ -35,7 +35,7 @@ use auth_chad_core::{
     UserId, Writes,
 };
 use auth_chad_jose::KeySet;
-use auth_chad_provider::Provider;
+use auth_chad_provider::{Granted, Provider};
 use auth_chad_recovery::{Mailer, Pass, deliver_pass};
 use auth_chad_signup::Created;
 
@@ -45,7 +45,7 @@ pub use auth_chad_oidc::events::{EventKind, ProviderEvent};
 pub use auth_chad_oidc::sign_in::SignedIn as ExternalSignedIn;
 pub use auth_chad_oidc::{Revocation, Tokens};
 pub use auth_chad_place::Done;
-pub use auth_chad_recovery::Mail;
+pub use auth_chad_recovery::{About, Mail};
 pub use carry::carry_over_session;
 pub use error::{Refusal, Refused, RefusedApp, status};
 pub use external::{External, ExternalEvents};
@@ -55,6 +55,17 @@ pub use extract::{
 };
 pub use place::{At, NoPlaces, PlaceBy, Placement, run_places};
 pub use tenant::{Here, Member, Tenancy};
+
+/// A new API key, for [`Hooks::commit_api_key`]. The secret is not here.
+#[derive(Clone, Copy, Debug)]
+pub struct NewKey<'a> {
+    pub id: auth_chad_core::KeyId,
+    /// Without the spaces around it.
+    pub name: &'a str,
+    /// Sorted, without repeats.
+    pub scopes: &'a [&'a str],
+    pub expires: UnixTime,
+}
 
 /// Who does an action that a hook commits, and the address of the request (none with
 /// [`Auth::without_addresses`]).
@@ -168,6 +179,29 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
     /// memberships table to decide, for example a role.
     fn may_manage(&self, _store: &S, _who: &Authenticated, _tenant: Tenant) -> impl Future<Output = bool> + Send {
         std::future::ready(false)
+    }
+
+    /// Commits a consent to a connected app, on the consent page or for a device code. An application with its own log
+    /// of activity adds its row to the same transaction. A conflict is decided again.
+    fn commit_consent(
+        &self,
+        store: &S,
+        _by: By<'_>,
+        _granted: &Granted,
+        writes: Writes,
+    ) -> impl Future<Output = Result<(), Refusal>> + Send {
+        async move { Ok(store.commit(writes).await?) }
+    }
+
+    /// Commits a new API key. An application with its own log of activity adds its row to the same transaction.
+    fn commit_api_key(
+        &self,
+        store: &S,
+        _by: By<'_>,
+        _key: &NewKey<'_>,
+        writes: Writes,
+    ) -> impl Future<Output = Result<(), Refusal>> + Send {
+        async move { Ok(store.commit(writes).await?) }
     }
 
     /// May this user see, approve and deny a device request with this scope and data?

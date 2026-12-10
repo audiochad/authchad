@@ -1,6 +1,8 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::config::Config;
+use crate::crypto::sha256;
 use crate::{Code, DeviceId, Error, GrantId, KeyId, Method, SessionId, Tenant, UnixTime, UserId, WithoutPasskey};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -347,6 +349,80 @@ impl ActionProof<'_> {
     }
 }
 
+impl ActionProof<'_> {
+    /// Does the application let this method approve an API key, or an app with write scopes?
+    pub fn approves_access(&self, config: &Config) -> bool {
+        match self {
+            Self::Email(_) => config.email_links.is_some_and(|l| l.approve_access),
+            Self::Provider(p) => config.signs_in(p.issuer()).is_some_and(|s| s.approve_access),
+        }
+    }
+}
+
+/// The scopes of an action with details (spec 04): sorted by their UTF-8 bytes, without repeats, with one space between them.
+pub fn scope_list(scopes: &[&str]) -> String {
+    let mut sorted = scopes.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    sorted.join(" ")
+}
+
+/// The action of a new API key (spec 04): its name without ASCII whitespace at both ends, its [`scope_list`] and its
+/// lifetime in seconds.
+pub fn api_key_action(name: &str, scopes: &[&str], lifetime: u64) -> String {
+    action_for("api_key", &[name.trim_ascii(), &scope_list(scopes), &alloc::format!("{lifetime}")])
+}
+
+/// The action of a consent on the consent page (spec 04): its request ID and the [`scope_list`] of the granted scopes.
+pub fn consent_action(request: &str, scopes: &[&str]) -> String {
+    action_for("connect_app", &[request, &scope_list(scopes)])
+}
+
+/// The action of a consent to a device code (spec 04): [`consent_action`] of the code in its canonical form
+/// ([`normalize`](crate::device_code::normalize)), so that every spelling of one code gives one action. `None` for a text
+/// that is no user code.
+pub fn device_consent_action(user_code: &str, scopes: &[&str]) -> Option<String> {
+    crate::device_code::normalize(user_code).map(|code| consent_action(&code, scopes))
+}
+
+/// The name of an action with its details: `kind`, `_`, and the first 32 hexadecimal digits of SHA-256 of `kind` and the
+/// `parts`, each after a line feed. A proof of it confirms these details only. A part has no line feed.
+pub fn action_for(kind: &str, parts: &[&str]) -> String {
+    let mut text = String::from(kind);
+    for part in parts {
+        text.push('\n');
+        text.push_str(part);
+    }
+    let mut out = String::from(kind);
+    out.push('_');
+    for b in sha256(text.as_bytes()).iter().take(16) {
+        for n in [b >> 4, b & 15] {
+            out.push(char::from_digit(u32::from(n), 16).unwrap_or('0'));
+        }
+    }
+    out
+}
+
+/// How a person approved an API key or an app with write scopes: a recent passkey use, or, without a passkey, a proof of
+/// that action.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Approval<'a, const SECS: u64> {
+    Passkey(Fresh<SECS>),
+    Proof(ActionProof<'a>),
+}
+
+impl<const SECS: u64> From<Fresh<SECS>> for Approval<'_, SECS> {
+    fn from(fresh: Fresh<SECS>) -> Self {
+        Self::Passkey(fresh)
+    }
+}
+
+impl<'a, const SECS: u64> From<ActionProof<'a>> for Approval<'a, SECS> {
+    fn from(proof: ActionProof<'a>) -> Self {
+        Self::Proof(proof)
+    }
+}
+
 impl<'a> From<&'a EmailProof> for ActionProof<'a> {
     fn from(proof: &'a EmailProof) -> Self {
         Self::Email(proof)
@@ -362,6 +438,18 @@ impl<'a> From<&'a ProviderProof> for ActionProof<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn actions_with_details_match_the_clients() {
+        assert_eq!(
+            action_for("api_key", &["deploy", "read write", "3600"]),
+            "api_key_4e48399cd31ba82bd59be530669f9d23"
+        );
+        assert_eq!(
+            action_for("connect_app", &["BCDFGHJK", "read write"]),
+            "connect_app_c8820d189e4d2a8961166481f5b75ce6"
+        );
+    }
 
     fn who(level: Level, proved_at: Option<u64>) -> Authenticated {
         Authenticated::assert(Claims {

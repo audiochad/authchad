@@ -12,7 +12,7 @@ use auth_chad_core::{
 };
 use auth_chad_email::confirm::{CONFIRM_CODES_PER_DAY, check, start};
 use auth_chad_email::sign_in::{self, Answer};
-use auth_chad_email::{CODES_PER_DAY, CODES_PER_MINUTE, Checked, EMAIL_CONFIRM, OpenSignup, Outbox};
+use auth_chad_email::{About, CODES_PER_DAY, CODES_PER_MINUTE, Checked, EMAIL_CONFIRM, OpenSignup, Outbox};
 use auth_chad_flow_tests::{NAMES, Person, RECOVERY, World, actions, block_on, code, done, new_credential};
 use auth_chad_passkey as passkey;
 use auth_chad_recovery as recovery;
@@ -47,11 +47,23 @@ async fn who(w: &World, opened: &Opened) -> Result<Authenticated, Error> {
     settle(&w.store, session::authenticate_cookie(&w.ctx(), &w.store, &opened.token).await?).await
 }
 
+/// The details that a test mails with the action of a key or a consent.
+fn about(action: &str) -> Option<About<'static>> {
+    if action.starts_with("api_key_") {
+        Some(About::ApiKey { name: "deploy", scopes: "read write", lifetime: 3600 })
+    } else if action.starts_with("connect_app_") {
+        Some(About::ConnectApp { app: "Agent", scopes: "read write" })
+    } else {
+        None
+    }
+}
+
 async fn ask(w: &World, who: &Authenticated, action: &str) -> Result<(String, String), Error> {
-    let state = settle(&w.store, start(&w.ctx(), &w.store, &mut w.draws(), &Outbox, who, action).await?).await?;
+    let asked = start(&w.ctx(), &w.store, &mut w.draws(), &Outbox, who, action, about(action)).await?;
+    let state = settle(&w.store, asked).await?;
     let mail = w.store.find_by::<Entry>("attempts", 0u32.store()).await.unwrap().pop().unwrap().row;
     assert_eq!((mail.kind.as_str(), mail.to.as_str()), (EMAIL_CONFIRM, "jane@example.com"));
-    let parts: Vec<&str> = mail.data.split(' ').collect();
+    let parts: Vec<&str> = mail.data.lines().next().unwrap().split(' ').collect();
     assert_eq!((parts[0], parts[2]), (action, "10"));
     Ok((state, parts[1].into()))
 }
@@ -126,13 +138,13 @@ fn an_account_with_a_passkey_uses_it() {
         let alice = Person::join(&w, 1, "alice@example.com").await;
         let by_mail = who(&w, &log_in(&w, alice.id).await).await.unwrap();
         for session in [&by_mail, &alice.who(&w).await.unwrap()] {
-            let asked = start(&w.ctx(), &w.store, &mut w.draws(), &Outbox, session, "a").await;
+            let asked = start(&w.ctx(), &w.store, &mut w.draws(), &Outbox, session, "a", None).await;
             assert_eq!(code(asked), Some(Code::StepUp));
         }
         let mut w = w;
         let jane = who(&w, &log_in(&w, JANE).await).await.unwrap();
         w.config.email_links = None;
-        let off = start(&w.ctx(), &w.store, &mut w.draws(), &Outbox, &jane, "a").await;
+        let off = start(&w.ctx(), &w.store, &mut w.draws(), &Outbox, &jane, "a", None).await;
         assert_eq!(code(off), Some(Code::NotFound));
     });
 }
@@ -458,6 +470,163 @@ fn a_recovery_from_before_the_first_passkey_does_not_take_the_account() {
             let soon = recovery::link_start(&w.ctx(), &w.store, &mut w.draws(), &token, NAMES).await;
             assert_eq!(code(soon), Some(Code::Pending), "a new recovery waits in full");
         }
+    });
+}
+
+/// A person without a passkey makes an API key, and gives an app write scopes, with a proof of exactly that key or consent.
+#[test]
+fn a_proof_approves_the_key_or_the_consent_that_it_names() {
+    use auth_chad_api_key::{self as api_key, ApiKeys, Request};
+    use auth_chad_core::ActionProof;
+    use auth_chad_provider::{self as provider, Choice, Parameters, Provider, Scope};
+    let fresh_proof = async |w: &World, who: &Authenticated, action: &str| {
+        w.clock.advance(60);
+        proof(w, who, action).await
+    };
+    block_on(async {
+        let mut w = world(EmailLinks { approve_access: true, ..EmailLinks::default() }).await;
+        let jane = who(&w, &log_in(&w, JANE).await).await.unwrap();
+        let keys = ApiKeys::new("test_", &["read", "write"]).unwrap();
+        let key = Request { name: " deploy ", scopes: &["write", "read"], lifetime: 3600 };
+        let other = Request { scopes: &["write"], ..key };
+        assert_eq!(
+            api_key::action(&key),
+            api_key::action(&Request { name: "deploy", scopes: &["read", "write"], ..key })
+        );
+        let right = fresh_proof(&w, &jane, &api_key::action(&key)).await;
+        let make = async |w: &World, proof: &EmailProof, request| {
+            let ctx = w.ctx();
+            api_key::create::<900>(&ctx, &w.store, &mut w.draws(), &keys, ActionProof::from(proof), request).await
+        };
+        assert_eq!(code(make(&w, &right, other).await), Some(Code::StepUp), "another key");
+        done(&w, make(&w, &right, key).await.unwrap()).await;
+
+        let scope = |name: &str, write| Scope { name: name.into(), description: name.into(), connected: true, write };
+        let offers = Provider {
+            scopes: vec![scope("read", false), scope("write", true)],
+            audiences: vec!["https://api.example.com/mcp".into()],
+            ..Provider::default()
+        };
+        let doc = "https://app.example.org/client.json";
+        let text =
+            r#"{"client_id":"https://app.example.org/client.json","redirect_uris":["https://app.example.org/cb"]}"#;
+        w.store.commit(vec![Write::insert(provider::from_document(&w.ctx(), doc, text).unwrap())]).await.unwrap();
+        let ask = Parameters {
+            response_type: "code".into(),
+            client_id: doc.into(),
+            redirect_uri: "https://app.example.org/cb".into(),
+            scope: "read write".into(),
+            code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM".into(),
+            code_challenge_method: "S256".into(),
+            resource: "https://api.example.com/mcp".into(),
+            ..Parameters::default()
+        };
+        let request = async |w: &World| {
+            done(w, provider::authorize(&w.ctx(), &w.store, &mut w.draws(), &offers, &ask).await.unwrap()).await
+        };
+        let (first, second) = (request(&w).await, request(&w).await);
+        let consent = async |w: &World, id: &str, proof: Option<&EmailProof>| {
+            let choice = Choice::Allow { scopes: None, proof: proof.map(ActionProof::from) };
+            let d = provider::decide(&w.ctx(), &w.store, &mut w.draws(), &offers, &jane, id, choice).await;
+            Ok::<_, Error>(settle(&w.store, d?).await?.granted.unwrap().scope)
+        };
+        assert_eq!(code(consent(&w, &first, None).await), Some(Code::StepUp));
+        let for_first = fresh_proof(&w, &jane, &provider::consent_action(&first, &["write", "read"])).await;
+        assert_eq!(code(consent(&w, &second, Some(&for_first)).await), Some(Code::StepUp), "another request");
+        let read_only = fresh_proof(&w, &jane, &provider::consent_action(&first, &["read"])).await;
+        assert_eq!(code(consent(&w, &first, Some(&read_only)).await), Some(Code::StepUp), "other scopes");
+        assert_eq!(code(consent(&w, &first, Some(&right)).await), Some(Code::StepUp), "a proof of a key");
+        w.config.email_links = Some(EmailLinks::default());
+        assert_eq!(
+            code(consent(&w, &first, Some(&for_first)).await),
+            Some(Code::StepUp),
+            "the application did not turn it on"
+        );
+        w.config.email_links = Some(EmailLinks { approve_access: true, ..EmailLinks::default() });
+        assert_eq!(consent(&w, &first, Some(&for_first)).await.unwrap(), "read write");
+        let fewer = Choice::Allow { scopes: Some(&["read"]), proof: None };
+        let d = provider::decide(&w.ctx(), &w.store, &mut w.draws(), &offers, &jane, &second, fewer).await;
+        assert_eq!(
+            settle(&w.store, d.unwrap()).await.unwrap().granted.unwrap().scope,
+            "read",
+            "reading needs no proof"
+        );
+
+        // A session that stays after the first passkey, with a proof from before it.
+        w.config.email_links = Some(EmailLinks { approve_access: true, with_passkey: true, ..EmailLinks::default() });
+        let there = who(&w, &log_in(&w, JANE).await).await.unwrap();
+        let later = fresh_proof(&w, &there, &api_key::action(&other)).await;
+        let first = fresh_proof(&w, &jane, FIRST_PASSKEY).await;
+        let (ctx, mut draws) = (w.ctx(), w.draws());
+        let options = first_passkey_start(&ctx, &w.store, &mut draws, &first, NAMES).await.unwrap();
+        let new = new_credential(&World::passkey(3), &options);
+        let added =
+            first_passkey_finish(&ctx, &w.store, &mut draws, &jane, &options.ceremony, &new, RECOVERY.as_ref(), None);
+        done(&w, added.await.unwrap()).await;
+        assert_eq!(code(make(&w, &later, other).await), Some(Code::StepUp), "a passkey since the proof");
+    });
+}
+
+/// The proof of a consent to a device code names the code in its canonical form: every spelling gives the same action.
+#[test]
+fn a_proof_names_the_device_code_in_any_spelling() {
+    use auth_chad_core::ActionProof;
+    use auth_chad_provider::{self as provider, Choice, DeviceAsk, Provider, Scope};
+    block_on(async {
+        let w = world(EmailLinks { approve_access: true, ..EmailLinks::default() }).await;
+        let jane = who(&w, &log_in(&w, JANE).await).await.unwrap();
+        let scope = |name: &str, write| Scope { name: name.into(), description: name.into(), connected: true, write };
+        let offers = Provider {
+            scopes: vec![scope("read", false), scope("write", true)],
+            audiences: vec!["https://api.example.com/mcp".into()],
+            device_flow: true,
+            ..Provider::default()
+        };
+        let text = r#"{"client_name":"Agent","redirect_uris":["https://app.example.org/cb"]}"#;
+        let agent = done(&w, provider::register(&w.ctx(), &mut w.draws(), &offers, text).unwrap()).await;
+        let from =
+            DeviceAsk { client_id: &agent.id, scope: "read write", resource: Some("https://api.example.com/mcp") };
+        let started = provider::device_start(&w.ctx(), &w.store, &mut w.draws(), &offers, None, from).await;
+        let started = done(&w, started.unwrap()).await;
+        let spelled = started.user_code.to_lowercase().replace('-', " ");
+        let action = provider::device_consent_action(&spelled, &["read", "write"]).unwrap();
+        assert_eq!(Some(&action), provider::device_consent_action(&started.user_code, &["write", "read"]).as_ref());
+        let for_device = proof(&w, &jane, &action).await;
+        let choice = Choice::Allow { scopes: None, proof: Some(ActionProof::from(&for_device)) };
+        let (ctx, mut draws) = (w.ctx(), w.draws());
+        let d = provider::device_decide(&ctx, &w.store, &mut draws, &offers, &jane, &started.user_code, choice).await;
+        assert_eq!(done(&w, d.unwrap()).await.unwrap().unwrap().scope, "read write");
+    });
+}
+
+/// A mail shows every scope that its code approves: a list too long for it gets no mail, and is never cut.
+#[test]
+fn a_mail_never_hides_a_scope() {
+    block_on(async {
+        let w = world(EmailLinks { approve_access: true, ..EmailLinks::default() }).await;
+        let jane = who(&w, &log_in(&w, JANE).await).await.unwrap();
+        let many: Vec<String> = (0..200).map(|n| format!("scope{n:03}")).collect();
+        let scopes = many.join(" ");
+        let action = auth_chad_core::proof::consent_action("r1", &[&scopes]);
+        let about = About::ConnectApp { app: "Agent", scopes: &scopes };
+        let asked = start(&w.ctx(), &w.store, &mut w.draws(), &Outbox, &jane, &action, Some(about)).await;
+        assert_eq!(code(asked), Some(Code::InvalidRequest));
+        let few = About::ConnectApp { app: "Agent", scopes: &scopes[..99] };
+        let asked = start(&w.ctx(), &w.store, &mut w.draws(), &Outbox, &jane, &action, Some(few)).await;
+        assert!(asked.is_ok(), "a short list");
+    });
+}
+
+/// Without `approve_access`, nothing accepts the proof of a key or a consent, so nobody gets its mail.
+#[test]
+fn details_get_no_mail_without_approve_access() {
+    block_on(async {
+        let w = world(EmailLinks::default()).await;
+        let jane = who(&w, &log_in(&w, JANE).await).await.unwrap();
+        let action = auth_chad_core::proof::api_key_action("deploy", &["read"], 60);
+        let about = About::ApiKey { name: "deploy", scopes: "read", lifetime: 60 };
+        let asked = start(&w.ctx(), &w.store, &mut w.draws(), &Outbox, &jane, &action, Some(about)).await;
+        assert_eq!(code(asked), Some(Code::Forbidden));
     });
 }
 
