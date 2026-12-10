@@ -60,6 +60,21 @@ device, and consent to a connected app with write scopes. A person without a pas
 application names for it with an [emailed proof](19-email-links.md#emailed-proof) or a
 [new login at a provider](20-provider-sign-in.md#a-new-login-as-a-proof), which are weaker.
 
+### Approval without a passkey
+
+A new API key ([13](13-api-keys.md)) and a consent with write scopes ([08](08-provider.md)) accept such a proof only if the
+application turned on `approve_access` for its method, and only for an action that names the details:
+
+- The name is `<kind>_` and the first 32 hexadecimal digits of SHA-256 of `<kind>` and each detail, each after a line feed.
+- An API key: the kind `api_key`, and the name without the spaces around it, the scopes sorted and without repeats with one
+  space between them, and the lifetime in seconds.
+- A consent: the kind `connect_app`, and the request ID or the user code as the device page shows it, and the granted
+  scopes in the same form.
+- A proof of other details is `step_up_required`. So is a proof of an account that has a passkey by then: the first passkey
+  changes the version of the user, which the approval touches.
+- The mail of an emailed proof names the action with its digest. The application shows the details on its page, and in
+  the mail it can name the kind.
+
 ## Media and downloads
 
 Some players and download managers send neither a proof nor a safe cookie. The application can create a **signed

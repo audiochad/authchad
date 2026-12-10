@@ -64,6 +64,11 @@ passkey gets `step_up_required` there: use `stepUp`.
 A person who signs in with a provider and has no address uses `confirmWithProvider("apple", "close_shop")`. After the browser
 comes back, send `proofHeaders({ external: true })`.
 
+An action with details, such as a new API key or a consent with write scopes, names them in its action:
+`actionFor("kind", [detail, ...])` in the browser and `proof::action_for` in Rust. The proof then confirms only these details.
+The library does this for keys and consents if `approve_access` is on, see [api-keys](api-keys.md) and
+[connected-apps](connected-apps.md#people-without-a-passkey).
+
 This is weaker than a passkey: whoever has the session and the mailbox, or the account at the provider, can do the action. Keep `FreshLogin` for what the
 mailbox must not decide. Queue your own notice mail in the commit of the action, see [mail](mail.md).
 

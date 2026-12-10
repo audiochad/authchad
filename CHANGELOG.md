@@ -10,6 +10,19 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", fea
 
 ## Unreleased
 
+- **A person without a passkey can make an API key and give an app write scopes, as an opt-in** (spec 04, 08, 13, 19, 20):
+  with `EmailLinks::approve_access` or `ProviderSignIn::approve_access`, an emailed proof or a new login at the provider
+  approves exactly one key or one consent. The action names its details: `api_key::action`, `provider::consent_action`, and
+  `apiKeyAction`, `consentAction` and `actionFor` in both JavaScript clients. Someone with a passkey still uses it.
+  **API additions:** `Approval`, `proof::action_for`, `owner::approving`, `ActionProof::approves_access`,
+  `Caller::action_proof`, `Caller` as an extractor. **Breaking (minor version):** `api_key::create` takes
+  `impl Into<Approval>` (a `Fresh` still works), and a literal of `EmailLinks` or `ProviderSignIn` needs `approve_access`.
+- **A person can grant some of the scopes that an app asked for**, on the consent page and for a device code: `"scopes"` in
+  the body. Never more, and never none. The token answer names the granted scopes. **Breaking (minor version):**
+  `provider::Choice` has the fields `scopes` and `proof` (`Choice::ALLOW` grants everything), `provider::decide` answers
+  `Decided`, and `device_decide` answers the `Granted` scopes.
+- **Hooks for an activity log:** `Hooks::commit_consent` commits each consent and `Hooks::commit_api_key` each new key, so
+  that the application adds its own row to the same transaction. **API additions:** `NewKey`, `provider::Granted`.
 - **The device flow (RFC 8628) for connected apps without a key, as an opt-in** (spec 08, decision 009, recipe
   `connected-apps`): `Provider::device_flow` lets a registered public client, for example an agent without a browser, get the
   same grant as with the authorization code flow. Off by default. New routes: `GET` and `POST consent/device/{code}`. The page is

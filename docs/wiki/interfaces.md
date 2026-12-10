@@ -88,13 +88,14 @@ impl Hooks<SqliteStore> for Rules {
 | Recovery | `commit_recovery`, `commit_undo`, `may_recover`, `verified_address`, `find_account` | Notices, your clean-up |
 | Notices | `notice_address` | The address of a user for notices such as a passkey change, or none. The default is the identifier with email identity |
 | Tenants | `may_create_tenant`, `may_manage` | Who runs a tenant |
+| Connected apps, API keys | `commit_consent`, `commit_api_key` | Your activity log, in the same commit |
 | Others | `may_view`, `may_create_key`, `send`, `exchange`, `provider_keys` | Support access, API keys, mail, external login |
 | Sign-in with another provider | `tokens`, `revoke_token`, `commit_external_sign_in`, `commit_external_event` | The requests to the provider, your row of a person who signed in, notifications of the provider |
 
 - A commit hook receives the writes of the decision and must commit them, together with any writes of your own.
 - A commit hook refuses with a `Refusal`: a library code (`Code::Forbidden.into()`) or your own status and code
   (`Refusal::App(StatusCode::CONFLICT, "name_taken")`).
-- `commit_approve`, `commit_revoke`, `commit_rename` and `commit_undo` receive `By { who, ip }`: the caller and their
+- `commit_approve`, `commit_revoke`, `commit_rename`, `commit_undo`, `commit_consent` and `commit_api_key` receive `By { who, ip }`: the caller and their
   address (`None` with `without_addresses`).
 - `commit_approve` also receives an approval again: `request.device` names an approved device. It is no new device.
 

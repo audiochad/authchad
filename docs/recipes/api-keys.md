@@ -33,11 +33,18 @@ async fn reports(key: ApiKey) -> Result<String, auth_chad::axum::Refused> {
 
 | Call | Does |
 |---|---|
-| `POST /auth/keys` with `name`, `scopes`, `lifetime` in seconds | Makes a key. Needs a fresh login. `secret` is in the answer once |
+| `POST /auth/keys` with `name`, `scopes`, `lifetime` in seconds | Makes a key. Needs a fresh login, or a proof of this key. `secret` is in the answer once |
 | `GET /auth/keys` | Lists them, with the last use and its address (up to five minutes old) |
 | `DELETE /auth/keys/{id}` | Ends one |
 
 In the browser: `newApiKey({ name, scopes, days })`, `apiKeys()`, `endApiKey(id)`. Show the secret once, and keep it nowhere.
+
+A person without a passkey needs `approve_access` on for the method of the proof, in `EmailLinks` or `ProviderSignIn`, and a
+proof of exactly this key: `confirmByEmail(await apiKeyAction(ask))`, then `newApiKey({ ...ask, proof: { state, code } })`.
+The mail names the action as `api_key_` and a digest of the name, the scopes and the lifetime.
+
+`Hooks::commit_api_key` gets each new key (its ID, name, scopes and end, never the secret): add the row of your activity log
+to the same commit.
 
 - A key lives at most 90 days, and has no renewal. Make the next one before it ends.
 - Only `ApiKey` accepts a key. `FirstParty`, `InPerson`, `FreshLogin` and `ConnectedApp` refuse it, and so does the whole

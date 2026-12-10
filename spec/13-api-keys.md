@@ -11,7 +11,8 @@ prefix. The server stores SHA-256 of the whole text.
 
 ## Creation
 
-- It needs the user in person, with a fresh login. The application decides who may, and for which scopes.
+- It needs the user in person, with a fresh login, or for a person without a passkey the proof of the action of this key
+  ([04](04-sessions.md#approval-without-a-passkey)). The application decides who may, and for which scopes.
 - Name, scopes and lifetime are required. The lifetime is at most 90 days†. An implementation refuses a longer one and
   does not shorten it. Use does not extend it, and there is no renewal.
 - Scopes come from the list of the application, which is not empty.

@@ -25,7 +25,10 @@ async fn mcp(app: ConnectedApp) -> Result<&'static str, Refused> {
 
 - Merge `auth.oauth_router()` at the root: metadata, authorize, token, revoke, register.
 - **Consent page:** it gets `?request=<id>`. `GET /auth/consent/{id}` shows the client, its redirect host and the scopes;
-  `POST {"allow": true}` answers `{"redirect": "…"}`. Show the host of `redirect_uri`: a name proves nothing.
+  `POST {"allow": true}` answers `{"redirect": "…"}`. Show the host of `redirect_uri`: a name proves nothing. Let the
+  person remove scopes: `{"allow": true, "scopes": ["notes:read"]}` grants some of them, never another one.
+- **Your activity log:** `Hooks::commit_consent` gets each consent, on both pages, with the client, the audience and the
+  granted scopes. Add your row to the same commit.
 - **Client metadata documents:** implement `Hooks::fetch_client` with your HTTP client. Public addresses only, no
   redirects, 64 KiB, a timeout: the URL comes from a stranger.
 - **MCP:** answer 401 with `WWW-Authenticate: Bearer resource_metadata="https://app.example.com/.well-known/oauth-protected-resource"`.
@@ -64,7 +67,8 @@ The result is the same as after the consent page: a grant in `GET /auth/apps`, a
 - Show `client_name` as text that the app chose, for example "An app that calls itself …". It can be empty. Nobody checked
   it, so show no logo and no host name for it.
 - Show each scope, the time `created`, and `ip` if it is there. `client_created` is the time of the registration.
-- `needs_fresh` is true for write scopes: ask for the passkey first. Without it, the answer is `step_up_required`.
+- `needs_fresh` is true for write scopes: ask for the passkey first. Without it, the answer is `step_up_required`. The
+  body can have `scopes` too, as on the consent page. `needs_fresh` is for all of them: compute it again for fewer.
 - `not_found`: the code is wrong, expired or used. `rate_limited`: too many wrong codes in this hour.
 
 Good to know:
@@ -76,3 +80,25 @@ Good to know:
   all apps share this limit.
 - An app that loses the answer of step 6 starts again at step 2: a second use of the device code ends the grant.
 - Turned off again, the codes stop. The connected apps stay, and the people end them in the list of apps.
+
+## People without a passkey
+
+With [email links](email-links.md) or [sign-in with another provider](provider-sign-in.md), turn on `approve_access` for the
+method. A person without a passkey then gives write scopes with a proof of exactly this consent:
+
+```js
+import { confirmByEmail, consentAction, proofHeaders } from "/auth/auth-chad.js";
+
+const scopes = ["notes:read", "notes:write"];
+const { state } = await confirmByEmail(await consentAction(requestId, scopes)); // or the user_code of the device page
+// the person types the code of the mail
+await fetch(`/auth/consent/${requestId}`, {
+  method: "POST",
+  headers: { "content-type": "application/json", ...proofHeaders({ state, code }) },
+  body: JSON.stringify({ allow: true, scopes }),
+});
+```
+
+The action names the request and the granted scopes, so the proof approves no other app and no other scopes. The mail names
+the action as `connect_app_` and a digest: say "connecting an app" in it, and show the details on the page.
+
