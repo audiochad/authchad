@@ -14,7 +14,10 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", fea
   with `EmailLinks::approve_access` or `ProviderSignIn::approve_access`, an emailed proof or a new login at the provider
   approves exactly one key or one consent. The action names its details: `api_key::action`, `provider::consent_action`,
   `provider::device_consent_action` (every spelling of a user code gives one action), and `apiKeyAction`, `consentAction`,
-  `deviceConsentAction` and `actionFor` in both JavaScript clients. Someone with a passkey still uses it.
+  `deviceConsentAction` and `actionFor` in both JavaScript clients, and `proof::scope_list`, `proof::api_key_action`,
+  `proof::consent_action` and `proof::device_consent_action` in the core. One rule for all of them (spec 04): ASCII
+  whitespace only, scopes in UTF-8 byte order; shared vectors in `client.json` (`actions`). A typed user code now ignores
+  only ASCII whitespace, and an API key's name loses only ASCII whitespace at its ends. Someone with a passkey still uses it.
   **API additions:** `Approval`, `proof::action_for`, `owner::approving`, `ActionProof::approves_access`,
   `Caller::action_proof`, `Caller` as an extractor. **Breaking (minor version):** `api_key::create` takes
   `impl Into<Approval>` (a `Fresh` still works), and a literal of `EmailLinks` or `ProviderSignIn` needs `approve_access`.

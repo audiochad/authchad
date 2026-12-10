@@ -292,7 +292,7 @@ async fn details<A: Service>(
         (Some(k), None) => {
             let scopes = sorted(&k.scopes);
             let action = api_key::action(&api_key::Request { name: &k.name, scopes: &scopes, lifetime: k.lifetime });
-            let name = k.name.trim().into();
+            let name = k.name.trim_ascii().into();
             (action, Details::Key { name, scopes: scopes.join(" "), lifetime: k.lifetime })
         }
         (None, Some(a)) => {

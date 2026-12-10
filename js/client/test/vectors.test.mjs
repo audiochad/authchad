@@ -15,15 +15,18 @@ const hex = (b) => Buffer.from(b).toString("hex");
 
 e2ee.loadE2eeSync(readFileSync(new URL("../wasm/auth_chad_wasm_bg.wasm", import.meta.url)));
 
-test("the actions of a key and a consent match the Rust side", async () => {
-  // The vectors of `actions_with_details_match_the_clients` in rust/formats/core/src/proof.rs.
-  assert.equal(await apiKeyAction({ name: " deploy ", scopes: ["write", "read", "read"], days: 1 / 24 }), "api_key_4e48399cd31ba82bd59be530669f9d23");
-  const device = "connect_app_c8820d189e4d2a8961166481f5b75ce6";
-  assert.equal(await consentAction("BCDFGHJK", ["write", "read"]), device);
-  assert.equal(await deviceConsentAction(" bcdf-ghjk ", ["write", "read"]), device, "every spelling of the code");
+test("the actions of keys and consents match the Rust side, in both clients", async () => {
+  const v = read("client/tests/vectors/client.json").actions;
   const script = await import("../../../rust/adapters/axum/js/auth-chad.js");
-  assert.equal(await script.apiKeyAction({ name: "deploy", scopes: ["read", "write"], days: 1 / 24 }), "api_key_4e48399cd31ba82bd59be530669f9d23");
-  assert.equal(await script.deviceConsentAction("Bcdf Ghjk", ["read", "write"]), device);
+  for (const c of [{ apiKeyAction, consentAction, deviceConsentAction }, script]) {
+    for (const k of v.api_key) assert.equal(await c.apiKeyAction({ ...k, days: k.lifetime / 86400 }), k.action, JSON.stringify(k.name));
+    for (const k of v.consent) assert.equal(await c.consentAction(k.request, k.scopes), k.action);
+    for (const k of v.device_consent) {
+      const got = c.deviceConsentAction(k.user_code, k.scopes);
+      if (k.action === null) await assert.rejects(got, { code: "malformed" }, JSON.stringify(k.user_code));
+      else assert.equal(await got, k.action, JSON.stringify(k.user_code));
+    }
+  }
 });
 
 test("base64url is strict", () => {

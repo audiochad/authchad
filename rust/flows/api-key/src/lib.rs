@@ -10,7 +10,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use auth_chad_core::proof::Claims;
-use auth_chad_core::proof::action_for;
+use auth_chad_core::proof::api_key_action;
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::ApiKey;
 use auth_chad_core::{
@@ -98,8 +98,7 @@ fn sorted<'a>(request: &Request<'a>) -> Vec<&'a str> {
 /// The action that an emailed proof or a new login at a provider confirms for this key: `api_key_` and a digest of the name
 /// without the spaces around it, the sorted scopes with one space between them, and the lifetime in seconds.
 pub fn action(request: &Request<'_>) -> String {
-    let lifetime = request.lifetime.to_string();
-    action_for("api_key", &[request.name.trim(), &sorted(request).join(" "), &lifetime])
+    api_key_action(request.name, request.scopes, request.lifetime)
 }
 
 /// Makes a key, with a passkey use or, for a person without a passkey, a proof of [`action`]. The application decides
@@ -115,7 +114,7 @@ pub async fn create<'p, const S: u64>(
     if ctx.config.policy.key_bound {
         return Err(Code::Forbidden.into());
     }
-    let name = request.name.trim();
+    let name = request.name.trim_ascii();
     let name_ok = !name.is_empty() && name.chars().count() <= MAX_NAME && !name.chars().any(char::is_control);
     let lifetime_ok = (1..=ctx.config.limits.api_key).contains(&request.lifetime);
     if !name_ok || !lifetime_ok {

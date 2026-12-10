@@ -21,7 +21,9 @@ use auth_chad_core::{
 use auth_chad_dpop::Proof;
 use serde::{Deserialize, Serialize};
 
-use crate::authorize::{MAX_FIELD, asked, check_target, chosen, consent_action, consenting, needs_fresh};
+pub use auth_chad_core::proof::device_consent_action;
+
+use crate::authorize::{MAX_FIELD, asked, check_target, chosen, consenting, needs_fresh};
 use crate::client::client;
 use crate::token::{Answer, Consented, new_grant, used, used_twice};
 use crate::{Choice, Granted, Provider, Scope};
@@ -206,12 +208,6 @@ pub struct DeviceConsent {
     /// The address that the request came from, if the application keeps addresses.
     pub ip: Option<String>,
     pub created: UnixTime,
-}
-
-/// The action that a proof without a passkey confirms for a consent to a device code: [`consent_action`] of the code in
-/// its canonical form, so that every spelling of one code gives the same action. `None` for a text that is no user code.
-pub fn device_consent_action(user_code: &str, scopes: &[&str]) -> Option<String> {
-    normalize(user_code).map(|code| consent_action(&code, scopes))
 }
 
 /// Step 2: the request of a code that `user` typed. Commit the decision in both cases, and show its result only

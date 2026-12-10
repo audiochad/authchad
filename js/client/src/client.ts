@@ -150,11 +150,22 @@ export async function actionFor(kind: string, parts: string[]): Promise<string> 
   return `${kind}_${[...new Uint8Array(digest).slice(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
 }
 
-const sortedScopes = (scopes: string[]) => [...new Set(scopes)].sort().join(" ");
+/** ASCII whitespace (spec 04): space, tab, line feed, form feed and carriage return. Other whitespace is a character. */
+const ASCII_EDGES = /^[\t\n\f\r ]+|[\t\n\f\r ]+$/g;
+const utf8 = new TextEncoder();
+
+/** The order of UTF-8 bytes, as Rust sorts: the UTF-16 order of `sort()` differs above U+FFFF. */
+function utf8Order(a: string, b: string): number {
+  const [x, y] = [utf8.encode(a), utf8.encode(b)];
+  for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i]! - y[i]!;
+  return x.length - y.length;
+}
+
+const sortedScopes = (scopes: string[]) => [...new Set(scopes)].sort(utf8Order).join(" ");
 
 /** The action that a person without a passkey confirms for a new API key. */
 export function apiKeyAction(ask: { name: string; scopes: string[]; days: number }): Promise<string> {
-  return actionFor("api_key", [ask.name.trim(), sortedScopes(ask.scopes), String(ask.days * 86400)]);
+  return actionFor("api_key", [ask.name.replace(ASCII_EDGES, ""), sortedScopes(ask.scopes), String(ask.days * 86400)]);
 }
 
 /** The action that a person without a passkey confirms for a consent with write scopes: `request` is the ID of the consent
@@ -163,9 +174,12 @@ export function consentAction(request: string, scopes: string[]): Promise<string
   return actionFor("connect_app", [request, sortedScopes(scopes)]);
 }
 
-/** {@link consentAction} for a device code, in any spelling: without `-` and spaces, in capital letters. */
-export function deviceConsentAction(userCode: string, scopes: string[]): Promise<string> {
-  return consentAction(userCode.replace(/[-\s]/g, "").replace(/[a-z]/g, (c) => c.toUpperCase()), scopes);
+/** {@link consentAction} for a device code, in any spelling: without `-` and ASCII whitespace, in capital letters. A text
+ * that is then no user code fails with `malformed`. */
+export async function deviceConsentAction(userCode: string, scopes: string[]): Promise<string> {
+  const code = userCode.replace(/[-\t\n\f\r ]/g, "").replace(/[a-z]/g, (c) => c.toUpperCase());
+  if (!/^[BCDFGHJKLMNPQRSTVWXZ]{8}$/.test(code)) throw new AuthError("malformed");
+  return consentAction(code, scopes);
 }
 
 /** The headers that carry a proof, for {@link AuthClient.fetch} to the application's own route. */

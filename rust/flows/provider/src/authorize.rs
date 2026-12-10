@@ -2,7 +2,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use auth_chad_core::encoding::b64;
-use auth_chad_core::proof::action_for;
+pub use auth_chad_core::proof::consent_action;
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::{AuthCode, Client, ClientKind, CodeKind};
 use auth_chad_core::{
@@ -266,16 +266,6 @@ pub(crate) async fn consenting(
     };
     let member = member::active(ctx, reader, owner.row.id).await?;
     Ok([owner.touch()].into_iter().chain(member.map(|m| m.require())).collect())
-}
-
-/// The action that a proof without a passkey confirms for a consent: `connect_app_` and a digest of the request ID, or of
-/// the user code in its canonical form ([`device_consent_action`](crate::device_consent_action)), and of the granted
-/// scopes, sorted, with one space between them.
-pub fn consent_action(id: &str, scopes: &[&str]) -> String {
-    let mut sorted = scopes.to_vec();
-    sorted.sort_unstable();
-    sorted.dedup();
-    action_for("connect_app", &[id, &sorted.join(" ")])
 }
 
 /// The person's choice.

@@ -51,7 +51,7 @@ async fn create<A: Service>(
     let mut sorted = scopes.clone();
     sorted.sort_unstable();
     sorted.dedup();
-    let key = NewKey { id: made.out.id, name: b.name.trim(), scopes: &sorted, expires: made.out.expires };
+    let key = NewKey { id: made.out.id, name: b.name.trim_ascii(), scopes: &sorted, expires: made.out.expires };
     p.hooks.commit_api_key(p.store, By { who: &who.0, ip: ctx.ip }, &key, made.writes).await?;
     Ok((StatusCode::CREATED, Json(made.out)))
 }

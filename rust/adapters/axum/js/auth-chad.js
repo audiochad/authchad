@@ -132,18 +132,31 @@ export async function actionFor(kind, parts) {
   return `${kind}_${[...new Uint8Array(digest).slice(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
 }
 
-const sorted = (scopes) => [...new Set(scopes)].sort().join(" ");
+// ASCII whitespace (spec 04): space, tab, line feed, form feed and carriage return. Other whitespace is a character.
+const ASCII_EDGES = /^[\t\n\f\r ]+|[\t\n\f\r ]+$/g;
+// The order of UTF-8 bytes, as Rust sorts: the UTF-16 order of `sort()` differs above U+FFFF.
+function utf8Order(a, b) {
+  const [x, y] = [new TextEncoder().encode(a), new TextEncoder().encode(b)];
+  for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i] - y[i];
+  return x.length - y.length;
+}
+
+const sorted = (scopes) => [...new Set(scopes)].sort(utf8Order).join(" ");
 
 // The action that a person without a passkey confirms for a new API key.
-export const apiKeyAction = ({ name, scopes, days }) => actionFor("api_key", [name.trim(), sorted(scopes), String(days * 86400)]);
+export const apiKeyAction = ({ name, scopes, days }) => actionFor("api_key", [name.replace(ASCII_EDGES, ""), sorted(scopes), String(days * 86400)]);
 
 // The action that a person without a passkey confirms for a consent with write scopes: `request` is the ID of the consent
 // page. `scopes` are the ones that the person grants.
 export const consentAction = (request, scopes) => actionFor("connect_app", [request, sorted(scopes)]);
 
-// `consentAction` for a device code, in any spelling: without `-` and spaces, in capital letters.
-export const deviceConsentAction = (userCode, scopes) =>
-  consentAction(userCode.replace(/[-\s]/g, "").replace(/[a-z]/g, (c) => c.toUpperCase()), scopes);
+// `consentAction` for a device code, in any spelling: without `-` and ASCII whitespace, in capital letters. A text that is
+// then no user code fails with `malformed`.
+export async function deviceConsentAction(userCode, scopes) {
+  const code = userCode.replace(/[-\t\n\f\r ]/g, "").replace(/[a-z]/g, (c) => c.toUpperCase());
+  if (!/^[BCDFGHJKLMNPQRSTVWXZ]{8}$/.test(code)) throw new AuthError("malformed");
+  return consentAction(code, scopes);
+}
 
 // The headers that carry a proof to the route of its action, for `fetch`. It works once. `proof` has the `state` and `code`
 // of a mail, or `external: true` after `confirmWithProvider`, or all of them.
