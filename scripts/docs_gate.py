@@ -34,6 +34,10 @@ class Rule(NamedTuple):
 RULES = (
     Rule("flow-rules", ("rust/flows/*/src/**",), ("spec/",)),
     Rule("new-flow", ("rust/flows/*/src/**",), ("docs/wiki/flows.md",), added=True),
+    # The public functions and types of a flow, and the core types that flows take and return.
+    Rule("flow-api", ("rust/flows/*/src/**",
+                     "rust/formats/core/src/{proof,method,ceremony,owner,carry,device_code}.rs"),
+         ("docs/wiki/flows.md | docs/wiki/concepts.md",), lines=r"^\s*pub (fn|struct|enum|const)\b"),
     Rule("limits-and-refusals", ("rust/formats/core/src/{config,policy,error}.rs", "rust/adapters/axum/src/error.rs"),
          ("spec/",)),
     Rule("tables", ("rust/formats/core/src/{rows,row}.rs", "schema/**"), ("docs/wiki/data.md",)),
