@@ -10,6 +10,16 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", fea
 
 ## Unreleased
 
+- **A cleanup pass with nothing to delete reads a fixed number of rows** (spec 10, issue 53). It read every expired token
+  of a living session in each pass: about 2.5 seconds with 500,000 sessions, with SQLite's write lock held. Now a session that
+  expires goes with all its tokens, and the pass finds the expired tokens without a session by a new index. An expired token
+  whose session is gone (for example after a race or an older server) goes when a batch reaches it, from a random point.
+  Schema version 10 replaces the indexes of `tokens` on `session` and on `expires` with one index on both.
+  **A database that ran an unreleased version 10** gets the index with
+  `DROP INDEX auth_tokens_session; DROP INDEX auth_tokens_expires; CREATE INDEX auth_tokens_session_expires ON auth_tokens (session, expires);`,
+  with your prefix (and schema). Without it, everything works, and the pass stays slow. **Breaking (minor version):**
+  `Sql::prune` takes no table and gives every statement of a pass; `row::Index` has `columns` in place of `column`.
+  PostgreSQL needs version 13 or newer (`gen_random_uuid`).
 - **A key-bound session renews after time without use** (spec 04 and 10). The cleanup deleted the expired access token, and
   the renewal needs it: an application that was idle for more than 15 minutes had to sign in again, although a native
   session lives for 90 days. An expired token now stays until its session ends, and only renews it. A renewal deletes the

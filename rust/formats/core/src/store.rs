@@ -164,8 +164,10 @@ pub trait Store: Reader {
     /// All or nothing, in order.
     fn commit(&self, writes: Writes) -> impl Future<Output = Result<(), CommitError>> + Send;
 
-    /// Removes expired rows, a batch at a time. Returns how many. An expired token whose session has not expired stays:
-    /// it still renews the session.
+    /// Removes expired rows, a batch at a time. Returns how many. A session that expired goes with all its tokens. An
+    /// expired token whose session has not expired stays: it still renews the session. An expired token whose session is
+    /// gone goes too, in a later call if there are many tokens. With nothing to delete, the time of a call MUST NOT grow
+    /// with the number of rows: [`crate::sql::Sql::prune`].
     fn prune(&self, now: UnixTime) -> impl Future<Output = Result<u64, StoreError>> + Send;
 }
 

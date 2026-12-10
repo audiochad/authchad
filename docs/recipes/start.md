@@ -44,6 +44,7 @@ A whole application: `rust/examples/minimal`.
 
 0.8.2 has schema version 9. The release after it has schema version 10, also for an application without email links. It adds the required column
 `method` to the sessions, and the optional column `revoked` to the identities. The sessions that exist get `passkey`, and nobody has to log in again.
+It also replaces the indexes of `auth_tokens` on `session` and on `expires` with one index on both.
 
 1. **Upgrade the tables, as a deploy step.** Run `SqliteStore::create` or `auth_chad::postgres::migrate`, or the SQL of
    `auth-chad schema sqlite --from 9` (or `postgres`). With SeaORM, add a new migration that calls
@@ -52,7 +53,8 @@ A whole application: `rust/examples/minimal`.
    `with_email_identity` or `with_open_signup` must do this, also without email links: 0.8.2 and older releases stored the
    address of an invite as written. Follow [identifiers from before](email-identity.md#identifiers-from-before).
 3. **Deploy the new version** on every server. A server of 0.8.2 that still runs can write sessions until it stops. It
-   cannot start again: it refuses the schema version.
+   cannot start again: it refuses the schema version. Its cleanup reads every token without the old index of `expires`, so
+   keep this time short.
 4. **Then turn on [email links](email-links.md)** or [sign-in with Apple or Google](provider-sign-in.md), if you want them.
 
 To go back to 0.8.2:
@@ -70,6 +72,9 @@ To go back to 0.8.2:
    DELETE FROM auth_outbox WHERE kind IN ('external_revoke', 'identity_changed');
    ALTER TABLE auth_sessions DROP COLUMN method;
    ALTER TABLE auth_identities DROP COLUMN revoked;
+   DROP INDEX auth_tokens_session_expires;
+   CREATE INDEX auth_tokens_session ON auth_tokens (session);
+   CREATE INDEX auth_tokens_expires ON auth_tokens (expires);
    UPDATE auth_meta SET version = 9;
    COMMIT;
    ```
