@@ -260,13 +260,13 @@ fn a_session_names_its_identity_is_never_fresh_and_ends_with_the_switch() {
 fn a_company_login_stays_an_addition_to_the_sign_in() {
     block_on(async {
         let mut w = world(ALL);
-        let (id, ..) = enter(&w, ONE, "1").await;
+        let (id, .., who) = enter(&w, ONE, "1").await;
         w.config.policy = Policy { external: vec![TWO.issuer.into()], ..w.config.policy.clone() };
         assert_eq!(code(sign_in_at(&w, TWO, "1").await), Some(Code::NotFound), "the company login alone is no sign-in");
         let got = sign_in_at(&w, ONE, "1").await.unwrap();
         assert_eq!(code(open(&w, &got.proved).await), Some(Code::External), "the sign-in alone");
         let identity = trip(&w, TWO, "link", "1", |_| ()).await;
-        let proof = EmailProof::assert(id, auth_chad_core::SessionId([1; 16]), LINK_ACTION);
+        let proof = EmailProof::assert(id, who.session().unwrap(), LINK_ACTION);
         let linked = oidc::link_confirmed(&w.ctx(), &w.store, &mut w.draws(), &proof, &identity).await;
         attempt(&w, linked).await.unwrap();
         assert!(open(&w, &got.proved).await.is_ok(), "both");

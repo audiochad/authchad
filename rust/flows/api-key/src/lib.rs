@@ -11,10 +11,10 @@ use alloc::vec::Vec;
 
 use auth_chad_core::proof::Claims;
 use auth_chad_core::row::Field;
-use auth_chad_core::rows::{ApiKey, User};
+use auth_chad_core::rows::ApiKey;
 use auth_chad_core::{
     Authenticated, Binding, Code, Ctx, Decision, Draws, Error, Fresh, KeyId, Level, Reader, Subject, UnixTime, Write,
-    token_hash,
+    owner, token_hash,
 };
 use serde::{Deserialize, Serialize};
 
@@ -111,7 +111,7 @@ pub async fn create<const S: u64>(
         return Err(Code::InvalidScope.into());
     }
     let user = fresh.user();
-    let owner = reader.get::<User>(&[user.store()]).await?.filter(|u| !u.row.disabled).ok_or(Code::Forbidden)?;
+    let owner = owner::adding(reader, user, fresh.session()).await?;
     let mut secret = String::with_capacity(keys.prefix.len() + SECRET_LEN);
     secret.push_str(&keys.prefix);
     secret.push_str(&draws.token("api_key"));
@@ -130,7 +130,7 @@ pub async fn create<const S: u64>(
     let mut event = ctx.event(draws, Some(user), "api_key_create");
     event.target = Some(row.id.to_string());
     let out = Created { id: row.id, secret, expires: row.expires };
-    let mut writes = Vec::from([owner.require(), Write::insert(row), Write::insert(event)]);
+    let mut writes = Vec::from([owner.touch(), Write::insert(row), Write::insert(event)]);
     writes.extend(auth_chad_core::member::active(ctx, reader, user).await?.map(|m| m.require()));
     Ok(Decision { out, writes })
 }

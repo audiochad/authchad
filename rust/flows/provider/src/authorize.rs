@@ -3,8 +3,8 @@ use alloc::vec::Vec;
 
 use auth_chad_core::encoding::b64;
 use auth_chad_core::row::Field;
-use auth_chad_core::rows::{AuthCode, Client, ClientKind, CodeKind, User};
-use auth_chad_core::{Authenticated, Code, Ctx, Decision, Draws, Error, Reader, Stored, Write, token_hash};
+use auth_chad_core::rows::{AuthCode, Client, ClientKind, CodeKind};
+use auth_chad_core::{Authenticated, Code, Ctx, Decision, Draws, Error, Reader, Stored, Write, owner, token_hash};
 use serde::{Deserialize, Serialize};
 
 use crate::client::{allows_redirect, client};
@@ -247,7 +247,7 @@ pub async fn decide(
             return Err(Code::StepUp.into());
         }
     }
-    let owner = reader.get::<User>(&[user.store()]).await?.filter(|u| !u.row.disabled).ok_or(Code::Forbidden)?;
+    let owner = owner::acting(reader, who).await?;
     let code = draws.token("code");
     let row = AuthCode {
         hash: token_hash(&code),
@@ -262,10 +262,7 @@ pub async fn decide(
     let mut event = ctx.event(draws, Some(user), "consent");
     event.target = Some(found.row.client.clone());
     let url = answer(ctx, r, &[("code", &code)]);
-    Ok(Decision {
-        out: url,
-        writes: [owner.require(), found.delete(), Write::insert(row), Write::insert(event)].into(),
-    })
+    Ok(Decision { out: url, writes: [owner.touch(), found.delete(), Write::insert(row), Write::insert(event)].into() })
 }
 
 pub(crate) fn challenge(verifier: &str) -> Option<String> {
