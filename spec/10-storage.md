@@ -58,7 +58,7 @@ from version 4 on.
 | 7 | The nullable column `device_requests.enc_key` ([12](12-e2ee.md#user-devices)) |
 | 8 | The nullable columns `device_requests.enc_suite` and `envelopes.suite`; existing device keys and device envelopes are marked `x25519` ([12](12-e2ee.md#user-devices)) |
 | 9 | The nullable columns `recovery_keys.mldsa` and `recovery_keys.mldsa_added` ([06](06-recovery.md#verifier)) |
-| 10 | The required column `sessions.method` ([19](19-email-links.md#the-session)); existing sessions get `passkey`. In an upgraded database this stays the default of the column, so that a server of version 9 that still runs can insert rows |
+| 10 | The required column `sessions.method` ([19](19-email-links.md#the-session)); existing sessions get `passkey`. In an upgraded database this stays the default of the column, so that a server of version 9 that still runs can insert rows. The nullable column `identities.revoked`: the time of the last revocation by the provider ([20](20-provider-sign-in.md#events-of-the-provider)) |
 
 Version 5 existed only before a release, and has no migration.
 

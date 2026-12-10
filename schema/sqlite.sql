@@ -158,6 +158,7 @@ CREATE TABLE "auth_identities" (
     "email" TEXT,
     "linked" INTEGER NOT NULL,
     "checked" INTEGER NOT NULL,
+    "revoked" INTEGER,
     "version" INTEGER NOT NULL,
     PRIMARY KEY ("issuer", "subject")
 ) STRICT, WITHOUT ROWID;

@@ -213,7 +213,7 @@ async fn signup_start<A: Service>(
 ) -> Result<Json<SignupOptions>> {
     let p = auth.auth();
     // Creating the user uses the identity up: it can belong to one user only.
-    let who = if body.external { Some(crate::external::checked(&p, &headers, "signup")?.0) } else { None };
+    let who = if body.external { Some(crate::external::checked(&p, &headers, &["signup"])?.0) } else { None };
     let permission = match (&who, body.invite.as_deref()) {
         (Some(_), Some(_)) => return Err(Refused(Code::InvalidRequest)),
         (Some(w), None) => Permission::External { issuer: w.issuer(), subject: w.subject(), email: w.verified_email() },
@@ -397,6 +397,7 @@ pub(crate) fn forget<A: Service>(p: &Parts<'_, A>, here: &Here) -> Response {
     if let Some(value) = named_cookie(&name, p.secure, "", 0, "Strict") {
         res.headers_mut().append(header::SET_COOKIE, value);
     }
+    crate::external::forget(p, &mut res);
     res
 }
 
@@ -503,21 +504,33 @@ struct SessionRow {
     /// The passkey that opened it, as in the list of passkeys.
     #[serde(skip_serializing_if = "Option::is_none")]
     passkey: Option<String>,
+    /// The provider that signed the person in, as in the list of identities.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider: Option<String>,
+}
+
+fn provider_of<A: Service>(p: &Parts<'_, A>, credential: &[u8]) -> Option<String> {
+    let of = |issuer: &str| auth_chad_core::external_credential(issuer, "").get(..16) == credential.get(..16);
+    p.external.iter().find(|e| of(&e.issuer)).map(|e| e.id.clone())
 }
 
 async fn sessions<A: Service>(who: InPerson, State(auth): St<A>) -> Result<Json<Vec<SessionRow>>> {
     let p = auth.auth();
     let rows = session::list(p.store, who.user()?).await?;
-    let row = |s: auth_chad_core::rows::Session| SessionRow {
-        id: s.id,
-        tenant: s.tenant,
-        kind: s.kind.as_str(),
-        created: s.created,
-        renewed: s.renewed,
-        current: Some(s.id) == who.0.session(),
-        view: s.actor.is_some(),
-        method: s.actor.is_none().then_some(s.method),
-        passkey: (s.actor.is_none() && !s.credential.is_empty()).then(|| b64(&s.credential)),
+    let row = |s: auth_chad_core::rows::Session| {
+        let own = |method| s.actor.is_none() && s.method == method;
+        SessionRow {
+            id: s.id,
+            tenant: s.tenant,
+            kind: s.kind.as_str(),
+            created: s.created,
+            renewed: s.renewed,
+            current: Some(s.id) == who.0.session(),
+            view: s.actor.is_some(),
+            method: s.actor.is_none().then_some(s.method),
+            passkey: own(auth_chad_core::Method::Passkey).then(|| b64(&s.credential)),
+            provider: own(auth_chad_core::Method::External).then(|| provider_of(&p, &s.credential)).flatten(),
+        }
     };
     Ok(Json(rows.into_iter().map(|s| row(s.row)).collect()))
 }
@@ -614,15 +627,16 @@ async fn add_start<A: Service>(
     }
     let names = Names { user_name: &b.user_name, display_name: &b.display_name };
     let (ctx, mut draws) = (seen.ctx(&p, Tenant::ROOT), p.draws());
-    let proof = match confirmed.0 {
+    let user = confirmed.0.user();
+    let options = match confirmed.0 {
         Confirmation::Passkey(fresh) => {
             let options = passkey::add_start(&ctx, p.store, &mut draws, fresh, names).await?;
             return Ok(Json(options).into_response());
         }
-        Confirmation::Email(proof) => proof,
+        Confirmation::Email(proof) => signup::first_passkey_start(&ctx, p.store, &mut draws, &proof, names).await?,
+        Confirmation::Provider(proof) => signup::first_passkey_start(&ctx, p.store, &mut draws, &proof, names).await?,
     };
-    let options = signup::first_passkey_start(&ctx, p.store, &mut draws, &proof, names).await?;
-    let recovery_key = signup::needs_recovery_key(&ctx, p.store, proof.user()).await?;
+    let recovery_key = signup::needs_recovery_key(&ctx, p.store, user).await?;
     let namespace = p.config.namespace.as_ref().into();
     Ok(Json(SignupOptions { options, recovery_key, namespace }).into_response())
 }
@@ -641,10 +655,16 @@ struct AddFinish {
     recovery_verifier_mldsa: Option<String>,
 }
 
-/// The first passkey of an account: the ceremony carries the permission of the emailed proof. The answer is a new session,
-/// as after a signup.
+/// Can an account be without a passkey?
+fn without_passkey<A: Service>(p: &Parts<'_, A>) -> Result<()> {
+    let providers = !p.config.provider_sign_in.is_empty();
+    if providers || crate::email::links(p).is_ok() { Ok(()) } else { Err(Refused(Code::NotFound)) }
+}
+
+/// The first passkey of an account: the ceremony carries the permission of the proof. The answer is a new session, as after
+/// a signup.
 async fn add_first<A: Service>(p: &Parts<'_, A>, seen: &Seen, who: &Authenticated, b: &AddFinish) -> Result<Response> {
-    crate::email::links(p)?;
+    without_passkey(p)?;
     let mldsa = b.recovery_verifier_mldsa.as_deref();
     let verifier = b.recovery_verifier.map(|ed25519| crate::recover::verifier(ed25519, mldsa)).transpose()?;
     let user = who.in_person()?;
@@ -670,7 +690,7 @@ async fn add_finish<A: Service>(
     let fresh = match fresh {
         Ok(fresh) => fresh,
         // Only an account without a passkey comes here with a ceremony that works.
-        Err(Refused(Code::StepUp)) if who.0.proved_at().is_none() && crate::email::links(&p).is_ok() => {
+        Err(Refused(Code::StepUp)) if who.0.proved_at().is_none() && without_passkey(&p).is_ok() => {
             return add_first(&p, &seen, &who.0, &b).await;
         }
         Err(e) => return Err(e),

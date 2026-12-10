@@ -219,6 +219,8 @@ table! {
         email: Option<String>,
         linked: UnixTime,
         checked: UnixTime,
+        // The provider said that the person took the permission back, or that the account there is gone.
+        revoked: Option<UnixTime>,
     }
 }
 

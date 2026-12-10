@@ -206,6 +206,7 @@ async fn link(w: &World, p: &Person, subject: &str) {
         email: None,
         linked: w.ctx().now,
         checked: w.ctx().now,
+        revoked: None,
     };
     w.store.commit([Write::insert(row)].into()).await.unwrap();
 }

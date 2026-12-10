@@ -104,6 +104,7 @@ let app = auth.layer(app).merge(auth.router());   // the account API is below /a
 | Invite-only signup | `config.with_policy(Policy::invite_only())`, and `Hooks::may_invite` |
 | Email addresses as identifiers | `auth.with_email_identity()` (feature `email`) |
 | Sign-in with an email link, without a passkey | `config.with_email_links(..)` and email identity; read decision 007 first |
+| Sign-in with Apple or Google, without a passkey | `config.with_provider_sign_in(..)` and `auth.with_external(..)` (feature `oidc-http`); read decision 008 first |
 | Recovery by email | `config.with_email_recovery()`, and `Hooks::send` for the mails |
 | Account deletion, data export | `auth.with_account_deletion()`, `auth.with_account_export()` |
 | Other apps as clients (OAuth, MCP) | `auth.with_provider(provider)`, and merge `auth.oauth_router()` at the root |
@@ -126,7 +127,7 @@ Never add password, session or token columns: authchad has what replaces them.
 |---|---|---|
 | `FirstParty` | A request from your own application: a user or a device | 401 `unauthenticated` |
 | `FreshLogin<SECS>` | A user who used a passkey in the last `SECS` seconds | 401 `step_up_required` |
-| `Confirmed<A, SECS>` | The same, or with email links the mailed code for the action `A` | 401 `step_up_required` |
+| `Confirmed<A, SECS>` | The same, or without a passkey the mailed code or a new login at a provider for the action `A` | 401 `step_up_required` |
 | `Option<FirstParty>` | The caller, or nobody, for pages that visitors also see | Nothing |
 | `ConnectedApp`, `Member<C>` | Another app with a scope; a member of a tenant | See `interfaces` |
 

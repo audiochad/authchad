@@ -34,6 +34,10 @@ codes! {
     Taken => "taken",
     SignupClosed => "signup_closed",
     LastPasskey => "last_passkey",
+    /// The account would have no way to sign in.
+    LastSignIn => "last_sign_in",
+    /// The account has a passkey, and the person must use it to sign in.
+    PasskeyRequired => "passkey_required",
     /// The account was recovered a short time ago.
     OnHold => "on_hold",
     /// A person who views as another user may not do this.

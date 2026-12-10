@@ -17,8 +17,8 @@ setting that weakens them.
 
 A person proves a **passkey**. A program proves a **device key**. A browser session or an app signs every request with
 its **session key** (DPoP). A copied database row, log line or token cannot log anyone in.
-An application can opt in to sign-in by email link, with sessions that are never fresh
-([decision 007](../decisions/007-email-links.md)).
+An application can opt in to sign-in by email link or with another provider, with sessions that are never fresh
+([decision 007](../decisions/007-email-links.md), [decision 008](../decisions/008-provider-sign-in.md)).
 
 [How passkeys work](passkeys.md) explains passkeys for every reader. [Keys](keys.md) lists every key and secret, who
 holds it and what the server stores.
@@ -142,8 +142,12 @@ with a fake clock and fake random bytes.
 | **Email identity** | An optional mode where the identifier is an email address, with an ASCII lower-case lookup key | `with_email_identity`, `core::email` |
 | **Emailed code** | Six digits that prove an address once, for 10 minutes; a wrong code uses its state up | `email` flow, `wrong_code` |
 | **Email link** | A mail with a link and a code that signs a person in without a passkey, once, for 10 minutes. Off by default | `EmailLinks`, `email::sign_in` |
-| **Session method** | How a person opened a session, in the column `method`: with a passkey or an email link. A session without a passkey has its own limits and is never fresh until a passkey is used in it | `Method`, `Authenticated::method` |
+| **Session method** | How a person opened a session, in the column `method`: with a passkey, an email link or another provider. A session without a passkey has its own limits and is never fresh until a passkey is used in it | `Method`, `Authenticated::method` |
 | **Emailed proof** | The code of a second mail, with which a person without a passkey confirms one named action of one session, once. Weaker than a fresh login | `EmailProof`, `Confirmed<A>` |
+| **Provider sign-in** | A login at Apple, Google or another OpenID provider that opens an account without a passkey. Off by default, for each issuer | `ProviderSignIn`, `oidc::sign_in` |
+| **External identity** | A person at another provider, named by issuer and subject, never by an address. It is linked to one account | `ExternalIdentity`, `external_credential` |
+| **Provider proof** | A new login at a linked provider, with which a person without a passkey and without an address confirms one named action of one session, once | `ProviderProof`, `external-proof` |
+| **Private relay address** | An address of Apple that forwards mail to the person, and that the person can turn off | `ClaimedEmail::private_relay` |
 | **Login CSRF** | An attack that signs a person in to the attacker's account, so that the person leaves data there | `unconfirmed` |
 | **Account deletion** | One commit that removes the library's rows of an account and the application's rows, after a fresh login and the typed identifier | `account::delete`, `commit_delete` |
 | **Hold** | A period after a recovery when old passkeys cannot be removed, so the owner can undo a theft | `hold_until` |

@@ -126,6 +126,30 @@ pub struct CodeSent {
     pub minutes: u64,
 }
 
+/// A login at another provider that a native application starts ([`Client::provider_nonce`]).
+#[derive(Clone, Deserialize)]
+pub struct ProviderLogin {
+    /// Keep it for [`Client::provider_token`].
+    pub state: String,
+    /// Give it to the system's login as it is.
+    pub nonce: String,
+    /// With `confirm`: the login will be the proof of the action. `false`: the account has a passkey or an address for
+    /// that, and the login only lets the action revoke the permission at the provider.
+    #[serde(default)]
+    pub proves: bool,
+}
+
+/// What the system gave the application after a login at another provider.
+#[derive(Clone, Copy, Default)]
+pub struct ProviderToken<'a> {
+    pub id_token: &'a str,
+    /// The person's name, if the system gave it.
+    pub name: Option<&'a str>,
+    /// The authorization code. Send it only to confirm an action that revokes the permission at the provider, such as
+    /// the deletion of the account. For a sign-in, drop it.
+    pub code: Option<&'a str>,
+}
+
 /// After a login, and with end-to-end encryption the identity secret.
 pub struct LoggedIn {
     pub session: Session,
@@ -649,6 +673,48 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
     pub async fn confirm_by_email(&mut self, action: &str) -> Result<CodeSent, Error> {
         let path = self.account("/confirm/email");
         parse(&self.call("POST", &path, Some(&json!({ "action": action }))).await?)
+    }
+
+    /// Asks for the nonce of a login at another provider. `purpose` is `sign_in`, or with this session `link`, or `confirm`
+    /// with an `action`.
+    pub async fn provider_nonce(
+        &mut self,
+        provider: &str,
+        purpose: &str,
+        action: Option<&str>,
+    ) -> Result<ProviderLogin, Error> {
+        let path = self.account(&format!("/external/{provider}/nonce"));
+        let body = json!({ "purpose": purpose, "action": action });
+        if purpose != "sign_in" {
+            return parse(&self.call("POST", &path, Some(&body)).await?);
+        }
+        self.public("POST", &path, Body::Json(body)).await
+    }
+
+    /// The server checks the ID token of the system. The answer is an identity that works once, for five minutes, with this
+    /// client's key: for [`Client::sign_in_with_provider`], for the body of `/external/link`, or in the header
+    /// `external-proof` of the confirmed action, with [`Client::call_with`].
+    pub async fn provider_token(
+        &mut self,
+        provider: &str,
+        state: &str,
+        token: ProviderToken<'_>,
+    ) -> Result<String, Error> {
+        #[derive(Deserialize)]
+        struct Checked {
+            identity: String,
+        }
+        let path = self.account(&format!("/external/{provider}/token"));
+        let body = json!({ "state": state, "id_token": token.id_token, "name": token.name, "code": token.code });
+        let checked: Checked = self.public("POST", &path, Body::Json(body)).await?;
+        Ok(checked.identity)
+    }
+
+    /// Opens a session, bound to this client's key, with a checked identity.
+    pub async fn sign_in_with_provider(&mut self, identity: &str, app: Value) -> Result<Session, Error> {
+        let body = Body::Json(json!({ "identity": identity, "app": app }));
+        let session: Session = self.public("POST", &self.account("/sign-in/external"), body).await?;
+        Ok(self.opened(session))
     }
 
     /// Adds a passkey. With end-to-end encryption, pass the secret: the new passkey gets its envelope.

@@ -5,14 +5,15 @@ use core::fmt::Write as _;
 use crate::row::Row as _;
 use crate::row::{Kind, Table};
 use crate::rows::{
-    CORE, DeviceRequest, Envelope, FeatureRow, Lease, Limit, Membership, Place, RecoveryKey, Session, TenantRow,
+    CORE, DeviceRequest, Envelope, ExternalIdentity, FeatureRow, Lease, Limit, Membership, Place, RecoveryKey, Session,
+    TenantRow,
 };
 
 /// Version of the core schema.
 pub const VERSION: u32 = 10;
 
 /// A migration of the core: from a version to [`VERSION`], the tables and the nullable columns that it adds, then the
-/// values that it sets in existing rows. Each one also adds [`REQUIRED`].
+/// values that it sets in existing rows. Each one also adds [`OPTIONAL`] and [`REQUIRED`], the columns of version 10.
 struct Migration {
     from: u32,
     tables: &'static [&'static Table],
@@ -27,6 +28,9 @@ struct Mark {
     value: &'static str,
     filter: &'static str,
 }
+
+/// Nullable columns that every migration adds.
+const OPTIONAL: &[(&Table, &str)] = &[(ExternalIdentity::TABLE, "revoked")];
 
 /// Columns that cannot be null, with the value of the rows from before. The value stays the column's default in an upgraded
 /// database, so that a server of the version before can still insert rows during a deploy.
@@ -213,7 +217,7 @@ pub fn upgrade(dialect: Dialect, place: &str, prefix: &Prefix, from: u32) -> Opt
     for table in step.tables {
         out += &create_table(dialect, place, prefix, table);
     }
-    for (table, name) in step.columns {
+    for (table, name) in step.columns.iter().chain(OPTIONAL) {
         let column = table.columns.iter().find(|c| c.name == *name && c.null)?;
         let kind = dialect.kind(column.kind);
         writeln!(out, "ALTER TABLE {place}\"{}\" ADD COLUMN \"{name}\" {kind};", prefix.name(table.name)).ok();
@@ -292,8 +296,10 @@ mod tests {
         assert!(!eight.contains("suite") && !eight.contains("enc_key"), "only the columns of version 9");
         let nine = upgrade(Dialect::Postgres, "\"s\".", &Prefix::default(), 9).unwrap_or_default();
         let method = "ALTER TABLE \"s\".\"auth_sessions\" ADD COLUMN \"method\" TEXT NOT NULL DEFAULT 'passkey';\n";
-        assert_eq!(nine, format!("{method}UPDATE \"s\".\"auth_meta\" SET \"version\" = 10;\n"));
+        let revoked = "ALTER TABLE \"s\".\"auth_identities\" ADD COLUMN \"revoked\" BIGINT;\n";
+        assert_eq!(nine, format!("{revoked}{method}UPDATE \"s\".\"auth_meta\" SET \"version\" = 10;\n"));
         assert!([&up, &six, &seven, &eight].iter().all(|from| from.matches("\"method\" TEXT NOT NULL").count() == 1));
+        assert!([&up, &six, &seven, &eight].iter().all(|from| from.matches("\"revoked\" ").count() == 1));
         for none in [0, 3, 5, 10, 11] {
             assert_eq!(upgrade(Dialect::Postgres, "", &Prefix::default(), none), None, "{none}");
         }

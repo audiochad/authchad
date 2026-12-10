@@ -288,6 +288,7 @@ pub async fn finish(
             email: e.email,
             linked: ctx.now,
             checked: ctx.now,
+            revoked: None,
         }));
     }
     if ctx.tenant != Tenant::ROOT {

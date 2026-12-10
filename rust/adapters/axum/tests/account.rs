@@ -73,6 +73,7 @@ impl Hooks<MemStore> for App {
             Mail::Known { to, purpose } => format!("known {purpose} {to}"),
             Mail::Changed { to, new } => format!("changed {to} {new}"),
             Mail::Passkey { to, added } => format!("passkey {to} {added}"),
+            Mail::Identity { to, issuer, added } => format!("identity {to} {issuer} {added}"),
             Mail::Link { to, .. } | Mail::Notice { to, .. } | Mail::App { to, .. } => format!("other {to}"),
         };
         self.mails.lock().unwrap().push(text);

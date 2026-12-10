@@ -26,17 +26,20 @@ session too. A script on another origin uses a key-bound session.
 - The value is 256 random bits, stored as a hash. It changes at login, at step-up, at the first passkey of an
   account ([19](19-email-links.md#the-first-passkey)) and when the tenant changes.
 - A request that can change state MUST have an allowed `Origin`, and `Sec-Fetch-Site: same-origin` if the header is
-  present. `GET` changes nothing.
+  present. `GET` changes nothing. The callback of a provider that answers with a form post is the one exception, without
+  a session ([20](20-provider-sign-in.md#the-login-in-a-browser)).
 - A cookie session reaches sensitive handlers only with a fresh login.
 
 ## Fresh login
 
-A session that was opened without a passkey ([19](19-email-links.md)) has no passkey use, so it is not fresh.
+A session that was opened without a passkey ([19](19-email-links.md), [20](20-provider-sign-in.md)) has no passkey use, so
+it is not fresh.
 
 A fresh login is a new passkey assertion, bound to the session and to the action's name. It satisfies `Fresh<n>` for at
 most `n` seconds. Sensitive actions include: credentials, recovery, sessions of others, account deletion, approving a
 device, and consent to a connected app with write scopes. A person without a passkey can confirm the actions that the
-application names for it with an [emailed proof](19-email-links.md#emailed-proof), which is weaker.
+application names for it with an [emailed proof](19-email-links.md#emailed-proof) or a
+[new login at a provider](20-provider-sign-in.md#a-new-login-as-a-proof), which are weaker.
 
 ## Media and downloads
 
@@ -51,8 +54,8 @@ keep device keys. Both are commits: after them, no token works.
 ## Refused
 
 Tokens in URLs, tokens in `localStorage` without encryption, sessions without an absolute limit, and "remember me" that
-skips the passkey. An application that opts in to email links has sessions without a passkey, with their own limits
-([19](19-email-links.md#the-session)).
+skips the passkey. An application that opts in to email links or to sign-in with another provider has sessions
+without a passkey, with their own limits ([19](19-email-links.md#the-session), [20](20-provider-sign-in.md#the-session)).
 
 ## View as another user
 

@@ -1,20 +1,22 @@
-//! The first passkey of an account that was made without one (spec 19).
+//! The first passkey of an account that was made without one (spec 19 and 20).
 
+use alloc::format;
 use alloc::vec::Vec;
 
 use auth_chad_core::ceremony;
-use auth_chad_core::outbox::{PASSKEY_CHANGED, queue};
+use auth_chad_core::outbox::{IDENTITY_CHANGED, PASSKEY_CHANGED, queue};
 use auth_chad_core::row::Field;
-use auth_chad_core::rows::{Recovery, RecoveryKey, Session, SessionKind, Token, User};
+use auth_chad_core::rows::{ExternalIdentity, Recovery, RecoveryKey, Session, SessionKind, Token, User};
 use auth_chad_core::{
-    Authenticated, Code, Ctx, Decision, Draws, EmailProof, Error, Proved, Reader, SessionId, Stored, UserId, Write,
+    ActionProof, Authenticated, Code, Ctx, Decision, Draws, Error, Method, Proved, Reader, SessionId, Stored, UserId,
+    Write, external_credential,
 };
 use auth_chad_passkey::{CreationOptions, Names, NewCredential, check_new, creation_options};
 use auth_chad_recovery::Verifier;
 use auth_chad_session::{self as session, Bind, Opened};
 use serde::{Deserialize, Serialize};
 
-/// The action that an emailed proof must name to add the first passkey.
+/// The action that the proof must name to add the first passkey.
 pub const FIRST_PASSKEY: &str = "add_passkey";
 const KIND: &str = "first_passkey";
 
@@ -22,28 +24,27 @@ const KIND: &str = "first_passkey";
 struct Data {
     user: UserId,
     session: SessionId,
+    /// The external identity that proved the action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    identity: Option<Vec<u8>>,
 }
 
-/// Does sign-in by email link stop with the first passkey?
-fn replaces(ctx: &Ctx<'_>) -> bool {
-    ctx.config.email_links.is_none_or(|l| !l.with_passkey)
-}
-
-/// Must the first passkey come with a recovery key? As at a signup, if the mailbox stops to be a way in.
+/// Must the first passkey come with a recovery key? As at a signup, if it replaces the way in without a passkey.
 pub async fn needs_recovery_key(ctx: &Ctx<'_>, reader: &impl Reader, user: UserId) -> Result<bool, Error> {
-    let wanted = ctx.config.policy.recovery_key_required && replaces(ctx);
+    let wanted = ctx.config.policy.recovery_key_required && ctx.config.first_passkey_replaces();
     Ok(wanted && reader.get::<RecoveryKey>(&[user.store()]).await?.is_none())
 }
 
-/// Starts the first passkey of an account, with an emailed proof of [`FIRST_PASSKEY`]. An account that has a passkey uses
-/// [`auth_chad_passkey::add_start`]: its mailbox alone must not add one.
-pub async fn first_passkey_start(
+/// Starts the first passkey of an account, with a proof of [`FIRST_PASSKEY`] by email or by another provider. An account
+/// that has a passkey uses [`auth_chad_passkey::add_start`]: a mailbox or a provider alone must not add one.
+pub async fn first_passkey_start<'p>(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
     draws: &mut impl Draws,
-    proof: &EmailProof,
+    proof: impl Into<ActionProof<'p>>,
     names: Names<'_>,
 ) -> Result<CreationOptions, Error> {
+    let proof = proof.into();
     let user = proof.user();
     if proof.action() != FIRST_PASSKEY || !auth_chad_passkey::list(reader, user).await?.is_empty() {
         return Err(Code::StepUp.into());
@@ -51,7 +52,11 @@ pub async fn first_passkey_start(
     // What the last step needs, before the browser makes a passkey.
     root_session(reader, proof.session()).await?;
     session::recent_external(ctx, reader, user, None).await?;
-    let started = ceremony::start(ctx, draws, KIND, Data { user, session: proof.session() })?;
+    let identity = match proof {
+        ActionProof::Email(_) => None,
+        ActionProof::Provider(p) => Some(p.credential().to_vec()),
+    };
+    let started = ceremony::start(ctx, draws, KIND, Data { user, session: proof.session(), identity })?;
     Ok(creation_options(ctx, started, user, names, &[]))
 }
 
@@ -63,8 +68,9 @@ pub struct Added {
 }
 
 /// Adds the first passkey, in the session that started it. That session ends, and a new one opens with the passkey, as after
-/// a signup. Unless `EmailLinks::with_passkey` is on, sign-in by email link stops for the account, and everything that the
-/// mailbox alone could open ends: the other sessions, the connected apps with their tokens, the codes and the recoveries that wait.
+/// a signup. Unless `with_passkey` is on for each method without a passkey, everything that the mailbox or the provider alone
+/// could open ends: the other sessions, the connected apps with their tokens, the codes and the recoveries that wait.
+/// The other identities that could sign in are unlinked then, each with a notice.
 /// `recovery` is then the verifier of a recovery key if [`needs_recovery_key`]. `notify` is the address that gets the notice
 /// of a new passkey.
 #[allow(clippy::too_many_arguments)]
@@ -104,10 +110,13 @@ pub async fn first_passkey_finish(
         writes.push(auth_chad_recovery::first_key(ctx, user, verifier)?);
     }
     writes.push(own.delete());
-    if replaces(ctx) {
+    if ctx.config.first_passkey_replaces() {
         writes.extend(session::end_everything(user));
         // A link that the mailbox asked for before would otherwise take the account from the passkey, without a new wait.
         writes.push(Write::delete_where::<Recovery>("user", user.store()));
+        let opened = (own.row.method == Method::External).then_some(&own.row.credential);
+        let keep = [opened, state.data.identity.as_ref()];
+        writes.extend(unlink_others(ctx, reader, draws, user, keep, notify).await?);
     } else {
         writes.push(Write::delete_where::<Token>("session", own.row.id.store()));
         for child in reader.find_by::<Session>("parent", own.row.id.store()).await? {
@@ -120,6 +129,31 @@ pub async fn first_passkey_finish(
     writes.push(Write::insert(ctx.event(draws, Some(user), "passkey_add")));
     writes.extend(notify.map(|to| queue(ctx, draws, PASSKEY_CHANGED, to, "added".into())));
     Ok(Decision { out: Added { session: next.out, bind }, writes })
+}
+
+/// Unlinks the identities that could sign in, except those in `keep`: a thief can have linked one, and it would open
+/// the account again if the application later turns `with_passkey` on. A company login of the policy is no sign-in, and
+/// stays.
+async fn unlink_others(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    user: UserId,
+    keep: [Option<&Vec<u8>>; 2],
+    notify: Option<&str>,
+) -> Result<Vec<Write>, Error> {
+    let mut writes = Vec::new();
+    for found in reader.find_by::<ExternalIdentity>("user", user.store()).await? {
+        let credential = external_credential(&found.row.issuer, &found.row.subject);
+        if ctx.config.signs_in(&found.row.issuer).is_none() || keep.contains(&Some(&credential)) {
+            continue;
+        }
+        writes.push(found.delete());
+        writes.push(Write::insert(ctx.event(draws, Some(user), "identity_unlink")));
+        let data = || format!("removed {}", found.row.issuer);
+        writes.extend(notify.map(|to| queue(ctx, draws, IDENTITY_CHANGED, to, data())));
+    }
+    Ok(writes)
 }
 
 /// A session of the realm. One in a tenant ends with it and cannot be replaced alone.

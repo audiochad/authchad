@@ -81,6 +81,28 @@ fn the_reference_schema_is_current() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn version_9_becomes_version_10_in_one_step() {
+    let Some(url) = url() else { return };
+    let schema = format!("u{}_{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+    let mut first = connect(&url).await;
+    first.batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema}")).await.unwrap();
+    let prefix = Prefix::default();
+    let sql = sql(&schema, &prefix).unwrap();
+    migrate(&mut first, &sql, &[]).await.unwrap();
+    let back = format!(
+        "ALTER TABLE {schema}.auth_sessions DROP COLUMN method; ALTER TABLE {schema}.auth_identities DROP COLUMN revoked;
+         INSERT INTO {schema}.auth_identities VALUES ('https://id.example.org', '1', '\\x01', NULL, 1, 1, 1);
+         UPDATE {schema}.auth_meta SET version = 9;"
+    );
+    first.batch_execute(&back).await.unwrap();
+    migrate(&mut first, &sql, &[]).await.unwrap();
+    let kept = format!("SELECT \"revoked\" IS NULL AND \"linked\" = 1 FROM {schema}.auth_identities");
+    assert!(first.query_one(&kept, &[]).await.unwrap().get::<_, bool>(0));
+    assert!(PostgresStore::new(vec![connect(&url).await], &schema, &prefix).await.is_ok());
+    first.batch_execute(&format!("DROP SCHEMA {schema} CASCADE")).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn version_4_gets_the_core_tables_then_a_feature_and_memberships_keep_the_applications_columns() {
     use auth_chad_core::member::{self, Member};
     use auth_chad_core::row::Field as _;
@@ -102,6 +124,7 @@ async fn version_4_gets_the_core_tables_then_a_feature_and_memberships_keep_the_
              ALTER TABLE {schema}.auth_recovery_keys DROP COLUMN mldsa;
              ALTER TABLE {schema}.auth_recovery_keys DROP COLUMN mldsa_added;
              ALTER TABLE {schema}.auth_sessions DROP COLUMN method;
+             ALTER TABLE {schema}.auth_identities DROP COLUMN revoked;
              INSERT INTO {schema}.auth_sessions (\"id\", \"user\", \"tenant\", \"kind\", \"credential\", \"created\", \"renewed\",
                \"proved_at\", \"read_only\", \"expires\", \"version\")
                VALUES ('\\x01', '\\x01', '\\x00', 'cookie', '\\x07', 1, 1, 1, 0, 9, 1);

@@ -28,6 +28,7 @@ pub struct Keys {
     ceremony: Zeroizing<[u8; 32]>,
     nonce: Zeroizing<[u8; 32]>,
     link: Zeroizing<[u8; 32]>,
+    external: Zeroizing<[u8; 32]>,
 }
 
 impl core::fmt::Debug for Keys {
@@ -39,7 +40,17 @@ impl core::fmt::Debug for Keys {
 impl Keys {
     pub fn new(master: &[u8; 32], namespace: &str) -> Result<Self, Error> {
         let key = |purpose| hkdf(master, None, &labelled(&[namespace, purpose], &[]));
-        Ok(Self { ceremony: key("/ceremony")?, nonce: key("/dpop-nonce")?, link: key("/link")? })
+        Ok(Self {
+            ceremony: key("/ceremony")?,
+            nonce: key("/dpop-nonce")?,
+            link: key("/link")?,
+            external: key("/external-token")?,
+        })
+    }
+
+    /// The key that encrypts the tokens of other providers, which wait to be revoked.
+    pub fn external_token(&self) -> &[u8; 32] {
+        &self.external
     }
 
     pub fn ceremony_mac(&self, parts: &[&[u8]]) -> Result<[u8; 32], Error> {

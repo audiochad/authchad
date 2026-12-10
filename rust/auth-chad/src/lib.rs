@@ -14,7 +14,8 @@
 //! | `api-key` | Secrets for programs that cannot hold a key. Not recommended |
 //! | `provider` | `OAuth` for first-party and connected apps |
 //! | `rs256-sign` | RS256 ID tokens |
-//! | `oidc` | Identity proof from another provider |
+//! | `oidc` | Identity proof from another provider, and sign-in with it |
+//! | `oidc-http` | The requests to other providers: tokens, keys and revocation |
 //! | `e2ee` | Identity keys that the server cannot read. With `axum`: `with_e2ee`. With `client`: the identity key flows and sealing it to a user device (HPKE) |
 //! | `account` | Deleting and exporting an account, disabling it |
 //! | `email` | Email addresses as identifiers, emailed codes |
@@ -52,6 +53,8 @@ pub use auth_chad_email as email;
 pub use auth_chad_mail as mail;
 #[cfg(feature = "oidc")]
 pub use auth_chad_oidc as oidc;
+#[cfg(feature = "oidc-http")]
+pub use auth_chad_oidc_http as oidc_http;
 #[cfg(feature = "passkey")]
 pub use auth_chad_passkey as passkey;
 #[cfg(feature = "place")]

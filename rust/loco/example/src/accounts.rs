@@ -270,6 +270,10 @@ impl Hooks<SeaOrmStore> for Accounts {
                     format!("A passkey was {change} your account. If you did not do this, use your recovery key.");
                 (to, "Your passkeys changed", text)
             }
+            Mail::Identity { to, issuer, added } => {
+                let change = if added { "can now open" } else { "cannot open any more" };
+                (to, "The ways into your account changed", format!("A login at {issuer} {change} your account."))
+            }
             Mail::App { kind: auth_chad_loco::tasks::INVITE_MAIL, to, data } => {
                 let link = format!("http://localhost:5150/signup?invite={data}");
                 (to, "You are invited", format!("Make your account with a passkey: {link}"))

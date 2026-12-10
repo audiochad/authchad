@@ -102,3 +102,17 @@ test("the proof and the verifier come before the passkey prompt", async () => {
     navigator.credentials.create = create;
   }
 });
+
+test("a proof goes in the header of its kind, and a login that proves nothing keeps the browser here", async () => {
+  assert.deepEqual(script.proofHeaders(), {});
+  assert.deepEqual(script.proofHeaders({ state: "s", code: "ab cd" }), { "email-proof": "s:abcd" });
+  assert.deepEqual(script.proofHeaders({ external: true }), { "external-proof": "cookie" });
+  assert.deepEqual(script.proofHeaders({ state: "s", code: "x", external: true }), { "email-proof": "s:x", "external-proof": "cookie" });
+  const went = [];
+  globalThis.location = { assign: (to) => went.push(to) };
+  serve({ "POST external/apple/start": { redirect: "https://idp.example/go", proves: false } });
+  assert.equal(await script.confirmWithProvider("apple", "delete_account"), false);
+  assert.deepEqual(went, []);
+  assert.equal(await script.confirmWithProvider("apple", "delete_account", { anyway: true }), true);
+  assert.deepEqual(went, ["https://idp.example/go"]);
+});

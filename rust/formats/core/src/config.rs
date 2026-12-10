@@ -3,6 +3,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::UnixTime;
+use crate::method::{ISSUER_BYTES, issuer_hash};
 use crate::policy::Policy;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, serde::Serialize, serde::Deserialize)]
@@ -127,6 +128,19 @@ impl Default for EmailLinks {
     }
 }
 
+/// Sign-in with one other provider ([`Config::with_provider_sign_in`], spec 20). Every switch is off by default.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct ProviderSignIn {
+    /// An identity that is not linked gets an account. The policy must allow [`SignupMode::External`].
+    pub new_accounts: bool,
+    /// An account that has a passkey can sign in with this provider too. It has an effect only if every provider that signs people in,
+    /// and [`EmailLinks`] if they are on, have it on: a person can link this provider with a proof of each of them.
+    pub with_passkey: bool,
+    /// A person without a passkey can delete the account after a new login at this provider. Needs account deletion to be
+    /// on.
+    pub delete_account: bool,
+}
+
 /// One realm. Build it with [`Config::new`], which applies the profile's limits.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -149,6 +163,9 @@ pub struct Config {
     pub email_identity: bool,
     /// Sign-in by email link is off unless the application turns it on. Off also ends the sessions that it opened.
     pub email_links: Option<EmailLinks>,
+    /// Issuers that can sign people in. Empty unless the application turns one on. Read it with
+    /// [`Config::signs_in`], which also looks at the policy.
+    pub provider_sign_in: Vec<(Box<str>, ProviderSignIn)>,
     /// From then on, a recovery key verifier of Ed25519 only is refused: a new one, and a stored one in a recovery.
     /// `None`: no end date yet.
     pub ed25519_verifier_until: Option<UnixTime>,
@@ -213,6 +230,7 @@ impl Config {
             email_recovery: false,
             email_identity: false,
             email_links: None,
+            provider_sign_in: Vec::new(),
             ed25519_verifier_until: None,
         })
     }
@@ -248,6 +266,43 @@ impl Config {
     pub const fn with_email_links(mut self, links: EmailLinks) -> Self {
         self.email_links = Some(links);
         self
+    }
+
+    /// Sign-in with the provider `issuer`, exactly as its ID tokens write it. Call it once for each provider. Never with
+    /// end-to-end encryption: a provider cannot open the identity key.
+    #[must_use]
+    pub fn with_provider_sign_in(mut self, issuer: &str, settings: ProviderSignIn) -> Self {
+        self.provider_sign_in.retain(|(i, _)| i.as_ref() != issuer);
+        self.provider_sign_in.push((issuer.into(), settings));
+        self
+    }
+
+    /// The settings of a provider that signs people in now. `None` while it is off, while the policy needs device-bound
+    /// passkeys, and for an issuer in [`Policy::external`]: its login is needed in addition to the sign-in, so it cannot be
+    /// the sign-in too.
+    pub fn signs_in(&self, issuer: &str) -> Option<ProviderSignIn> {
+        let (_, found) = self.provider_sign_in.iter().find(|(i, _)| i.as_ref() == issuer)?;
+        let company = self.policy.external.iter().any(|i| i.as_ref() == issuer);
+        let usable = !company && !self.policy.device_bound_passkeys;
+        usable.then(|| ProviderSignIn { with_passkey: self.providers_with_passkey(), ..*found })
+    }
+
+    /// [`Config::signs_in`] for the `credential` of a session with [`crate::Method::External`].
+    pub fn signed_in_by(&self, credential: &[u8]) -> Option<ProviderSignIn> {
+        let of = |issuer: &str| credential.get(..ISSUER_BYTES) == issuer_hash(issuer).get(..ISSUER_BYTES);
+        let (issuer, _) = self.provider_sign_in.iter().find(|(i, _)| of(i))?;
+        self.signs_in(issuer)
+    }
+
+    fn providers_with_passkey(&self) -> bool {
+        self.email_links.is_none_or(|l| l.with_passkey) && self.provider_sign_in.iter().all(|(_, s)| s.with_passkey)
+    }
+
+    /// Does the first passkey of an account end what the methods without a passkey opened? Not if each of them can still
+    /// sign in to the account.
+    pub fn first_passkey_replaces(&self) -> bool {
+        let none = self.email_links.is_none() && self.provider_sign_in.is_empty();
+        none || !self.providers_with_passkey()
     }
 
     /// The end date of recovery key verifiers of Ed25519 only ([`Config::ed25519_verifier_until`]).
@@ -292,6 +347,30 @@ mod tests {
         assert!(Config::new("app/v1", "http://localhost:8080", "localhost", "L", &["http://localhost:3000"]).is_ok());
         assert_eq!(Config::new("App", "https://a.b", "a.b", "A", &["https://a.b"]).err(), Some(ConfigError::Namespace));
         assert_eq!(Config::new("a", "https://a.b", "a.b", "A", &[]).err(), Some(ConfigError::NoOrigin));
+    }
+
+    #[test]
+    fn a_provider_signs_in_only_if_it_is_on_and_the_policy_accepts_it() {
+        let (a, b) = ("https://a.example", "https://b.example");
+        let on = ProviderSignIn { with_passkey: true, ..ProviderSignIn::default() };
+        let c = config("https://example.com").unwrap();
+        assert_eq!((c.signs_in(a), c.first_passkey_replaces()), (None, true));
+        let c = c.with_provider_sign_in(a, on);
+        assert_eq!((c.signs_in(a), c.signs_in(b), c.first_passkey_replaces()), (Some(on), None, false));
+        let credential = crate::external_credential(a, "1");
+        assert_eq!(c.signed_in_by(&credential), Some(on));
+        assert_eq!((c.signed_in_by(&crate::external_credential(b, "1")), c.signed_in_by(&[])), (None, None));
+        let company = Policy { external: [a.into()].into(), ..Policy::default() };
+        let bound = Policy { device_bound_passkeys: true, ..Policy::default() };
+        for policy in [company, bound] {
+            let c = c.clone().with_policy(policy);
+            assert_eq!((c.signs_in(a), c.signed_in_by(&credential)), (None, None));
+        }
+        let weaker =
+            [c.clone().with_provider_sign_in(b, ProviderSignIn::default()), c.with_email_links(EmailLinks::default())];
+        for c in weaker {
+            assert_eq!((c.signs_in(a), c.first_passkey_replaces()), (Some(ProviderSignIn::default()), true));
+        }
     }
 
     #[test]

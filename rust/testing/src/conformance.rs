@@ -224,6 +224,7 @@ pub async fn bulk_deletes(store: impl Store) {
 
 pub async fn composite_keys(store: impl Store) {
     let identity = |issuer: &str, subject: &str, n| ExternalIdentity {
+        revoked: None,
         issuer: issuer.into(),
         subject: subject.into(),
         user: UserId([n; 16]),

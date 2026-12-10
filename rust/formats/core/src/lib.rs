@@ -29,12 +29,12 @@ pub mod sql;
 pub mod store;
 pub mod time;
 
-pub use config::{Config, EmailLinks, Limits, SignupMode};
+pub use config::{Config, EmailLinks, Limits, ProviderSignIn, SignupMode};
 pub use crypto::{Keys, token_hash};
 pub use error::{Code, Error};
 pub use id::{DeviceId, GrantId, KeyId, SessionId, Tenant, UserId};
-pub use method::{Method, WithoutPasskey};
-pub use proof::{Authenticated, Binding, EmailProof, Fresh, Level, Proved, Subject, View};
+pub use method::{Method, WithoutPasskey, external_credential};
+pub use proof::{ActionProof, Authenticated, Binding, EmailProof, Fresh, Level, Proved, ProviderProof, Subject, View};
 pub use row::{Row, Value};
 pub use schema::Prefix;
 pub use shared::Once;

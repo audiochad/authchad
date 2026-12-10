@@ -1,6 +1,6 @@
 // Drives an example in headless Chromium with a virtual passkey: `run.mjs`, `run.mjs loco`, or `run.mjs js` for the
 // page of the TypeScript client (build `js/client` first) with cookies, DPoP and end-to-end encryption, or `run.mjs links`
-// for sign-in by email link. Needs no packages.
+// for sign-in by email link, or `run.mjs providers` for sign-in with other providers, which are fake. Needs no packages.
 import { spawn } from "node:child_process";
 import { cpSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
@@ -13,7 +13,8 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const loco = process.argv[2] === "loco";
 const js = process.argv[2] === "js";
 const links = process.argv[2] === "links";
-/** What the server printed: with email links, its mails. */
+const providers = process.argv[2] === "providers";
+/** What the server printed: with email links, its mails. With providers, the revoked tokens. */
 let printed = "";
 const children = [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -43,7 +44,7 @@ function server(extra = {}) {
   if (loco) cpSync(join(root, "loco/example/config"), join(cwd, "config"), { recursive: true });
   const env = { ...process.env, AUTH_CHAD_MASTER: Buffer.alloc(32, 1).toString("base64url"), MINIMAL_PORT: String(port), ...extra };
   const [bin, args] = loco ? ["loco/target/debug/example-loco", ["start"]] : [process.env.MINIMAL_BIN ?? "target/debug/example-minimal", []];
-  const child = spawn(resolve(root, bin), args, { cwd, env, stdio: ["inherit", links ? "pipe" : "inherit", "inherit"] });
+  const child = spawn(resolve(root, bin), args, { cwd, env, stdio: ["inherit", links || providers ? "pipe" : "inherit", "inherit"] });
   child.stdout?.on("data", (d) => (printed += d));
   child.once("exit", (code, signal) => { if (!child.stopping) died = new Error(`the server stopped: ${signal ?? code}`); });
   children.push(child);
@@ -59,7 +60,8 @@ async function stop(child) {
 }
 
 try {
-  let running = server(links ? { MINIMAL_LINKS: "1" } : {});
+  const idp = providers ? await free(0) : 0;
+  let running = server(links ? { MINIMAL_LINKS: "1" } : providers ? { MINIMAL_PROVIDERS: String(idp) } : {});
   await until("server", async () => (await fetch(url)).ok);
   const flags = ["--headless=new", "--remote-debugging-port=0", "--no-first-run", "--no-sandbox", `--user-data-dir=${join(dir, "chrome")}`, "about:blank"];
   children.push(spawn(process.env.CHROMIUM ?? "chromium", flags, { stdio: "ignore", env: { ...process.env, TMPDIR: dir } }));
@@ -205,6 +207,83 @@ try {
     await shows("Type the code");
     await confirm("bob@example.com");
     await shows("logged out");
+    console.log("all ok");
+  } else if (providers) {
+    // The page of the provider is on 127.0.0.1, which is another site than localhost: cookies are tested as in real life.
+    const at = (kind) => until(`the provider ${kind}`, async () => (await evaluate("location.origin")) === `http://127.0.0.1:${idp}`
+      && (await evaluate("document.querySelector('#kind')?.textContent")) === `Fake provider ${kind}`);
+    const logIn = async (kind, who) => {
+      await at(kind);
+      await evaluate(`document.querySelector("#who").value = ${JSON.stringify(who)}; document.querySelector("#login").requestSubmit()`);
+    };
+    await send("Page.navigate", { url: `${url}providers` });
+    await shows("logged out");
+    const people = {};
+    for (const [kind, who] of [["form", "jane"], ["redirect", "bob"]]) {
+      for (const time of ["first", "second"]) {
+        await click(`#${kind}`);
+        await logIn(kind, who);
+        await shows(`by external, linked: ${kind}`);
+        const hello = (await out()).split(" by ")[0];
+        assert.equal(await evaluate("document.cookie"), "", "scripts cannot read the cookies");
+        assert.equal(people[who] ?? hello, hello, `${time}: the same account`);
+        people[who] = hello;
+        await click("#logout");
+        await shows("logged out");
+      }
+    }
+    assert.notEqual(people.jane, people.bob);
+    const names = (await send("Network.getAllCookies")).cookies.map((c) => c.name);
+    assert.ok(!names.includes("external-post"), "the cookie for the form post is used up");
+
+    // The only way in stays. Then the other provider is linked, with a proof and a second login, and the first one goes.
+    await click("#form");
+    await logIn("form", "jane");
+    await shows("linked: form");
+    await click("#unlink");
+    await logIn("form", "jane");
+    await shows("last_sign_in");
+    await click("#link");
+    await logIn("form", "jane");
+    await logIn("redirect", "bob");
+    await shows("taken");
+    await click("#link");
+    await logIn("form", "jane");
+    await logIn("redirect", "jane");
+    await shows(`${people.jane} by external, linked: form and redirect`);
+
+    // The first passkey replaces the providers.
+    await click("#add");
+    await logIn("form", "jane");
+    await shows("Click again");
+    await click("#add");
+    await shows("your recovery key: ");
+    await click("#logout");
+    await shows("logged out");
+    await click("#form");
+    await logIn("form", "jane");
+    await shows("passkey_required");
+    await click("#login");
+    await shows(`${people.jane} by passkey`);
+    await click("#logout");
+    await shows("logged out");
+
+    // Another identity confirms nothing. The right one deletes the account and revokes the permission.
+    await click("#redirect");
+    await logIn("redirect", "bob");
+    await shows(`${people.bob} by external`);
+    await click("#delete");
+    await logIn("redirect", "eve");
+    await shows("external_identity_refused");
+    assert.equal(printed.includes("revoked"), false);
+    await click("#delete");
+    await logIn("redirect", "bob");
+    await shows("logged out");
+    await until("the revocation", () => printed.includes("provider redirect: a token was revoked"));
+    await click("#redirect");
+    await logIn("redirect", "bob");
+    await shows("by external");
+    assert.notEqual((await out()).split(" by ")[0], people.bob, "a new account");
     console.log("all ok");
   } else {
   await send("Page.navigate", { url });

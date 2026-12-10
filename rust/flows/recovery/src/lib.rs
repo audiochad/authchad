@@ -37,7 +37,7 @@ pub const EMAIL_CHANGED: &str = "email_changed";
 pub const EMAIL_SIGN_IN: &str = "email_sign_in";
 /// A code that confirms an action: `data` is `<action> <code> <minutes>`, and a secret.
 pub const EMAIL_CONFIRM: &str = "email_confirm";
-pub use auth_chad_core::outbox::PASSKEY_CHANGED;
+pub use auth_chad_core::outbox::{IDENTITY_CHANGED, PASSKEY_CHANGED};
 
 async fn active(reader: &impl Reader, user: UserId) -> Result<Stored<User>, Error> {
     reader.get::<User>(&[user.store()]).await?.filter(|u| !u.row.disabled).ok_or_else(|| Code::Forbidden.into())
@@ -73,6 +73,8 @@ pub enum Mail<'a> {
     Changed { to: &'a str, new: &'a str },
     /// A passkey was added to the account of `to` (`added`), or removed from it. No link.
     Passkey { to: &'a str, added: bool },
+    /// The provider `issuer` can sign in to the account of `to` from now on (`added`), or not any more. No link.
+    Identity { to: &'a str, issuer: &'a str, added: bool },
     /// An entry that the application queued with [`queue`], of its own kind.
     App { kind: &'a str, to: &'a str, data: &'a str },
 }
@@ -103,6 +105,10 @@ fn read(row: &Outbox) -> Option<Mail<'_>> {
         }
         EMAIL_KNOWN => Some(Mail::Known { to: &row.to, purpose: &row.data }),
         EMAIL_CHANGED => Some(Mail::Changed { to: &row.to, new: &row.data }),
+        IDENTITY_CHANGED => {
+            let (change, issuer) = row.data.split_once(' ')?;
+            Some(Mail::Identity { to: &row.to, issuer, added: change == "added" })
+        }
         PASSKEY_CHANGED => Some(Mail::Passkey { to: &row.to, added: row.data == "added" }),
         kind => Some(Mail::App { kind, to: &row.to, data: &row.data }),
     }
@@ -112,9 +118,33 @@ fn read(row: &Outbox) -> Option<Mail<'_>> {
 /// it can have a secret. Any number of senders can run at once: each entry has a lease of a minute from the time it is
 /// claimed, so the clock is read for each entry. A send that takes longer can happen twice.
 pub async fn deliver<S: Store>(store: &S, mailer: &impl Mailer, clock: &impl Clock) -> Result<u32, Error> {
-    let mut sent = 0;
+    deliver_pass(store, mailer, clock, |_| true, Pass { limit: u32::MAX, ends_at_failure: false }).await
+}
+
+/// When a pass of [`deliver_pass`] stops. What is left waits for the next one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Pass {
+    /// The most entries that it tries.
+    pub limit: u32,
+    /// Stop after an entry that failed. It has a lease for a minute, so the next pass goes on with another one.
+    pub ends_at_failure: bool,
+}
+
+/// [`deliver`] for the kinds that `wanted` accepts, so that slow work does not delay the mails.
+pub async fn deliver_pass<S: Store>(
+    store: &S,
+    mailer: &impl Mailer,
+    clock: &impl Clock,
+    wanted: impl Fn(&str) -> bool + Send,
+    pass: Pass,
+) -> Result<u32, Error> {
+    let (mut sent, mut tried) = (0, 0);
     for attempts in (0..MAX_ATTEMPTS).rev() {
-        for entry in store.find_by::<Outbox>("attempts", attempts.store()).await? {
+        let waiting = store.find_by::<Outbox>("attempts", attempts.store()).await?;
+        for entry in waiting.into_iter().filter(|e| wanted(&e.row.kind)) {
+            if tried >= pass.limit {
+                return Ok(sent);
+            }
             let Some(mail) = read(&entry.row) else { continue };
             let now = clock.now();
             let name = format!("outbox.{}", b64(&entry.row.id));
@@ -125,6 +155,7 @@ pub async fn deliver<S: Store>(store: &S, mailer: &impl Mailer, clock: &impl Clo
                 Err(CommitError::Stale(_) | CommitError::Duplicate(_)) => continue,
                 Err(e) => return Err(e.into()),
             }
+            tried += 1;
             let done = mailer.send(mail).await;
             if done || attempts + 1 == MAX_ATTEMPTS {
                 let last = Stored { row: claimed, version: entry.version + 1 };
@@ -134,6 +165,9 @@ pub async fn deliver<S: Store>(store: &S, mailer: &impl Mailer, clock: &impl Clo
                 }
             }
             sent += u32::from(done);
+            if !done && pass.ends_at_failure {
+                return Ok(sent);
+            }
         }
     }
     Ok(sent)
@@ -334,14 +368,16 @@ pub async fn undo(
     let held = owner.row.hold_until.is_some_and(|until| ctx.now < until);
     let at = owner.row.recovered_at.filter(|_| held).ok_or(Code::NotFound)?;
     let all = auth_chad_passkey::list(reader, user).await?;
-    let mine = all.iter().find(|p| p.row.id == session.row.credential).ok_or(Code::Forbidden)?;
+    let by_passkey = session.row.method == Method::Passkey;
+    let mine = all.iter().find(|p| by_passkey && p.row.id == session.row.credential).ok_or(Code::Forbidden)?;
     if mine.row.created >= at {
         return Err(Code::Forbidden.into());
     }
     let mut writes =
         Vec::from([owner.replace(User { hold_until: None, recovered_at: None, ..owner.row.clone() }), mine.require()]);
     for passkey in all.iter().filter(|p: &&Stored<Passkey>| p.row.created >= at) {
-        for s in reader.find_by::<Session>("credential", passkey.row.id.clone().store()).await? {
+        let opened = reader.find_by::<Session>("credential", passkey.row.id.clone().store()).await?;
+        for s in opened.into_iter().filter(|s| s.row.method == Method::Passkey) {
             writes.push(Write::delete_where::<Token>("session", s.row.id.store()));
             writes.push(s.delete());
         }

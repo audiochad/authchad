@@ -31,6 +31,7 @@ flowchart LR
 | Other apps (for example an AI assistant) that read data for a user | OAuth with consent, short tokens, limited scopes |
 | A way back after a lost phone | A recovery key, recovery by tenant owners, or email (unavailable with end-to-end encryption) |
 | People who do not want a passkey | Sign-in by email link, off by default and weaker: whoever controls the mailbox controls the account |
+| Sign in with Apple or Google | Sign-in with another provider, off by default and weaker: that provider can open the account |
 | Organizations with members | Tenants and memberships, with your own columns such as a role |
 | Data that the server must not read | End-to-end encryption keys that only a passkey or the recovery key can open |
 | Growth from one machine to many | The same program on one process or many; see [Scaling](scaling.md) |
@@ -40,7 +41,6 @@ flowchart LR
 | Not for | Reason and alternative |
 |---|---|
 | Password logins, SMS codes, authenticator-app codes | They can be phished or copied. A password can be checked once, to move an old account to a passkey |
-| "Log in with another company" as the only proof | That company would control the account. authchad accepts it as extra proof of identity only |
 | Roles, permissions, sharing rules | These are authorization. Your application decides them with its own data |
 | A hosted login service | authchad runs inside your program, on your database |
 | SAML, old OAuth grants, a choice of algorithms | Each adds attack surface or allows downgrade attacks. There is one strict profile |

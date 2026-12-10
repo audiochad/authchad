@@ -94,7 +94,8 @@ export async function stepUp(action) {
 }
 
 // Adds a passkey. Needs a recent passkey. The first one of an account takes `proof`, the `{ state, code }` of
-// `confirmByEmail("add_passkey")`. A new session then replaces this one, and the answer can have a `recovery_key` to show once, as at a signup.
+// `confirmByEmail("add_passkey")`, or `{ external: true }` after `confirmWithProvider`. A new session then replaces this
+// one, and the answer can have a `recovery_key` to show once, as at a signup.
 export async function addPasskey({ userName, displayName, proof }) {
   const options = await call("POST", "passkeys/start", { user_name: userName, display_name: displayName }, proofHeaders(proof));
   return finishNew("passkeys", options);
@@ -114,11 +115,15 @@ export const signInWithCode = ({ state, code, app }) => call("POST", "sign-in/em
 // Mails a code that confirms one action, for a person without a passkey. The answer has a `state`.
 export const confirmByEmail = (action) => call("POST", "confirm/email", { action });
 
-// The header that carries the code to the route of that action, for `fetch`. It works once.
-export const proofHeaders = (proof) => (proof ? { "email-proof": `${proof.state}:${proof.code.replace(/[^0-9A-Za-z]/g, "")}` } : {});
+// The headers that carry a proof to the route of its action, for `fetch`. It works once. `proof` has the `state` and `code`
+// of a mail, or `external: true` after `confirmWithProvider`, or all of them.
+export const proofHeaders = (proof) => ({
+  ...(proof?.code === undefined ? {} : { "email-proof": `${proof.state}:${proof.code.replace(/[^0-9A-Za-z]/g, "")}` }),
+  ...(proof?.external ? { "external-proof": "cookie" } : {}),
+});
 
 // Deletes the account, if the application has it. `confirm` is the identifier as the person typed it. Needs a recent
-// passkey, or the `proof` of `confirmByEmail("delete_account")` if the application accepts it.
+// passkey, or the `proof` of `confirmByEmail("delete_account")` or `confirmWithProvider` if the application accepts it.
 export const deleteAccount = ({ confirm, app, proof }) => call("POST", "me/delete", { confirm, app }, proofHeaders(proof));
 
 // The logged-in user, or null.
@@ -302,16 +307,38 @@ export async function recoverWithKey({ identifier, displayName, key }) {
   }
 }
 
-// Goes to another provider. `purpose` is "signup", "link" or "refresh". The browser comes back to the page of
+// Goes to another provider. `purpose` is "signup", "link", "refresh" or "sign_in". The browser comes back to the page of
 // `with_external`, with `?purpose=` or `?error=`.
 export async function external(provider, purpose) {
   const { redirect } = await call("POST", `external/${provider}/start`, { purpose });
   location.assign(redirect);
 }
 
-export const linkExternal = () => call("POST", "external/link");
+// Sign-in with another provider, if the application has it: the browser comes back with `?purpose=sign_in`.
+export const signInWithProvider = (provider) => external(provider, "sign_in");
+
+// Opens the session after `?purpose=sign_in`. The page can do it when it opens. An application that knows the person can
+// refuse: after a proof of the account, `linkExternal` links the same login to it.
+export const finishSignIn = (app) => call("POST", "sign-in/external", { app });
+
+// A new login at a provider that confirms one action, for a person without a passkey and without an address. The browser comes back
+// with `?purpose=confirm`; then call the route of the action with the proof `{ external: true }`. It is also how a deletion
+// revokes the permission at the provider. The answer is `false`, and the browser stays, if the login would not be the
+// proof: the account has a passkey or an address for that. `anyway` goes there too, for the revocation.
+export async function confirmWithProvider(provider, action, { anyway = false } = {}) {
+  const { redirect, proves } = await call("POST", `external/${provider}/start`, { purpose: "confirm", action });
+  if (!proves && !anyway) return false;
+  location.assign(redirect);
+  return true;
+}
+
+// Links the login of `?purpose=link`, or of a sign-in that the application refused. Needs a recent passkey, or a `proof` of
+// "link_identity".
+export const linkExternal = (proof) => call("POST", "external/link", undefined, proofHeaders(proof));
 export const externals = () => call("GET", "external");
-export const unlinkExternal = (issuer, subject) => call("POST", "external/unlink", { issuer, subject });
+// Needs a recent passkey, or a `proof` of "unlink_identity". `last_sign_in`: it is the only way into the account.
+export const unlinkExternal = (issuer, subject, proof) =>
+  call("POST", "external/unlink", { issuer, subject }, proofHeaders(proof));
 
 // Sees the application as another user, for support. Needs a recent passkey. `session()` then has `view`: show it.
 export const viewAs = (user) => call("POST", "view", { user });

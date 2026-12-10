@@ -184,8 +184,8 @@ impl Proved {
 
     /// For sign-in code without a passkey. The session that it opens has no passkey use, so it is never fresh.
     #[doc(hidden)]
-    pub fn without_passkey(user: UserId, method: WithoutPasskey) -> Self {
-        Self { method: method.into(), ..Self::assert(user, Vec::new(), UnixTime(0)) }
+    pub fn without_passkey(user: UserId, method: WithoutPasskey<'_>) -> Self {
+        Self { method: method.into(), ..Self::assert(user, method.credential(), UnixTime(0)) }
     }
 
     /// For signup code: the issuer that gave the permission. Its row is in the same commit, so a reader cannot see it.
@@ -220,7 +220,7 @@ impl Proved {
         self.method
     }
 
-    /// The ID of the passkey. Empty for another [`Method`].
+    /// The ID of the passkey, or [`external_credential`](crate::external_credential). Empty for an email link.
     pub fn credential(&self) -> &[u8] {
         &self.credential
     }
@@ -273,6 +273,89 @@ impl EmailProof {
 
     pub fn action(&self) -> &str {
         &self.action
+    }
+}
+
+/// A person without a passkey confirmed one action of one session with a new login at another provider. It is no [`Fresh`],
+/// as an [`EmailProof`]. Only the code for other providers makes one, and it works once.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ProviderProof {
+    user: UserId,
+    session: SessionId,
+    action: String,
+    issuer: String,
+    credential: Vec<u8>,
+}
+
+impl ProviderProof {
+    /// For authentication code and tests. An application never calls this.
+    #[doc(hidden)]
+    pub fn assert(user: UserId, session: SessionId, action: &str, issuer: &str, subject: &str) -> Self {
+        let credential = crate::external_credential(issuer, subject);
+        Self { user, session, action: action.into(), issuer: issuer.into(), credential }
+    }
+
+    pub const fn user(&self) -> UserId {
+        self.user
+    }
+
+    pub const fn session(&self) -> SessionId {
+        self.session
+    }
+
+    pub fn action(&self) -> &str {
+        &self.action
+    }
+
+    pub fn issuer(&self) -> &str {
+        &self.issuer
+    }
+
+    /// The identity that proved it, as in the `credential` of a session ([`external_credential`](crate::external_credential)).
+    pub fn credential(&self) -> &[u8] {
+        &self.credential
+    }
+}
+
+/// Either proof of one action by a person without a passkey. A function that accepts both takes `impl Into<ActionProof>`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ActionProof<'a> {
+    Email(&'a EmailProof),
+    Provider(&'a ProviderProof),
+}
+
+impl ActionProof<'_> {
+    pub const fn user(&self) -> UserId {
+        match self {
+            Self::Email(p) => p.user(),
+            Self::Provider(p) => p.user(),
+        }
+    }
+
+    pub const fn session(&self) -> SessionId {
+        match self {
+            Self::Email(p) => p.session(),
+            Self::Provider(p) => p.session(),
+        }
+    }
+
+    pub fn action(&self) -> &str {
+        match self {
+            Self::Email(p) => p.action(),
+            Self::Provider(p) => p.action(),
+        }
+    }
+}
+
+impl<'a> From<&'a EmailProof> for ActionProof<'a> {
+    fn from(proof: &'a EmailProof) -> Self {
+        Self::Email(proof)
+    }
+}
+
+impl<'a> From<&'a ProviderProof> for ActionProof<'a> {
+    fn from(proof: &'a ProviderProof) -> Self {
+        Self::Provider(proof)
     }
 }
 

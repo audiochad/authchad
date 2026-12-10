@@ -24,7 +24,8 @@ copy the code, and adapt the names. The table lists the `auth-chad` crate featur
 | Email addresses as identifiers, changed with a code | [email-identity](../recipes/email-identity.md) | `axum`, `email` |
 | Sign-in with an email link, without a passkey | [email-links](../recipes/email-links.md) | `axum`, `email` |
 | Mail from the outbox, branded, over SMTP | [mail](../recipes/mail.md) | `axum`, `smtp` |
-| "Sign in with…", company login | [external-login](../recipes/external-login.md) | `axum` |
+| "Sign in with Apple", "Sign in with Google", without a passkey | [provider-sign-in](../recipes/provider-sign-in.md) | `axum`, `oidc-http` |
+| A company login in addition to a passkey | [external-login](../recipes/external-login.md) | `axum` |
 | Organizations with members (tenants) | [tenants](../recipes/tenants.md) | `axum` |
 | Data of each tenant or user in its own database | [directory](../recipes/directory.md) | `axum`, `postgres` |
 | Many processes, a load balancer, the worker | [load-balancer](../recipes/load-balancer.md) | `axum` |

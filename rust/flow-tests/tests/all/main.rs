@@ -7,6 +7,7 @@ mod oidc;
 mod passkey;
 mod place;
 mod provider;
+mod provider_sign_in;
 mod recovery;
 mod session;
 mod shared;

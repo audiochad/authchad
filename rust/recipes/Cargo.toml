@@ -9,13 +9,14 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-auth-chad = { workspace = true, features = ["axum", "client", "recovery", "oidc", "e2ee", "smtp", "sqlite", "postgres", "sea-orm"] }
+auth-chad = { workspace = true, features = ["axum", "client", "recovery", "oidc", "oidc-http", "e2ee", "smtp", "sqlite", "postgres", "sea-orm"] }
 auth-chad-testing.workspace = true
 axum.workspace = true
 tokio = { workspace = true, features = ["rt", "time"] }
 
 serde = { workspace = true, features = ["std"] }
 serde_json = { workspace = true, features = ["std"] }
+zeroize.workspace = true
 
 [lints]
 workspace = true

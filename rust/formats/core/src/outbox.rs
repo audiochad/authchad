@@ -7,6 +7,9 @@ use crate::{Ctx, Draws, Write};
 
 /// A notice that a passkey of the account was added or removed: `data` is `added` or `removed`. It has no link.
 pub const PASSKEY_CHANGED: &str = "passkey_changed";
+/// A notice that an identity that signs in to the account was linked or unlinked: `data` is `added` or `removed`, a space,
+/// and the issuer. It has no link.
+pub const IDENTITY_CHANGED: &str = "identity_changed";
 
 /// An outbox entry, for the commit of the change that sends it. `data` can be a secret: the entry is removed when it is
 /// sent.

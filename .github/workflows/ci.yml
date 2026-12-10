@@ -61,7 +61,7 @@ jobs:
           cargo clippy --quiet -p auth-chad-wasm --target wasm32-unknown-unknown -- -D warnings
       - name: each feature builds alone
         run: |
-          for f in passkey session signup recovery device api-key provider rs256-sign oidc e2ee client sqlite postgres sea-orm axum; do
+          for f in passkey session signup recovery device api-key provider rs256-sign oidc oidc-http e2ee client sqlite postgres sea-orm axum; do
             cargo check --quiet -p auth-chad --no-default-features --features $f
           done
 
@@ -90,6 +90,7 @@ jobs:
           workspaces: rust
       - run: cargo build -p example-minimal
       - run: CHROMIUM=google-chrome node examples/minimal/e2e/run.mjs
+      - run: CHROMIUM=google-chrome node examples/minimal/e2e/run.mjs providers
 
   js:
     runs-on: ubuntu-latest
