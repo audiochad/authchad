@@ -283,7 +283,20 @@ async fn version_9_gets_the_method_of_sessions_and_the_revocation_of_identities(
         expires: UnixTime(9),
     };
     let store = SqliteStore::create(&path, &prefix, 1, &[]).unwrap();
-    store.commit(vec![Write::insert(old.clone())]).await.unwrap();
+    let token = |n: u8, session| auth_chad_core::rows::Token {
+        hash: [n; 32],
+        kind: auth_chad_core::rows::TokenKind::Cookie,
+        tenant: Tenant::ROOT,
+        user: Some(UserId([1; 16])),
+        device: None,
+        session: Some(SessionId(session)),
+        grant: None,
+        jkt: None,
+        used: false,
+        expires: UnixTime(9),
+    };
+    let rows = [Write::insert(old.clone()), Write::insert(token(1, [2; 16])), Write::insert(token(2, [3; 16]))];
+    store.commit(rows.into()).await.unwrap();
     drop(store);
     let conn = Connection::open(&path).unwrap();
     let back = "ALTER TABLE auth_sessions DROP COLUMN method; ALTER TABLE auth_identities DROP COLUMN revoked; \
@@ -308,6 +321,9 @@ async fn version_9_gets_the_method_of_sessions_and_the_revocation_of_identities(
         AND type = 'index' AND sql IS NOT NULL ORDER BY name)";
     let names: String = conn.query_row(indexes, [], |r| r.get(0)).unwrap();
     assert_eq!(names, "auth_tokens_device,auth_tokens_grant,auth_tokens_session_expires,auth_tokens_user");
+    let kept: String =
+        conn.query_row("SELECT group_concat(hex(substr(hash, 1, 1))) FROM auth_tokens", [], |r| r.get(0)).unwrap();
+    assert_eq!(kept, "01", "the token without its session is gone");
     conn.execute("UPDATE auth_sessions SET method = 'later'", []).unwrap();
     assert!(store.get::<Session>(&key).await.is_err(), "an unknown method is refused");
 }

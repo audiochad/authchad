@@ -32,6 +32,16 @@ struct Mark {
 /// Indexes of version 10 that replace older ones: the table, the suffixes of the old names, and the suffix of the new one.
 const REPLACED: &[(&Table, &[&str], &str)] = &[(Token::TABLE, &["session", "expires"], "session_expires")];
 
+/// Before version 10, the cleanup deleted a session before its tokens, so tokens could stay without their session. Such a
+/// token works for nobody, and the cleanup of version 10 finds an old one only by chance. The migration deletes them once.
+fn orphans(place: &str, prefix: &Prefix) -> String {
+    let (tokens, sessions) = (prefix.name("tokens"), prefix.name("sessions"));
+    format!(
+        "DELETE FROM {place}\"{tokens}\" AS t WHERE t.\"session\" IS NOT NULL \
+         AND NOT EXISTS (SELECT 1 FROM {place}\"{sessions}\" s WHERE s.\"id\" = t.\"session\");\n"
+    )
+}
+
 /// Nullable columns that every migration adds.
 const OPTIONAL: &[(&Table, &str)] = &[(ExternalIdentity::TABLE, "revoked")];
 
@@ -51,7 +61,7 @@ const OLD_SUITES: &[Mark] = &[
     Mark { table: Envelope::TABLE, column: "suite", value: "x25519", filter: "\"method\" = 'device'" },
 ];
 
-/// Migrations add, except that version 10 replaces two indexes ([`REPLACED`]). Version 5 existed only before a release, and has no migration.
+/// Migrations add, except that version 10 replaces two indexes ([`REPLACED`]) and deletes tokens without a session. Version 5 existed only before a release, and has no migration.
 const MIGRATIONS: &[Migration] = &[
     Migration {
         from: 4,
@@ -240,6 +250,7 @@ pub fn upgrade(dialect: Dialect, place: &str, prefix: &Prefix, from: u32) -> Opt
         let full = prefix.name(name);
         writeln!(out, "CREATE INDEX IF NOT EXISTS \"{p}{name}_{new}\" ON {place}\"{full}\" ({columns});").ok();
     }
+    out += &orphans(place, prefix);
     for m in step.marks {
         let (table, column, value, filter) = (prefix.name(m.table.name), m.column, m.value, m.filter);
         writeln!(out, "UPDATE {place}\"{table}\" SET \"{column}\" = '{value}' WHERE {filter};").ok();
@@ -312,7 +323,11 @@ mod tests {
         let revoked = "ALTER TABLE \"s\".\"auth_identities\" ADD COLUMN \"revoked\" BIGINT;\n";
         let index = "DROP INDEX IF EXISTS \"s\".\"auth_tokens_session\";\nDROP INDEX IF EXISTS \"s\".\"auth_tokens_expires\";\n\
             CREATE INDEX IF NOT EXISTS \"auth_tokens_session_expires\" ON \"s\".\"auth_tokens\" (\"session\", \"expires\");\n";
-        assert_eq!(nine, format!("{revoked}{method}{index}UPDATE \"s\".\"auth_meta\" SET \"version\" = 10;\n"));
+        let orphans = orphans("\"s\".", &Prefix::default());
+        assert_eq!(
+            nine,
+            format!("{revoked}{method}{index}{orphans}UPDATE \"s\".\"auth_meta\" SET \"version\" = 10;\n")
+        );
         assert!(
             [&up, &six, &seven, &eight]
                 .iter()

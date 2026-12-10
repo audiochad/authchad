@@ -44,7 +44,8 @@ A whole application: `rust/examples/minimal`.
 
 0.8.2 has schema version 9. The release after it has schema version 10, also for an application without email links. It adds the required column
 `method` to the sessions, and the optional column `revoked` to the identities. The sessions that exist get `passkey`, and nobody has to log in again.
-It also replaces the indexes of `auth_tokens` on `session` and on `expires` with one index on both.
+It also replaces the indexes of `auth_tokens` on `session` and on `expires` with one index on both, and deletes the tokens
+whose session is gone. Sign-ins and other writes wait while this step runs: on PostgreSQL, about 1 s for a million tokens.
 
 1. **Upgrade the tables, as a deploy step.** Run `SqliteStore::create` or `auth_chad::postgres::migrate`, or the SQL of
    `auth-chad schema sqlite --from 9` (or `postgres`). With SeaORM, add a new migration that calls
