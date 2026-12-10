@@ -54,6 +54,27 @@ cd loco && cargo fmt --all && cargo clippy --workspace --all-targets -- -D warni
 One crate: `cargo nextest run -p <crate> --all-features` in `rust`. The PostgreSQL tests check nothing without
 `AUTH_CHAD_TEST_PG`. A new file in a `tests/all` directory needs its `mod` line in `tests/all/main.rs`.
 
+## Docs gate
+
+`scripts/docs_gate.py` lists the docs that a change usually needs and checks that they changed. Its rules are a table
+at the top of the script: for example a flow expects `spec/`, a table `docs/wiki/data.md`, a new crate `map.md`. The
+workflow `docs` runs it on each pull request, and again when you edit the body.
+
+```sh
+python3 scripts/docs_gate.py                 # the commits of this branch against origin/main
+python3 scripts/docs_gate.py BASE HEAD       # another range
+```
+
+If an expected doc stays right, give the reason in a commit message or the pull request body, one line each:
+
+```text
+Docs-skip: spec/10-storage.md: the SQL text changes, the storage rules do not
+Docs-skip: flow-rules: a refactor with the same behavior
+Docs-skip: all: tests only
+```
+
+The key is a doc from the output, a rule name or `all`. A rule that is wrong often is a bug: change the table.
+
 ## Releases
 
 Add a line to `CHANGELOG.md` for each change that a user of the crates or the spec notices. A release bumps the workspace version, moves the lines under a new heading with the date, and tags `vX.Y.Z` on main.
