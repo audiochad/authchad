@@ -12,7 +12,7 @@ the users' identity keys.
 | Phisher with a look-alike page | Show any page, relay messages live | Log in as the user | Passkeys are bound to the RP ID and origin |
 | Thief of a database copy | Read every row | Log in, or call an API | Public keys and hashes only; no reusable secret at rest |
 | Thief of a log | Read metadata | Log in | The library writes no logs; tokens are never in URLs, except single-use links |
-| Thief of a first-party token | Replay it | Use it | DPoP with server nonces |
+| Thief of a first-party token | Replay it | Use it, or renew the session with it when it is expired | DPoP with server nonces |
 | Thief of a session cookie | Use it until it ends | Change credentials, stay forever | Short life, hashed, fresh proof for sensitive actions |
 | Thief of a connected-app token | Use its scopes at one audience until it ends | Change the account, use another API, renew after reuse | Audience, scope, one-use refresh tokens |
 | Thief of an API key | Use its scopes until it ends or the owner ends it | Change the account, reach a first-party route | Off by default, own level, hashed, at most 90 days, last use and address shown |

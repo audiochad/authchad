@@ -158,9 +158,14 @@ impl Store for MemStore {
         let mut tables = self.tables.lock().unwrap();
         let mut removed = 0;
         for table in TABLES {
-            let (Some(at), Some(rows)) = (table.position("expires"), tables.get_mut(table.name)) else { continue };
+            let Some(at) = table.position("expires") else { continue };
+            let over = |v: &[Value]| matches!(v[at], Value::Int(e) if e <= i64::try_from(now.0).unwrap());
+            // `sessions` comes before `tokens`, so the ones that are left live.
+            let renews = table.position("session").map(|at| (at, tables.get("sessions").cloned().unwrap_or_default()));
+            let kept = |v: &[Value]| renews.as_ref().is_some_and(|(at, s)| s.contains_key(&v[*at..=*at]));
+            let Some(rows) = tables.get_mut(table.name) else { continue };
             let before = rows.len();
-            rows.retain(|_, (v, _)| !matches!(v[at], Value::Int(e) if e <= i64::try_from(now.0).unwrap()));
+            rows.retain(|_, (v, _)| !over(v) || kept(v));
             removed += (before - rows.len()) as u64;
         }
         Ok(removed)

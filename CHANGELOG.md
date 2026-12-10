@@ -10,6 +10,11 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", fea
 
 ## Unreleased
 
+- **A key-bound session renews after time without use** (spec 04 and 10). The cleanup deleted the expired access token, and
+  the renewal needs it: an application that was idle for more than 15 minutes had to sign in again, although a native
+  session lives for 90 days. An expired token now stays until its session ends, and only renews it. A renewal deletes the
+  older ones. No schema change. **Your own `Store` must keep these rows in `prune`:** the new conformance test
+  `pruning_keeps_what_renews_a_session` checks it.
 - **Sign-in with another provider, as an opt-in** (spec 20, decision 008, recipe `provider-sign-in`): `Config::with_provider_sign_in`
   turns it on for one issuer, for example Apple or Google. The account is found by issuer and subject, never by an address.
   The session has the method `external`, the limits of a session without a passkey, and is never fresh. Off by default,

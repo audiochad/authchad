@@ -278,7 +278,8 @@ Ed25519 only is refused, except on the upgrade route.
 
 `work(&auth)` runs every few seconds, in the web process or in a separate worker process. It:
 
-- removes expired rows (limits, single-use marks, sessions, codes);
+- removes expired rows (limits, single-use marks, sessions, codes). An expired token whose session lives stays, so that an
+  application that was not used for days can renew its session;
 - sends mail from the outbox and retries failures: the library's own mail, and the entries that your application
   queues with `queue` in the commit of its change, which reach `Hooks::send` as `Mail::App`. `auth-chad-mail` renders
   a message from templates and sends it over SMTP (feature `smtp`), with a timeout below the lease;

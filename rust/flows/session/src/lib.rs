@@ -26,6 +26,8 @@ use serde::{Deserialize, Serialize};
 const ENTER_CODE_SECS: u64 = 60;
 /// A cookie session is renewed at most this often, so that reads stay reads.
 const TOUCH_SECS: u64 = 300;
+/// Most tokens of one session that stay beside the one that renews it and the new one.
+const OTHER_TOKENS: usize = 50;
 /// How old a company login may be, if a policy requires one.
 pub const EXTERNAL_MAX_AGE_SECS: u64 = 24 * 60 * 60;
 
@@ -512,7 +514,8 @@ pub async fn authenticate_cookie(
     Ok(Decision { out: first_party(&session.row, Binding::Cookie), writes })
 }
 
-/// A new access token for a key-bound session. The old token may be expired.
+/// A new access token for a key-bound session. The old token may be expired: the store keeps it while the session lives
+/// ([`auth_chad_core::Store::prune`]). It stays, so that a client that did not get the answer can ask again.
 pub async fn renew(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
@@ -526,10 +529,21 @@ pub async fn renew(
     still_member(ctx, reader, session.row.user).await?;
     still_without_passkey(ctx, reader, &session.row).await?;
     let next = draws.token("token");
-    let mut writes =
-        Vec::from([session.replace(renewed(ctx, &session.row)), Write::insert(token_row(ctx, &next, &session.row))]);
+    let mut writes = superseded(ctx, reader, id, &t).await?;
+    writes.push(session.replace(renewed(ctx, &session.row)));
+    writes.push(Write::insert(token_row(ctx, &next, &session.row)));
     writes.extend(renew_root(ctx, reader, &session.row).await?);
     Ok(Decision { out: opened(ctx, &session.row, next), writes })
+}
+
+/// Deletes the expired tokens of a session, except the one that renews it now, and the oldest ones above a limit. Others
+/// that still work stay: parts of one application can renew at the same time.
+async fn superseded(ctx: &Ctx<'_>, reader: &impl Reader, id: SessionId, by: &Token) -> Result<Vec<Write>, Error> {
+    let mut others = reader.find_by::<Token>("session", Some(id).store()).await?;
+    others.retain(|t| t.row.hash != by.hash);
+    others.sort_by_key(|t| core::cmp::Reverse(t.row.expires));
+    let old = others.iter().enumerate().filter(|(i, t)| *i >= OTHER_TOKENS || t.row.expires <= ctx.now);
+    Ok(old.map(|(_, t)| t.delete()).collect())
 }
 
 /// Work in a tenant keeps the root session alive too: a person can stay on a tenant's host for days.
