@@ -5,10 +5,10 @@ version (0.x) may change the API. The spec has its own draft number and profile 
 a git tag `vX.Y.Z`. Depend on a tag:
 
 ```toml
-auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.1", features = ["axum", "sqlite"] }
+auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", features = ["axum", "sqlite"] }
 ```
 
-## Unreleased
+## 0.8.2 (2026-12-10)
 
 - **Security: a credential that is added at the same moment as the undo of a recovery does not survive** (spec 06). A
   passkey, a device or an external identity could stay in the account if its request and the undo ran at the same time.

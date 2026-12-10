@@ -4,7 +4,7 @@ A new application: `auth-chad new <dir>` (add `--postgres` for PostgreSQL) write
 
 ```toml
 [dependencies]
-auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.1", features = ["axum", "sqlite"] }
+auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", features = ["axum", "sqlite"] }
 ```
 
 ```rust,no_run
