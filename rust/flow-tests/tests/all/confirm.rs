@@ -598,3 +598,21 @@ fn a_proof_names_the_device_code_in_any_spelling() {
         assert_eq!(done(&w, d.unwrap()).await.unwrap().unwrap().scope, "read write");
     });
 }
+
+/// A mail shows every scope that its code approves: a list too long for it gets no mail, and is never cut.
+#[test]
+fn a_mail_never_hides_a_scope() {
+    block_on(async {
+        let w = world(EmailLinks { approve_access: true, ..EmailLinks::default() }).await;
+        let jane = who(&w, &log_in(&w, JANE).await).await.unwrap();
+        let many: Vec<String> = (0..200).map(|n| format!("scope{n:03}")).collect();
+        let scopes = many.join(" ");
+        let action = auth_chad_core::proof::consent_action("r1", &[&scopes]);
+        let about = About::ConnectApp { app: "Agent", scopes: &scopes };
+        let asked = start(&w.ctx(), &w.store, &mut w.draws(), &Outbox, &jane, &action, Some(about)).await;
+        assert_eq!(code(asked), Some(Code::InvalidRequest));
+        let few = About::ConnectApp { app: "Agent", scopes: &scopes[..99] };
+        let asked = start(&w.ctx(), &w.store, &mut w.draws(), &Outbox, &jane, &action, Some(few)).await;
+        assert!(asked.is_ok(), "a short list");
+    });
+}

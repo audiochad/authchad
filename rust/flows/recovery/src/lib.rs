@@ -86,8 +86,9 @@ pub trait Mailer: Sync {
 }
 
 /// What the code of [`Mail::Confirm`] approves. `name`, `scopes` and `app` are untrusted text, chosen by the person or by
-/// an app: escape them, and show them as quoted text, never as a link. They have no control or invisible characters,
-/// and at most [`MAX_SHOWN`] characters each.
+/// an app: escape them, and show them as quoted text, never as a link. They have no control or invisible characters.
+/// `name` and `app` have at most [`MAX_SHOWN`] characters. `scopes` are never cut: a mail must show every scope that its
+/// code approves, so a list that does not [`fit`](About::fits) gets no mail.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum About<'a> {
     /// A new API key: its name, its scopes with a space between them, and its lifetime in seconds.
@@ -96,8 +97,10 @@ pub enum About<'a> {
     ConnectApp { app: &'a str, scopes: &'a str },
 }
 
-/// The most characters of a text in [`About`]. A longer one ends with `…`.
+/// The most characters of a name in [`About`]. A longer one ends with `…`.
 pub const MAX_SHOWN: usize = 100;
+/// The most characters of the scopes in [`About`].
+pub const MAX_SCOPES: usize = 1000;
 
 impl<'a> About<'a> {
     /// The kind of the action, the start of its name: `api_key` or `connect_app`.
@@ -108,13 +111,20 @@ impl<'a> About<'a> {
         }
     }
 
-    /// The lines of an outbox entry after its first one. The texts come last, cleaned, one on each line.
+    /// Can a mail show these details? The scopes fit in [`MAX_SCOPES`] characters, without control or invisible ones.
+    pub fn fits(&self) -> bool {
+        let (Self::ApiKey { scopes, .. } | Self::ConnectApp { scopes, .. }) = self;
+        scopes.chars().count() <= MAX_SCOPES && !scopes.chars().any(|c| c.is_control() || invisible(c))
+    }
+
+    /// The lines of an outbox entry after its first one. The texts come last, one on each line: names cleaned and cut,
+    /// scopes as they are (check [`fits`](About::fits) first).
     pub fn lines(&self) -> String {
         match self {
             Self::ApiKey { name, scopes, lifetime } => {
-                format!("api_key\n{lifetime}\n{}\n{}", shown(scopes), shown(name))
+                format!("api_key\n{lifetime}\n{scopes}\n{}", shown(name))
             }
-            Self::ConnectApp { app, scopes } => format!("connect_app\n{}\n{}", shown(scopes), shown(app)),
+            Self::ConnectApp { app, scopes } => format!("connect_app\n{scopes}\n{}", shown(app)),
         }
     }
 

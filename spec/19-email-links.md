@@ -116,6 +116,8 @@ user code and the granted scopes. The server computes the action from them. A na
 row, and a scope that the app did not ask for is `invalid_scope`; a user code counts as a typed code. The mail has the
 details, so the person sees what the code approves. The names are untrusted text: the server removes control and
 invisible characters and keeps at most 100† characters of each, and the mail shows them as quoted text, never as a link.
+The scopes are never cut: a list of more than 1,000† characters, or with a control or invisible character, gets no mail
+(`invalid_request`).
 
 The code has the form of a sign-in code, from a MAC over the purpose, the account, the session, the action and the
 challenge. It works for 10 minutes†, in that session only. The server commits its single-use mark before the action runs,
