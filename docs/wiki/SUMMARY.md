@@ -75,4 +75,5 @@
     - [Post-quantum plan](docs/decisions/006-hybrid-device-envelope.md)
     - [Email links](docs/decisions/007-email-links.md)
     - [Sign-in with another provider](docs/decisions/008-provider-sign-in.md)
+    - [Device flow of connected apps](docs/decisions/009-app-device-flow.md)
 - [Index for agents](docs/wiki/INDEX.md)

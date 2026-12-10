@@ -283,18 +283,27 @@ table! {
     }
 }
 
-text_enum! { CodeKind { Request => "request", Code => "code", Enter => "enter", SignIn => "sign_in" } }
+text_enum! {
+    CodeKind {
+        Request => "request",
+        Code => "code",
+        Enter => "enter",
+        SignIn => "sign_in",
+        DeviceCode => "device_code",
+        UserCode => "user_code",
+    }
+}
 
 table! {
-    /// Pushed authorization requests, authorization codes, codes that enter a tenant on its own host, and emailed
-    /// sign-in links.
+    /// Pushed authorization requests, authorization codes, codes that enter a tenant on its own host, emailed sign-in
+    /// links, and the device flow of connected apps.
     AuthCode = "codes", unique(), index(user, expires) {
         key { hash: [u8; 32] }
         kind: CodeKind,
         tenant: Tenant,
         user: Option<UserId>,
         client: String,
-        /// The request, as JSON. For a sign-in link, the address.
+        /// The request, as JSON. For a sign-in link, the address. For a device code, its user code and the last poll.
         data: String,
         /// Set when the code was used, so that reuse revokes the grant.
         grant: Option<GrantId>,

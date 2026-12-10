@@ -16,7 +16,7 @@ the users' identity keys.
 | Thief of a session cookie | Use it until it ends | Change credentials, stay forever | Short life (longer with [long passkey sessions](#long-passkey-sessions)), hashed, fresh proof for sensitive actions |
 | Thief of a connected-app token | Use its scopes at one audience until it ends | Change the account, use another API, renew after reuse | Audience, scope, one-use refresh tokens |
 | Thief of an API key | Use its scopes until it ends or the owner ends it | Change the account, reach a first-party route | Off by default, own level, hashed, at most 90 days, last use and address shown |
-| Malicious connected app | Ask for consent | Get more than the consent, pose as another app | Verified client identity, exact redirect URIs, consent page |
+| Malicious connected app | Ask for consent | Get more than the consent, pose as another app | Verified client identity, exact redirect URIs, consent page. With the [device flow of connected apps](#device-flow-of-connected-apps), it can choose any name |
 | Owner of a mailbox | Receive links | Log in silently, remove the owner's passkeys | Delay, notices, cancel, frozen credential removal. With [sign-in by email link](#sign-in-by-email-link), the mailbox opens accounts without a passkey |
 | Malicious identity provider | Claim any identity | Log in without the passkey | A claim is no login. With [sign-in with another provider](#sign-in-with-another-provider), that provider opens the accounts without a passkey that are linked to it |
 | Tenant administrator | Set rules, remove members | Log in as a member, weaken a rule, see another tenant | Policies tighten only; tenant in every key |
@@ -36,7 +36,8 @@ the users' identity keys.
 - **A compromised passkey provider.** A synced passkey is as strong as the account that syncs it. A policy can require
   passkeys that do not sync.
 - **A user who approves a device that is not theirs.** RFC 8628 can be phished. The approval page shows the device key's
-  fingerprint and where the request came from, and the user must compare it.
+  fingerprint and where the request came from, and the user must compare it. The
+  [device flow of connected apps](#device-flow-of-connected-apps) has no fingerprint.
 - **Denial of service** beyond rate limits.
 - **A quantum computer against a stored `x25519` envelope**, until the device moves to `xwing`, and against the
   classical signature keys (passkeys, device keys, the recovery key verifier) once such a computer exists. See
@@ -112,6 +113,32 @@ credential of an account without a passkey.
 | The revocation endpoint does not answer | Mails do not wait for it, and the tokens of other providers wait some seconds. Five tries, then the entry is deleted. **The permission then stays** until the person removes it at the provider |
 | A deletion without a new login at the provider | It works, and revokes nothing there. The application tells the person where to remove the permission |
 
+## Device flow of connected apps
+
+Off by default ([spec 08](spec/08-provider.md#apps-without-a-browser), [decision 009](docs/decisions/009-app-device-flow.md)).
+The application that turns it on accepts that the person is the only check of who gets the tokens.
+
+| Case | Result |
+|---|---|
+| Code phishing (RFC 8628, section 5.4): an attacker starts the flow, and sends the link or the code to a victim | **Not stopped** if the victim consents. The attacker then has the granted scopes at one audience, until the victim ends the app. Passkeys do not help, because the victim is on the real page. The page shows the code, the scopes and the time, and asks if the person started this. A code lives 15 minutes, and write scopes need a fresh login. The event and the list of apps show the grant |
+| The attacker gets more than the scopes | Refused: the token is never first-party, so it changes no credential, session, device or consent |
+| An app registers with the name of a known app | **Not stopped**: anybody can register any name. The page says that the name is not verified. Hidden characters are removed from the name |
+| An app registers with the redirect address of a known app, so that the page shows its host | The page gets no redirect address |
+| An app uses the `client_id` of a known app with a metadata document | Refused: only registered clients can start. In this flow nothing would bind the host name of the document to the app |
+| An app uses the `client_id` of another registered app | Possible: a public client has no secret. A registration proves nothing, so nothing is gained |
+| An app without a redirect address at the authorization endpoint | Refused: no address matches |
+| A first-party client ID in this flow | Refused: `invalid_client` |
+| A code of one device flow in the other one | Unknown: other rows, another label of the MAC, other routes and another page |
+| Fixation: an attacker connects the victim's app to the attacker's account, so that the app writes the victim's data there | The attacker needs the user code while it waits. Guessing is limited. **Not stopped** if the attacker sees the code and is faster: the victim's page then says `not_found`, and the app works with the wrong account |
+| Guessing user codes | 34 bits, 15 minutes, only with a login, 20 wrong codes in an hour for one account, also for guesses at the same moment. With open signup, an attacker can have many accounts; a hit only gives the fixation above |
+| Somebody starts many flows | 30 in an hour for one client address, also at the same moment, and the general limit. The rows go after 20 minutes |
+| A thief of the device code | Gets the tokens if the thief also knows the `client_id` and polls first after the consent. The poll of the app then ends the grant |
+| A thief refreshes at the moment when reuse of the code ends the grant | The end wins. The same for the authorization code, for reuse of a refresh token and for a revocation |
+| A lost answer, or two polls at once | One grant. A second use of the code ends it |
+| The person ends all sessions after the consent and before the poll, or at the moment of the consent | The consent ends too |
+| A thief of the session | Can connect an app for read scopes, as on the consent page. Write scopes need a fresh login |
+| A thief of a database copy | Hashes and MACs only. The address of the request is in the row for at most 15 minutes, if the application keeps addresses |
+
 ## Long passkey sessions
 
 Off by default ([spec 04](spec/04-sessions.md#long-passkey-sessions)). The other sign-in methods of such an application open
@@ -127,7 +154,7 @@ the same accounts for 30 days without use and one year in all.
 
 1. Sign-in by email link or with another provider, where an application turns it on.
 2. Recovery by email, where an application enables it.
-3. Device approval by a careless user.
+3. Device approval by a careless user, above all with the device flow of connected apps, where an application turns it on.
 4. API keys, where an application turns them on.
 5. Session cookies.
 6. The passkey provider's account recovery.

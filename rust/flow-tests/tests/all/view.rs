@@ -18,7 +18,10 @@ fn only_a_fresh_own_session_opens_a_view() {
         assert_eq!(who.view().unwrap().by, admin.id);
         assert_eq!(who.fresh::<900>(w.ctx().now).err(), Some(Code::Viewing.into()));
         assert_eq!(code(session::sign_link(&w.ctx(), &who, "GET", "/a")), Some(Code::Viewing));
-        assert_eq!(code(session::logout_everywhere(&w.ctx(), &mut w.draws(), &who)), Some(Code::Viewing));
+        assert_eq!(
+            code(session::logout_everywhere(&w.ctx(), &w.store, &mut w.draws(), &who).await),
+            Some(Code::Viewing)
+        );
         assert!(actions(&w.store, jane.id).await.contains(&"viewed".to_owned()));
         assert!(actions(&w.store, admin.id).await.contains(&"view_as".to_owned()));
         let own = admin.who(&w).await.unwrap();

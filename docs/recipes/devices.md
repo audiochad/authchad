@@ -1,5 +1,8 @@
 # CLIs and machines
 
+This is for the programs of your application. A program of somebody else, for example an agent that uses your MCP server,
+is a [connected app](connected-apps.md#apps-without-a-browser).
+
 Merge `auth.oauth_router()` at the root. A device makes a key, and sends it with a DPoP proof:
 
 | Step | Who | Call |

@@ -50,7 +50,7 @@ erDiagram
 |---|---|---|
 | `clients` | A connected app | Redirect URIs, keys |
 | `grants` | A user's consent to an app | Scope, audience, the key it is bound to |
-| `codes` | An authorization code, a pushed request, a code to enter a tenant, or an emailed sign-in link | Hash, single use |
+| `codes` | An authorization code, a pushed request, a code to enter a tenant, an emailed sign-in link, or the device code and the user code of a connected app | Hash, single use |
 
 ### Account recovery
 

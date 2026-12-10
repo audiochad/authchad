@@ -4,13 +4,15 @@ use alloc::vec::Vec;
 use auth_chad_core::encoding::b64;
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::{AuthCode, Client, ClientKind, CodeKind};
-use auth_chad_core::{Authenticated, Code, Ctx, Decision, Draws, Error, Reader, Stored, Write, owner, token_hash};
+use auth_chad_core::{
+    Authenticated, Code, Ctx, Decision, Draws, Error, Reader, Stored, Write, member, owner, token_hash,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::client::{allows_redirect, client};
 use crate::{Provider, Scope};
 
-const MAX_FIELD: usize = 1024;
+pub(crate) const MAX_FIELD: usize = 1024;
 const OPENID: &str = "openid";
 
 /// The parameters of an authorization request.
@@ -105,16 +107,21 @@ fn check(provider: &Provider, c: &Client, r: &Parameters) -> Result<(), Authoriz
     if !short || r.code_challenge_method != "S256" || !challenge_ok {
         return refuse(Code::InvalidRequest);
     }
-    if !provider.audiences.contains(&r.resource) {
-        return refuse(Code::InvalidTarget);
+    check_target(provider, c, &r.scope, &r.resource).map_err(AuthorizeError::Page)
+}
+
+/// The audience and the scopes that a client may ask for, in every flow.
+pub(crate) fn check_target(provider: &Provider, c: &Client, scope: &str, resource: &str) -> Result<(), Code> {
+    if !provider.audiences.iter().any(|a| a == resource) {
+        return Err(Code::InvalidTarget);
     }
     let first = c.kind == ClientKind::Configured;
     let scope_ok = |name: &str| {
         (name == OPENID && !provider.id_token_keys.is_empty())
             || provider.scope(name).is_some_and(|s| first || s.connected)
     };
-    if names(&r.scope).next().is_none() || !names(&r.scope).all(scope_ok) {
-        return refuse(Code::InvalidScope);
+    if names(scope).next().is_none() || !names(scope).all(scope_ok) {
+        return Err(Code::InvalidScope);
     }
     Ok(())
 }
@@ -205,16 +212,49 @@ pub async fn consent(ctx: &Ctx<'_>, reader: &impl Reader, provider: &Provider, i
     let (_, saved) = load(ctx, reader, id).await?;
     let r = saved.request;
     let c = client(ctx, reader, &r.client_id).await?.row;
-    let scopes: Vec<Scope> = names(&r.scope).filter_map(|n| provider.scope(n).cloned()).collect();
-    let needs_fresh = scopes.iter().any(|s| s.write);
     Ok(Consent {
         client: c,
         redirect_uri: r.redirect_uri,
         audience: r.resource,
-        scopes,
+        scopes: asked(provider, &r.scope),
         first_party: saved.first_party,
-        needs_fresh,
+        needs_fresh: needs_fresh(provider, &r.scope),
     })
+}
+
+/// The scopes that a consent page shows: everything that [`check_target`] accepts. The application describes `openid` with a
+/// scope of that name, or the page gets this text.
+pub(crate) fn asked(provider: &Provider, scope: &str) -> Vec<Scope> {
+    let openid = || Scope {
+        name: OPENID.into(),
+        description: "Sign you in, and know the ID of your account".into(),
+        connected: true,
+        write: false,
+    };
+    names(scope).filter_map(|n| provider.scope(n).cloned().or_else(|| (n == OPENID).then(openid))).collect()
+}
+
+pub(crate) fn needs_fresh(provider: &Provider, scope: &str) -> bool {
+    names(scope).any(|n| provider.scope(n).is_some_and(|s| s.write))
+}
+
+/// Checks that the person may consent to `scope`, with the proof that this needs. Every flow that gives a grant to an app
+/// asks here, and commits these writes with the consent: an operation that ends the person's access, everywhere or in the
+/// tenant, changes one of the rows.
+pub(crate) async fn consenting(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    provider: &Provider,
+    who: &Authenticated,
+    scope: &str,
+) -> Result<Vec<Write>, Error> {
+    let recent = || who.proved_at().is_some_and(|at| at.age(ctx.now) <= ctx.config.limits.fresh);
+    if needs_fresh(provider, scope) && !recent() {
+        return Err(Code::StepUp.into());
+    }
+    let owner = owner::acting(reader, who).await?;
+    let member = member::active(ctx, reader, owner.row.id).await?;
+    Ok([owner.touch()].into_iter().chain(member.map(|m| m.require())).collect())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -240,14 +280,7 @@ pub async fn decide(
         let url = answer(ctx, r, &[("error", "access_denied")]);
         return Ok(Decision { out: url, writes: [found.delete()].into() });
     }
-    if names(&r.scope).any(|n| provider.scope(n).is_some_and(|s| s.write)) {
-        let limit = ctx.config.limits.fresh;
-        let recent = who.proved_at().is_some_and(|at| at.age(ctx.now) <= limit);
-        if !recent {
-            return Err(Code::StepUp.into());
-        }
-    }
-    let owner = owner::acting(reader, who).await?;
+    let mut writes = consenting(ctx, reader, provider, who, &r.scope).await?;
     let code = draws.token("code");
     let row = AuthCode {
         hash: token_hash(&code),
@@ -262,7 +295,8 @@ pub async fn decide(
     let mut event = ctx.event(draws, Some(user), "consent");
     event.target = Some(found.row.client.clone());
     let url = answer(ctx, r, &[("code", &code)]);
-    Ok(Decision { out: url, writes: [owner.touch(), found.delete(), Write::insert(row), Write::insert(event)].into() })
+    writes.extend([found.delete(), Write::insert(row), Write::insert(event)]);
+    Ok(Decision { out: url, writes })
 }
 
 pub(crate) fn challenge(verifier: &str) -> Option<String> {
