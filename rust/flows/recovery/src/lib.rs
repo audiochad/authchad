@@ -118,16 +118,24 @@ fn read(row: &Outbox) -> Option<Mail<'_>> {
 /// it can have a secret. Any number of senders can run at once: each entry has a lease of a minute from the time it is
 /// claimed, so the clock is read for each entry. A send that takes longer can happen twice.
 pub async fn deliver<S: Store>(store: &S, mailer: &impl Mailer, clock: &impl Clock) -> Result<u32, Error> {
-    deliver_pass(store, mailer, clock, |_| true, Pass { limit: u32::MAX, ends_at_failure: false }).await
+    deliver_pass(store, mailer, clock, |_| true, Pass::default()).await
 }
 
-/// When a pass of [`deliver_pass`] stops. What is left waits for the next one.
+/// When a pass of [`deliver_pass`] stops. What is left waits for the next one. The default has no limit.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Pass {
     /// The most entries that it tries.
     pub limit: u32,
-    /// Stop after an entry that failed. It has a lease for a minute, so the next pass goes on with another one.
-    pub ends_at_failure: bool,
+    /// It starts no entry after this time. One that runs then goes on.
+    pub secs: u64,
+    /// After a failure, skip the other entries with the same `to`, and go on with the rest.
+    pub skip_failed: bool,
+}
+
+impl Default for Pass {
+    fn default() -> Self {
+        Self { limit: u32::MAX, secs: u64::MAX, skip_failed: false }
+    }
 }
 
 /// [`deliver`] for the kinds that `wanted` accepts, so that slow work does not delay the mails.
@@ -138,15 +146,19 @@ pub async fn deliver_pass<S: Store>(
     wanted: impl Fn(&str) -> bool + Send,
     pass: Pass,
 ) -> Result<u32, Error> {
-    let (mut sent, mut tried) = (0, 0);
+    let (mut sent, mut tried, started) = (0, 0, clock.now());
+    let mut failed = Vec::<String>::new();
     for attempts in (0..MAX_ATTEMPTS).rev() {
         let waiting = store.find_by::<Outbox>("attempts", attempts.store()).await?;
         for entry in waiting.into_iter().filter(|e| wanted(&e.row.kind)) {
-            if tried >= pass.limit {
+            let now = clock.now();
+            if tried >= pass.limit || started.age(now) >= pass.secs {
                 return Ok(sent);
             }
+            if failed.contains(&entry.row.to) {
+                continue;
+            }
             let Some(mail) = read(&entry.row) else { continue };
-            let now = clock.now();
             let name = format!("outbox.{}", b64(&entry.row.id));
             let Some(lease) = shared::lease(store, &name, now, now.plus(MAIL_LEASE_SECS)).await? else { continue };
             let claimed = Outbox { attempts: attempts + 1, ..entry.row.clone() };
@@ -165,8 +177,8 @@ pub async fn deliver_pass<S: Store>(
                 }
             }
             sent += u32::from(done);
-            if !done && pass.ends_at_failure {
-                return Ok(sent);
+            if !done && pass.skip_failed {
+                failed.push(entry.row.to);
             }
         }
     }

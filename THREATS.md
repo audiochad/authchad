@@ -109,7 +109,7 @@ credential of an account without a passkey.
 | The setting is turned off | Its sessions are refused at once, and its proofs too. Connected apps stay |
 | "With passkey" is on for one method and off for another | It counts as off for every provider, so the weaker method cannot go around its own switch |
 | A thief of a database copy | No token of a provider, except one that waits for its revocation, encrypted under a key that is not in the database. The rows have the subject, and an address only if the provider is authoritative for it |
-| The revocation endpoint does not answer | Mails do not wait for it. Five tries, then the entry is deleted. **The permission then stays** until the person removes it at the provider |
+| The revocation endpoint does not answer | Mails do not wait for it, and the tokens of other providers wait some seconds. Five tries, then the entry is deleted. **The permission then stays** until the person removes it at the provider |
 | A deletion without a new login at the provider | It works, and revokes nothing there. The application tells the person where to remove the permission |
 
 ## Weakest links, in order

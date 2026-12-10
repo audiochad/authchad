@@ -255,7 +255,7 @@ try {
     // The first passkey replaces the providers.
     await click("#add");
     await logIn("form", "jane");
-    await shows("Click again");
+    await shows("Click again to make the passkey. It unlinks redirect.");
     await click("#add");
     await shows("your recovery key: ");
     await click("#logout");
@@ -264,7 +264,8 @@ try {
     await logIn("form", "jane");
     await shows("passkey_required");
     await click("#login");
-    await shows(`${people.jane} by passkey`);
+    await shows(`${people.jane} by passkey, linked: form`);
+    assert.ok(!(await out()).includes("redirect"), "the page said it");
     await click("#logout");
     await shows("logged out");
 

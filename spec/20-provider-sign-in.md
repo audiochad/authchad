@@ -53,7 +53,7 @@ and `iss` where the provider sends it. The start of a sign-in needs an allowed `
 - **State.** The answer works only with the ceremony that has its `state` and its issuer. This stops login CSRF and the
   mix-up of two providers. The ID token must have the nonce of that ceremony.
 - **The checked identity** goes into a `__Host-` cookie with `SameSite=Lax` for five minutes. The answer of a form post
-  clears its ceremony. The end of the browser's session (a logout, a logout everywhere, the deletion of the account) clears all
+  clears its ceremony. The end of the browser's session (a logout, also by the ID of the own session, a logout everywhere, the deletion of the account) clears all
   the cookies of this chapter, so the next person in that browser gets no login that waits.
 - **The session** opens when the application's page asks for it, with the rules of a login: an allowed `Origin`, or a key
   proof. The checked identity works once, and for its purpose only.
@@ -163,8 +163,8 @@ of the provider for this. It gets one from the login that confirms the action:
   in the checked identity only, for five minutes. A token of more than 1,024 bytes is dropped.
 - The commit of the action moves it, still encrypted, into the outbox (kind `external_revoke`). The worker posts it to the
   revocation endpoint (RFC 7009) and deletes the entry. After five tries it is deleted too. The worker
-  sends the mails first. A pass of revocations has a limit and ends at the first failure, so a provider that does not answer
-  delays no mail.
+  sends the mails first. A pass of revocations has a limit for its entries and its time (about 30 seconds†). After a failure,
+  it skips the other entries of that issuer. So a provider that does not answer delays no mail, and other providers little.
 - An unlink does this only if the token is of the identity that goes.
 - Without such a login, the action still works, and the person removes the permission at the provider.
 
