@@ -226,6 +226,9 @@ identities that the first passkey did not unlink:
 A thief can have linked one of the first two before the person had a passkey. Ask people to look at their list of providers first
 (`externals()`), or unlink the identities that are older than the first passkey.
 
+With `with_passkey` on for every method, `Config::with_long_passkey_sessions` can give web sessions with a passkey the same
+limits: see [email links](email-links.md#the-session).
+
 ## Deleting the account
 
 Apple needs an app with account creation to offer deletion and to revoke the person's tokens. The login that

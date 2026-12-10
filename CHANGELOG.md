@@ -13,6 +13,16 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", fea
 - **A registered client lives at least as long as its refresh tokens** (spec 08). A client of `POST oauth/register` could
   expire 45 days before its refresh token, and the app was then `invalid_client`. Each exchange of a code or a refresh token
   now keeps the client. One that never got a token is removed after 7 days, and not after 90.
+- **A key-bound session renews after time without use** (spec 04 and 10). The cleanup deleted the expired access token, and
+  the renewal needs it: an application that was idle for more than 15 minutes had to sign in again, although a native
+  session lives for 90 days. An expired token now stays until its session ends, and only renews it. A renewal deletes the
+  older ones. No schema change. **Your own `Store` must keep these rows in `prune`:** the new conformance test
+  `pruning_keeps_what_renews_a_session` checks it.
+- **Long passkey sessions, as an opt-in** (spec 04): `Config::with_long_passkey_sessions` gives web sessions with a passkey
+  the limits of sessions without one (30 days without use, one year in all, and not 1 day and 7 days). It is refused unless
+  every method without a passkey that is on has `with_passkey`. Off by default; fresh logins do not change. **API
+  additions:** `Config::{long_passkey_sessions, passkey_sessions_are_long}`. **Breaking (minor version):** `ConfigError` has
+  the variant `LongPasskeySessions`.
 - **Sign-in with another provider, as an opt-in** (spec 20, decision 008, recipe `provider-sign-in`): `Config::with_provider_sign_in`
   turns it on for one issuer, for example Apple or Google. The account is found by issuer and subject, never by an address.
   The session has the method `external`, the limits of a session without a passkey, and is never fresh. Off by default,

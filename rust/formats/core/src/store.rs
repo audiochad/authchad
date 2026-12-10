@@ -164,7 +164,8 @@ pub trait Store: Reader {
     /// All or nothing, in order.
     fn commit(&self, writes: Writes) -> impl Future<Output = Result<(), CommitError>> + Send;
 
-    /// Removes expired rows, a batch at a time. Returns how many.
+    /// Removes expired rows, a batch at a time. Returns how many. An expired token whose session has not expired stays:
+    /// it still renews the session.
     fn prune(&self, now: UnixTime) -> impl Future<Output = Result<u64, StoreError>> + Send;
 }
 

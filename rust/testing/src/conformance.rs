@@ -18,6 +18,7 @@ macro_rules! conformance {
         $crate::conformance!(@each $make; $wrap;
             rows_round_trip, inserts_are_unique, replaces_need_the_version, deletes_need_the_version,
             commits_are_atomic, requires_hold, queries_are_ordered, bulk_deletes, composite_keys, pruning,
+            pruning_keeps_what_renews_a_session,
             unique_columns, order_inside_a_commit);
     };
     (@each $make:expr; $wrap:expr; $($name:ident),* $(,)?) => {$(
@@ -257,4 +258,36 @@ pub async fn pruning(store: impl Store) {
     assert!(load(&store, &used(2, 0)).await.is_none() && load(&store, &used(3, 0)).await.is_some());
     assert!(load(&store, &user(1, None)).await.is_some());
     assert_eq!(store.prune(UnixTime(10)).await, Ok(0));
+}
+
+pub async fn pruning_keeps_what_renews_a_session(store: impl Store) {
+    let session = |n: u8, expires| Session {
+        id: SessionId([n; 16]),
+        user: UserId([1; 16]),
+        tenant: Tenant::ROOT,
+        kind: SessionKind::Native,
+        jkt: Some([3; 32]),
+        method: Method::Passkey,
+        credential: vec![1],
+        created: UnixTime(1),
+        renewed: UnixTime(1),
+        proved_at: UnixTime(1),
+        parent: None,
+        actor: None,
+        read_only: false,
+        expires: UnixTime(expires),
+    };
+    let of = |n: u8, session: Option<u8>| Token { session: session.map(|s| SessionId([s; 16])), ..token(n, 1, 9) };
+    let (alive, over, ended, device) = (of(1, Some(1)), of(2, Some(2)), of(3, Some(3)), of(4, None));
+    let connected = Token { kind: TokenKind::Connected, ..of(5, None) };
+    let mut writes = vec![Write::insert(session(1, 11)), Write::insert(session(2, 10))];
+    writes.extend([&alive, &over, &ended, &device, &connected].map(|t| Write::insert(t.clone())));
+    store.commit(writes).await.unwrap();
+    while store.prune(UnixTime(10)).await.unwrap() > 0 {}
+    assert!(load(&store, &alive).await.is_some());
+    for gone in [over, ended, device, connected] {
+        assert!(load(&store, &gone).await.is_none(), "{gone:?}");
+    }
+    while store.prune(UnixTime(11)).await.unwrap() > 0 {}
+    assert!(load(&store, &alive).await.is_none(), "it goes with its session");
 }
