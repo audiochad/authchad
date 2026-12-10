@@ -2,15 +2,16 @@
 
 use auth_chad_core::encoding::b64;
 use auth_chad_core::row::Field;
-use auth_chad_core::rows::{Client, Grant, Token};
+use auth_chad_core::rows::{Client, DeviceKind, Grant, Token};
 use auth_chad_core::{Authenticated, Code, Error, Level, Limits, Reader, Store, Write};
+use auth_chad_device as device;
 use auth_chad_dpop::Proof;
 use auth_chad_flow_tests::*;
 use auth_chad_jose::{KeySet, Unverified};
 use auth_chad_keys::SigningKey;
 use auth_chad_provider::{
-    self as provider, AuthorizeError, Choice, ClientAuth, Exchange, IdTokenKey, Parameters, Provider, Scope,
-    TokenRequest, TokenResponse,
+    self as provider, AuthorizeError, Choice, ClientAuth, DeviceAsk, DeviceConsent, DeviceStart, Exchange, IdTokenKey,
+    Parameters, Provider, Scope, TokenRequest, TokenResponse,
 };
 use auth_chad_recovery as recovery;
 use auth_chad_session::{self as session, Bind};
@@ -32,6 +33,7 @@ fn offers() -> Provider {
         audiences: [API.into(), "https://api.example.com/v1".into()].into(),
         id_token_keys: [IdTokenKey { kid: "p1".into(), key: SigningKey::es256(&[60; 32]).unwrap() }].into(),
         dynamic_registration: true,
+        device_flow: true,
     }
 }
 
@@ -547,6 +549,11 @@ fn metadata() {
     assert_eq!((&api["resource"], &api["authorization_servers"]), (&json!(API), &json!([ISSUER])));
     let plain = provider::authorization_server(&w.ctx(), &Provider::default(), "x");
     assert!(plain.get("jwks_uri").is_none() && plain.get("registration_endpoint").is_none());
+    let device = |meta: &Value| {
+        let grants = meta["grant_types_supported"].as_array().unwrap();
+        (meta.get("device_authorization_endpoint").is_some(), grants.contains(&json!(device::DEVICE_CODE_GRANT)))
+    };
+    assert_eq!((device(&meta), device(&plain)), ((true, true), (false, false)), "only when it is on");
 }
 
 #[test]
@@ -574,4 +581,234 @@ fn a_registered_client_in_use_does_not_expire() {
 
 fn code_of(c: Option<auth_chad_core::Stored<Client>>, s: &Set) -> Option<()> {
     c.filter(|c| c.row.expires > s.w.ctx().now).map(|_| ())
+}
+
+/// An agent without a browser and without a key, as it registered itself.
+async fn agent(s: &Set) -> Client {
+    let text = format!(r#"{{"client_name":"Agent\u202e\u200b","redirect_uris":["{CB}"]}}"#);
+    done(&s.w, provider::register(&s.w.ctx(), &mut s.w.draws(), &text).unwrap()).await
+}
+
+impl Set {
+    async fn start(&self, client_id: &str, scope: &str, resource: Option<&str>) -> Result<DeviceStart, Error> {
+        let (ctx, mut draws) = (self.w.ctx(), self.w.draws());
+        let ask = DeviceAsk { client_id, scope, resource };
+        let from = Some("192.0.2.7");
+        attempt(&self.w, provider::device_start(&ctx, &self.w.store, &mut draws, &self.offers, from, ask).await).await
+    }
+
+    async fn shown(&self, code: &str) -> Result<DeviceConsent, Code> {
+        let (ctx, mut draws) = (self.w.ctx(), self.w.draws());
+        let d = provider::device_consent(&ctx, &self.w.store, &mut draws, &self.offers, self.p.id, code).await;
+        attempt(&self.w, d).await.map_err(Error::code)?
+    }
+
+    async fn choose(&self, code: &str, choice: Choice) -> Result<(), Code> {
+        let (ctx, mut draws) = (self.w.ctx(), self.w.draws());
+        let d = provider::device_decide(&ctx, &self.w.store, &mut draws, &self.offers, &self.who, code, choice).await;
+        attempt(&self.w, d).await.map_err(Error::code)?
+    }
+
+    async fn poll(&self, client_id: &str, device_code: &str) -> Result<TokenResponse, Code> {
+        self.exchange(ClientAuth { client_id, ..AUTH }, TokenRequest::Device { device_code }, None).await
+    }
+}
+
+#[test]
+fn an_app_without_a_browser_gets_the_grant_of_a_connected_app() {
+    block_on(async {
+        let s = set().await;
+        let (app, other) = (agent(&s).await, agent(&s).await);
+        let r = s.start(&app.id, "read", Some(API)).await.unwrap();
+        assert_eq!((r.expires_in, r.interval), (900, 5));
+        assert_eq!(s.poll(&app.id, &r.device_code).await, Err(Code::Pending));
+        assert_eq!(s.poll(&app.id, &r.device_code).await, Err(Code::SlowDown));
+        s.w.clock.advance(5);
+        assert_eq!(s.poll(&app.id, &r.device_code).await, Err(Code::Pending));
+        let shown = s.shown(&r.user_code.to_lowercase().replace('-', " ")).await.unwrap();
+        assert_eq!((shown.client.name.as_str(), &shown.client.id), ("Agent", &app.id), "no hidden characters");
+        assert_eq!((&shown.user_code, shown.audience.as_str(), shown.needs_fresh), (&r.user_code, API, false));
+        s.choose(&r.user_code, Choice::Allow).await.unwrap();
+        assert_eq!(s.choose(&r.user_code, Choice::Deny).await, Err(Code::NotFound), "one choice");
+        assert_eq!(s.poll(&other.id, &r.device_code).await, Err(Code::InvalidGrant), "another client");
+        let t = s.poll(&app.id, &r.device_code).await.unwrap();
+        assert_eq!((t.token_type.as_str(), t.expires_in, t.scope.as_str()), ("Bearer", 3600, "read"));
+        let who = s.bearer(&t.access_token, API).await.unwrap();
+        assert!(matches!(who.level(), Level::Connected { client, .. } if *client == app.id));
+        assert_eq!(code(who.user()), Some(Code::Forbidden), "never the first-party level");
+        assert!(s.bearer(&t.access_token, "https://api.example.com/v1").await.is_err(), "another API");
+        assert_eq!(s.poll(&other.id, &r.device_code).await, Err(Code::InvalidGrant));
+        assert!(s.bearer(&t.access_token, API).await.is_ok(), "another client cannot end it");
+        let auth = ClientAuth { client_id: &app.id, ..AUTH };
+        let old = t.refresh_token.unwrap();
+        let request = TokenRequest::Refresh { refresh_token: &old };
+        let next = s.exchange(auth, request, None).await.unwrap();
+        assert_eq!(provider::grants(&s.w.store, s.p.id).await.unwrap().len(), 1);
+        assert_eq!(s.exchange(auth, request, None).await, Err(Code::InvalidGrant));
+        assert!(s.bearer(&next.access_token, API).await.is_err(), "reuse of a refresh token ends the grant");
+        assert!(actions(&s.w.store, s.p.id).await.contains(&"device_consent".into()));
+    });
+}
+
+#[test]
+fn a_device_code_gives_one_grant() {
+    block_on(async {
+        let s = set().await;
+        let app = agent(&s).await;
+        let r = s.start(&app.id, "read", Some(API)).await.unwrap();
+        s.choose(&r.user_code, Choice::Allow).await.unwrap();
+        let (ctx, mut draws) = (s.w.ctx(), s.w.draws());
+        let request = TokenRequest::Device { device_code: &r.device_code };
+        let call = Exchange { auth: ClientAuth { client_id: &app.id, ..AUTH }, request, proof: None };
+        let at_once = provider::exchange(&ctx, &s.w.store, &mut draws, &s.offers, call).await;
+        let lost = s.poll(&app.id, &r.device_code).await.unwrap();
+        assert_eq!(code(attempt(&s.w, at_once).await), Some(Code::Conflict), "two polls at once");
+        assert_eq!(provider::grants(&s.w.store, s.p.id).await.unwrap().len(), 1);
+        assert_eq!(s.poll(&app.id, &r.device_code).await, Err(Code::InvalidGrant), "the answer was lost");
+        assert_eq!(provider::grants(&s.w.store, s.p.id).await.unwrap(), []);
+        assert!(s.bearer(&lost.access_token, API).await.is_err());
+    });
+}
+
+#[test]
+fn only_a_registered_public_client_starts_the_device_flow() {
+    block_on(async {
+        let mut s = set().await;
+        let app = agent(&s).await;
+        let own = first_party(&s, &SigningKey::es256(&[92; 32]).unwrap()).await;
+        let public = provider::configured("own-cli", "Own", &["https://tenant.example/cb"], None).unwrap();
+        s.w.store.commit([Write::insert(public)].into()).await.unwrap();
+        for id in [DOC, &own.id, "own-cli", "nobody", ""] {
+            assert_eq!(code(s.start(id, "read", Some(API)).await), Some(Code::InvalidClient), "{id}");
+        }
+        for (scope, resource, error) in [
+            ("", Some(API), Code::InvalidScope),
+            (&"read ".repeat(300), Some(API), Code::InvalidRequest),
+            ("read admin", Some(API), Code::InvalidScope),
+            ("read", Some("https://other.example"), Code::InvalidTarget),
+            ("read", None, Code::InvalidTarget),
+        ] {
+            assert_eq!(code(s.start(&app.id, scope, resource).await), Some(error), "{scope} {resource:?}");
+        }
+        let waiting = s.start(&app.id, "read", Some(API)).await.unwrap();
+        s.offers.audiences.truncate(1);
+        let one = s.start(&app.id, "read", None).await.unwrap();
+        assert_eq!(s.shown(&one.user_code).await.unwrap().audience, API, "the only one");
+
+        s.offers.device_flow = false;
+        assert_eq!(code(s.start(&app.id, "read", Some(API)).await), Some(Code::UnsupportedGrant));
+        assert_eq!(s.shown(&waiting.user_code).await, Err(Code::NotFound));
+        assert_eq!(s.choose(&waiting.user_code, Choice::Allow).await, Err(Code::NotFound));
+        assert_eq!(s.poll(&app.id, &waiting.device_code).await, Err(Code::UnsupportedGrant));
+    });
+}
+
+#[test]
+fn device_codes_of_apps_are_denied_expire_and_end_with_the_sessions() {
+    block_on(async {
+        let s = set().await;
+        let app = agent(&s).await;
+        let r = s.start(&app.id, "read", Some(API)).await.unwrap();
+        s.choose(&r.user_code, Choice::Deny).await.unwrap();
+        for _ in 0..2 {
+            assert_eq!(s.poll(&app.id, &r.device_code).await, Err(Code::AccessDenied));
+        }
+        assert!(actions(&s.w.store, s.p.id).await.contains(&"device_consent_deny".into()));
+
+        let (late, allowed) =
+            (s.start(&app.id, "read", Some(API)).await.unwrap(), s.start(&app.id, "read", Some(API)).await.unwrap());
+        s.choose(&allowed.user_code, Choice::Allow).await.unwrap();
+        s.w.clock.advance(Limits::PROFILE.device_code);
+        assert_eq!(s.poll(&app.id, &late.device_code).await, Err(Code::Expired));
+        assert_eq!(s.poll(&app.id, &allowed.device_code).await, Err(Code::Expired), "also after the consent");
+        assert_eq!(s.choose(&late.user_code, Choice::Allow).await, Err(Code::NotFound));
+
+        let open = s.start(&app.id, "read", Some(API)).await.unwrap();
+        s.choose(&open.user_code, Choice::Allow).await.unwrap();
+        done(&s.w, session::logout_everywhere(&s.w.ctx(), &mut s.w.draws(), &s.who).unwrap()).await;
+        assert_eq!(s.poll(&app.id, &open.device_code).await, Err(Code::InvalidGrant));
+        assert_eq!(provider::grants(&s.w.store, s.p.id).await.unwrap(), []);
+    });
+}
+
+#[test]
+fn a_device_consent_needs_the_proof_of_every_consent() {
+    block_on(async {
+        let mut s = set().await;
+        let app = agent(&s).await;
+        s.w.clock.advance(Limits::PROFILE.fresh + 1);
+        let (write, read) = (
+            s.start(&app.id, "read write", Some(API)).await.unwrap(),
+            s.start(&app.id, "read", Some(API)).await.unwrap(),
+        );
+        assert!(s.shown(&write.user_code).await.unwrap().needs_fresh);
+        assert_eq!(s.choose(&write.user_code, Choice::Allow).await, Err(Code::StepUp));
+        assert_eq!(s.choose(&read.user_code, Choice::Allow).await, Ok(()), "reading does not");
+        let t = s.poll(&app.id, &read.device_code).await.unwrap();
+        s.who = s.bearer(&t.access_token, API).await.unwrap();
+        assert_eq!(s.choose(&write.user_code, Choice::Allow).await, Err(Code::Forbidden), "an app connects no app");
+        s.who = cookie(&s, &s.p.soft).await;
+        assert_eq!(s.choose(&write.user_code, Choice::Allow).await, Ok(()));
+    });
+}
+
+#[test]
+fn the_codes_of_the_two_device_flows_are_never_exchanged() {
+    block_on(async {
+        let s = set().await;
+        let (w, app, key) = (&s.w, agent(&s).await, SigningKey::ed25519(&[93; 32]));
+        let theirs = s.start(&app.id, "read", Some(API)).await.unwrap();
+        let ask = device::Request { name: "laptop", scope: "read", data: "", enc_key: None };
+        let ours = done(w, device::request(&w.ctx(), &mut w.draws(), &proof(w, &key, None), ask).unwrap()).await;
+
+        assert_eq!(code(device::find(&w.ctx(), &w.store, &theirs.user_code).await), Some(Code::NotFound));
+        assert_eq!(s.shown(&ours.user_code).await, Err(Code::NotFound));
+        assert_eq!(s.choose(&ours.user_code, Choice::Allow).await, Err(Code::NotFound));
+
+        s.choose(&theirs.user_code, Choice::Allow).await.unwrap();
+        let waiting = device::find(&w.ctx(), &w.store, &ours.user_code).await.unwrap();
+        let fresh = s.p.fresh(w).await;
+        let yes = device::approve(&w.ctx(), &w.store, &mut w.draws(), fresh, &waiting, DeviceKind::User).await;
+        attempt(w, yes).await.unwrap();
+
+        let with_key = proof(w, &key, None);
+        let first_party = device::poll(&w.ctx(), &w.store, &mut w.draws(), &theirs.device_code, &with_key).await;
+        assert_eq!(code(first_party), Some(Code::InvalidGrant));
+        assert_eq!(s.poll(&app.id, &ours.device_code).await, Err(Code::InvalidGrant));
+        let as_code = TokenRequest::Code { code: &theirs.device_code, verifier: VERIFIER, redirect_uri: CB };
+        let auth = ClientAuth { client_id: &app.id, ..AUTH };
+        assert_eq!(s.exchange(auth, as_code, None).await, Err(Code::InvalidGrant));
+        let request = s.authorize(&ask_as(&app)).await.unwrap();
+        assert_eq!(s.poll(&app.id, &request).await, Err(Code::InvalidGrant));
+        assert!(s.poll(&app.id, &theirs.device_code).await.is_ok());
+    });
+}
+
+fn ask_as(c: &Client) -> Parameters {
+    Parameters { client_id: c.id.clone(), ..ask() }
+}
+
+#[test]
+fn starting_and_guessing_are_limited() {
+    block_on(async {
+        let s = set().await;
+        let app = agent(&s).await;
+        let r = s.start(&app.id, "read", Some(API)).await.unwrap();
+        for _ in 1..30 {
+            s.start(&app.id, "read", Some(API)).await.unwrap();
+        }
+        assert_eq!(code(s.start(&app.id, "read", Some(API)).await), Some(Code::RateLimited));
+        for n in 0..20 {
+            let got = if n % 2 == 0 {
+                s.shown("BBBB-BBBB").await.err()
+            } else {
+                s.choose("BBBB-BBBB", Choice::Allow).await.err()
+            };
+            assert_eq!(got, Some(Code::NotFound));
+        }
+        assert_eq!(s.choose(&r.user_code, Choice::Allow).await, Err(Code::RateLimited), "also the right one");
+        s.w.clock.advance(3600);
+        assert!(s.start(&app.id, "read", Some(API)).await.is_ok());
+        assert_eq!(s.shown("BBBB-BBBB").await, Err(Code::NotFound));
+    });
 }

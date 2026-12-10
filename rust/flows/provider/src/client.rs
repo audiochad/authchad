@@ -1,6 +1,7 @@
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use auth_chad_core::encoding::invisible;
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::{Client, ClientKind};
 use auth_chad_core::{Code, Ctx, Decision, Draws, Error, Reader, Store, Stored, UnixTime, Write};
@@ -113,7 +114,8 @@ fn build(m: Metadata, id: String, kind: ClientKind, now: UnixTime, lifetime: u64
         "private_key_jwt" => keys_ok,
         _ => false,
     };
-    let name: String = m.client_name.unwrap_or_default().chars().filter(|c| !c.is_control()).take(80).collect();
+    let seen = |c: &char| !c.is_control() && !invisible(*c);
+    let name: String = m.client_name.unwrap_or_default().chars().filter(seen).take(80).collect();
     if !uris_ok || !method_ok || m.client_secret.is_some() {
         return Err(refused);
     }

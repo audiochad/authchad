@@ -10,6 +10,20 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", fea
 
 ## Unreleased
 
+- **The device flow (RFC 8628) for connected apps without a key, as an opt-in** (spec 08, decision 009, recipe
+  `connected-apps`): `Provider::device_flow` lets a registered public client, for example an agent without a browser, get the
+  same grant as with the authorization code flow. Off by default. New routes: `GET` and `POST consent/device/{code}`. The page is
+  `/connect`, or the one of `Auth::with_app_device_page`. No change of the schema: the codes are two new kinds in `codes`. The flow
+  of the application's own devices does not change. **API additions:** `Provider::device_flow`, `device_start`,
+  `device_consent`, `device_decide`, `is_device_code`, `DeviceAsk`, `DeviceStart`, `DeviceConsent`, `TokenRequest::Device`,
+  `Paths::app_device`, `auth_chad_core::device_code`, `auth_chad_core::encoding::invisible`, `CodeKind::{DeviceCode, UserCode}`.
+  **Breaking (minor version):** a literal of `Provider` needs `device_flow`, or `..Provider::default()`.
+- **The server metadata names the device flow only while `Provider::device_flow` is on.** It always had
+  `device_authorization_endpoint` and the grant type, but a connected app could not use them. The endpoint
+  for the application's own devices stays at `/oauth/device_authorization`. A device that reads the path from the metadata must
+  use the fixed path.
+- **The name of a connected app is stored without hidden characters** (format and separator characters), as the name of a
+  device is checked.
 - **Sign-in with another provider, as an opt-in** (spec 20, decision 008, recipe `provider-sign-in`): `Config::with_provider_sign_in`
   turns it on for one issuer, for example Apple or Google. The account is found by issuer and subject, never by an address.
   The session has the method `external`, the limits of a session without a passkey, and is never fresh. Off by default,

@@ -237,6 +237,7 @@ fn site_full(
         audiences: vec![MCP.into()],
         id_token_keys: vec![],
         dynamic_registration: true,
+        device_flow: false,
     };
     let auth = Auth::new(config, &[1; 32], store).unwrap();
     let hooks = App::default();

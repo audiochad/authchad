@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::Provider;
 use crate::authorize::{Saved, challenge};
 use crate::client::{REGISTERED_SECS, check_client, client};
+use crate::device::from_device;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ClientAuth<'a> {
@@ -24,8 +25,18 @@ pub struct ClientAuth<'a> {
 
 #[derive(Clone, Copy, Debug)]
 pub enum TokenRequest<'a> {
-    Code { code: &'a str, verifier: &'a str, redirect_uri: &'a str },
-    Refresh { refresh_token: &'a str },
+    Code {
+        code: &'a str,
+        verifier: &'a str,
+        redirect_uri: &'a str,
+    },
+    Refresh {
+        refresh_token: &'a str,
+    },
+    /// RFC 8628, for a connected app that started with [`device_start`](crate::device_start).
+    Device {
+        device_code: &'a str,
+    },
 }
 
 /// One call of the token endpoint.
@@ -36,7 +47,7 @@ pub struct Exchange<'a> {
     pub proof: Option<&'a Proof>,
 }
 
-type Answer = Decision<Result<TokenResponse, Code>>;
+pub(crate) type Answer = Decision<Result<TokenResponse, Code>>;
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct TokenResponse {
@@ -96,7 +107,8 @@ fn end_grant(id: GrantId) -> Write {
 }
 
 /// `out` is the response or the error of the token endpoint. Commit the decision in both cases: reuse of a code or of a
-/// refresh token ends the grant.
+/// refresh token ends the grant. For [`TokenRequest::Device`], a conflict means that the app polled twice at once, or that
+/// the account changed at that moment: answer `authorization_pending`, and the next poll sees the change.
 pub async fn exchange(
     ctx: &Ctx<'_>,
     store: &impl Store,
@@ -120,6 +132,9 @@ pub async fn exchange(
             // A registered client that is in use does not expire.
             let keep = keep_alive(ctx, &stored).filter(|_| done.out.is_ok());
             Ok(done.and(keep))
+        }
+        TokenRequest::Device { device_code } => {
+            from_device(ctx, store, draws, provider, &c, device_code, call.proof).await
         }
     }
 }
@@ -149,10 +164,7 @@ async fn from_code(
     let found = reader.get::<AuthCode>(&[token_hash(code).store()]).await?;
     let found = found.filter(|f| f.row.kind == CodeKind::Code && f.row.tenant == ctx.tenant).ok_or(refused)?;
     if let Some(grant) = found.row.grant {
-        let grant_row = reader.get::<Grant>(&[grant.store()]).await?;
-        let mut writes = Vec::from([end_grant(grant)]);
-        writes.extend(grant_row.map(|g| g.delete()));
-        return Ok(Decision { out: Err(Code::InvalidGrant), writes });
+        return used_twice(reader, grant).await;
     }
     let saved: Saved = serde_json::from_str(&found.row.data).map_err(|_| Code::Backend)?;
     let r = &saved.request;
@@ -166,20 +178,59 @@ async fn from_code(
         return Err(refused);
     }
     let user = found.row.user.ok_or(refused)?;
+    let consent = Consented { user, scope: &r.scope, audience: &r.resource, nonce: r.nonce.as_deref() };
+    let (id, done) = new_grant(ctx, reader, draws, provider, c, consent, proof).await?;
+    Ok(done.and([found.replace(used(ctx, &found.row, user, id))]).map(Ok))
+}
+
+/// A code that gave `grant`. It stays for some minutes, so that a second use ends the grant.
+pub(crate) fn used(ctx: &Ctx<'_>, code: &AuthCode, user: UserId, grant: GrantId) -> AuthCode {
+    let expires = ctx.now.plus(ctx.config.limits.ceremony);
+    AuthCode { user: Some(user), grant: Some(grant), expires, ..code.clone() }
+}
+
+/// The second use of a code ends the grant that the first one gave.
+pub(crate) async fn used_twice(reader: &impl Reader, grant: GrantId) -> Result<Answer, Error> {
+    let found = reader.get::<Grant>(&[grant.store()]).await?;
+    let mut writes = Vec::from([end_grant(grant)]);
+    writes.extend(found.map(|g| g.delete()));
+    Ok(Decision { out: Err(Code::InvalidGrant), writes })
+}
+
+/// What a person consented to.
+pub(crate) struct Consented<'a> {
+    pub user: UserId,
+    pub scope: &'a str,
+    pub audience: &'a str,
+    pub nonce: Option<&'a str>,
+}
+
+/// The grant of a consent, with its first tokens.
+pub(crate) async fn new_grant(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    provider: &Provider,
+    c: &Client,
+    consent: Consented<'_>,
+    proof: Option<&Proof>,
+) -> Result<(GrantId, Decision<TokenResponse>), Error> {
+    let refused = Error(Code::InvalidGrant);
+    let Consented { user, scope, audience, nonce } = consent;
     let owner = reader.get::<User>(&[user.store()]).await?.filter(|u| !u.row.disabled).ok_or(refused)?;
     let grant = Grant {
         id: GrantId(draws.bytes("grant")),
         tenant: ctx.tenant,
         user,
         client: c.id.clone(),
-        scope: r.scope.clone(),
-        audience: r.resource.clone(),
+        scope: scope.into(),
+        audience: audience.into(),
         jkt: proof.map(|p| p.jkt),
         created: ctx.now,
         last_used: ctx.now,
     };
-    let (mut out, writes) = issue(ctx, draws, &grant);
-    if r.scope.split(' ').any(|s| s == "openid")
+    let (mut out, tokens) = issue(ctx, draws, &grant);
+    if scope.split(' ').any(|s| s == "openid")
         && let Some(signer) = provider.id_token_keys.first()
     {
         let claims = IdToken {
@@ -188,18 +239,17 @@ async fn from_code(
             aud: &c.id,
             iat: ctx.now.0,
             exp: ctx.now.plus(ctx.config.limits.ceremony).0,
-            nonce: r.nonce.as_deref(),
+            nonce,
         };
         let header = Header::new(&signer.key, "JWT").with_kid(&signer.kid);
         out.id_token = Some(sign(&signer.key, &header, &claims).map_err(|_| Code::Backend)?);
     }
-    let used =
-        AuthCode { grant: Some(grant.id), expires: ctx.now.plus(ctx.config.limits.ceremony), ..found.row.clone() };
-    let mut all = Vec::from([owner.require(), found.replace(used), Write::insert(grant)]);
+    let id = grant.id;
+    let mut writes = Vec::from([owner.require(), Write::insert(grant)]);
     let member = auth_chad_core::member::active(ctx, reader, user).await.map_err(|_| refused)?;
-    all.extend(member.map(|m| m.require()));
-    all.extend(writes);
-    Ok(Decision { out: Ok(out), writes: all })
+    writes.extend(member.map(|m| m.require()));
+    writes.extend(tokens);
+    Ok((id, Decision { out, writes }))
 }
 
 async fn from_refresh(
