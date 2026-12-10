@@ -9,6 +9,7 @@ turned on for each issuer. It is never on with end-to-end encryption ([12](12-e2
 | New accounts | off | An identity that is not linked gets an account. The policy must allow the signup mode `external` ([05](05-signup.md)) |
 | With passkey | off | An account that has a passkey can sign in with the provider too. It has an effect only if every issuer that is on, and sign-in by email link ([19](19-email-links.md)) if it is on, have it |
 | Delete account | off | A [new login](#a-new-login-as-a-proof) is enough to delete an account ([18](18-account.md#deletion)) |
+| Link by email | off | A login that finds no account can wait for a sign-in by email link in the same client, which [links it](#linking-with-the-first-email-link). Needs sign-in by email link ([19](19-email-links.md)) |
 
 An issuer is **on** if it has settings, is not in the policy's list of required external identities
 ([01](01-model.md)), and the policy does not need passkeys that do not sync. While it is off, its sign-in and its proofs
@@ -35,6 +36,40 @@ A person who has an account proves it first, then links: with a fresh login, or 
 A login with the purpose `link` that starts in a session carries the account and the session: in another one, the link is
 `ceremony_invalid`. One that starts without a session, and the identity of a sign-in, carry none. So the application shows the
 provider's account before the link. An identity that is linked already is `taken`. If the issuer is on, the notice `identity_changed` goes out.
+
+### Linking with the first email link
+
+With the setting "link by email", a person who has an account and logs in at the provider for the first time proves the
+mailbox once ([decision 009](../docs/decisions/009-link-by-email.md)). The login **waits** in its client; the sign-in by
+email link of that client links it, if the person agrees. Only the mailbox decides which account opens: the provider's
+address MAY fill in the form, and nothing else.
+
+1. **A name.** The checked identity of a sign-in, in the cookie or with the key of a native application, can wait. Its name
+   is a hash of the issuer and the subject. `GET external/waiting` answers it for the cookie, with the provider and the
+   address if the provider calls it verified, or `null`.
+2. **The request for the mail** names it: `link` (the name) with the cookie and an allowed `Origin`, or `identity` (the
+   sealed identity) with a key proof. The server checks it, marks it as used, and gives it back with the purpose
+   `link_by_email` for as long as the mail works, but at most 30 minutes† after the first such request. The state of the
+   mail has the name. A login with this purpose signs nobody in, and confirms nothing. A request for a mail that names no
+   login clears the cookie of a login that waits.
+3. **The sign-in** carries the person's consent: `link` with the name that the page showed, or `identity`. It is linked
+   only if the state that the client gives back names the same login, the client has that login, and the consent names it.
+   A link from another client without the state links nothing. The commit of the sign-in marks the login as used and
+   inserts the identity, with the event `identity_link` and the notice `identity_changed`.
+
+Every other case signs the person in, links nothing, and answers why in the field `link` of the session:
+
+| Case | `link` |
+|---|---|
+| Linked, also if the account had this identity already | `linked` |
+| The client, the state or the consent names no login, or another one; the login ended or is used | `ceremony_invalid` |
+| Another account has the identity | `taken` |
+| The account has a passkey. The login stays in the client for `external/link` after a step-up | `step_up_required` |
+
+A sign-in whose answer is not `step_up_required` clears the cookie. Of two sign-ins with the same login at the same moment,
+one gets `conflict`, and the next try links nothing more. The account is new or changes its version in the commit, so a
+first passkey at the same moment stops one of the two. The login can also be linked with `external/link` and a fresh login;
+the page then names it with `link`.
 
 An application that had rows for addresses before MAY connect one to a **new** account in the commit, only if this provider
 is authoritative for the address and the row has no user. It MUST NOT replace a user. Otherwise somebody who made an account

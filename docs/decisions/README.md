@@ -17,3 +17,4 @@ decision that changes gets a new page that names the old one.
 | [006](006-hybrid-device-envelope.md) | Post-quantum plan: hybrid device envelope (X-Wing), built; composite recovery key verifier (ML-DSA-65 and Ed25519) and ML-DSA-44 device keys, built; other signatures, proposed | 2026-12-02 |
 | [007](007-email-links.md) | Sign-in by email link, as an opt-in. Amends 001 | 2026-12-09 |
 | [008](008-provider-sign-in.md) | Sign-in with another provider (Apple, Google), as an opt-in. Amends 001 and 007 | 2026-12-09 |
+| [009](009-link-by-email.md) | A provider login that finds no account is linked by the first email link, as an opt-in. Amends 008 | 2026-12-10 |

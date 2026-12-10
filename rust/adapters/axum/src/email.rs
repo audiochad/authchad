@@ -9,15 +9,16 @@ use auth_chad_email::{
 };
 use auth_chad_session as session;
 use axum::extract::State;
-use axum::http::HeaderMap;
-use axum::response::Response;
+use axum::http::{HeaderMap, header};
+use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
+use crate::external::{self, Login};
 use crate::extract::{FreshLogin, InPerson, MaybeProof, Public, Seen};
 use crate::place::{PlaceBy, new_place};
-use crate::routes::{SENSITIVE, opened, page};
+use crate::routes::{SENSITIVE, opened_with, page};
 use crate::{Hooks, Parts, Refusal, Refused, Service, deliver};
 
 type St<A> = State<Arc<A>>;
@@ -43,6 +44,17 @@ struct StartBody {
 struct Started {
     state: String,
     minutes: u64,
+    /// Of a native app: the login at another provider that now waits for this mail.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    identity: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SignInStart {
+    address: String,
+    /// The login to link, if the person wants that.
+    #[serde(flatten)]
+    login: Login,
 }
 
 async fn start<A: Service>(
@@ -59,7 +71,7 @@ async fn start<A: Service>(
     let ctx = seen.ctx(&p, who.0.tenant());
     let made = email::change_start(&ctx, p.store, &mut p.draws(), &Outbox, fresh.0, seen.ip(), &b.address).await?;
     p.store.commit(made.writes).await?;
-    Ok(Json(Started { state: made.out, minutes: CODE_MINUTES }))
+    Ok(Json(Started { state: made.out, minutes: CODE_MINUTES, identity: None }))
 }
 
 #[derive(Deserialize)]
@@ -107,7 +119,7 @@ async fn signup_start<A: Service>(ip: Public, State(auth): St<A>, Json(b): Json<
     let made =
         email::signup_start(&ctx, p.store, &mut p.draws(), &Outbox, settings, ip.0.as_deref(), &b.address).await?;
     p.store.commit(made.writes).await?;
-    Ok(Json(Started { state: made.out, minutes: CODE_MINUTES }))
+    Ok(Json(Started { state: made.out, minutes: CODE_MINUTES, identity: None }))
 }
 
 #[derive(Serialize)]
@@ -160,18 +172,33 @@ async fn mail_link<A: Service>(auth: &A, ip: Option<&str>, asked: &Asked) -> Res
 async fn sign_in_start<A: Service>(
     State(auth): St<A>,
     Public(ip): Public,
-    Json(b): Json<StartBody>,
-) -> Result<Json<Started>> {
+    proof: Result<MaybeProof>,
+    headers: HeaderMap,
+    Json(b): Json<SignInStart>,
+) -> Result<Response> {
     let p = auth.auth();
     links(&p)?;
     let ctx = p.ctx(Tenant::ROOT, ip.as_deref());
-    let made = sign_in::start(&ctx, p.store, &mut p.draws(), ip.as_deref(), &b.address).await?;
+    let waits = external::wait(&p, &ctx, &headers, proof, &b.login).await?;
+    let name = waits.as_ref().map(|w| w.name);
+    let mut made = sign_in::start(&ctx, p.store, &mut p.draws(), ip.as_deref(), &b.address, name).await?;
+    let (identity, cookie) = match waits {
+        Some(w) => {
+            made.writes.extend(w.writes);
+            (w.identity, w.cookie)
+        }
+        // The person signs in without the login that waits here, so nobody can link it later.
+        None => (None, external::drop_waiting(&p, &headers)),
+    };
     p.store.commit(made.writes).await?;
     let (state, asked) = made.out;
-    let answer = Started { state, minutes: sign_in::minutes(&ctx) };
+    let mut res = Json(Started { state, minutes: sign_in::minutes(&ctx), identity }).into_response();
+    if let Some(value) = cookie {
+        res.headers_mut().append(header::SET_COOKIE, value);
+    }
     let worker = Arc::clone(&auth);
     tokio::spawn(async move { mail_link(worker.as_ref(), ip.as_deref(), &asked).await.ok() });
-    Ok(Json(answer))
+    Ok(res)
 }
 
 /// The link: `token`, with the `state` of the client that asked or the typed `address`. The code: `state` and `code`.
@@ -185,6 +212,9 @@ struct SignInBody {
     address: Option<String>,
     #[serde(default)]
     code: Option<String>,
+    /// The login that the person agreed to link. Without it, the sign-in links nothing.
+    #[serde(flatten)]
+    login: Login,
     /// The application's own data, for [`Hooks::commit_sign_in`].
     #[serde(default)]
     app: serde_json::Value,
@@ -219,8 +249,20 @@ async fn sign_in_finish<A: Service>(
     if signed_in.created {
         writes.extend(new_place(&p, &ctx, PlaceBy::User, user.0).await?);
     }
+    // The mail is the harder part for the person, so a login that cannot be linked does not stop the sign-in.
+    let linked = external::link_waiting(&p, &ctx, &headers, &proof, &b.login, &signed_in).await?;
+    let link = linked.map(|(outcome, more)| {
+        writes.extend(more);
+        outcome
+    });
     p.hooks.commit_sign_in(p.store, &signed_in, &b.app, writes).await?;
-    Ok(opened(&p, user, next.out, bind, None))
+    let mut res = opened_with(&p, user, next.out, bind, None, link);
+    // With a passkey the person can still link it: `external/link` after a step-up.
+    let kept = link == Some(Code::StepUp.as_str());
+    if let Some(value) = external::drop_waiting(&p, &headers).filter(|_| !kept) {
+        res.headers_mut().append(header::SET_COOKIE, value);
+    }
+    Ok(res)
 }
 
 #[derive(Deserialize)]
@@ -240,5 +282,5 @@ async fn confirm_start<A: Service>(
     let ctx = seen.ctx(&p, who.0.tenant());
     let made = confirm::start(&ctx, p.store, &mut p.draws(), &Outbox, &who.0, &b.action).await?;
     p.store.commit(made.writes).await?;
-    Ok(Json(Started { state: made.out, minutes: sign_in::minutes(&ctx) }))
+    Ok(Json(Started { state: made.out, minutes: sign_in::minutes(&ctx), identity: None }))
 }

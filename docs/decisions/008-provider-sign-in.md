@@ -4,7 +4,8 @@
 > **Key terms:** provider sign-in, issuer and subject, linking, private relay address, revocation, last way in.\
 > **Related:** [001](001-authentication-only.md) · [007](007-email-links.md) · [spec 20](../../spec/20-provider-sign-in.md) · [recipe](../recipes/provider-sign-in.md) · [Threats](../../THREATS.md)
 
-**Date:** 2026-12-09. **State:** in force. It replaces one line of [001](001-authentication-only.md): "Sign-in at another
+**Date:** 2026-12-09. **State:** in force, amended by [009](009-link-by-email.md) (a link by the first email link,
+2026-12-10). It replaces one line of [001](001-authentication-only.md): "Sign-in at another
 provider alone" under "Refused". It also replaces the last paragraph of [007](007-email-links.md) before "Rules out".
 
 ## Decided
@@ -16,7 +17,7 @@ provider alone" under "Refused". It also replaces the last paragraph of [007](00
 - **The account is found by issuer and subject, never by an email address.** An address from a provider opens, links and
   names no account. The application gets the claims and decides about its own rows in the same commit.
 - **Linking needs a proof of the account first:** a fresh passkey, an emailed proof, or a new login at a provider that is
-  linked already.
+  linked already. [009](009-link-by-email.md) adds the sign-in by email link of the same client.
 - **The session has the limits of 007** and is never a fresh login. It names its identity, so that the end of the identity
   ends its sessions and no others.
 - **A new login at the provider can confirm one named action** for a person who has no passkey and no address that gets

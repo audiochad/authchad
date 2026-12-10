@@ -5,6 +5,7 @@
 extern crate alloc;
 
 pub mod apple;
+pub mod by_email;
 pub mod events;
 pub mod keys;
 pub mod sign_in;
@@ -14,7 +15,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write as _;
 
-use auth_chad_core::ceremony;
+use auth_chad_core::ceremony::{self, Finished};
 use auth_chad_core::crypto::sha256;
 use auth_chad_core::encoding::b64;
 use auth_chad_core::row::Field;
@@ -29,6 +30,8 @@ use serde::{Deserialize, Serialize};
 pub use token::{EXTERNAL_REVOKE, MAX_TOKEN, Revocation, Tokens, open_revocation};
 
 const MAX_ID_TOKEN_AGE_SECS: u64 = 600;
+/// The kind of the state of [`carry`].
+const CHECKED: &str = "external_checked";
 
 /// One provider, from the application's configuration. The application fetches `keys` and keeps them fresh.
 #[derive(Clone, Copy, Debug, Default)]
@@ -345,6 +348,9 @@ struct Checked {
     jkt: Option<[u8; 32]>,
     /// An encrypted token of the provider.
     token: Option<String>,
+    /// With [`by_email::WAITS`]: the latest end of the wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    waits_until: Option<UnixTime>,
 }
 
 impl core::fmt::Debug for Identity {
@@ -492,6 +498,7 @@ pub fn verify(
         bound: pending.bound,
         jkt: pending.jkt,
         token: None,
+        waits_until: None,
     });
     Ok(Decision { out, writes: [pending.used].into() })
 }
@@ -529,7 +536,7 @@ pub fn same_person(
 ///
 /// A native app gets the text in the answer and sends it back: it works with the key of [`native_start`] only.
 pub fn carry(ctx: &Ctx<'_>, draws: &mut impl Draws, who: &Identity) -> Result<String, Error> {
-    Ok(ceremony::start(ctx, draws, "external_checked", &who.0)?.ceremony)
+    Ok(ceremony::start(ctx, draws, CHECKED, &who.0)?.ceremony)
 }
 
 /// Where the text of [`carry`] was.
@@ -543,8 +550,13 @@ pub enum Carrier {
 
 /// The identity of [`carry`], for one of the purposes. Commit the writes if it must work once.
 pub fn carried(ctx: &Ctx<'_>, text: &str, carrier: Carrier, purposes: &[&str]) -> Result<Decision<Identity>, Error> {
-    let state = ceremony::finish::<Checked>(ctx, "external_checked", text)?;
-    let d = state.data;
+    let state = opened(ctx, text, carrier, purposes)?;
+    Ok(Decision { out: Identity(state.data), writes: [state.used].into() })
+}
+
+fn opened(ctx: &Ctx<'_>, text: &str, carrier: Carrier, purposes: &[&str]) -> Result<Finished<Checked>, Error> {
+    let state = ceremony::finish::<Checked>(ctx, CHECKED, text)?;
+    let d = &state.data;
     let same = match carrier {
         Carrier::Cookie => d.jkt.is_none(),
         Carrier::Key(jkt) => d.jkt == Some(jkt),
@@ -552,7 +564,7 @@ pub fn carried(ctx: &Ctx<'_>, text: &str, carrier: Carrier, purposes: &[&str]) -
     if !same || !purposes.contains(&d.purpose.as_str()) {
         return Err(Code::Ceremony.into());
     }
-    Ok(Decision { out: Identity(d), writes: [state.used].into() })
+    Ok(state)
 }
 
 /// The identities that the user linked.

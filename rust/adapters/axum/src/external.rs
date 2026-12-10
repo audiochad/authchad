@@ -1,10 +1,13 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use auth_chad_core::encoding::{b64, unb64_array};
 use auth_chad_core::outbox::{IDENTITY_CHANGED, queue};
-use auth_chad_core::{Authenticated, Code, Ctx, Store, Tenant, UnixTime, UserId, Write};
+use auth_chad_core::{Authenticated, Code, Ctx, Decision, Store, Tenant, UnixTime, UserId, Write};
+use auth_chad_email::sign_in::SignedIn;
+use auth_chad_oidc::by_email::{self, WAITS};
 use auth_chad_oidc::keys::KeyCache;
-use auth_chad_oidc::sign_in::{self, CONFIRM, Confirmed as Login, SIGN_IN};
+use auth_chad_oidc::sign_in::{self, CONFIRM, SIGN_IN};
 use auth_chad_oidc::{self as oidc, Callback, Carrier, ExternalProvider, Identity, KeySet, apple, events};
 use auth_chad_session as session;
 use axum::body::Bytes;
@@ -174,6 +177,7 @@ pub(crate) fn routes<A: Service>(router: Router<Arc<A>>) -> Router<Arc<A>> {
     router
         .route("/external", get(list::<A>))
         .route("/external/link", post(link::<A>))
+        .route("/external/waiting", get(waiting::<A>))
         .route("/external/unlink", post(unlink::<A>))
         .route("/external/{id}/start", post(start::<A>))
         .route("/external/{id}/callback", get(callback::<A>).post(posted::<A>).layer(small()))
@@ -284,7 +288,7 @@ pub(crate) async fn login_of<A: Service>(
     parts: &request::Parts,
     who: &Authenticated,
     jkt: Option<[u8; 32]>,
-) -> Option<Result<Login>> {
+) -> Option<Result<sign_in::Confirmed>> {
     if p.external.is_empty() {
         return None;
     }
@@ -302,7 +306,7 @@ async fn use_login<A: Service>(
     who: &Authenticated,
     jkt: Option<[u8; 32]>,
     text: Option<&str>,
-) -> Result<Login> {
+) -> Result<sign_in::Confirmed> {
     let (identity, mut writes) = taken(p, headers, jkt, text, &[CONFIRM])?;
     let done = sign_in::confirm(ctx, p.store, who, &identity).await?;
     writes.extend(done.writes);
@@ -676,6 +680,149 @@ async fn finish<A: Service>(
     Ok(res)
 }
 
+/// A login that waits for a mail, as the client names it. A page has the login in the cookie and sends the name that it
+/// showed (`GET external/waiting`). A native app sends the login itself.
+#[derive(Deserialize)]
+pub(crate) struct Login {
+    #[serde(default)]
+    link: Option<String>,
+    #[serde(default)]
+    identity: Option<String>,
+}
+
+impl Login {
+    /// The login, and the name that the person agreed to. `None` if the request names none.
+    async fn find<A: Service>(
+        &self,
+        p: &Parts<'_, A>,
+        ctx: &Ctx<'_>,
+        headers: &HeaderMap,
+        jkt: Option<[u8; 32]>,
+    ) -> Result<Option<(Decision<Identity>, [u8; 32])>> {
+        let (text, carrier) = match (&self.link, &self.identity) {
+            (None, None) => return Ok(None),
+            (None, Some(text)) => (text.as_str(), Carrier::Key(jkt.ok_or(Code::DpopProof)?)),
+            (Some(_), None) => (cookie(headers, cookie_name(p.secure, "")).ok_or(Code::Ceremony)?, Carrier::Cookie),
+            (Some(_), Some(_)) => return Err(Refused(Code::InvalidRequest)),
+        };
+        let login = by_email::waiting(ctx, p.store, text, carrier).await?;
+        let agreed = match &self.link {
+            Some(name) => unb64_array(name).map_err(|_| Code::Ceremony)?,
+            None => login.out.waiting_name(),
+        };
+        Ok(Some((login, agreed)))
+    }
+}
+
+/// A login that waits for the mail of this request.
+pub(crate) struct Waits {
+    pub(crate) name: [u8; 32],
+    pub(crate) writes: Vec<Write>,
+    pub(crate) identity: Option<String>,
+    pub(crate) cookie: Option<HeaderValue>,
+}
+
+/// Lets the login of this client wait for a mail, if the request names it.
+pub(crate) async fn wait<A: Service>(
+    p: &Parts<'_, A>,
+    ctx: &Ctx<'_>,
+    headers: &HeaderMap,
+    proof: Result<MaybeProof>,
+    login: &Login,
+) -> Result<Option<Waits>> {
+    // Without a login in the body, the route needs no proof.
+    let jkt = if login.identity.is_some() { proof?.0.map(|proof| proof.jkt) } else { None };
+    if login.link.is_some() {
+        same_origin(&Method::POST, headers, &p.config.origins)?;
+    }
+    let Some((found, agreed)) = login.find(p, ctx, headers, jkt).await? else { return Ok(None) };
+    let name = found.out.waiting_name();
+    if agreed != name {
+        return Err(Refused(Code::Ceremony));
+    }
+    let (text, end) = by_email::wait(ctx, &mut p.draws(), found.out)?;
+    let (identity, cookie) = match login.identity {
+        Some(_) => (Some(text), None),
+        None => (None, Some(set_cookie(p, WAITS, &text, end.0.saturating_sub(ctx.now.0))?)),
+    };
+    Ok(Some(Waits { name, writes: found.writes, identity, cookie }))
+}
+
+/// Links the login that the person agreed to, in the commit of the sign-in. The answer is `linked` or the code of the refusal,
+/// and the writes.
+pub(crate) async fn link_waiting<A: Service>(
+    p: &Parts<'_, A>,
+    ctx: &Ctx<'_>,
+    headers: &HeaderMap,
+    proof: &MaybeProof,
+    login: &Login,
+    signed_in: &SignedIn,
+) -> Result<Option<(&'static str, Vec<Write>)>> {
+    let jkt = proof.0.as_ref().map(|proof| proof.jkt);
+    let linked = async {
+        let Some((found, agreed)) = login.find(p, ctx, headers, jkt).await? else { return Ok(None) };
+        let issuer = found.out.issuer().to_owned();
+        let done =
+            by_email::link(ctx, p.store, &mut p.draws(), &signed_in.proved, signed_in.link, agreed, found).await?;
+        Ok(Some((issuer, done)))
+    };
+    let (issuer, done) = match linked.await {
+        Ok(None) => return Ok(None),
+        Ok(Some(linked)) => linked,
+        Err(Refused(Code::Backend)) => return Err(Refused(Code::Backend)),
+        Err(Refused(code)) => return Ok(Some((code.as_str(), Vec::new()))),
+    };
+    let mut writes = done.writes;
+    if done.out == by_email::Linked::Now {
+        // The user can be new, so the store does not have the address yet.
+        let (user, address) = (signed_in.user.id, signed_in.user.identifier.as_deref());
+        let to = p.hooks.notice_address(p.store, user, address).await;
+        writes.extend(to.map(|to| changed(p, ctx, &to, &issuer, "added")));
+    }
+    Ok(Some(("linked", writes)))
+}
+
+/// The cookie that takes a login back from the browser, if one can wait there for a mail.
+pub(crate) fn drop_waiting<A: Service>(p: &Parts<'_, A>, headers: &HeaderMap) -> Option<HeaderValue> {
+    cookie(headers, cookie_name(p.secure, "")).filter(|_| p.config.links_by_email())?;
+    set_cookie(p, "", "", 0).ok()
+}
+
+/// The login that waits in this browser, for the question to the person.
+#[derive(Serialize)]
+struct WaitingRow {
+    provider: Option<String>,
+    /// Only an address that the provider calls verified: anybody can write another one.
+    email: Option<String>,
+    private_relay: bool,
+    /// The name of the login. The requests that link it send it back, so that the person links what they saw.
+    link: String,
+}
+
+async fn waiting<A: Service>(
+    State(auth): St<A>,
+    Public(_): Public,
+    headers: HeaderMap,
+) -> Result<Json<Option<WaitingRow>>> {
+    let p = auth.auth();
+    if !p.config.links_by_email() {
+        return Err(Refused(Code::NotFound));
+    }
+    let Some(text) = cookie(&headers, cookie_name(p.secure, "")) else { return Ok(Json(None)) };
+    let who = match by_email::waiting(&p.ctx(Tenant::ROOT, None), p.store, text, Carrier::Cookie).await {
+        Ok(found) => found.out,
+        Err(e) if e.0 == Code::Backend => return Err(e.into()),
+        Err(_) => return Ok(Json(None)),
+    };
+    let email = who.claimed_email().filter(|c| c.verified);
+    Ok(Json(Some(WaitingRow {
+        provider: p.external.iter().find(|e| e.issuer == who.issuer()).map(|e| e.id.clone()),
+        private_relay: email.is_some_and(|c| c.private_relay),
+        email: email.map(|c| c.address.clone()),
+        link: b64(&who.waiting_name()),
+    })))
+}
+
 struct LinkIdentity;
 
 impl Action for LinkIdentity {
@@ -700,13 +847,20 @@ async fn notice<A: Service>(
         return Ok(None);
     }
     let to = notice_address(p, user).await?;
-    Ok(to.map(|to| queue(ctx, &mut p.draws(), IDENTITY_CHANGED, &to, format!("{change} {issuer}"))))
+    Ok(to.map(|to| changed(p, ctx, &to, issuer, change)))
+}
+
+fn changed<A: Service>(p: &Parts<'_, A>, ctx: &Ctx<'_>, to: &str, issuer: &str, change: &str) -> Write {
+    queue(ctx, &mut p.draws(), IDENTITY_CHANGED, to, format!("{change} {issuer}"))
 }
 
 #[derive(Deserialize, Default)]
 struct LinkBody {
     #[serde(default)]
     identity: Option<String>,
+    /// The name of a login that waited for a mail, as `GET external/waiting` answered it.
+    #[serde(default)]
+    link: Option<String>,
 }
 
 /// The identity of a sign-in can be linked too: the person found out that they have an account, and proves it.
@@ -719,9 +873,14 @@ async fn link<A: Service>(
     body: Option<Json<LinkBody>>,
 ) -> Result<Response> {
     let p = auth.auth();
-    let text = body.and_then(|b| b.0.identity);
+    let LinkBody { identity: text, link: name } = body.map_or_default(|b| b.0);
     let jkt = caller.proof().map(|proof| proof.jkt);
-    let (who, mut writes) = taken(&p, &headers, jkt, text.as_deref(), &[Purpose::Link.as_str(), SIGN_IN])?;
+    let (who, mut writes) = taken(&p, &headers, jkt, text.as_deref(), &[Purpose::Link.as_str(), SIGN_IN, WAITS])?;
+    // A login waits longer in a browser than the others, so the page must name the one that the person saw.
+    let named = name.is_some() || (who.purpose() == WAITS && text.is_none());
+    if named && name.as_deref() != Some(b64(&who.waiting_name()).as_str()) {
+        return Err(Refused(Code::Ceremony));
+    }
     let (ctx, mut draws) = (seen.ctx(&p, Tenant::ROOT), p.draws());
     let user = confirmed.0.user();
     let done = match confirmed.0 {

@@ -10,6 +10,16 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", fea
 
 ## Unreleased
 
+- **A provider login that finds no account can be linked by the first email link, as an opt-in** (spec 20, decision 009,
+  recipe `provider-sign-in`). With `ProviderSignIn::link_by_email`, the login waits in its browser or with the key of its
+  native app. `POST sign-in/email` and `POST sign-in/email/finish` take `link` (its name from the new `GET external/waiting`)
+  or `identity`, and the sign-in links it if the request for the mail, the client and the consent name the same login. Only
+  the mailbox decides which account opens. The answer of the sign-in has `link`: `linked`, `taken`, `step_up_required` or
+  `ceremony_invalid`. A request for a mail without it takes a waiting login back. No schema change. **API additions:**
+  `ProviderSignIn::link_by_email`, `Config::links_by_email`, `auth_chad_oidc::by_email`, `Identity::waiting_name`,
+  `SignedIn::link`, `ceremony::{start_until, is_used}`, the field `link` of `POST external/link`. **Breaking (minor
+  version):** `email::sign_in::start` takes the name of a login, and a literal of `ProviderSignIn` or `SignedIn` needs the new
+  field.
 - **A key-bound session renews after time without use** (spec 04 and 10). The cleanup deleted the expired access token, and
   the renewal needs it: an application that was idle for more than 15 minutes had to sign in again, although a native
   session lives for 90 days. An expired token now stays until its session ends, and only renews it. A renewal deletes the

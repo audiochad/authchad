@@ -6,12 +6,15 @@ use auth_chad_core::policy::Policy;
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::{ExternalIdentity, Outbox, Passkey, Session, Used, User};
 use auth_chad_core::{
-    Authenticated, Code, Config, EmailLinks, EmailProof, Error, Method, Proved, ProviderProof, ProviderSignIn,
-    Reader as _, SignupMode, Store as _, UnixTime, UserId, Write, external_credential,
+    Authenticated, Code, Config, Decision, EmailLinks, EmailProof, Error, Method, Proved, ProviderProof,
+    ProviderSignIn, Reader as _, SignupMode, Store as _, UnixTime, UserId, Write, external_credential,
 };
+use auth_chad_email::sign_in::{self as by_mail, Answer};
+use auth_chad_email::{Checked, OpenSignup};
 use auth_chad_flow_tests::*;
 use auth_chad_jose::{Header, KeySet, sign};
 use auth_chad_keys::SigningKey;
+use auth_chad_oidc::by_email::{self, Linked};
 use auth_chad_oidc::events::{self, EventKind};
 use auth_chad_oidc::sign_in::{self, CONFIRM, Confirmed, SIGN_IN, SignedIn};
 use auth_chad_oidc::{
@@ -43,7 +46,8 @@ const TWO: ExternalProvider<'static> = ExternalProvider {
     authorization_endpoint: "https://two.example.org/authorize",
     ..ONE
 };
-const ALL: ProviderSignIn = ProviderSignIn { new_accounts: true, with_passkey: false, delete_account: true };
+const ALL: ProviderSignIn =
+    ProviderSignIn { new_accounts: true, with_passkey: false, delete_account: true, link_by_email: false };
 const BOTH: ProviderSignIn = ProviderSignIn { with_passkey: true, ..ALL };
 
 fn idp() -> SigningKey {
@@ -886,5 +890,51 @@ fn a_first_passkey_at_the_same_moment_stops_a_proof() {
         assert!(early.as_ref().unwrap().out.proof.is_some());
         add_first_passkey(&w, &who, &right).await;
         assert_eq!(code(attempt(&w, early).await), Some(Code::Conflict));
+    });
+}
+
+/// One tab: a login that waits, the mail for it, and the decision of the sign-in that links it.
+async fn tab(w: &World, subject: &str) -> Decision<(UserId, Linked)> {
+    let (ctx, mut draws) = (w.ctx(), w.draws());
+    let identity = trip(w, ONE, SIGN_IN, subject, |_| ()).await;
+    let text = oidc::carry(&ctx, &mut draws, &identity).unwrap();
+    let found = by_email::waiting(&ctx, &w.store, &text, Carrier::Cookie).await.unwrap();
+    let name = found.out.waiting_name();
+    let (text, _) = by_email::wait(&ctx, &mut draws, found.out).unwrap();
+    let asked = by_mail::start(&ctx, &w.store, &mut draws, None, "jane@example.com", Some(name)).await;
+    let (state, asked) = attempt(w, asked).await.unwrap();
+    let lists = OpenSignup::default();
+    let mails = auth_chad_email::Outbox;
+    let mail = by_mail::mail(&ctx, &w.store, &mut draws, &mails, &lists, None, &asked, true).await;
+    attempt(w, mail).await.unwrap();
+    let sent = w.store.find_by::<Outbox>("attempts", 0u32.store()).await.unwrap().pop().unwrap().row.data;
+    let answer = Answer::Code { state: &state, code: sent.split(' ').nth(1).unwrap() };
+    let done = by_mail::finish(&ctx, &w.store, &mut draws, None, answer).await.unwrap();
+    let Checked::Right(jane) = done.out else { unreachable!("a wrong code") };
+    let login = by_email::waiting(&ctx, &w.store, &text, Carrier::Cookie).await.unwrap();
+    let link = by_email::link(&ctx, &w.store, &mut draws, &jane.proved, jane.link, name, login).await.unwrap();
+    Decision { out: (jane.user.id, link.out), writes: done.writes }.and(link.writes)
+}
+
+#[test]
+fn a_login_that_waits_is_linked_once_also_when_two_tabs_or_a_first_passkey_finish_at_once() {
+    block_on(async {
+        let mut w = world(ProviderSignIn { new_accounts: false, link_by_email: true, ..ALL });
+        w.config.email_identity = true;
+        w.config.policy.signup.push(SignupMode::App);
+        w.config = w.config.with_email_links(EmailLinks { new_accounts: true, ..EmailLinks::default() });
+        let (a, b) = (tab(&w, "1").await, tab(&w, "1").await);
+        let (jane, linked) = attempt(&w, Ok(a)).await.unwrap();
+        assert_eq!(linked, Linked::Now);
+        assert_eq!(code(attempt(&w, Ok(b)).await), Some(Code::Conflict));
+        assert_eq!((w.store.count("users"), w.store.count("identities")), (1, 1));
+        w.clock.advance(61);
+        assert_eq!(attempt(&w, Ok(tab(&w, "1").await)).await.unwrap(), (jane, Linked::Before));
+
+        let late = tab(&w, "2").await;
+        let user = w.store.get::<User>(&[jane.store()]).await.unwrap().unwrap();
+        w.store.commit(vec![user.touch()]).await.unwrap();
+        assert_eq!(code(attempt(&w, Ok(late)).await), Some(Code::Conflict), "a credential came at this moment");
+        assert_eq!(row(&w, ONE, "2").await, None);
     });
 }
