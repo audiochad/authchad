@@ -104,6 +104,13 @@ session, a client reads the store again (spec 04):
 After `conflict` (409), another renewal of the same session at the same moment, the client reads the store and asks
 again once. A refused renewal (401) deletes the stored session only if the store holds no newer token of that session.
 
+A renewal saves its token only if the store still holds the same session, or the value that the client read last. A
+login of another account in a second tab while the renewal runs stays, and the first tab ends its session. The client
+deletes a stored session only if the value did not change since it checked it. `indexedDbStore()` and `memoryStore()`
+do the read and the write in one step with `update`; a `KeyValueStore` without `update` gets a read, then a write.
+`logout()` and `logoutEverywhere()` end the tab's own session at the server with its own token, also when the store
+holds another session.
+
 ## Flows
 
 Call every flow that opens a passkey prompt from a click. A browser can refuse a prompt without a user gesture, and the
