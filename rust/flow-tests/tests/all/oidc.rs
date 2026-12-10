@@ -151,7 +151,7 @@ fn keys_and_callbacks_are_checked() {
 
 #[test]
 fn rs256_providers() {
-    let key = SigningKey::rs256(include_bytes!("rsa2048.p8")).unwrap();
+    let key = SigningKey::rs256(include_bytes!("../rsa2048.p8")).unwrap();
     let w = World::default();
     let (ctx, mut draws) = (w.ctx(), w.draws());
     let r = oidc::start(&ctx, &mut draws, PROVIDER, "x").unwrap();

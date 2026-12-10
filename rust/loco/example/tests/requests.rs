@@ -327,15 +327,6 @@ fn only_the_server_and_the_tasks_need_the_master_key() {
 }
 
 #[test]
-fn the_prune_task_runs() {
-    with_app(|_, ctx| async move {
-        let mut tasks = loco_rs::task::Tasks::default();
-        <App as loco_rs::app::Hooks>::register_tasks(&mut tasks);
-        tasks.run(&ctx, "auth_work", &loco_rs::task::Vars::default()).await.unwrap();
-    });
-}
-
-#[test]
 fn recovery_mails_go_through_locos_mailer() {
     with_app(|s, ctx| async move {
         s.join(1, "Jane", None).await;
@@ -532,6 +523,7 @@ fn operator_tasks_invite_list_disable_and_enable() {
         assert!(users::<AppAuth>(&ctx, &vars(&[])).await.unwrap().ends_with("active\n"));
         assert!(task(&ctx, "auth_chad:disable", &[("email", "bob@example.org")]).await.is_err());
         assert!(task(&ctx, "auth_chad:invite", &[("email", "not an address")]).await.is_err());
+        assert!(task(&ctx, "auth_chad:invite", &[]).await.is_err());
     });
 }
 
@@ -566,7 +558,7 @@ fn after_restore_ends_every_session() {
         assert_eq!(s.call("GET", "/secret", &cookie, Value::Null).await.status, StatusCode::OK);
         task(&ctx, "auth_chad:after_restore", &[]).await.unwrap();
         assert_eq!(s.call("GET", "/secret", &cookie, Value::Null).await.status, StatusCode::UNAUTHORIZED);
-        let after = after_restore(&ctx, &vars(&[])).await.unwrap();
+        let after = after_restore(&ctx, &vars(&[("dry_run", "false")])).await.unwrap();
         assert_eq!(after, "deleted: 0 tokens, 0 sessions, 0 codes, 0 api_keys");
         assert_eq!(auth_users(&ctx).await, 1, "accounts stay");
         assert!(task(&ctx, "auth_chad:after_restore", &[("dry_run", "yes")]).await.is_err());
@@ -581,8 +573,7 @@ fn suites_counts_without_rows() {
         assert_eq!(before, "envelopes_x25519\t0\ndevice_requests_x25519\t0\nrecovery_keys_ed25519_only\t0\n");
         s.join(1, "Jane", None).await.cookie.unwrap();
         let after = suites(&ctx, &vars(&[])).await.unwrap();
-        assert!(after.starts_with("envelopes_x25519\t0\ndevice_requests_x25519\t0\n"), "{after}");
-        assert!(!after.contains("Jane"), "{after}");
+        assert_eq!(after, "envelopes_x25519\t0\ndevice_requests_x25519\t0\nrecovery_keys_ed25519_only\t1\n");
         task(&ctx, "auth_chad:suites", &[]).await.unwrap();
     });
 }

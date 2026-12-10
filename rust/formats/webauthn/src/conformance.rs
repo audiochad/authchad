@@ -116,6 +116,7 @@ fn every_w3c_vector_has_the_expected_result() {
         };
         assert_eq!(as_none, Expect::Valid, "{name} as none");
         assert_eq!(reg.credential_id, field(r, "credential_id"), "{name}");
+        assert_eq!(reg.aaguid, auth_data_of(&object)[37..53], "{name}");
         let (client_data, authenticator_data, signature) =
             (field(a, "clientDataJSON"), field(a, "authenticatorData"), field(a, "signature"));
         let input = AssertionInput {
@@ -286,10 +287,14 @@ fn every_flag_combination_in_registration() {
             tail.extend_from_slice(&ext);
         }
         let object = none_attestation(s.auth_data(flags, 0, &tail));
-        let got = verify_registration(&RP, CHALLENGE, &client_data_create(), &object);
+        let got = verify_registration(&RP, CHALLENGE, &client_data_create(), &object).map(|_| ());
         let backup_ok = flags & 0x08 != 0 || flags & 0x10 == 0;
-        let want = flags & 0x45 == 0x45 && backup_ok;
-        assert_eq!(got.is_ok(), want, "{flags:#04x} {got:?}");
+        let want = match (flags & 0x05 == 0x05 && backup_ok, flags & 0x40 != 0) {
+            (false, _) => Err(WebauthnError::Flags),
+            (true, false) => Err(WebauthnError::AuthenticatorData),
+            (true, true) => Ok(()),
+        };
+        assert_eq!(got, want, "{flags:#04x}");
     }
 }
 
@@ -303,9 +308,23 @@ fn every_flag_combination_in_assertion() {
         let a = s.sign_assertion(&client_data_get(), flags, 1, tail);
         let got = verify_assertion(&RP, CHALLENGE, &reg.public_key, 0, a.input());
         let backup_ok = flags & 0x08 != 0 || flags & 0x10 == 0;
-        let want = flags & 0x45 == 0x05 && backup_ok;
-        assert_eq!(got.is_ok(), want, "{flags:#04x} {got:?}");
+        let want = match (flags & 0x05 == 0x05 && backup_ok, flags & 0x40 != 0) {
+            (false, _) => Err(WebauthnError::Flags),
+            (true, true) => Err(WebauthnError::AuthenticatorData),
+            (true, false) => Ok(1),
+        };
+        assert_eq!(got, want, "{flags:#04x}");
     }
+}
+
+#[test]
+fn the_rp_id_hash_counts_in_both_ceremonies() {
+    let reg = create_with(&client_data_create()).unwrap();
+    let other = SoftAuthenticator::new(5, "example.com", ORIGIN).unwrap();
+    let object = other.create(CHALLENGE).attestation_object;
+    assert_eq!(verify_registration(&RP, CHALLENGE, &client_data_create(), &object), Err(WebauthnError::RpId));
+    let a = other.sign_assertion(&client_data_get(), 0x05, 1, &[]);
+    assert_eq!(verify_assertion(&RP, CHALLENGE, &reg.public_key, 0, a.input()), Err(WebauthnError::RpId));
 }
 
 #[test]
@@ -329,6 +348,22 @@ fn assertion_tail_must_be_exactly_the_extension_map() {
         (0x85, &[0xff][..]),
         (0x45, &s.attested_data()[..]),
     ] {
+        assert_eq!(run(flags, tail), Err(WebauthnError::AuthenticatorData), "{flags:#04x} {tail:02x?}");
+    }
+}
+
+#[test]
+fn registration_tail_must_be_exactly_the_extension_map() {
+    let s = soft();
+    let run = |flags: u8, tail: &[u8]| {
+        let object = none_attestation(s.auth_data(flags, 0, &[&s.attested_data(), tail].concat()));
+        verify_registration(&RP, CHALLENGE, &client_data_create(), &object).map(|_| ())
+    };
+    let map = cbor(&Value::Map(vec![("credProtect".into(), 1.into())]));
+    assert_eq!(run(0xc5, &map), Ok(()));
+    let extra = [&map[..], &[0]].concat();
+    for (flags, tail) in [(0x45, &map[..]), (0x45, &[0]), (0xc5, &[]), (0xc5, &extra), (0xc5, &[0x01]), (0xc5, &[0xff])]
+    {
         assert_eq!(run(flags, tail), Err(WebauthnError::AuthenticatorData), "{flags:#04x} {tail:02x?}");
     }
 }
@@ -404,7 +439,9 @@ fn attestation_object_shape() {
     }
     let mut trailing = cbor(&Value::Map(base()));
     trailing.push(0xf6);
-    assert_eq!(verify_registration(&RP, CHALLENGE, &client_data_create(), &trailing), Err(WebauthnError::Attestation));
+    for bad in [&trailing[..], b"\xff"] {
+        assert_eq!(verify_registration(&RP, CHALLENGE, &client_data_create(), bad), Err(WebauthnError::Attestation));
+    }
 }
 
 #[test]

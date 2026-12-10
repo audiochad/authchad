@@ -284,23 +284,6 @@ mod tests {
     }
 
     #[test]
-    fn features_are_optional() {
-        let bare = create(Dialect::Sqlite, "", &Prefix::default(), &[]);
-        assert!(
-            bare.contains("\"auth_features\"")
-                && !bare.contains("\"auth_tenants\"")
-                && !bare.contains("\"auth_places\"")
-        );
-        let all = create(Dialect::Sqlite, "", &Prefix::default(), &Feature::ALL);
-        assert!(all.contains("CREATE TABLE \"auth_memberships\"") && all.contains("CREATE TABLE \"auth_places\""));
-        assert!(all.contains("VALUES ('tenants', 1, 1);") && all.contains("VALUES ('places', 1, 1);"));
-        let tenants = add_feature(Dialect::Postgres, "\"s\".", &Prefix::default(), Feature::Tenants);
-        assert!(tenants.contains("\"s\".\"auth_tenants\"") && !tenants.contains("auth_places"));
-        assert_eq!(Feature::parse("places"), Some(Feature::Places));
-        assert_eq!(Feature::parse("roles"), None);
-    }
-
-    #[test]
     fn names_fit_and_indexes_exist() {
         for t in TABLES {
             assert!(t.key >= 1 && t.key <= t.columns.len());

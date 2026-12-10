@@ -42,12 +42,14 @@ Product name: authchad (no dash); the CLI binary is `auth-chad`.
 ## Checks
 
 ```sh
+scripts/test.sh     # every test: Rust, doctests, PostgreSQL in a throwaway container, Loco, TypeScript, browser
 cd rust
 cargo fmt --all && cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo nextest run --workspace --all-features     # PostgreSQL tests run if AUTH_CHAD_TEST_PG is set
-cargo build -p example-minimal && node examples/minimal/e2e/run.mjs
-cd loco && cargo clippy --workspace --all-targets -- -D warnings && cargo test
+cd loco && cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings
 ```
+
+One crate: `cargo nextest run -p <crate> --all-features` in `rust`. The PostgreSQL tests check nothing without
+`AUTH_CHAD_TEST_PG`. A new file in a `tests/all` directory needs its `mod` line in `tests/all/main.rs`.
 
 ## Releases
 
