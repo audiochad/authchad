@@ -247,7 +247,7 @@ sequenceDiagram
     S->>M: mail: code, and what it approves (key name, or app name and scopes)
     M-->>P: the person types the code
     P->>S: POST keys, or POST consent/{id}, with the header email-proof
-    S->>S: the proof names this action and this session; the account has no passkey
+    S->>S: the proof names this action and this session, and the account has no passkey
     S-->>P: the key, or the redirect to the app
 ```
 
@@ -331,7 +331,7 @@ sequenceDiagram
     S-->>A: device code + user code + link to the connect page
     A->>P: shows the link and the code
     P->>S: GET consent/device/{code}: name, scopes, code
-    P->>S: POST consent/device/{code}: granted scopes; for write scopes a fresh login or a proof of the action
+    P->>S: POST consent/device/{code}: granted scopes, and for write scopes a fresh login or a proof of the action
     loop until the choice
         A->>S: token (device code, client_id)
     end
