@@ -49,8 +49,16 @@ async fn close_shop(confirmed: Confirmed<CloseShop, 300>) -> String {
 }
 ```
 
-The page asks for the mail with `POST /auth/confirm/email` and `{"action": "close_shop"}`. It then sends the request again
-with the header `email-proof: <state>:<code>`. The proof works once, for this action, in this session. An account with a
+```js
+import { confirmByEmail, proofHeaders } from "/auth/auth-chad.js";
+
+const { state } = await confirmByEmail("close_shop");
+// the person types the code of the mail
+await fetch("/shop/close", { method: "POST", headers: proofHeaders({ state, code }) });
+```
+
+Without the script: `POST /auth/confirm/email` with `{"action": "close_shop"}`, then the header
+`email-proof: <state>:<code>`. The proof works once, for this action, in this session. An account with a
 passkey gets `step_up_required` there: use `stepUp`.
 
 This is weaker than a passkey: whoever has the session and the mailbox can do the action. Keep `FreshLogin` for what the

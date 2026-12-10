@@ -67,6 +67,10 @@ fn auth(config: Config, master: &[u8; 32], store: SqliteStore) -> Result<Arc<Aut
 
 ## The pages
 
+The script `/auth/auth-chad.js` and the [TypeScript client](../wiki/js-client.md) have `signInByEmail`, `signInWithLink`,
+`signInWithCode` and `confirmByEmail`. `rust/examples/minimal/src/sign-in.html` is a whole page: run the example with
+`MINIMAL_LINKS=1`, and read the mails in the terminal.
+
 1. The page with the address field keeps `state`, for example in `localStorage`, and shows a field for the code.
 2. The page of the link reads the token after the `#`, removes it from the address bar, and shows a button. Do not send
    the token before the person presses the button: mail scanners open links.

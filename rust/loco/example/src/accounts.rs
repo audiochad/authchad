@@ -1,10 +1,10 @@
 //! The application's side of its accounts: one row in `users` for each authchad user.
 
 use auth_chad::account::Deleted;
-use auth_chad::axum::{By, Hooks, Mail, Refusal, ViewMode};
-use auth_chad::core::CommitError;
+use auth_chad::axum::{By, Hooks, Mail, Refusal, SignedIn, ViewMode};
 use auth_chad::core::config::SignupMode;
 use auth_chad::core::email::{self, Address};
+use auth_chad::core::{CommitError, EmailLinks};
 use auth_chad::provider::{Provider, Scope};
 use auth_chad::sea_orm::{SeaOrmStore, apply};
 use auth_chad::signup::Created;
@@ -13,7 +13,7 @@ use auth_chad_loco::LocoAuth;
 use loco_rs::Result;
 use loco_rs::app::AppContext;
 use loco_rs::mailer::{Email, EmailSender};
-use sea_orm::prelude::Uuid;
+use sea_orm::prelude::{Expr, Uuid};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbErr, EntityTrait,
     PaginatorTrait, QueryFilter, Set,
@@ -50,8 +50,8 @@ pub fn build(ctx: &AppContext) -> Result<AppAuth> {
     let accounts = Accounts { db: ctx.db.clone(), mailer: ctx.mailer.clone() };
     let auth = auth_chad_loco::build(ctx, accounts, |config| {
         let mut config = config.with_email_recovery();
-        config.policy.signup = vec![SignupMode::Open, SignupMode::Invite];
-        config
+        config.policy.signup = vec![SignupMode::Open, SignupMode::Invite, SignupMode::App];
+        config.with_email_links(EmailLinks { new_accounts: true, delete_account: true, with_passkey: false })
     })?;
     Ok(auth.with_provider(provider).with_email_identity().with_account_deletion().with_account_export())
 }
@@ -99,6 +99,18 @@ async fn exported(db: &DatabaseConnection, user: UserId) -> Result<Value, DbErr>
     Ok(json!({ "name": found.name, "email": found.email, "notes": titles }))
 }
 
+/// The row of a person from before authchad, whose address a mail just proved.
+async fn link_old_row(tx: &DatabaseTransaction, signed_in: &SignedIn) -> Result<bool, DbErr> {
+    let linked = users::Entity::update_many()
+        .col_expr(users::Column::Pid, Expr::value(pid(signed_in.user.id)))
+        .col_expr(users::Column::PasswordHash, Expr::value(Option::<String>::None))
+        .filter(users::Column::Email.eq(signed_in.address.key.as_str()))
+        .filter(users::Column::Pid.is_null())
+        .exec(tx)
+        .await?;
+    Ok(linked.rows_affected == 1)
+}
+
 async fn add_user(tx: &DatabaseTransaction, created: &Created) -> Result<(), DbErr> {
     let pid = pid(created.user.id);
     // An invite from `controllers::legacy`: this person has proved that the old account is theirs.
@@ -137,6 +149,32 @@ impl Hooks<SeaOrmStore> for Accounts {
         let tx = store.begin().await?;
         apply(&tx, store.sql(), writes).await?;
         add_user(&tx, created).await.map_err(|_| CommitError::Backend)?;
+        tx.commit().await.map_err(|_| CommitError::Backend)?;
+        Ok(())
+    }
+
+    /// Only people with a row from before get an account by email link. Others sign up with a passkey.
+    async fn may_join(&self, store: &SeaOrmStore, address: &Address) -> bool {
+        let old = users::Entity::find()
+            .filter(users::Column::Email.eq(address.key.as_str()))
+            .filter(users::Column::Pid.is_null())
+            .one(store.db());
+        matches!(old.await, Ok(Some(_)))
+    }
+
+    /// The first sign-in by email link connects the old row, in the same transaction as the account and the session.
+    async fn commit_sign_in(
+        &self,
+        store: &SeaOrmStore,
+        signed_in: &SignedIn,
+        _app: &Value,
+        writes: Vec<Write>,
+    ) -> Result<(), Refusal> {
+        let tx = store.begin().await?;
+        apply(&tx, store.sql(), writes).await?;
+        if signed_in.created && !link_old_row(&tx, signed_in).await.map_err(|_| CommitError::Backend)? {
+            return Err(CommitError::Stale("users").into());
+        }
         tx.commit().await.map_err(|_| CommitError::Backend)?;
         Ok(())
     }
@@ -203,7 +241,7 @@ impl Hooks<SeaOrmStore> for Accounts {
                 (to, "Your code", format!("Your code is {code}. It works for {minutes} minutes."))
             }
             Mail::SignIn { to, token, code, minutes } => {
-                let link = format!("http://localhost:5150/sign-in#{token}");
+                let link = format!("http://localhost:5150/sign-in#token={token}");
                 let text =
                     format!("Open {link}\nOr type {code} where you asked for it. Both work for {minutes} minutes.");
                 (to, "Sign in", text)

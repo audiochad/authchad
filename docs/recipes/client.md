@@ -54,6 +54,9 @@ let back = client.login(&Passkey, true).await?;   // back.secret: the identity s
 - **End-to-end encryption:** `signup(.., true)` makes the identity secret and a recovery key. `login`, `recover`,
   `add_passkey(.., Some(&secret))` and `new_recovery_key` keep the envelopes. A passkey that gives no PRF output at
   creation is asked once more.
+- **Without a passkey:** with [email links](email-links.md) on the server, `sign_in_by_email` and `sign_in_with_code` open
+  a session that is bound to the client's key. `confirm_by_email` asks for the code of a sensitive action; send it with
+  `call_with` in the header `email-proof`.
 - **Your own routes:** `call` sends a request with the login to any path; `call_with` adds headers, for example
   `If-Match`, and takes a body that is already JSON.
 - **Data from the secret in the signup:** make the secret first and pass it in `Signup::secret`, for example to send

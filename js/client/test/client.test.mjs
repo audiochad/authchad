@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { AuthClient, AuthError, b64, browserPasskeys, memoryStore, parseRecoveryKey, unb64 } from "../dist/index.js";
+import { AuthClient, AuthError, b64, browserPasskeys, memoryStore, parseRecoveryKey, proofHeaders, unb64 } from "../dist/index.js";
 import { recoveryMessage, recoveryVerifier, recoveryVerifierMldsa, upgradeMessage } from "../dist/recovery.js";
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import * as e2ee from "../dist/e2ee/index.js";
@@ -145,7 +145,7 @@ test("dpop: a session in a store survives a new client", async () => {
   const first = new AuthClient({ baseUrl: ORIGIN, fetch: s.fetch, passkeys: passkeys(), store });
   await first.login();
   const second = new AuthClient({ baseUrl: ORIGIN, fetch: s.fetch, passkeys: passkeys(), store });
-  assert.deepEqual(await second.session(), { user: USER, tenant: "root", session: "s1", provedAt: 5 });
+  assert.deepEqual(await second.session(), { user: USER, tenant: "root", session: "s1", provedAt: 5, method: "passkey" });
   assert.equal(s.seen.at(-1).headers.get("authorization"), "DPoP t1");
   const proofs = await Promise.all(s.seen.slice(-2).map((r) => claims(r.headers.get("dpop"))));
   assert.equal(proofs[0].jkt, proofs[1].jkt, "the same key after a reload");
@@ -385,4 +385,42 @@ test("a signed-in person makes the recovery key's verifier composite", async () 
   const ed = await crypto.subtle.importKey("raw", unb64(await recoveryVerifier(NAMESPACE, key)), "Ed25519", false, ["verify"]);
   assert.ok(await crypto.subtle.verify("Ed25519", ed, unb64(finish.signature), message));
   await assert.rejects(client.upgradeRecoveryKey("nope"), { code: "recovery_key_invalid" });
+});
+
+test("email links: the token or the code opens a session bound to the client's key", async () => {
+  const s = server({
+    "POST /auth/sign-in/email": () => ({ state: "st", minutes: 10 }),
+    "POST /auth/sign-in/email/finish": (r) => (r.body.address === "other@example.com" ? json(400, { error: "unconfirmed" }) : opened("t1")),
+    "GET /auth/session": () => ({ user: USER, tenant: "root", session: "s1", proved_at: null, method: "email_link" }),
+  });
+  const client = new AuthClient({ baseUrl: ORIGIN, binding: "dpop", fetch: s.fetch, passkeys: passkeys() });
+  const { state } = await client.signInByEmail("jane@example.com");
+  assert.equal((await client.signInWithCode({ state, code: "ABCD-EFGH" })).user, USER);
+  assert.deepEqual(s.seen.at(-1).body, { state: "st", code: "ABCD-EFGH", app: null });
+  assert.ok(s.seen.at(-1).headers.has("dpop"));
+  assert.equal((await client.session()).method, "email_link");
+  await client.signInWithLink({ token: "tok", state, app: { invite: "i" } });
+  assert.deepEqual(s.seen.at(-1).body, { token: "tok", state: "st", app: { invite: "i" } });
+  await assert.rejects(client.signInWithLink({ token: "tok", address: "other@example.com" }), { code: "unconfirmed" });
+});
+
+test("an emailed proof goes in its header, for the first passkey and a deletion", async () => {
+  let added;
+  const s = server({
+    "POST /auth/confirm/email": () => ({ state: "a.b", minutes: 10 }),
+    "POST /auth/passkeys/start": () => ({ ...creation, recovery_key: true, namespace: NAMESPACE }),
+    "POST /auth/passkeys": (r) => ((added = r.body), json(201)),
+    "POST /auth/me/delete": () => new Response(null, { status: 204 }),
+  });
+  const client = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: s.fetch, passkeys: passkeys() });
+  const { state } = await client.confirmByEmail("add_passkey");
+  assert.deepEqual(s.seen.at(-1).body, { action: "add_passkey" });
+  const proof = { state, code: " abcd-efgh " };
+  const { recoveryKey } = await client.addPasskey({ userName: "jane", displayName: "Jane Doe", proof });
+  assert.equal(s.seen[1].headers.get("email-proof"), "a.b:abcdefgh");
+  assert.equal(s.seen[2].headers.has("email-proof"), false, "the ceremony carries the permission");
+  assert.equal(added.recovery_verifier, await recoveryVerifier(NAMESPACE, await parseRecoveryKey(recoveryKey)));
+  await client.deleteAccount("jane@example.com", undefined, proof);
+  assert.equal(s.seen.at(-1).headers.get("email-proof"), "a.b:abcdefgh");
+  assert.deepEqual(proofHeaders(), {});
 });

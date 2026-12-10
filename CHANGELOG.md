@@ -10,6 +10,11 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.0", fea
 
 ## Unreleased
 
+- **Email links in the clients:** the script `auth-chad.js` and the TypeScript client have `signInByEmail`,
+  `signInWithLink`, `signInWithCode`, `confirmByEmail` and `proofHeaders`, and a `proof` for `addPasskey` and
+  `deleteAccount` (new in the script). The Rust client has `sign_in_by_email`, `sign_in_with_code` and
+  `confirm_by_email`. In TypeScript, `addPasskey` answers `{ recoveryKey? }`, and `Me` and `SessionRow` have `method`. The
+  minimal example has a page for it (`MINIMAL_LINKS=1`), and the Loco example connects rows from before.
 - **A fresh proof by email, for people without a passkey** (spec 19): `POST confirm/email` mails a code for one named
   action of one session, and the request for the action carries it in the header `email-proof`. The extractor
   `Confirmed<A>` accepts it or a recent passkey use; `FreshLogin` never does. It adds the first passkey of an account

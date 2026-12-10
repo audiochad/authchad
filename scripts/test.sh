@@ -52,6 +52,7 @@ start loco-postgres rust/loco env DATABASE_URL="$AUTH_CHAD_TEST_PG" DB_IDLE_MS=5
 start js js/client npm test
 start browser-axum rust node "$e2e"
 start browser-js rust node "$e2e" js
+start browser-links rust node "$e2e" links
 start browser-loco rust node "$e2e" loco
 finish
 echo "all ok"

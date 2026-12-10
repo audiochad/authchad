@@ -44,6 +44,8 @@ export interface Me {
   session: string | null;
   /** When the user last used a passkey in this session. */
   provedAt: number | null;
+  /** How the session was opened; `null` for a device. */
+  method: SessionMethod | null;
   /** Someone views as this user: show it on every page. */
   view?: { by: string; readOnly: boolean };
 }
@@ -84,6 +86,7 @@ export interface SessionRow {
   renewed: number;
   current: boolean;
   view: boolean;
+  method: SessionMethod;
   passkey?: string;
 }
 
@@ -122,6 +125,20 @@ export interface CodeSent {
   state: string;
   minutes: number;
 }
+
+/** The code of a mail that {@link AuthClient.confirmByEmail} sent, with its state. It confirms one action, once. */
+export interface EmailProof {
+  state: string;
+  code: string;
+}
+
+/** The headers that carry an emailed proof, for {@link AuthClient.fetch} to the application's own route. */
+export function proofHeaders(proof?: EmailProof): Record<string, string> {
+  return proof ? { "email-proof": `${proof.state}:${proof.code.replace(/[^0-9A-Za-z]/g, "")}` } : {};
+}
+
+/** How a person opened a session. A server from before the email links names none: `passkey`. */
+export type SessionMethod = "passkey" | "email_link";
 
 export type Json = Record<string, unknown>;
 
@@ -323,10 +340,10 @@ export class AuthClient {
 
   /** An authorized call to the account API: `path` is below the mount, for example `/sessions`. The answer is its JSON,
    * or `null` for an empty answer. A refusal throws an {@link AuthError}. */
-  async call<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
-    const init: RequestInit = { method };
+  async call<T = unknown>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<T> {
+    const init: RequestInit = { method, headers };
     if (body !== undefined) {
-      init.headers = { "content-type": "application/json" };
+      init.headers = { ...headers, "content-type": "application/json" };
       init.body = JSON.stringify(body);
     }
     return answer<T>(await this.fetch(this.mount + path, init));
@@ -348,17 +365,19 @@ export class AuthClient {
     const options = await this.publicCall<CreationOptions & { recovery_key?: boolean; namespace?: string }>("POST", "/signup/start", start);
     const made = await this.passkeys.create(options);
     const body: Json = { ceremony: options.ceremony, credential: made.credential, app: ask.app ?? null, tenant: ask.tenant };
-    let recoveryKey: string | undefined;
-    if (options.recovery_key) {
-      const namespace = options.namespace ?? this.namespace;
-      if (!namespace) throw new AuthError("malformed");
-      const key = newRecoveryKeyBytes();
-      body.recovery_verifier = await recoveryVerifier(namespace, key);
-      body.recovery_verifier_mldsa = await recoveryVerifierMldsa(namespace, key);
-      recoveryKey = await recoveryKeyText(key);
-    }
+    const recoveryKey = options.recovery_key ? await this.#addRecoveryKey(body, options.namespace) : undefined;
     const opened = await this.adopt(await this.publicCall<SessionBody>("POST", "/signup/finish", body));
     return recoveryKey === undefined ? { session: opened } : { session: opened, recoveryKey };
+  }
+
+  /** Puts the verifiers of a new recovery key into `body`, and returns the key's text. */
+  async #addRecoveryKey(body: Json, named?: string): Promise<string> {
+    const namespace = named ?? this.namespace;
+    if (!namespace) throw new AuthError("malformed");
+    const key = newRecoveryKeyBytes();
+    body.recovery_verifier = await recoveryVerifier(namespace, key);
+    body.recovery_verifier_mldsa = await recoveryVerifierMldsa(namespace, key);
+    return recoveryKeyText(key);
   }
 
   /** Logs in with a passkey. Call it from a click. The login page asks for no name: the passkey knows the account. */
@@ -392,8 +411,8 @@ export class AuthClient {
   async session(): Promise<Me | null> {
     if (!(await this.hasSession())) return null;
     try {
-      const me = await this.call<{ user: string; tenant: string; session: string | null; proved_at: number | null; view?: { by: string; read_only: boolean } }>("GET", "/session");
-      const out: Me = { user: me.user, tenant: me.tenant, session: me.session, provedAt: me.proved_at };
+      const me = await this.call<{ user: string; tenant: string; session: string | null; proved_at: number | null; method?: SessionMethod | null; view?: { by: string; read_only: boolean } }>("GET", "/session");
+      const out: Me = { user: me.user, tenant: me.tenant, session: me.session, provedAt: me.proved_at, method: me.method === undefined ? "passkey" : me.method };
       if (me.view) out.view = { by: me.view.by, readOnly: me.view.read_only };
       return out;
     } catch (e) {
@@ -423,7 +442,7 @@ export class AuthClient {
   async sessions(): Promise<SessionRow[]> {
     const rows = await this.call<Array<SessionRow & Json>>("GET", "/sessions");
     return rows.map((r) => {
-      const row: SessionRow = { id: r.id, tenant: r.tenant, kind: r.kind, created: r.created, renewed: r.renewed, current: r.current, view: r.view };
+      const row: SessionRow = { id: r.id, tenant: r.tenant, kind: r.kind, created: r.created, renewed: r.renewed, current: r.current, view: r.view, method: r.method ?? "passkey" };
       if (r.passkey) row.passkey = r.passkey;
       return row;
     });
@@ -439,11 +458,16 @@ export class AuthClient {
   }
 
   /** Adds a passkey. Call it from a click. Needs a fresh login: call {@link stepUp} from an earlier click, because a
-   * browser may refuse a second prompt from one click. */
-  async addPasskey(names: { userName: string; displayName: string }): Promise<void> {
-    const options = await this.call<CreationOptions>("POST", "/passkeys/start", { user_name: names.userName, display_name: names.displayName });
+   * browser may refuse a second prompt from one click. The first passkey of an account takes the `proof` of
+   * {@link confirmByEmail} with the action `add_passkey` instead. Its answer has `recoveryKey` when the server's policy
+   * needs one: show it once. */
+  async addPasskey(names: { userName: string; displayName: string; proof?: EmailProof }): Promise<{ recoveryKey?: string }> {
+    const options = await this.call<CreationOptions & { recovery_key?: boolean; namespace?: string }>("POST", "/passkeys/start", { user_name: names.userName, display_name: names.displayName }, proofHeaders(names.proof));
     const made = await this.passkeys.create(options);
-    await this.call("POST", "/passkeys", { ceremony: options.ceremony, credential: made.credential });
+    const body: Json = { ceremony: options.ceremony, credential: made.credential };
+    const recoveryKey = options.recovery_key ? await this.#addRecoveryKey(body, options.namespace) : undefined;
+    await this.call("POST", "/passkeys", body);
+    return recoveryKey === undefined ? {} : { recoveryKey };
   }
 
   /** Removes a passkey by its ID from {@link passkeyList}. Needs a fresh login. */
@@ -572,6 +596,32 @@ export class AuthClient {
     return this.publicCall("POST", "/signup/code", { state, code });
   }
 
+  // ---- email links ----
+
+  /** Asks for a mail with a link and a code that sign in without a passkey, if the server has this. The answer is the
+   * same for every address. Keep the `state`, for example in `localStorage`. */
+  signInByEmail(address: string): Promise<CodeSent> {
+    return this.publicCall("POST", "/sign-in/email", { address });
+  }
+
+  /** Uses the link's token. Call it from a click, not when the page opens: mail scanners open links. `state` shows that
+   * this browser asked. Without it, and after `unconfirmed`, let the person type the `address`; never take it from the
+   * link, because the typed address is what stops a link of somebody else's account. */
+  async signInWithLink(ask: { token: string; state?: string; address?: string; app?: unknown }): Promise<Session> {
+    return this.adopt(await this.publicCall<SessionBody>("POST", "/sign-in/email/finish", { ...ask, app: ask.app ?? null }));
+  }
+
+  /** Uses the code of the mail, in the client that asked for it. A wrong code uses the state up. */
+  async signInWithCode(ask: { state: string; code: string; app?: unknown }): Promise<Session> {
+    return this.adopt(await this.publicCall<SessionBody>("POST", "/sign-in/email/finish", { ...ask, app: ask.app ?? null }));
+  }
+
+  /** Mails a code that confirms one named action of this session, for a person without a passkey. An account with a
+   * passkey is refused with `step_up_required`: use {@link stepUp}. Send the code with {@link proofHeaders}. */
+  confirmByEmail(action: string): Promise<CodeSent> {
+    return this.call("POST", "/confirm/email", { action });
+  }
+
   // ---- invites ----
 
   invites(): Promise<Array<{ id: string; identifier: string | null; data: string; expires: number }>> {
@@ -601,9 +651,10 @@ export class AuthClient {
   // ---- the account ----
 
   /** Deletes the account. `confirm` is the identifier as the person typed it, or `delete` for an account without one.
-   * Needs a fresh login. */
-  async deleteAccount(confirm: string, app?: unknown): Promise<void> {
-    await this.call("POST", "/me/delete", { confirm, app: app ?? null });
+   * Needs a fresh login, or the `proof` of {@link confirmByEmail} with the action `delete_account` if the server accepts
+   * it. */
+  async deleteAccount(confirm: string, app?: unknown, proof?: EmailProof): Promise<void> {
+    await this.call("POST", "/me/delete", { confirm, app: app ?? null }, proofHeaders(proof));
     await this.#forget();
   }
 

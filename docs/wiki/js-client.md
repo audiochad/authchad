@@ -106,10 +106,10 @@ await auth.logout();
 |---|---|
 | Sign up, with an invite or by open signup | `signup({ displayName, identifier?, invite?, external?, tenant?, app? })` |
 | Log in, log out | `login()`, `logout()`, `logoutEverywhere()` |
-| The current user | `session()`: `{ user, tenant, session, provedAt, view? }` or `null` |
+| The current user | `session()`: `{ user, tenant, session, provedAt, method, view? }` or `null` |
 | Sessions | `sessions()`, `endSession(id)` |
 | A fresh login for one action | `stepUp(action)`, `withStepUp(action, f)` |
-| Passkeys | `passkeyList()`, `addPasskey({ userName, displayName })`, `removePasskey(id)` |
+| Passkeys | `passkeyList()`, `addPasskey({ userName, displayName, proof? })`, `removePasskey(id)` |
 | A new recovery key | `newRecoveryKey()`: the text to show once |
 | Make an older recovery key's verifier composite | `upgradeRecoveryKey(text)`: the person types the key once; ask when `recovery()` has `has_key` and not `key_composite`. Needs a fresh login |
 | Recovery with the key | `recoverWithKey({ identifier, displayName, key })` |
@@ -117,11 +117,13 @@ await auth.logout();
 | Approve a device | `waitingDevice(userCode)`, then `approveDevice(userCode, { machine?, app? })` or `denyDevice(userCode)` |
 | Devices | `devices(kind?)`, `revokeDevice(id)`, `renameDevice(id, name)` |
 | Email identity | `changeIdentifierStart(address)`, `changeIdentifier(state, code)`, `signupCodeStart(address)`, `signupCode(state, code)` |
+| Sign-in by email link | `signInByEmail(address)`, then `signInWithCode({ state, code, app? })` or `signInWithLink({ token, state?, address?, app? })` |
+| Confirm an action without a passkey | `confirmByEmail(action)`, then `proofHeaders({ state, code })` in `fetch`, or `proof` in `addPasskey` and `deleteAccount` |
 | Invites | `invites()`, `createInvite({ identifier?, data? })`, `checkInvite(token)`, `cancelInvite(id)` |
-| The account | `deleteAccount(confirm, app?)`, `exportAccount()`, `events()` |
+| The account | `deleteAccount(confirm, app?, proof?)`, `exportAccount()`, `events()` |
 | Connected apps, API keys | `apps()`, `endApp(id)`, `apiKeys()`, `newApiKey({ name, scopes, days })`, `endApiKey(id)` |
 | View as a user (cookie) | `viewAs(user)`, `endView()` |
-| Any other account route | `call(method, path, body?)`, `publicCall(method, path, body?)` |
+| Any other account route | `call(method, path, body?, headers?)`, `publicCall(method, path, body?)` |
 
 ### Your own routes and a fresh login
 

@@ -119,6 +119,13 @@ pub struct Session {
     envelope: Option<Envelope>,
 }
 
+/// The state of a mailed code, and the minutes that the code works.
+#[derive(Clone, Deserialize)]
+pub struct CodeSent {
+    pub state: String,
+    pub minutes: u64,
+}
+
 /// After a login, and with end-to-end encryption the identity secret.
 pub struct LoggedIn {
     pub session: Session,
@@ -622,6 +629,26 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         let body = json!({ "action": action, "ceremony": options.ceremony, "credential": used.credential });
         let path = self.account("/step-up/finish");
         self.call("POST", &path, Some(&body)).await.map(|_| ())
+    }
+
+    /// Asks for a mail with a code that signs in without a passkey, if the server has this. The answer is the same for
+    /// every address. A native application shows a field for the code.
+    pub async fn sign_in_by_email(&mut self, address: &str) -> Result<CodeSent, Error> {
+        self.public("POST", &self.account("/sign-in/email"), Body::Json(json!({ "address": address }))).await
+    }
+
+    /// Opens a session, bound to this client's key, with the code of the mail. A wrong code uses the state up.
+    pub async fn sign_in_with_code(&mut self, state: &str, code: &str, app: Value) -> Result<Session, Error> {
+        let body = Body::Json(json!({ "state": state, "code": code, "app": app }));
+        let session: Session = self.public("POST", &self.account("/sign-in/email/finish"), body).await?;
+        Ok(self.opened(session))
+    }
+
+    /// Mails a code that confirms one named action of this session, for a person without a passkey. Send
+    /// `<state>:<code>` in the header `email-proof` of the action, with [`Client::call_with`].
+    pub async fn confirm_by_email(&mut self, action: &str) -> Result<CodeSent, Error> {
+        let path = self.account("/confirm/email");
+        parse(&self.call("POST", &path, Some(&json!({ "action": action }))).await?)
     }
 
     /// Adds a passkey. With end-to-end encryption, pass the secret: the new passkey gets its envelope.
