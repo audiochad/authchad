@@ -57,3 +57,7 @@ One crate: `cargo nextest run -p <crate> --all-features` in `rust`. The PostgreS
 ## Releases
 
 Add a line to `CHANGELOG.md` for each change that a user of the crates or the spec notices. A release bumps the workspace version, moves the lines under a new heading with the date, and tags `vX.Y.Z` on main.
+
+Publish the release on GitHub: `.github/workflows/docs.yml` then publishes its wiki to https://docs.authchad.com. After each
+release, check that the run passed and that the site shows the new version. To publish again by hand:
+`gh workflow run docs.yml -f ref=vX.Y.Z`.
