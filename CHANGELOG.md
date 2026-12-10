@@ -14,6 +14,8 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.0", fea
   get `passkey`. Run the migration step before the new version starts; a server of an older release then refuses to
   start. Recipe `start`, section "Upgrading to schema version 10". With SeaORM or Loco, add a migration that calls
   `upgrade`. **Breaking (minor version):** a literal of `rows::Session` needs `method`.
+- **The limits of emailed codes hold for requests at the same moment** (spec 17): for one account and for one address. One
+  of two such requests can be `conflict`. **API addition:** `auth_chad_core::shared::place`.
 - **Email links in the clients:** the script `auth-chad.js` and the TypeScript client have `signInByEmail`,
   `signInWithLink`, `signInWithCode`, `confirmByEmail` and `proofHeaders`, and a `proof` for `addPasskey` and
   `deleteAccount` (new in the script). The Rust client has `sign_in_by_email`, `sign_in_with_code` and

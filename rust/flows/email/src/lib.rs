@@ -27,7 +27,7 @@ use auth_chad_core::email::{self, Address};
 use auth_chad_core::encoding::{b64, b64_into, unb64, unb64_array};
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::{Invite, Used, User};
-use auth_chad_core::shared::{address_bucket, counted, ip_bucket, mark};
+use auth_chad_core::shared::{address_bucket, counted, ip_bucket, mark, place};
 use auth_chad_core::{
     Code, Ctx, Decision, Draws, Error, Fresh, Keys, Reader, SessionId, Stored, UnixTime, UserId, Write, token_hash,
 };
@@ -198,23 +198,24 @@ pub async fn by_key(reader: &impl Reader, key: &str) -> Result<Option<Stored<Use
     Ok(reader.find_by::<User>("identifier", String::from(key).store()).await?.into_iter().next())
 }
 
-/// A minute limit and a day limit of codes for one sender: an account, or an address.
-async fn sender_allowed(reader: &impl Reader, minute_key: &str, day_key: &str, now: UnixTime) -> Result<(), Error> {
-    if counted(reader, minute_key, now, CODES_PER_MINUTE).await? >= CODES_PER_MINUTE {
-        return Err(Code::RateLimited.into());
-    }
-    if counted(reader, day_key, now, CODES_PER_DAY).await? >= CODES_PER_DAY {
-        return Err(Code::TooManyCodes.into());
-    }
-    Ok(())
+/// A minute limit and a day limit of codes for one sender: an account, a session, or an address. Returns the writes that
+/// count one code. Codes at the same moment do not pass the limits: see [`place`].
+async fn sender_allowed(
+    reader: &impl Reader,
+    minute_key: &str,
+    day_key: &str,
+    now: UnixTime,
+) -> Result<[Write; 2], Error> {
+    let minute = place(reader, minute_key, now, MINUTE, CODES_PER_MINUTE).await?.ok_or(Code::RateLimited)?;
+    let day = place(reader, day_key, now, DAY, CODES_PER_DAY).await?.ok_or(Code::TooManyCodes)?;
+    Ok([minute, day])
 }
 
 /// The limits of the codes that one address gets, for every purpose together. Wrong codes and the daily count are per
 /// address and client, so one client cannot block an address for everyone; the address has a higher daily cap over all
-/// clients. Returns the marks that a code to the address writes.
+/// clients. Returns the writes that count a code to the address.
 pub(crate) async fn address_allowed(
     reader: &impl Reader,
-    draws: &mut impl Draws,
     address: &Address,
     client: Option<&str>,
     now: UnixTime,
@@ -222,14 +223,13 @@ pub(crate) async fn address_allowed(
     let a = address_bucket(&address.key);
     let bucket = ip_bucket(client);
     let (wrong, all) = (format!("wrong.{a}.{bucket}"), format!("codes_to.{a}"));
-    if counted(reader, &wrong, now, WRONG_CODES_PER_DAY).await? >= WRONG_CODES_PER_DAY
-        || counted(reader, &all, now, ADDRESS_CODES_PER_DAY).await? >= ADDRESS_CODES_PER_DAY
-    {
+    if counted(reader, &wrong, now, WRONG_CODES_PER_DAY).await? >= WRONG_CODES_PER_DAY {
         return Err(Code::TooManyCodes.into());
     }
+    let all = place(reader, &all, now, DAY, ADDRESS_CODES_PER_DAY).await?.ok_or(Code::TooManyCodes)?;
     let (minute, day) = (format!("email_code_to.{a}"), format!("codes_to.{a}.{bucket}"));
-    sender_allowed(reader, &minute, &day, now).await?;
-    Ok([mark(&minute, now, MINUTE, draws), mark(&day, now, DAY, draws), mark(&all, now, DAY, draws)])
+    let [minute, day] = sender_allowed(reader, &minute, &day, now).await?;
+    Ok([minute, day, all])
 }
 
 fn wrong_mark(address: &Address, client: Option<&str>, now: UnixTime, draws: &mut impl Draws) -> Write {
@@ -265,8 +265,8 @@ pub async fn change_start<const S: u64>(
     let address = email::parse(address).ok_or(Code::InvalidRequest)?;
     let mine = format!("codes.{}", b64(&user.0));
     let minute = format!("email_code.{}", b64(&user.0));
-    sender_allowed(reader, &minute, &mine, ctx.now).await?;
-    let marks = address_allowed(reader, draws, &address, client, ctx.now).await?;
+    let mine = sender_allowed(reader, &minute, &mine, ctx.now).await?;
+    let marks = address_allowed(reader, &address, client, ctx.now).await?;
     let state = State {
         user: Some(user),
         session: None,
@@ -285,9 +285,8 @@ pub async fn change_start<const S: u64>(
     let mut writes = Vec::from([
         mails.queue(ctx, draws, Purpose::Identifier, &address, mailing),
         Write::insert(ctx.event(draws, Some(user), "email_code")),
-        mark(&mine, ctx.now, DAY, draws),
-        mark(&minute, ctx.now, MINUTE, draws),
     ]);
+    writes.extend(mine);
     writes.extend(marks);
     Ok(Decision { out: token, writes })
 }
@@ -403,29 +402,29 @@ fn wide(n: u32) -> usize {
     usize::try_from(n).unwrap_or(usize::MAX)
 }
 
-/// The limits of mails to addresses that may have no account yet. Returns the marks that such a mail writes.
+/// The limits of the whole server and of a domain for mails to addresses that may have no account yet. `name` keeps the
+/// counts of open signup and of sign-in apart. Returns the marks that such a mail writes.
 async fn new_address_allowed(
     reader: &impl Reader,
     draws: &mut impl Draws,
     settings: &OpenSignup,
-    client: Option<&str>,
+    name: &str,
     address: &Address,
     now: UnixTime,
-) -> Result<[Write; 3], Error> {
-    let by_ip = format!("signup_ip.{}", ip_bucket(client));
-    let (per_ip, all) = (wide(settings.per_ip_per_hour), wide(settings.per_hour));
-    if counted(reader, &by_ip, now, per_ip).await? >= per_ip || counted(reader, "signup", now, all).await? >= all {
+) -> Result<[Write; 2], Error> {
+    let all = wide(settings.per_hour);
+    if counted(reader, name, now, all).await? >= all {
         return Err(Code::RateLimited.into());
     }
     if !settings.allows(address.domain()) {
         return Err(Code::DomainRefused.into());
     }
-    let by_domain = format!("signup_domain.{}", address.domain());
+    let by_domain = format!("{name}_domain.{}", address.domain());
     let per_domain = wide(settings.per_domain_per_hour);
     if counted(reader, &by_domain, now, per_domain).await? >= per_domain {
         return Err(Code::RateLimited.into());
     }
-    Ok([mark(&by_ip, now, HOUR, draws), mark("signup", now, HOUR, draws), mark(&by_domain, now, HOUR, draws)])
+    Ok([mark(name, now, HOUR, draws), mark(&by_domain, now, HOUR, draws)])
 }
 
 /// Mails a signup code to `address`, or, if an account has it, a mail that says so. Both answer a state of the same
@@ -441,8 +440,13 @@ pub async fn signup_start(
     address: &str,
 ) -> Result<Decision<String>, Error> {
     let address = email::parse(address).ok_or(Code::InvalidRequest)?;
-    let signup_marks = new_address_allowed(reader, draws, settings, client, &address, ctx.now).await?;
-    let marks = address_allowed(reader, draws, &address, client, ctx.now).await?;
+    let by_ip = format!("signup_ip.{}", ip_bucket(client));
+    let per_ip = wide(settings.per_ip_per_hour);
+    if counted(reader, &by_ip, ctx.now, per_ip).await? >= per_ip {
+        return Err(Code::RateLimited.into());
+    }
+    let signup_marks = new_address_allowed(reader, draws, settings, "signup", &address, ctx.now).await?;
+    let marks = address_allowed(reader, &address, client, ctx.now).await?;
     let state = State {
         user: None,
         session: None,
@@ -459,6 +463,7 @@ pub async fn signup_start(
         Mailing::Code { code: &code, minutes: CODE_MINUTES }
     };
     let mut writes = Vec::from([mails.queue(ctx, draws, Purpose::Signup, &address, mailing)]);
+    writes.push(mark(&by_ip, ctx.now, HOUR, draws));
     writes.extend(signup_marks);
     writes.extend(marks);
     Ok(Decision { out: token, writes })

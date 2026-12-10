@@ -10,9 +10,9 @@ use auth_chad_core::{
     Authenticated, Code, EmailLinks, EmailProof, Error, GrantId, KeyId, Limits, Method, Proved, Reader as _, SessionId,
     Store as _, Tenant, UserId, WithoutPasskey, Write,
 };
-use auth_chad_email::confirm::{check, start};
+use auth_chad_email::confirm::{CONFIRM_CODES_PER_DAY, check, start};
 use auth_chad_email::sign_in::{self, Answer};
-use auth_chad_email::{CODES_PER_MINUTE, Checked, EMAIL_CONFIRM, OpenSignup, Outbox};
+use auth_chad_email::{CODES_PER_DAY, CODES_PER_MINUTE, Checked, EMAIL_CONFIRM, OpenSignup, Outbox};
 use auth_chad_flow_tests::{NAMES, Person, RECOVERY, World, actions, block_on, code, done, new_credential};
 use auth_chad_passkey as passkey;
 use auth_chad_session::{self as session, Bind, Opened};
@@ -341,6 +341,58 @@ fn a_session_in_a_tenant_does_not_add_the_first_passkey() {
         let right = EmailProof::assert(JANE, SessionId([8; 16]), FIRST_PASSKEY);
         let refused = first_passkey_start(&w.ctx(), &w.store, &mut w.draws(), &right, NAMES).await;
         assert_eq!(code(refused), Some(Code::Forbidden));
+    });
+}
+
+#[test]
+fn a_stolen_session_does_not_use_up_the_codes_of_the_owner() {
+    block_on(async {
+        let w = world(EmailLinks::default()).await;
+        let (stolen, mine) = (log_in(&w, JANE).await, log_in(&w, JANE).await);
+        let thief = who(&w, &stolen).await.unwrap();
+        let found = w.store.get::<Session>(&[stolen.session.store()]).await.unwrap().unwrap();
+        let child = |n: u8| Session { id: SessionId([n; 16]), parent: Some(stolen.session), ..found.row.clone() };
+        w.store.commit(vec![Write::insert(child(8))]).await.unwrap();
+        for n in 0..CODES_PER_DAY {
+            if n % CODES_PER_MINUTE == 0 {
+                w.clock.advance(60);
+            }
+            ask(&w, &thief, "a").await.unwrap();
+        }
+        w.clock.advance(60);
+        assert_eq!(code(ask(&w, &thief, "a").await), Some(Code::TooManyCodes));
+        let claims = auth_chad_core::proof::Claims {
+            subject: auth_chad_core::Subject::User(JANE),
+            tenant: Tenant([1; 16]),
+            level: auth_chad_core::Level::FirstParty,
+            binding: auth_chad_core::Binding::Cookie,
+            session: Some(SessionId([8; 16])),
+            device: None,
+            proved_at: None,
+            method: Some(Method::EmailLink),
+            scopes: Vec::new(),
+            view: None,
+        };
+        let in_tenant = Authenticated::assert(claims);
+        assert_eq!(
+            code(ask(&w, &in_tenant, "a").await),
+            Some(Code::TooManyCodes),
+            "a session in a tenant is no other one"
+        );
+        done(&w, session::logout(&w.ctx(), &w.store, &mut w.draws(), &thief, stolen.session).await.unwrap()).await;
+        proof(&w, &who(&w, &mine).await.unwrap(), FIRST_PASSKEY).await;
+
+        let mut sent = CODES_PER_DAY + 1;
+        'all: loop {
+            let next = who(&w, &log_in(&w, JANE).await).await.unwrap();
+            for _ in 0..CODES_PER_MINUTE {
+                if code(ask(&w, &next, "a").await) == Some(Code::TooManyCodes) {
+                    break 'all;
+                }
+                sent += 1;
+            }
+        }
+        assert_eq!(sent, CONFIRM_CODES_PER_DAY, "all sessions together");
     });
 }
 

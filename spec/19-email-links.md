@@ -25,7 +25,15 @@ While it is off, its routes answer `not_found`, and every session that it opened
 | An account without a passkey, or any account with the setting "with passkey" | The link and the code |
 | An account with a passkey | `email_known` with the purpose `sign_in`: the person logs in with the passkey |
 | A disabled account | None |
-| No account | The link and the code if new accounts are on and the application agrees. Otherwise none. The limits and domain lists of open signup apply ([17](17-email-identity.md#open-signup-with-a-code)) |
+| No account | The link and the code if new accounts are on and the application agrees. Otherwise none. The domain lists of open signup apply, and its limits for the whole server and for one domain ([17](17-email-identity.md#open-signup-with-a-code)) |
+
+- The mail goes to the address of the account, where there is one. The spelling of the request is not used.
+- Every row of this table counts as a code to the address, also when no mail follows. The routes of
+  [17](17-email-identity.md) refuse more codes to one address, so a count for some rows only would show an account there.
+- The limits of open signup for the whole server and for one domain have counts of their own here. The answers of open
+  signup show its counts, and only an address without an account uses these. The limit of open signup for one client
+  does not apply: the 30 requests of step 1 count for every address.
+- Of requests for one address at the same moment, each takes its own place in the limit, or sends nothing.
 
 ## The link and the code
 
@@ -91,7 +99,9 @@ A person without a passkey confirms one action with a second mail. It is no fres
 server names that action for it. Every action that needs a fresh login refuses it otherwise.
 
 1. In a session and in person, the client names the action: 1 to 64 characters of `a-z`, `0-9` and `_`. An account with
-   a passkey gets `step_up_required`. The limits of codes for one account apply ([17](17-email-identity.md#limits)).
+   a passkey gets `step_up_required`. One session gets 2† codes in a minute (`rate_limited`) and 10† in a day
+   (`too_many_codes`), and all sessions of an account together 30† in a day. A session in a tenant counts as its root
+   session. A stolen session can therefore not use up the codes of the owner.
 2. The answer is a sealed state with the purpose `confirm`, the account, the session, the action and a random challenge.
    The address of the account gets a mail with a code and without a link. The event is `email_confirm`, with the action
    as its target.

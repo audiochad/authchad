@@ -505,3 +505,75 @@ fn without_the_setting_a_session_ends_soon_when_the_account_has_a_passkey() {
         assert!(alice.who(&w).await.is_ok(), "a session with the passkey stays");
     });
 }
+
+#[test]
+fn the_mail_goes_to_the_address_of_the_account() {
+    block_on(async {
+        let w = open();
+        signed_in(&w, mailed(&w, JANE).await.link()).await;
+        let m = mailed(&w, "JANE@Example.com").await;
+        assert_eq!(mails(&w).await.pop().unwrap().1, JANE);
+        assert_eq!(signed_in(&w, m.code()).await.address.display, JANE, "the address that the mail proved");
+        Person::join(&w, 1, "alice@example.com").await;
+        ask(&w, CLIENT, "ALICE@example.com", true).await.unwrap();
+        let (kind, to, _) = mails(&w).await.pop().unwrap();
+        assert_eq!((kind.as_str(), to.as_str()), (EMAIL_KNOWN, "alice@example.com"));
+    });
+}
+
+#[test]
+fn requests_at_the_same_moment_do_not_pass_the_limit_of_an_address() {
+    block_on(async {
+        let w = open();
+        let (ctx, mut draws, limits) = (w.ctx(), w.draws(), OpenSignup::default());
+        let mut waiting = Vec::new();
+        for _ in 0..10 {
+            let asked = sign_in::start(&ctx, &w.store, &mut draws, CLIENT, JANE).await.unwrap();
+            waiting.push(done(&w, asked).await.1);
+        }
+        // Every round decides for all of them before it commits one.
+        for round in 1..=CODES_PER_MINUTE + 1 {
+            let mut jobs = Vec::new();
+            for asked in &waiting {
+                jobs.push(sign_in::mail(&ctx, &w.store, &mut draws, &Outbox, &limits, CLIENT, asked, true).await);
+            }
+            for job in jobs.into_iter().flatten() {
+                settle(&w.store, job).await.ok();
+            }
+            assert_eq!(mails(&w).await.len(), round.min(CODES_PER_MINUTE));
+        }
+
+        let mut jobs = Vec::new();
+        for _ in 0..4 {
+            let to = "bob@example.com";
+            jobs.push(auth_chad_email::signup_start(&ctx, &w.store, &mut draws, &Outbox, &limits, CLIENT, to).await);
+        }
+        let mut sent = 0;
+        for job in jobs {
+            sent += usize::from(settle(&w.store, job.unwrap()).await.is_ok());
+        }
+        assert_eq!(sent, 1, "the same for a signup code");
+    });
+}
+
+#[test]
+fn a_new_address_that_signs_in_does_not_use_the_limits_of_open_signup() {
+    block_on(async {
+        for limits in [
+            OpenSignup { per_hour: 1, ..OpenSignup::default() },
+            OpenSignup { per_domain_per_hour: 1, ..OpenSignup::default() },
+            OpenSignup { per_ip_per_hour: 1, ..OpenSignup::default() },
+        ] {
+            let w = open();
+            let (ctx, mut draws) = (w.ctx(), w.draws());
+            let asked = sign_in::start(&ctx, &w.store, &mut draws, CLIENT, JANE).await.unwrap();
+            let (_, asked) = done(&w, asked).await;
+            let job = sign_in::mail(&ctx, &w.store, &mut draws, &Outbox, &limits, CLIENT, &asked, true).await;
+            done(&w, job.unwrap()).await;
+            assert_eq!(mails(&w).await.len(), 1);
+            let to = "bob@example.com";
+            let other = auth_chad_email::signup_start(&ctx, &w.store, &mut draws, &Outbox, &limits, CLIENT, to).await;
+            assert!(other.is_ok(), "{limits:?}");
+        }
+    });
+}

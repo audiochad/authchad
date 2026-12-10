@@ -112,7 +112,10 @@ pub(crate) async fn has_passkey(reader: &impl Reader, user: UserId) -> Result<bo
 /// Queues the mail of a link that was asked for, after the answer. An account that logs in with its passkey gets
 /// [`Mailing::Known`]. A disabled account, a limited address, and an unknown address without permission get no mail.
 /// `may_join` is the application's decision about an address without an account; `limits` are those of open signup, for
-/// such an address.
+/// such an address: its domains, and its limits for the whole server and for one domain, with counts of their own.
+///
+/// Every address counts as one that got a code, because other routes show that limit. A commit that fails with a conflict
+/// met another code to the address at the same moment: decide again.
 #[allow(clippy::too_many_arguments)]
 pub async fn mail(
     ctx: &Ctx<'_>,
@@ -125,33 +128,44 @@ pub async fn mail(
     may_join: bool,
 ) -> Result<Decision<()>, Error> {
     let links = settings(ctx)?;
-    let address = &asked.address;
-    let mut writes = Vec::from(address_allowed(reader, draws, address, client, ctx.now).await?);
-    let user = by_key(reader, &address.key).await?;
-    match &user {
-        Some(u) if u.row.disabled => return Ok(Decision { out: (), writes: Vec::new() }),
+    let mut writes = Vec::from(address_allowed(reader, &asked.address, client, ctx.now).await?);
+    let user = by_key(reader, &asked.address.key).await?;
+    // The mailbox that the account has, and not the spelling of whoever asks.
+    let stored = user.as_ref().and_then(|u| u.row.identifier.as_deref()).and_then(email::parse);
+    let to = stored.as_ref().unwrap_or(&asked.address);
+    let mailed = match &user {
+        Some(u) if u.row.disabled => false,
         Some(u) if !links.with_passkey && has_passkey(reader, u.row.id).await? => {
-            writes.push(mails.queue(ctx, draws, Purpose::SignIn, address, Mailing::Known));
-            return Ok(Decision { out: (), writes });
+            writes.push(mails.queue(ctx, draws, Purpose::SignIn, to, Mailing::Known));
+            false
         }
-        Some(_) => {}
+        Some(_) => true,
         None if may_join && joins(ctx, links) => {
-            writes.extend(new_address_allowed(reader, draws, limits, client, address, ctx.now).await?);
+            match new_address_allowed(reader, draws, limits, "sign_in_new", to, ctx.now).await {
+                Ok(marks) => {
+                    writes.extend(marks);
+                    true
+                }
+                Err(Error(Code::RateLimited | Code::DomainRefused)) => false,
+                Err(e) => return Err(e),
+            }
         }
-        None => return Ok(Decision { out: (), writes: Vec::new() }),
+        None => false,
+    };
+    if mailed {
+        let mailing = Mailing::Link { token: &asked.token, code: &asked.code, minutes: minutes(ctx) };
+        writes.push(mails.queue(ctx, draws, Purpose::SignIn, to, mailing));
+        writes.push(Write::insert(AuthCode {
+            hash: token_hash(&asked.token),
+            kind: CodeKind::SignIn,
+            tenant: ctx.tenant,
+            user: user.as_ref().map(|u| u.row.id),
+            client: String::new(),
+            data: to.display.clone(),
+            grant: None,
+            expires: UnixTime(asked.expires),
+        }));
     }
-    let mailing = Mailing::Link { token: &asked.token, code: &asked.code, minutes: minutes(ctx) };
-    writes.push(mails.queue(ctx, draws, Purpose::SignIn, address, mailing));
-    writes.push(Write::insert(AuthCode {
-        hash: token_hash(&asked.token),
-        kind: CodeKind::SignIn,
-        tenant: ctx.tenant,
-        user: user.map(|u| u.row.id),
-        client: String::new(),
-        data: address.display.clone(),
-        grant: None,
-        expires: UnixTime(asked.expires),
-    }));
     Ok(Decision { out: (), writes })
 }
 
@@ -220,7 +234,9 @@ pub async fn finish(
                 let writes = [Write::insert(used), wrong_mark(&address, client, ctx.now, draws)].into();
                 return Ok(Decision { out: Checked::Wrong, writes });
             }
-            (link(ctx, reader, state.challenge).await?, address, Some(Write::insert(used)))
+            let found = link(ctx, reader, state.challenge).await?;
+            let mailed = email::parse(&found.row.data).ok_or(Code::Ceremony)?;
+            (found, mailed, Some(Write::insert(used)))
         }
     };
     let refused = Error(Code::Ceremony);

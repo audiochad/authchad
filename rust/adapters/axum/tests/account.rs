@@ -713,3 +713,64 @@ async fn a_person_adds_the_first_passkey_with_an_emailed_proof() {
     ask(&s, "jane@example.com").await;
     assert_eq!(s.app.mails.lock().unwrap().last().unwrap(), "known sign_in jane@example.com");
 }
+
+/// The work after the answer must not show in a later answer of another route: for an account without a passkey, one with a
+/// passkey, a disabled one, an unknown address, one that the application refuses, and one of a refused domain.
+#[tokio::test]
+async fn the_limits_of_other_routes_do_not_show_if_an_address_has_an_account() {
+    let cases = ["mail@example.com", "passkey@example.com", "disabled@example.com", "nobody@example.com"];
+    let refused = ["nobody@example.org", "nobody@blocked.example"];
+    let mut seen = Vec::new();
+    for address in cases.into_iter().chain(refused) {
+        let config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap().with_email_links(NEW);
+        let blocked_domains = vec!["blocked.example".to_owned()];
+        let open = auth_chad_axum::OpenSignup { blocked_domains, ..Default::default() };
+        let s = site_of(config, false, true, Some(open), false);
+        by_mail(&s, "mail@example.com").await;
+        by_mail(&s, "disabled@example.com").await;
+        let person = join(&s, 1, "").await;
+        prove(&s, &person.cookie, "passkey@example.com").await;
+        let key = auth_chad_core::row::Field::store(Some("disabled@example.com".to_owned()));
+        let found = auth_chad_core::Reader::find_by::<auth_chad_core::rows::User>(&s.store, "identifier", key);
+        let found = found.await.unwrap().remove(0);
+        let off = found.replace(auth_chad_core::rows::User { disabled: true, ..found.row.clone() });
+        auth_chad_core::Store::commit(&s.store, vec![off]).await.unwrap();
+        s.clock.advance(2 * 24 * 60 * 60);
+        let asking = join(&s, 2, "").await;
+
+        let start = async |path: &str, to: &str| {
+            let a = s.call("POST", path, &asking.cookie, json!({ "address": to })).await;
+            (a.status, a.body["error"].clone())
+        };
+        for _ in 0..2 {
+            ask(&s, address).await;
+        }
+        let mut answers = vec![start("/auth/me/identifier/start", address).await];
+        assert_eq!(answers[0].0, StatusCode::TOO_MANY_REQUESTS, "{address}");
+        if !address.ends_with("blocked.example") {
+            answers.push(start("/auth/signup/code/start", address).await);
+            assert_eq!(answers[1], answers[0], "{address}");
+        }
+        // The limit of open signup for one client: 5 in an hour. Sign-in uses none of it.
+        for n in 0..6 {
+            let (status, _) = start("/auth/signup/code/start", &format!("new{n}@example.net")).await;
+            assert_eq!(status.is_success(), n < 5, "{address} {n}");
+        }
+        seen.push(answers[0].clone());
+    }
+    assert!(seen.iter().all(|a| *a == seen[0]), "{seen:?}");
+}
+
+#[tokio::test]
+async fn requests_at_the_same_moment_send_the_mails_of_the_limit() {
+    let s = links_site(NEW);
+    let ask = || s.call("POST", "/auth/sign-in/email", "", json!({ "address": "jane@example.com" }));
+    for _ in 0..10 {
+        assert_eq!(ask().await.status, StatusCode::OK);
+    }
+    for _ in 0..200 {
+        tokio::task::yield_now().await;
+    }
+    let mails = s.mails().await;
+    assert_eq!(mails.len(), 2, "{mails:?}");
+}

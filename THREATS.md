@@ -52,8 +52,9 @@ that turns it on accepts that the mailbox is the credential of an account withou
 | A mail scanner opens the link | Nothing: a button posts the token, and another browser also needs the typed address |
 | An attacker mails a victim a link of the attacker's account | Refused: the victim's browser has no state for it, and the typed address is another one |
 | A page of another site posts a token | Refused: the cookie needs an allowed `Origin` |
-| Somebody asks for links to find accounts | The same answer, reads and writes for every address; the rest runs after the answer |
-| Somebody fills a mailbox, or blocks an address | 2 mails a minute and 30 a day for one address. Three clients can reach this and stop new sign-ins to it until the window ends. Sessions and passkeys still work |
+| Somebody asks for links to find accounts | The same answer, reads and writes for every address; the rest runs after the answer. That work counts every address as one that got a code, so the limits of the other routes show nothing. **Remaining:** only addresses without an account use the count for new addresses of the server and of a domain (100 in an hour). Somebody with four or more client addresses can fill it up to the last place, ask for one address, and see if a new mailbox of their own still gets a mail |
+| Somebody fills a mailbox, or blocks an address | 2 mails a minute and 30 a day for one address, also for requests at the same moment. Three clients can reach this and stop new sign-ins to it until the window ends. Sessions and passkeys still work |
+| Somebody asks with another spelling of the address, to send the mail elsewhere | The mail goes to the address that the account has |
 | Guessing the code | 40 bits, one try for each mail, 5 wrong codes a day for one client and address |
 | Two uses of one token at once | One commit succeeds |
 | A thief of a database copy | Only hashes of tokens. A mail that waits in the outbox is readable for some seconds, at most some minutes |
@@ -64,7 +65,7 @@ that turns it on accepts that the mailbox is the credential of an account withou
 | The option is turned off | Its sessions are refused at once. **Connected apps stay**, and their refresh has no end. The application ends them ([recipe](docs/recipes/email-links.md#turning-it-off)) |
 | An older server runs after a rollback | It refuses the schema version, so it does not accept sessions by email link as passkey sessions |
 | Somebody makes an account for another person's address first | An account by email link needs the mail. An invite that names an address must go to that address alone, above all with `with_passkey` |
-| A thief of the session | 30 days without use and one year in all; no fresh login. The owner sees the session and can end it. A sensitive action also needs the code of a second mail |
+| A thief of the session | 30 days without use and one year in all; no fresh login. The owner sees the session and can end it. A sensitive action also needs the code of a second mail. The limits of these mails count for the session, so the thief cannot stop the owner in another session with fewer than three sessions |
 | A thief of the session asks for a code and waits for the owner to type it | The code works only with the state that the thief has, and the mail names the action. **Not stopped** if the owner gives the code away |
 | A proof for one action is used for another, in another session, or twice | Refused: the MAC covers the session and the action, and the first use commits a mark |
 | A thief of the mailbox and the session adds a passkey | **Not stopped** for an account without a passkey. The notice goes to the same mailbox. With a passkey, the mailbox alone adds none |

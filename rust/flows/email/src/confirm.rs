@@ -10,16 +10,18 @@ use alloc::vec::Vec;
 
 use auth_chad_core::encoding::b64;
 use auth_chad_core::row::Field;
-use auth_chad_core::rows::{Used, User};
-use auth_chad_core::shared::mark;
+use auth_chad_core::rows::{Session, Used, User};
+use auth_chad_core::shared::place;
 use auth_chad_core::{
     Authenticated, Code, Ctx, Decision, Draws, EmailProof, Error, Keys, Reader, SessionId, UserId, Write, email,
 };
 
 use crate::sign_in::{has_passkey, minutes, settings, short_code, typed};
-use crate::{Checked, DAY, MINUTE, Mailing, Mails, Purpose, State, open, same, seal, sender_allowed, used_mark};
+use crate::{Checked, DAY, Mailing, Mails, Purpose, State, open, same, seal, sender_allowed, used_mark};
 
 const MAX_ACTION: usize = 64;
+/// Codes that all sessions of one account get in a day together. One session gets [`CODES_PER_DAY`](crate::CODES_PER_DAY).
+pub const CONFIRM_CODES_PER_DAY: usize = 30;
 
 /// The name of an action: 1 to 64 lower-case letters, digits and `_`.
 pub fn valid_action(action: &str) -> bool {
@@ -39,7 +41,8 @@ async fn session_of(reader: &impl Reader, who: &Authenticated) -> Result<(UserId
     if has_passkey(reader, user).await? { Err(Code::StepUp.into()) } else { Ok((user, session)) }
 }
 
-/// Mails a code that confirms `action` in the session of the caller. The limits are those of codes for one account.
+/// Mails a code that confirms `action` in the session of the caller. The limits of codes count for
+/// the session, so that a stolen session cannot use up the codes of the owner's other sessions.
 pub async fn start(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
@@ -55,8 +58,13 @@ pub async fn start(
     let (user, session) = session_of(reader, who).await?;
     let owner = reader.get::<User>(&[user.store()]).await?.filter(|u| !u.row.disabled).ok_or(Code::Forbidden)?;
     let address = owner.row.identifier.as_deref().and_then(email::parse).ok_or(Code::StepUp)?;
-    let (day, minute) = (format!("codes.{}", b64(&user.0)), format!("email_code.{}", b64(&user.0)));
-    sender_allowed(reader, &minute, &day, ctx.now).await?;
+    // A session can open any number of sessions in tenants: they count as their root.
+    let own = reader.get::<Session>(&[session.store()]).await?.ok_or(Code::Unauthenticated)?.row;
+    let root = b64(&own.parent.unwrap_or(own.id).0);
+    let all = format!("confirm_all.{}", b64(&user.0));
+    let all = place(reader, &all, ctx.now, DAY, CONFIRM_CODES_PER_DAY).await?.ok_or(Code::TooManyCodes)?;
+    let (minute, day) = (format!("confirm_minute.{root}"), format!("confirm.{root}"));
+    let [minute, day] = sender_allowed(reader, &minute, &day, ctx.now).await?;
     let state = State {
         user: Some(user),
         session: Some(session),
@@ -73,8 +81,9 @@ pub async fn start(
     let writes = [
         owner.require(),
         mails.queue(ctx, draws, Purpose::Confirm, &address, mailing),
-        mark(&day, ctx.now, DAY, draws),
-        mark(&minute, ctx.now, MINUTE, draws),
+        minute,
+        day,
+        all,
         Write::insert(event),
     ];
     Ok(Decision { out: sealed, writes: writes.into() })

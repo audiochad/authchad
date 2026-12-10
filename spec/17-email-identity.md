@@ -41,7 +41,10 @@ The client address counts an IPv6 client by its /64 ([10](10-storage.md#shared-s
 | Codes to one address from all clients in a day | 30 | `too_many_codes` |
 | Wrong codes for one address from one client in a day; after them, that client gets no code for the address | 5 | `too_many_codes` |
 
-A refused request writes nothing.
+A refused request writes nothing. The limits of codes also hold for requests at the same moment: each code takes one
+numbered place of its window in the commit that queues the mail. Of two codes that take the same place, one commit fails
+with `conflict`. The limits for a whole server, a domain and a client address, and of wrong codes, can be passed by the
+requests that run at the same moment.
 
 ## A new identifier
 

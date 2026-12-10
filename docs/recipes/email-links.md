@@ -92,7 +92,8 @@ mail if you accept the link only.
 - `with_passkey`: off, an account with a passkey gets a mail that says so. Turn it on only if every identifier of your
   accounts is proved. An invite that names an address must go to that address alone: otherwise its receiver can make an
   account for an address of somebody else, who later signs in to it.
-- The limits and domain lists of `with_open_signup` also apply to mails to addresses without an account.
+- The domain lists of `with_open_signup` also apply to mails to addresses without an account, and its limits for the
+  server and for one domain, with counts of their own.
 
 ## The session
 
