@@ -76,6 +76,7 @@ jobs:
         with:
           tool: mdbook@0.5.4
       - run: python3 scripts/wiki.py check
+      - run: python3 -m unittest discover -s scripts -p '*_test.py'
       - run: CHROMIUM=google-chrome python3 scripts/wiki.py build
 
   browser:
