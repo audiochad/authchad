@@ -112,7 +112,7 @@ impl Hooks<SqliteStore> for Rules {
 | `Here` | The tenant of the request (the root tenant outside one) | — |
 | `Member<C>` | A membership in the request's tenant, with your columns | `not_found` |
 | `At<P>` | The place of the request's tenant or user | `503` `not_ready` or `moving` |
-| `Caller` | The result of the layer's check, for your own extractors and middleware | — |
+| `Caller` | The result of the layer's check, for your own extractors and middleware. Also an extractor. `action_proof()` gives a proof without a passkey of the request, for a flow that checks its action | — |
 
 ```rust
 use auth_chad::axum::{Caller, Refused};
