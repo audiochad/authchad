@@ -175,6 +175,7 @@ impl Hooks<MemStore> for App {
             Mail::Known { to, purpose } => format!("known {purpose} {to}"),
             Mail::Changed { to, new } => format!("changed {to} {new}"),
             Mail::Passkey { to, added } => format!("passkey {to} {added}"),
+            Mail::Identity { to, issuer, added } => format!("identity {to} {issuer} {added}"),
         };
         self.mails.lock().unwrap().push(text);
         true
@@ -247,6 +248,7 @@ fn site_full(
         token_endpoint: "https://idp.example.org/token".into(),
         sends_iss: true,
         authoritative_for: vec!["example.org".into()],
+        ..External::default()
     };
     let auth = auth.with_external(vec![company], "/welcome");
     let auth = auth

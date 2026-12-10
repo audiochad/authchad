@@ -37,7 +37,7 @@ pub const EMAIL_CHANGED: &str = "email_changed";
 pub const EMAIL_SIGN_IN: &str = "email_sign_in";
 /// A code that confirms an action: `data` is `<action> <code> <minutes>`, and a secret.
 pub const EMAIL_CONFIRM: &str = "email_confirm";
-pub use auth_chad_core::outbox::PASSKEY_CHANGED;
+pub use auth_chad_core::outbox::{IDENTITY_CHANGED, PASSKEY_CHANGED};
 
 async fn active(reader: &impl Reader, user: UserId) -> Result<Stored<User>, Error> {
     reader.get::<User>(&[user.store()]).await?.filter(|u| !u.row.disabled).ok_or_else(|| Code::Forbidden.into())
@@ -73,6 +73,8 @@ pub enum Mail<'a> {
     Changed { to: &'a str, new: &'a str },
     /// A passkey was added to the account of `to` (`added`), or removed from it. No link.
     Passkey { to: &'a str, added: bool },
+    /// The provider `issuer` can sign in to the account of `to` from now on (`added`), or not any more. No link.
+    Identity { to: &'a str, issuer: &'a str, added: bool },
     /// An entry that the application queued with [`queue`], of its own kind.
     App { kind: &'a str, to: &'a str, data: &'a str },
 }
@@ -103,6 +105,10 @@ fn read(row: &Outbox) -> Option<Mail<'_>> {
         }
         EMAIL_KNOWN => Some(Mail::Known { to: &row.to, purpose: &row.data }),
         EMAIL_CHANGED => Some(Mail::Changed { to: &row.to, new: &row.data }),
+        IDENTITY_CHANGED => {
+            let (change, issuer) = row.data.split_once(' ')?;
+            Some(Mail::Identity { to: &row.to, issuer, added: change == "added" })
+        }
         PASSKEY_CHANGED => Some(Mail::Passkey { to: &row.to, added: row.data == "added" }),
         kind => Some(Mail::App { kind, to: &row.to, data: &row.data }),
     }
@@ -334,14 +340,16 @@ pub async fn undo(
     let held = owner.row.hold_until.is_some_and(|until| ctx.now < until);
     let at = owner.row.recovered_at.filter(|_| held).ok_or(Code::NotFound)?;
     let all = auth_chad_passkey::list(reader, user).await?;
-    let mine = all.iter().find(|p| p.row.id == session.row.credential).ok_or(Code::Forbidden)?;
+    let by_passkey = session.row.method == Method::Passkey;
+    let mine = all.iter().find(|p| by_passkey && p.row.id == session.row.credential).ok_or(Code::Forbidden)?;
     if mine.row.created >= at {
         return Err(Code::Forbidden.into());
     }
     let mut writes =
         Vec::from([owner.replace(User { hold_until: None, recovered_at: None, ..owner.row.clone() }), mine.require()]);
     for passkey in all.iter().filter(|p: &&Stored<Passkey>| p.row.created >= at) {
-        for s in reader.find_by::<Session>("credential", passkey.row.id.clone().store()).await? {
+        let opened = reader.find_by::<Session>("credential", passkey.row.id.clone().store()).await?;
+        for s in opened.into_iter().filter(|s| s.row.method == Method::Passkey) {
             writes.push(Write::delete_where::<Token>("session", s.row.id.store()));
             writes.push(s.delete());
         }

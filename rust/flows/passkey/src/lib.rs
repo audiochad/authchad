@@ -346,7 +346,8 @@ pub async fn remove<const S: u64>(
     }
     let mut writes = Vec::from([owner.touch(), passkey.delete()]);
     for session in reader.find_by::<Session>("credential", id.to_vec().store()).await? {
-        if Some(session.row.id) != fresh.session() {
+        // Another method can have the same bytes here: the client chooses the ID of a passkey.
+        if session.row.method == Method::Passkey && Some(session.row.id) != fresh.session() {
             writes.push(Write::delete_where::<Token>("session", session.row.id.store()));
             writes.push(session.delete());
         }

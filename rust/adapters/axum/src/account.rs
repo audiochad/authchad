@@ -8,7 +8,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
-use crate::extract::{Action, Confirmation, Confirmed, FirstParty, InPerson, Seen};
+use crate::extract::{Action, Caller, Confirmation, Confirmed, FirstParty, InPerson, Seen};
 use crate::routes::forget;
 use crate::tenant::Here;
 use crate::{By, Deletion, Export as Exports, Hooks, Refusal, Refused, Service};
@@ -38,6 +38,7 @@ async fn delete<A: Service>(
     here: Here,
     confirmed: Confirmed<DeleteAccount, DELETE_FRESH>,
     State(auth): St<A>,
+    axum::Extension(caller): axum::Extension<Caller>,
     Json(b): Json<DeleteBody>,
 ) -> Result<Response, Refusal> {
     let p = auth.auth();
@@ -46,10 +47,14 @@ async fn delete<A: Service>(
     }
     let ctx = seen.ctx(&p, who.0.tenant());
     let mut draws = p.draws();
-    let made = match confirmed.0 {
+    let mut made = match confirmed.0 {
         Confirmation::Passkey(fresh) => account::delete(&ctx, p.store, &mut draws, fresh, &b.confirm).await?,
         Confirmation::Email(proof) => account::delete_confirmed(&ctx, p.store, &mut draws, &proof, &b.confirm).await?,
+        Confirmation::Provider(proof) => {
+            account::delete_confirmed(&ctx, p.store, &mut draws, &proof, &b.confirm).await?
+        }
     };
+    made.writes.extend(caller.revocation().and_then(|r| r.queue(&ctx, &mut draws, account::DELETE_ACTION)));
     let by = By { who: &who.0, ip: ctx.ip };
     p.hooks.commit_delete(p.store, by, &made.out, &b.app, made.writes).await?;
     Ok(forget(&p, &here))

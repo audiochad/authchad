@@ -24,6 +24,7 @@ A profile is a fixed set. A deployment runs one profile. There is no negotiation
 | Recovery key verifier | Ed25519 and ML-DSA-65, both ([06](06-recovery.md#verifier)) |
 | Derivation | HKDF-SHA256 |
 | MAC | HMAC-SHA256 |
+| Encryption of a provider's token ([20](20-provider-sign-in.md#revoking-the-permission)) | XChaCha20-Poly1305 |
 | Encryption (`e2ee`) | XChaCha20-Poly1305; HPKE with X-Wing (ML-KEM-768 and X25519, `0x647a`) for new user devices, or DHKEM(X25519) for older ones, HKDF-SHA256, ChaCha20-Poly1305 |
 
 The key fixes the algorithm. A verifier MUST NOT take the algorithm from a message: it compares the message's `alg`
@@ -59,7 +60,7 @@ input(label, parts…) = label || for each part: u32_be(len) || part
 
 ## Server keys
 
-The server holds one 32-byte master key. Three keys are derived from it with HKDF-SHA256, without salt, with the info
+The server holds one 32-byte master key. Four keys are derived from it with HKDF-SHA256, without salt, with the info
 `<namespace>/<purpose>`:
 
 | Purpose | Key for |
@@ -67,6 +68,7 @@ The server holds one 32-byte master key. Three keys are derived from it with HKD
 | `/ceremony` | The MAC of ceremony tokens ([02](02-flows.md)) |
 | `/dpop-nonce` | The MAC of DPoP nonces ([04](04-sessions.md)) |
 | `/link` | Signed links ([04](04-sessions.md#media-and-downloads)), and keyed hashes that must not be guessable: device user codes, the stand-in user and the decoy envelope of an unknown name in a recovery with the key |
+| `/external-token` | The encryption of a token of another provider that waits to be revoked ([20](20-provider-sign-in.md#revoking-the-permission)) |
 
 Cookies and tokens are random and stored as hashes, so no key signs them. Provider signing keys are separate, have a
 `kid`, and rotate with an overlap that is longer than the longest token.
@@ -84,7 +86,7 @@ an account exists MUST have the same code, the same shape and comparable work.
 | First-party access token | 15 minutes |
 | Browser session | 1 day idle, 7 days absolute |
 | Native or CLI session, key-bound | 90 days idle |
-| Session without a passkey ([19](19-email-links.md)) | 30 days idle, 365 days absolute |
+| Session without a passkey ([19](19-email-links.md), [20](20-provider-sign-in.md)) | 30 days idle, 365 days absolute |
 | Emailed sign-in link and its code | 10 minutes |
 | Connected-app access token | 1 hour |
 | Connected-app refresh token | 90 days idle, one use |

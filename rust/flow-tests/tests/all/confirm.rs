@@ -254,13 +254,13 @@ fn a_sign_in_and_the_first_passkey_at_the_same_moment_do_not_both_succeed() {
 
 /// What a thief of the mailbox can leave behind: a connected app with its refresh token, a code of another one, a
 /// sign-in mail, and, if the application makes one, an API key.
-async fn leave_behind(w: &World) {
+pub(crate) async fn leave_behind(w: &World, user: UserId) {
     let now = w.ctx().now;
     let later = now.plus(Limits::PROFILE.email_link);
     let grant = Grant {
         id: GrantId([3; 16]),
         tenant: Tenant::ROOT,
-        user: JANE,
+        user,
         client: "reader".into(),
         scope: "notes:read".into(),
         audience: "https://api.example.com".into(),
@@ -272,7 +272,7 @@ async fn leave_behind(w: &World) {
         hash: [4; 32],
         kind: TokenKind::Refresh,
         tenant: Tenant::ROOT,
-        user: Some(JANE),
+        user: Some(user),
         device: None,
         session: None,
         grant: Some(grant.id),
@@ -284,7 +284,7 @@ async fn leave_behind(w: &World) {
         hash: [n; 32],
         kind,
         tenant: Tenant::ROOT,
-        user: Some(JANE),
+        user: Some(user),
         client: String::new(),
         data: "jane@example.com".into(),
         grant: None,
@@ -294,7 +294,7 @@ async fn leave_behind(w: &World) {
         hash: [7; 32],
         id: KeyId([7; 16]),
         tenant: Tenant::ROOT,
-        user: JANE,
+        user,
         name: "script".into(),
         scope: String::new(),
         created: now,
@@ -314,7 +314,7 @@ fn the_first_passkey_ends_what_the_mailbox_opened() {
         for keep in [false, true] {
             let w = world(EmailLinks { with_passkey: keep, ..EmailLinks::default() }).await;
             let jane = who(&w, &log_in(&w, JANE).await).await.unwrap();
-            leave_behind(&w).await;
+            leave_behind(&w, JANE).await;
             let right = proof(&w, &jane, FIRST_PASSKEY).await;
             let (ctx, mut draws) = (w.ctx(), w.draws());
             let options = first_passkey_start(&ctx, &w.store, &mut draws, &right, NAMES).await.unwrap();

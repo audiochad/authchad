@@ -125,7 +125,7 @@ async fn version_4_gets_the_core_tables_then_features_and_keeps_its_rows() {
         "DROP TABLE auth_limits; DROP TABLE auth_leases; DROP TABLE auth_features;
          ALTER TABLE auth_device_requests DROP COLUMN enc_key; ALTER TABLE auth_device_requests DROP COLUMN enc_suite;
          ALTER TABLE auth_envelopes DROP COLUMN suite; ALTER TABLE auth_recovery_keys DROP COLUMN mldsa; ALTER TABLE auth_recovery_keys DROP COLUMN mldsa_added;
-         ALTER TABLE auth_sessions DROP COLUMN method; UPDATE auth_meta SET version = 4;",
+         ALTER TABLE auth_sessions DROP COLUMN method; ALTER TABLE auth_identities DROP COLUMN revoked; UPDATE auth_meta SET version = 4;",
     )
     .unwrap();
     drop(conn);
@@ -164,7 +164,7 @@ async fn version_6_gets_the_encryption_key_of_device_requests() {
     conn.execute_batch(
         "ALTER TABLE auth_device_requests DROP COLUMN enc_key; ALTER TABLE auth_device_requests DROP COLUMN enc_suite;
          ALTER TABLE auth_envelopes DROP COLUMN suite; ALTER TABLE auth_recovery_keys DROP COLUMN mldsa; ALTER TABLE auth_recovery_keys DROP COLUMN mldsa_added;
-         ALTER TABLE auth_sessions DROP COLUMN method; UPDATE auth_meta SET version = 6;",
+         ALTER TABLE auth_sessions DROP COLUMN method; ALTER TABLE auth_identities DROP COLUMN revoked; UPDATE auth_meta SET version = 6;",
     )
     .unwrap();
     drop(conn);
@@ -210,7 +210,7 @@ async fn version_7_marks_the_device_keys_and_envelopes_x25519() {
            '{}', x'14', '', '', NULL, 1, 2, 'pending', NULL, NULL, 1);
          INSERT INTO auth_envelopes VALUES (x'01010101010101010101010101010101', 'device:x', 'device', x'00', 1, 1);
          INSERT INTO auth_envelopes VALUES (x'01010101010101010101010101010101', 'abc', 'prf', x'00', 1, 1);
-         ALTER TABLE auth_sessions DROP COLUMN method; UPDATE auth_meta SET version = 7;",
+         ALTER TABLE auth_sessions DROP COLUMN method; ALTER TABLE auth_identities DROP COLUMN revoked; UPDATE auth_meta SET version = 7;",
     )
     .unwrap();
     drop(conn);
@@ -246,7 +246,7 @@ async fn version_8_gets_the_ml_dsa_key_of_recovery_keys() {
     let conn = Connection::open(&path).unwrap();
     conn.execute_batch(
         "ALTER TABLE auth_recovery_keys DROP COLUMN mldsa; ALTER TABLE auth_recovery_keys DROP COLUMN mldsa_added;
-         ALTER TABLE auth_sessions DROP COLUMN method; UPDATE auth_meta SET version = 8;",
+         ALTER TABLE auth_sessions DROP COLUMN method; ALTER TABLE auth_identities DROP COLUMN revoked; UPDATE auth_meta SET version = 8;",
     )
     .unwrap();
     drop(conn);
@@ -260,7 +260,7 @@ async fn version_8_gets_the_ml_dsa_key_of_recovery_keys() {
 }
 
 #[tokio::test]
-async fn version_9_gets_the_method_of_sessions() {
+async fn version_9_gets_the_method_of_sessions_and_the_revocation_of_identities() {
     use auth_chad_core::rows::{Session, SessionKind};
     use auth_chad_core::{Method, SessionId, Tenant};
     let dir = dir("upgrade9");
@@ -286,10 +286,20 @@ async fn version_9_gets_the_method_of_sessions() {
     store.commit(vec![Write::insert(old.clone())]).await.unwrap();
     drop(store);
     let conn = Connection::open(&path).unwrap();
-    let back = "ALTER TABLE auth_sessions DROP COLUMN method; UPDATE auth_meta SET version = 9;";
+    let back = "ALTER TABLE auth_sessions DROP COLUMN method; ALTER TABLE auth_identities DROP COLUMN revoked; UPDATE auth_meta SET version = 9;";
     conn.execute_batch(back).unwrap();
     assert!(matches!(SqliteStore::open(&path, &prefix, 1), Err(OpenError::Version(9))));
     let store = SqliteStore::create(&path, &prefix, 1, &[]).unwrap();
+    let identity = auth_chad_core::rows::ExternalIdentity {
+        issuer: "https://id.example.org".into(),
+        subject: "1".into(),
+        user: UserId([1; 16]),
+        email: None,
+        linked: UnixTime(1),
+        checked: UnixTime(1),
+        revoked: Some(UnixTime(2)),
+    };
+    store.commit(vec![Write::insert(identity)]).await.unwrap();
     let key = [old.id.store()];
     assert_eq!(store.get::<Session>(&key).await.unwrap().unwrap().row, old, "a row from before is a passkey session");
     conn.execute("UPDATE auth_sessions SET method = 'later'", []).unwrap();

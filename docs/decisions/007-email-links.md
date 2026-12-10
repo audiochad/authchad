@@ -48,8 +48,7 @@ mailbox is then the credential: this is weaker than a passkey, and the applicati
 | The first passkey stops the email link, and ends the other sessions and the connected apps | The account is then as strong as a passkey account, and a thief of the mailbox stays out | The person connects their apps again. A person who loses the passkey needs recovery, so a recovery key is needed where the policy asks for one |
 | 30 days without use, one year in all | 30 days suit an application that is used each month. The year keeps the rule of spec 04: no session without an absolute limit | A thief of the cookie has it longer than a passkey session |
 
-A sign-in at another provider alone stays refused here. `Method` and `WithoutPasskey` have room for it: a new method is a
-new value of the column, with the same limits.
+A sign-in at another provider alone is decided in [008](008-provider-sign-in.md), with the same limits.
 
 ## Rules out
 

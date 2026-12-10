@@ -33,7 +33,8 @@ axum.workspace = true
 getrandom.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["rt"] }
+tokio = { workspace = true, features = ["rt", "sync"] }
+zeroize.workspace = true
 
 [dev-dependencies]
 auth-chad-e2ee = { workspace = true, features = ["hpke"] }

@@ -1,6 +1,7 @@
 # Another provider
 
-It proves a claim. It never logs a user in: after it comes a passkey.
+It proves a claim. It does not log a user in: after it comes a passkey. To sign people in with Apple or Google alone, see
+[sign in with Apple or Google](provider-sign-in.md).
 
 ```rust
 use auth_chad::axum::{External, Hooks};
@@ -14,8 +15,10 @@ fn company() -> External {
         client_id: "…".into(),
         authorization_endpoint: "https://login.company.example/authorize".into(),
         token_endpoint: "https://login.company.example/token".into(),
+        jwks_uri: "https://login.company.example/keys".into(),
         sends_iss: true,
         authoritative_for: vec!["company.example".into()],
+        ..External::default()
     }
 }
 
@@ -28,7 +31,7 @@ impl Hooks<SqliteStore> for App {
     }
 
     async fn provider_keys(&self, provider: &External) -> Option<KeySet> {
-        // GET the provider's `jwks_uri`, and keep it for some minutes.
+        // GET `provider.jwks_uri`, with a timeout and a size limit. The library keeps the keys.
         None
     }
 }
@@ -50,7 +53,7 @@ await login();
 
 - **Sign up:** allow `SignupMode::External` in the policy.
 - **Company rule:** add the issuer to `Policy.external`. A login then needs a company login of the last 24 hours.
-- The answer of the provider must be a redirect with a query. A form post (`response_mode=form_post`) does not work: the
-  browser does not send the cookie with it.
+- **The requests:** the feature `oidc-http` has a ready client for both hooks ([example](provider-sign-in.md)).
+- **A form post:** set `form_post: true` for a provider that answers with one.
 
 Never look up an account by the email address.

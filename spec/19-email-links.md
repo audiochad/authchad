@@ -71,8 +71,8 @@ so the link still works. The event is `signup` or `login`, with the target `emai
 
 ## The session
 
-A session records its **method** in a required column: `passkey` or `email_link`. The credential column holds the ID of
-the passkey, and is empty for `email_link`. A session with another method is refused. `GET session` and `GET sessions`
+A session records its **method** in a required column: `passkey`, `email_link` or `external` ([20](20-provider-sign-in.md)).
+The credential column holds the ID of the passkey, and is empty for `email_link`. A session with another method is refused. `GET session` and `GET sessions`
 always have the field `method`. It is `null` for a device and for a view.
 
 | Limit | Upper limit † |
@@ -126,7 +126,8 @@ passkey needs a fresh login instead: its mailbox alone MUST NOT add one. The not
 ([03](03-passkeys.md)).
 
 The commit changes the version of the account, as a sign-in by email link does. So of a sign-in and a first passkey at
-the same moment, one fails. What follows depends on the setting "with passkey":
+the same moment, one fails. What follows depends on the setting "with passkey", which counts as off if a provider that signs people in has it off
+([20](20-provider-sign-in.md)):
 
 | With passkey | Sign-in by email link | Other sessions, connected apps, API keys, and codes, links and recoveries that wait | Recovery key |
 |---|---|---|---|

@@ -44,7 +44,7 @@ impl MigrationTrait for AuthUpgrade {
     }
 }
 
-/// Schema version 10: the method of a session. A migration that ran does not run again, so each release that changes the
+/// Schema version 10: the method of a session and the revocation of an identity. A migration that ran does not run again, so each release that changes the
 /// schema needs its own.
 struct AuthMethod;
 

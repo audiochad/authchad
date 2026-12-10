@@ -158,6 +158,7 @@ CREATE TABLE "public"."auth_identities" (
     "email" TEXT,
     "linked" BIGINT NOT NULL,
     "checked" BIGINT NOT NULL,
+    "revoked" BIGINT,
     "version" BIGINT NOT NULL,
     PRIMARY KEY ("issuer", "subject")
 );

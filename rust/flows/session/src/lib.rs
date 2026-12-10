@@ -71,19 +71,25 @@ fn limits(ctx: &Ctx<'_>, s: &Session) -> (u64, u64) {
 }
 
 /// Does the configuration still accept how this session was opened?
-const fn accepted(ctx: &Ctx<'_>, method: Method) -> bool {
-    match method {
+fn accepted(ctx: &Ctx<'_>, s: &Session) -> bool {
+    match s.method {
         Method::Passkey => true,
         Method::EmailLink => ctx.config.email_links.is_some() && !ctx.config.policy.device_bound_passkeys,
+        // The session of a viewer has the viewer's method, and the viewer's own session is checked too.
+        Method::External => ctx.config.signed_in_by(&s.credential).is_some(),
     }
 }
 
-/// Unless `EmailLinks::with_passkey` is on, a session by email link ends when its account has a passkey. Checked when a
+/// Unless `with_passkey` of its method is on, a session without a passkey ends when its account has one. Checked when a
 /// session is renewed or opens another one, so that a request does not need one more read.
 async fn still_without_passkey(ctx: &Ctx<'_>, reader: &impl Reader, s: &Session) -> Result<(), Error> {
-    let both = ctx.config.email_links.is_some_and(|l| l.with_passkey);
+    let both = match s.method {
+        Method::Passkey => true,
+        Method::EmailLink => ctx.config.email_links.is_some_and(|l| l.with_passkey),
+        Method::External => ctx.config.signed_in_by(&s.credential).is_some_and(|p| p.with_passkey),
+    };
     // The method of a view is the viewer's, whose own session is checked.
-    if s.method == Method::Passkey || s.actor.is_some() || both {
+    if s.actor.is_some() || both {
         return Ok(());
     }
     let passkeys = reader.find_by::<Passkey>("user", s.user.store()).await?;
@@ -113,7 +119,7 @@ fn alive(ctx: &Ctx<'_>, s: &Session) -> bool {
         && proof_ok
         && key_ok
         && view_ok
-        && accepted(ctx, s.method)
+        && accepted(ctx, s)
 }
 
 fn token_row(ctx: &Ctx<'_>, token: &str, s: &Session) -> Token {

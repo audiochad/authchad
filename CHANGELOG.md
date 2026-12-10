@@ -10,8 +10,37 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.1", fea
 
 ## Unreleased
 
-- **Schema version 10, for every application:** the required column `sessions.method` (spec 10 and 19). Existing sessions
-  get `passkey`. Run the migration step before the new version starts; a server of an older release then refuses to
+- **Sign-in with another provider, as an opt-in** (spec 20, decision 008, recipe `provider-sign-in`): `Config::with_provider_sign_in`
+  turns it on for one issuer, for example Apple or Google. The account is found by issuer and subject, never by an address.
+  The session has the method `external`, the limits of a session without a passkey, and is never fresh. Off by default,
+  never with end-to-end encryption. New routes: `POST sign-in/external`, `POST external/{id}/nonce` and
+  `POST external/{id}/token` for native apps, `POST external/{id}/callback` for a provider with a form post, and
+  `POST external/{id}/events` for notifications of Apple. `external/{id}/start` has the purposes `sign_in` and `confirm`.
+  **API additions:** `ProviderSignIn`, `Config::{signs_in, signed_in_by, first_passkey_replaces}`, `Method::External`,
+  `WithoutPasskey::External`, `External::{google, apple}`, `ExternalEvents`, `ExternalSignedIn`, `ProviderEvent`, `Tokens`, `Hooks::{tokens,
+  revoke_token, commit_external_sign_in, commit_external_event}`, `auth_chad_oidc::{sign_in, events, keys, apple}`, the codes
+  `last_sign_in` and `passkey_required`.
+- **A new login at a provider as the proof of one action**, for a person without a passkey and without an address: the header
+  `external-proof`. `Confirmed<A>` accepts it. It adds the first passkey, links, unlinks, and deletes the account if
+  `ProviderSignIn::delete_account` is on. The deletion then also revokes the permission at the provider. **API additions:** `ProviderProof`, `ActionProof`,
+  `Caller::revocation`.
+- **The crate `auth-chad-oidc-http`** (feature `oidc-http`): the requests to other providers with limits, and Apple's client
+  secret. `SigningKey::es256_pem` (feature `pem` of `auth-chad-keys`) reads Apple's key.
+- **The library keeps the keys of other providers** for an hour, and calls `Hooks::provider_keys` at most once in a minute for each
+  provider. A cache in that hook is not needed any more.
+- **Unlinking an identity ends the sessions that it opened**, and a link or unlink of a provider that signs people in
+  queues `Mail::Identity`.
+- **Provider sign-in in the clients:** the script has `signInWithProvider`, `finishSignIn` and `confirmWithProvider`, and a `proof` for
+  `linkExternal` and `unlinkExternal`. The TypeScript client has the same and the native calls, and `SessionMethod` has `external`.
+  The Rust client has `provider_nonce`, `provider_token` and `sign_in_with_provider`. The minimal example has two fake
+  providers (`MINIMAL_PROVIDERS=<port>`).
+- **Breaking (minor version), for other providers:** `External` and `ExternalProvider` have new fields, so end a literal with
+  `..Default::default()`. `Mail`, `Confirmation` and `WithoutPasskey` have new variants. `oidc::carried` takes a `Carrier`
+  and a list of purposes. `rows::ExternalIdentity` has `revoked`.
+- **A database that ran an unreleased version 10** of the main branch has no column `identities.revoked`: add it by hand
+  (a nullable integer, as in `schema/`), or restore a copy of version 9 and upgrade it. The releases are not affected.
+- **Schema version 10, for every application:** the required column `sessions.method` (spec 10 and 19), and the optional
+  column `identities.revoked` (spec 20). Existing sessions get `passkey`. Run the migration step before the new version starts; a server of an older release then refuses to
   start. Recipe `start`, section "Upgrading to schema version 10". With SeaORM or Loco, add a migration that calls
   `upgrade`. **Breaking (minor version):** a literal of `rows::Session` needs `method`, and one of `Config` needs
   `email_identity`.
