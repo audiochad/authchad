@@ -222,9 +222,16 @@ pub async fn consent(ctx: &Ctx<'_>, reader: &impl Reader, provider: &Provider, i
     })
 }
 
-/// The scopes that a consent page shows.
+/// The scopes that a consent page shows: everything that [`check_target`] accepts. The application describes `openid` with a
+/// scope of that name, or the page gets this text.
 pub(crate) fn asked(provider: &Provider, scope: &str) -> Vec<Scope> {
-    names(scope).filter_map(|n| provider.scope(n).cloned()).collect()
+    let openid = || Scope {
+        name: OPENID.into(),
+        description: "Sign you in, and know the ID of your account".into(),
+        connected: true,
+        write: false,
+    };
+    names(scope).filter_map(|n| provider.scope(n).cloned().or_else(|| (n == OPENID).then(openid))).collect()
 }
 
 pub(crate) fn needs_fresh(provider: &Provider, scope: &str) -> bool {

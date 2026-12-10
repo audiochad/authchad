@@ -51,7 +51,8 @@ pub struct Provider {
     pub scopes: Vec<Scope>,
     /// APIs that tokens can be for, as URLs. The `resource` of a request is one of them.
     pub audiences: Vec<String>,
-    /// For `openid` requests. The first key signs; all keys are published.
+    /// For `openid` requests. The first key signs; all keys are published. The consent pages show `openid` with a text of the
+    /// library, or with the description of a scope of that name in `scopes`.
     pub id_token_keys: Vec<IdTokenKey>,
     /// RFC 7591, for protocols whose clients need it.
     pub dynamic_registration: bool,

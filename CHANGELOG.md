@@ -30,6 +30,8 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", fea
   application that commits `session::end_everything` itself changes or touches the user in the same commit.
 - **The end of a grant wins over a refresh at the same moment.** Reuse of an authorization code or of a refresh token answered
   `invalid_grant`, but a refresh at that moment kept the grant. A revocation failed with a conflict.
+- **The consent page gets `openid` as a scope**, when an app asks for it and `Provider::id_token_keys` has a key. It was granted
+  and not shown. The shape of the answer is the same. For your own text, add a `Scope` with the name `openid`.
 - **Sign-in with another provider, as an opt-in** (spec 20, decision 008, recipe `provider-sign-in`): `Config::with_provider_sign_in`
   turns it on for one issuer, for example Apple or Google. The account is found by issuer and subject, never by an address.
   The session has the method `external`, the limits of a session without a passkey, and is never fresh. Off by default,

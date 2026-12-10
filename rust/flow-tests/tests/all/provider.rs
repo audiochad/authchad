@@ -927,3 +927,24 @@ fn starts_and_guesses_at_the_same_moment_do_not_pass_the_limits() {
         assert_eq!(s.choose(&r.user_code, Choice::Allow).await, Err(Code::StepUp));
     });
 }
+
+#[test]
+fn the_consent_pages_show_every_scope_that_is_granted() {
+    block_on(async {
+        let mut s = set().await;
+        let app = agent(&s).await;
+        for text in ["Sign you in, and know the ID of your account", "Anmelden"] {
+            let id = s.authorize(&Parameters { scope: "openid read".into(), ..ask() }).await.unwrap();
+            let page = provider::consent(&s.w.ctx(), &s.w.store, &s.offers, &id).await.unwrap();
+            let r = s.start(&app.id, "openid read", Some(API)).await.unwrap();
+            let device = s.shown(&r.user_code).await.unwrap();
+            for (scopes, fresh) in [(page.scopes, page.needs_fresh), (device.scopes, device.needs_fresh)] {
+                let shown: Vec<_> = scopes.iter().map(|s| (s.name.as_str(), s.description.as_str())).collect();
+                assert_eq!((shown, fresh), (vec![("openid", text), ("read", "read")], false));
+            }
+            s.choose(&r.user_code, Choice::Allow).await.unwrap();
+            assert!(s.poll(&app.id, &r.device_code).await.unwrap().id_token.is_some());
+            s.offers.scopes.push(Scope { description: "Anmelden".into(), ..scope("openid", true, false) });
+        }
+    });
+}

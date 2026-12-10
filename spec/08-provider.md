@@ -15,6 +15,7 @@ An OAuth 2.1 authorization server with two fixed levels ([decision 001](../docs/
 - Tokens are opaque. ID tokens exist only for `openid` requests, are signed, and are for the client only.
 - A consent changes the version of the user, and in a tenant it depends on the membership. So a consent at the same moment as
   the end of the person's sessions, or of the membership, does not survive it.
+- The consent page gets every scope that the consent grants, also `openid`.
 - The user is asked for consent by the login origin. No consent is remembered for write scopes of connected apps.
 
 ## First-party clients
