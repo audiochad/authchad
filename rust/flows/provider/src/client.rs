@@ -9,7 +9,10 @@ use auth_chad_jose::{KeySet, Unverified};
 use serde::Deserialize;
 
 const DOCUMENT_SECS: u64 = 24 * 60 * 60;
-pub(crate) const REGISTERED_SECS: u64 = 90 * 24 * 60 * 60;
+/// A registered client that never got a token. Anyone can register one.
+const UNUSED_SECS: u64 = 7 * 24 * 60 * 60;
+/// How much longer than its refresh tokens a registered client lives, so that few exchanges change its row.
+const SPARE_SECS: u64 = 30 * 24 * 60 * 60;
 const MAX_REDIRECTS: usize = 10;
 const MAX_URL: usize = 2048;
 
@@ -148,7 +151,7 @@ pub fn register(ctx: &Ctx<'_>, draws: &mut impl Draws, document: &str) -> Result
         return Err(Code::InvalidRequest.into());
     }
     let id = draws.token("client");
-    let row = build(metadata, id, ClientKind::Registered, ctx.now, REGISTERED_SECS)?;
+    let row = build(metadata, id, ClientKind::Registered, ctx.now, UNUSED_SECS)?;
     Ok(Decision { out: row.clone(), writes: [Write::insert(row)].into() })
 }
 
@@ -177,6 +180,13 @@ pub fn configured(id: &str, name: &str, redirect_uris: &[&str], jwks: Option<&Ke
 pub async fn client(ctx: &Ctx<'_>, reader: &impl Reader, id: &str) -> Result<Stored<Client>, Error> {
     let found = reader.get::<Client>(&[id.to_string().store()]).await?;
     found.filter(|c| c.row.expires > ctx.now).ok_or_else(|| Code::InvalidClient.into())
+}
+
+/// A registered client lives at least as long as a refresh token that it gets now.
+pub(crate) fn keep_alive(ctx: &Ctx<'_>, c: &Stored<Client>) -> Option<Write> {
+    let needed = ctx.now.plus(ctx.config.limits.connected_refresh);
+    let due = c.row.kind == ClientKind::Registered && c.row.expires < needed;
+    due.then(|| c.replace(Client { expires: needed.plus(SPARE_SECS), ..c.row.clone() }))
 }
 
 /// Client authentication at the token and push endpoints. A client with keys must use them. Records the assertion as

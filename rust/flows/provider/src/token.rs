@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Provider;
 use crate::authorize::{Saved, challenge};
-use crate::client::{REGISTERED_SECS, check_client, client};
+use crate::client::{check_client, client, keep_alive};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ClientAuth<'a> {
@@ -110,23 +110,28 @@ pub async fn exchange(
     let stored = client(ctx, store, call.auth.client_id).await?;
     let c = stored.row.clone();
     check_client(ctx, store, &c, call.auth.assertion, &[&ctx.config.issuer, call.auth.token_endpoint]).await?;
+    let done = answer(ctx, store, draws, provider, &c, call).await?;
+    let keep = keep_alive(ctx, &stored).filter(|_| done.out.is_ok());
+    Ok(done.and(keep))
+}
+
+async fn answer(
+    ctx: &Ctx<'_>,
+    store: &impl Store,
+    draws: &mut impl Draws,
+    provider: &Provider,
+    c: &Client,
+    call: Exchange<'_>,
+) -> Result<Answer, Error> {
     match call.request {
         TokenRequest::Code { code, verifier, redirect_uri } => {
             let presented = Presented { code, verifier, redirect_uri };
-            from_code(ctx, store, draws, provider, &c, presented, call.proof).await
+            from_code(ctx, store, draws, provider, c, presented, call.proof).await
         }
         TokenRequest::Refresh { refresh_token } => {
-            let done = from_refresh(ctx, store, draws, &c.id, refresh_token, call.proof).await?;
-            // A registered client that is in use does not expire.
-            let keep = keep_alive(ctx, &stored).filter(|_| done.out.is_ok());
-            Ok(done.and(keep))
+            from_refresh(ctx, store, draws, &c.id, refresh_token, call.proof).await
         }
     }
-}
-
-fn keep_alive(ctx: &Ctx<'_>, c: &Stored<Client>) -> Option<Write> {
-    let due = c.row.kind == ClientKind::Registered && c.row.expires.0 < ctx.now.plus(REGISTERED_SECS / 2).0;
-    due.then(|| c.replace(Client { expires: ctx.now.plus(REGISTERED_SECS), ..c.row.clone() }))
 }
 
 struct Presented<'a> {

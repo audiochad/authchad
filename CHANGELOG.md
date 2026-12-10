@@ -10,6 +10,9 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", fea
 
 ## Unreleased
 
+- **A registered client lives at least as long as its refresh tokens** (spec 08). A client of `POST oauth/register` could
+  expire 45 days before its refresh token, and the app was then `invalid_client`. Each exchange of a code or a refresh token
+  now keeps the client. One that never got a token is removed after 7 days, and not after 90.
 - **Sign-in with another provider, as an opt-in** (spec 20, decision 008, recipe `provider-sign-in`): `Config::with_provider_sign_in`
   turns it on for one issuer, for example Apple or Google. The account is found by issuer and subject, never by an address.
   The session has the method `external`, the limits of a session without a passkey, and is never fresh. Off by default,

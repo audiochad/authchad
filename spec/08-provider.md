@@ -26,7 +26,7 @@ Apps by others, for example agents that connect through a protocol with public c
 
 | Rule | |
 |---|---|
-| Registration | Client ID Metadata Documents first; RFC 7591 where a protocol needs it, rate-limited, removed when unused |
+| Registration | Client ID Metadata Documents first; RFC 7591 where a protocol needs it, rate-limited. A client that never got a token is removed after 7 days†. A client in use lives at least as long as its refresh tokens |
 | Client authentication | `private_key_jwt` if the client offers it, else public with PKCE. No client secrets |
 | Token | Bearer, or DPoP if the client offers it, with an ES256 or Ed25519 key (a device-only key is refused). Once a grant used DPoP, it stays with DPoP |
 | Access token | At most 1 hour |
