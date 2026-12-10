@@ -17,6 +17,8 @@ use tower::ServiceExt;
 struct App {
     mails: Arc<Mutex<Vec<String>>>,
     signed_in: Arc<Mutex<Vec<(String, bool)>>>,
+    /// The application's own log, written in the commits of consents and keys.
+    activity: Arc<Mutex<Vec<String>>>,
 }
 
 impl Hooks<MemStore> for App {
@@ -33,6 +35,30 @@ impl Hooks<MemStore> for App {
         }
         assert_eq!(deleted.machines.len(), 0);
         Ok(auth_chad_core::Store::commit(store, writes).await?)
+    }
+
+    async fn commit_consent(
+        &self,
+        store: &MemStore,
+        by: auth_chad_axum::By<'_>,
+        granted: &auth_chad_provider::Granted,
+        writes: Vec<auth_chad_core::Write>,
+    ) -> Result<(), auth_chad_axum::Refusal> {
+        auth_chad_core::Store::commit(store, writes).await?;
+        self.activity.lock().unwrap().push(format!("consent {} {} {:?}", granted.client, granted.scope, by.ip));
+        Ok(())
+    }
+
+    async fn commit_api_key(
+        &self,
+        store: &MemStore,
+        _: auth_chad_axum::By<'_>,
+        key: &auth_chad_axum::NewKey<'_>,
+        writes: Vec<auth_chad_core::Write>,
+    ) -> Result<(), auth_chad_axum::Refusal> {
+        auth_chad_core::Store::commit(store, writes).await?;
+        self.activity.lock().unwrap().push(format!("api_key {} {}", key.name, key.scopes.join(" ")));
+        Ok(())
     }
 
     async fn may_join(&self, _: &MemStore, address: &auth_chad_core::email::Address) -> bool {
@@ -69,7 +95,9 @@ impl Hooks<MemStore> for App {
         let text = match mail {
             Mail::Code { to, purpose, code, minutes } => format!("code {purpose} {to} {code} {minutes}"),
             Mail::SignIn { to, token, code, minutes } => format!("sign_in {to} {token} {code} {minutes}"),
-            Mail::Confirm { to, action, code, minutes } => format!("confirm {to} {action} {code} {minutes}"),
+            Mail::Confirm { to, action, about, code, minutes } => {
+                format!("confirm {to} {action} {code} {minutes} {about:?}")
+            }
             Mail::Known { to, purpose } => format!("known {purpose} {to}"),
             Mail::Changed { to, new } => format!("changed {to} {new}"),
             Mail::Passkey { to, added } => format!("passkey {to} {added}"),
@@ -448,6 +476,7 @@ const NEW: auth_chad_core::EmailLinks = auth_chad_core::EmailLinks {
     new_accounts: true,
     with_passkey: false,
     delete_account: false,
+    approve_access: false,
     per_hour: 500,
     per_domain_per_hour: 500,
 };
@@ -623,12 +652,19 @@ async fn by_mail(s: &Site, address: &str) -> String {
 
 /// The value of the header `email-proof` for an action.
 async fn confirm(s: &Site, cookie: &str, action: &str) -> String {
-    let asked = s.call("POST", "/auth/confirm/email", cookie, json!({ "action": action })).await;
+    let (proof, mail) = confirm_with(s, cookie, json!({ "action": action })).await;
+    assert_eq!(mail.split(' ').nth(2), Some(action));
+    proof
+}
+
+/// The value of the header `email-proof` for the action of a body, and the mail.
+async fn confirm_with(s: &Site, cookie: &str, body: Value) -> (String, String) {
+    let asked = s.call("POST", "/auth/confirm/email", cookie, body).await;
     assert_eq!(asked.status, StatusCode::OK, "{}", asked.body);
-    let mails = s.mails().await;
-    let parts: Vec<&str> = mails.last().unwrap().split(' ').collect();
-    assert_eq!((parts[0], parts[2]), ("confirm", action));
-    format!("{}:{}", asked.body["state"].as_str().unwrap(), parts[3])
+    let mail = s.mails().await.pop().unwrap();
+    let parts: Vec<&str> = mail.split(' ').collect();
+    assert_eq!(parts[0], "confirm");
+    (format!("{}:{}", asked.body["state"].as_str().unwrap(), parts[3]), mail)
 }
 
 async fn send(router: &Router, path: &str, cookie: &str, proof: &str, body: Value) -> (StatusCode, Value) {
@@ -838,4 +874,132 @@ async fn mails_to_an_account_go_to_its_stored_address() {
     assert_eq!(s.mails().await, ["other jane@example.com"; 2], "the link and the notice");
     s.call("POST", "/auth/me/identifier/start", &bob.cookie, typed).await;
     assert_eq!(s.mails().await.last().unwrap(), "known identifier jane@example.com");
+}
+
+/// A site with email links, API keys (if `keys`) and a provider with the scopes `read` and `write`.
+fn access_site(approve_access: bool, keys: bool) -> Site {
+    use auth_chad_provider::{Provider, Scope};
+    let links = auth_chad_core::EmailLinks { approve_access, ..NEW };
+    let config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap().with_email_links(links);
+    let (clock, store, app) = (FakeClock::default(), MemStore::default(), App::default());
+    let scope = |name: &str, write| Scope { name: name.into(), description: name.into(), connected: true, write };
+    let offers = Provider {
+        scopes: vec![scope("read", false), scope("write", true)],
+        audiences: vec!["https://api.example.com/mcp".into()],
+        ..Provider::default()
+    };
+    let auth = Auth::new(config, &[1; 32], store.clone())
+        .unwrap()
+        .with_hooks(app.clone())
+        .with_sources(clock.clone(), SeqDraws::default())
+        .with_limit(None)
+        .with_email_identity()
+        .with_provider(offers);
+    let auth = if keys {
+        auth.with_api_keys(auth_chad_api_key::ApiKeys::new("test_", &["read", "write"]).unwrap())
+    } else {
+        auth
+    };
+    let auth = Arc::new(auth);
+    let router = auth.router();
+    Site { router, auth, clock, app, store, e2ee: false }
+}
+
+/// A consent request of an app with the name `Notes`, for `read write`. Answers its ID.
+async fn consent_request(s: &Site) -> String {
+    use auth_chad_axum::Service as _;
+    use auth_chad_provider::{self as provider, Parameters};
+    let doc = "https://app.example.org/client.json";
+    let text = r#"{"client_id":"https://app.example.org/client.json","client_name":"Notes","redirect_uris":["https://app.example.org/cb"]}"#;
+    let p = s.auth.auth();
+    let ctx = p.ctx(auth_chad_core::Tenant::ROOT, None);
+    let client = provider::from_document(&ctx, doc, text).unwrap();
+    auth_chad_core::Store::commit(&s.store, vec![auth_chad_core::Write::insert(client)]).await.unwrap();
+    let ask = Parameters {
+        response_type: "code".into(),
+        client_id: doc.into(),
+        redirect_uri: "https://app.example.org/cb".into(),
+        scope: "read write".into(),
+        code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM".into(),
+        code_challenge_method: "S256".into(),
+        resource: "https://api.example.com/mcp".into(),
+        ..Parameters::default()
+    };
+    let made = provider::authorize(&ctx, p.store, &mut p.draws(), p.provider, &ask).await.unwrap();
+    auth_chad_core::Store::commit(&s.store, made.writes).await.unwrap();
+    made.out
+}
+
+#[tokio::test]
+async fn without_a_passkey_a_mail_approves_a_key_and_write_scopes() {
+    use auth_chad_provider as provider;
+    let s = access_site(true, true);
+    let cookie = by_mail(&s, "jane@example.com").await;
+
+    let body = json!({ "name": "deploy", "scopes": ["write"], "lifetime": 3600 });
+    let refused = s.call("POST", "/auth/keys", &cookie, body.clone()).await;
+    assert_eq!((refused.status, &refused.body["error"]), (StatusCode::UNAUTHORIZED, &json!("step_up_required")));
+    let key = auth_chad_api_key::Request { name: "deploy", scopes: &["write"], lifetime: 3600 };
+    let action = auth_chad_api_key::action(&key);
+    for wrong in [json!({ "action": action }), json!({ "action": "add_passkey", "api_key": body })] {
+        let asked = s.call("POST", "/auth/confirm/email", &cookie, wrong).await;
+        assert_eq!(asked.body["error"], "invalid_request", "the mail names what the code approves");
+    }
+    let (other, _) =
+        confirm_with(&s, &cookie, json!({ "api_key": { "name": "deploy", "scopes": ["write"], "lifetime": 60 } }))
+            .await;
+    let (status, _) = send(&s.router, "/auth/keys", &cookie, &other, body.clone()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "a proof of another key");
+    s.clock.advance(60);
+    let spelled = json!({ "name": " deploy ", "scopes": ["write", "write"], "lifetime": 3600 });
+    let (proof, mail) = confirm_with(&s, &cookie, json!({ "action": action, "api_key": spelled })).await;
+    assert!(mail.ends_with(r#"Some(ApiKey { name: "deploy", scopes: "write", lifetime: 3600 })"#), "{mail}");
+    let (status, made) = send(&s.router, "/auth/keys", &cookie, &proof, body).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+
+    let request = consent_request(&s).await;
+    let path = format!("/auth/consent/{request}");
+    let shown = s.call("GET", &path, &cookie, json!(null)).await.body;
+    assert_eq!(shown["needs_fresh"], true);
+    s.clock.advance(60);
+    let more = json!({ "connect_app": { "request": request, "scopes": ["write", "admin"] } });
+    let asked = s.call("POST", "/auth/confirm/email", &cookie, more).await;
+    assert_eq!(asked.body["error"], "invalid_scope", "only scopes that the app asked for");
+    let (proof, mail) =
+        confirm_with(&s, &cookie, json!({ "connect_app": { "request": request, "scopes": ["write"] } })).await;
+    assert!(mail.ends_with(r#"Some(ConnectApp { app: "Notes", scopes: "write" })"#), "{mail}");
+    assert_eq!(mail.split(' ').nth(2), Some(provider::consent_action(&request, &["write"]).as_str()));
+    let (status, out) = send(&s.router, &path, &cookie, &proof, json!({ "allow": true, "scopes": ["write"] })).await;
+    assert_eq!(status, StatusCode::OK, "{out}");
+    assert!(out["redirect"].as_str().unwrap().starts_with("https://app.example.org/cb?code="));
+    let log = s.app.activity.lock().unwrap().clone();
+    assert_eq!(log, ["api_key deploy write", "consent https://app.example.org/client.json write Some(\"192.0.2.1\")"]);
+}
+
+#[tokio::test]
+async fn a_mail_for_a_key_or_a_consent_needs_what_the_action_needs() {
+    let key = json!({ "name": "deploy", "scopes": ["write"], "lifetime": 3600 });
+    for (approve, keys, want) in [(false, true, "forbidden"), (true, false, "not_found")] {
+        let s = access_site(approve, keys);
+        let cookie = by_mail(&s, "jane@example.com").await;
+        let asked = s.call("POST", "/auth/confirm/email", &cookie, json!({ "api_key": key })).await;
+        assert_eq!(asked.body["error"], want, "approve_access {approve}, keys {keys}");
+        assert!(s.mails().await.iter().all(|m| !m.starts_with("confirm ")));
+    }
+    let s = access_site(true, true);
+    let cookie = by_mail(&s, "jane@example.com").await;
+    for (wrong, want) in [
+        (json!({ "name": "evil\u{7}", "scopes": ["write"], "lifetime": 3600 }), "invalid_request"),
+        (json!({ "name": "x".repeat(65), "scopes": ["write"], "lifetime": 3600 }), "invalid_request"),
+        (json!({ "name": "deploy", "scopes": ["write"], "lifetime": 0 }), "invalid_request"),
+        (json!({ "name": "deploy", "scopes": ["admin"], "lifetime": 3600 }), "invalid_scope"),
+    ] {
+        let asked = s.call("POST", "/auth/confirm/email", &cookie, json!({ "api_key": wrong })).await;
+        assert_eq!(asked.body["error"], want, "{wrong}");
+    }
+    let request = consent_request(&s).await;
+    let read = json!({ "connect_app": { "request": request, "scopes": ["read"] } });
+    let asked = s.call("POST", "/auth/confirm/email", &cookie, read).await;
+    assert_eq!(asked.body["error"], "invalid_request", "reading needs no proof, so no mail");
+    assert!(s.mails().await.iter().all(|m| !m.starts_with("confirm ")));
 }

@@ -1,16 +1,16 @@
 use std::sync::Arc;
 
 use auth_chad_api_key::{self as api_key, Created, Request};
-use auth_chad_core::{Code, KeyId, Store, UnixTime};
+use auth_chad_core::{Approval, Code, KeyId, Store, UnixTime};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
-use crate::extract::{FreshLogin, InPerson, Seen};
+use crate::extract::{Caller, InPerson, Seen};
 use crate::routes::SENSITIVE;
-use crate::{Hooks, Refused, Service};
+use crate::{By, Hooks, NewKey, Refusal, Refused, Service};
 
 type St<A> = State<Arc<A>>;
 type Result<T> = core::result::Result<T, Refused>;
@@ -30,20 +30,29 @@ struct Body {
 async fn create<A: Service>(
     seen: Seen,
     who: InPerson,
-    fresh: FreshLogin<SENSITIVE>,
+    caller: Caller,
     State(auth): St<A>,
     Json(b): Json<Body>,
-) -> Result<(StatusCode, Json<Created>)> {
+) -> core::result::Result<(StatusCode, Json<Created>), Refusal> {
+    let approval: Approval<'_, SENSITIVE> = match caller.fresh::<SENSITIVE>() {
+        Ok(fresh) => fresh.into(),
+        Err(Refused(Code::StepUp)) => caller.action_proof()?.ok_or(Code::StepUp)?.into(),
+        Err(e) => return Err(e.into()),
+    };
     let p = auth.auth();
     let keys = p.api_keys.ok_or(Code::NotFound)?;
     let scopes: Vec<&str> = b.scopes.iter().map(String::as_str).collect();
     if !p.hooks.may_create_key(&who.0, &scopes).await {
-        return Err(Refused(Code::Forbidden));
+        return Err(Code::Forbidden.into());
     }
     let request = Request { name: &b.name, scopes: &scopes, lifetime: b.lifetime };
     let ctx = seen.ctx(&p, who.0.tenant());
-    let made = api_key::create(&ctx, p.store, &mut p.draws(), keys, fresh.0, request).await?;
-    p.store.commit(made.writes).await?;
+    let made = api_key::create(&ctx, p.store, &mut p.draws(), keys, approval, request).await?;
+    let mut sorted = scopes.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let key = NewKey { id: made.out.id, name: b.name.trim_ascii(), scopes: &sorted, expires: made.out.expires };
+    p.hooks.commit_api_key(p.store, By { who: &who.0, ip: ctx.ip }, &key, made.writes).await?;
     Ok((StatusCode::CREATED, Json(made.out)))
 }
 

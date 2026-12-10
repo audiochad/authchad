@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::e2ee::{self, DeviceEnvelope};
-use crate::extract::{FreshLogin, InPerson, MaybeProof, Public, Seen};
+use crate::extract::{Caller, FreshLogin, InPerson, MaybeProof, Public, Seen};
 use crate::{By, DECISIONS, Hooks, Parts, Refusal, Refused, Service, committed};
 
 type St<A> = State<Arc<A>>;
@@ -619,21 +619,39 @@ async fn consent<A: Service>(
 #[derive(Deserialize)]
 struct DecideBody {
     allow: bool,
+    /// Some of the scopes that the app asked for. Without them, all.
+    #[serde(default)]
+    scopes: Option<Vec<String>>,
+}
+
+impl DecideBody {
+    fn choice<'a>(&self, scopes: Option<&'a [&'a str]>, caller: &'a Caller) -> Result<Choice<'a>> {
+        Ok(if self.allow { Choice::Allow { scopes, proof: caller.action_proof()? } } else { Choice::Deny })
+    }
+
+    fn scopes(&self) -> Option<Vec<&str>> {
+        self.scopes.as_ref().map(|s| s.iter().map(String::as_str).collect())
+    }
 }
 
 async fn decide<A: Service>(
     seen: Seen,
     who: InPerson,
+    caller: Caller,
     State(auth): St<A>,
     Path(id): Path<String>,
     Json(b): Json<DecideBody>,
-) -> Result<Json<Value>> {
+) -> core::result::Result<Json<Value>, Refusal> {
     let p = auth.auth();
-    let choice = if b.allow { Choice::Allow } else { Choice::Deny };
+    let scopes = b.scopes();
+    let choice = b.choice(scopes.as_deref(), &caller)?;
     let ctx = seen.ctx(&p, Tenant::ROOT);
     let d = provider::decide(&ctx, p.store, &mut p.draws(), p.provider, &who.0, &id, choice).await?;
-    p.store.commit(d.writes).await?;
-    Ok(Json(json!({ "redirect": d.out })))
+    match &d.out.granted {
+        Some(granted) => p.hooks.commit_consent(p.store, By { who: &who.0, ip: ctx.ip }, granted, d.writes).await?,
+        None => p.store.commit(d.writes).await.map_err(Refused::from)?,
+    }
+    Ok(Json(json!({ "redirect": d.out.redirect })))
 }
 
 #[derive(Serialize)]
@@ -685,19 +703,29 @@ async fn device_decide<A: Service>(
     who: InPerson,
     State(auth): St<A>,
     Path(code): Path<String>,
+    caller: Caller,
     Json(b): Json<DecideBody>,
-) -> Result<StatusCode> {
+) -> core::result::Result<StatusCode, Refusal> {
     let p = auth.auth();
     per_user(&p, &who).await?;
-    let choice = if b.allow { Choice::Allow } else { Choice::Deny };
+    let scopes = b.scopes();
+    let choice = b.choice(scopes.as_deref(), &caller)?;
     let ctx = seen.ctx(&p, Tenant::ROOT);
     for _ in 0..DECISIONS {
         let made = provider::device_decide(&ctx, p.store, &mut p.draws(), p.provider, &who.0, &code, choice).await?;
-        if let Some(done) = committed(p.store, made).await? {
-            return done.map(|()| StatusCode::NO_CONTENT).map_err(Refused);
+        let done = match &made.out {
+            Ok(Some(granted)) => {
+                p.hooks.commit_consent(p.store, By { who: &who.0, ip: ctx.ip }, granted, made.writes).await
+            }
+            _ => p.store.commit(made.writes).await.map_err(Refusal::from),
+        };
+        match done {
+            Err(Refusal::Auth(Code::Conflict)) => {}
+            Err(e) => return Err(e),
+            Ok(()) => return made.out.map(|_| StatusCode::NO_CONTENT).map_err(|code| Refused(code).into()),
         }
     }
-    Err(Refused(Code::Conflict))
+    Err(Refused(Code::Conflict).into())
 }
 
 #[derive(Serialize)]
@@ -787,7 +815,7 @@ async fn waiting<A: Service>(
 }
 
 /// Looking up user codes is limited for each user, so that nobody can try many.
-async fn per_user<A: Service>(p: &crate::Parts<'_, A>, who: &InPerson) -> Result<()> {
+pub(crate) async fn per_user<A: Service>(p: &crate::Parts<'_, A>, who: &InPerson) -> Result<()> {
     let key = format!("user.{}", who.user()?);
     match p.limit {
         Some(n) if !shared::allow(p.store, &mut p.draws(), &key, p.now, n).await? => Err(Refused(Code::RateLimited)),

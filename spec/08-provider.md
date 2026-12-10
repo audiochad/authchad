@@ -17,6 +17,11 @@ An OAuth 2.1 authorization server with two fixed levels ([decision 001](../docs/
   the end of the person's sessions, or of the membership, does not survive it.
 - The consent page gets every scope that the consent grants, also `openid`.
 - The user is asked for consent by the login origin. No consent is remembered for write scopes of connected apps.
+- The person can grant some of the scopes that the app asked for, at least one, and never another one. A choice with no
+  scope or with another one is `invalid_scope`. The token answer names the granted scopes (RFC 6749, section 5.1).
+- Write scopes need a fresh login. A person without a passkey can use instead a proof of the action `connect_app_<digest>`
+  ([04](04-sessions.md#approval-without-a-passkey)) if the application turned it on for the method of the proof. The details
+  are the request ID, or the user code in its canonical form, and the granted scopes.
 
 ## First-party clients
 
@@ -70,7 +75,7 @@ An application can let connected apps use RFC 8628 without a key, for example an
   the address of the request. It asks the person to compare the code with the one on the device, also if the code came in
   the link. It does not show a redirect address: anybody can register the one of somebody else, and this flow does not use it.
 - **The consent** is on the first-party level and needs the same proof as the consent of an authorization request: a fresh
-  login for write scopes. Every request gets its own consent. Denying needs no fresh login.
+  login, or the proof of the action, for write scopes. Every request gets its own consent. Denying needs no fresh login.
 - **One choice.** A code that was allowed or denied is `not_found` for the page.
 - **One grant.** The first poll after the consent gives the grant. The server keeps the used code for 5 minutes, and a
   second use by the same client ends the grant, as for an authorization code. An app that lost the answer starts again.

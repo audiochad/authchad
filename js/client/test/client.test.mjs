@@ -444,6 +444,21 @@ test("an emailed proof goes in its header, for the first passkey and a deletion"
   assert.deepEqual(proofHeaders(), {});
 });
 
+test("a mail for a key or a consent sends its details, and the key its proof", async () => {
+  const s = server({
+    "POST /auth/confirm/email": () => ({ state: "a.b", minutes: 10 }),
+    "POST /auth/keys": () => ({ id: "k", secret: "test_x" }),
+  });
+  const client = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: s.fetch, passkeys: passkeys() });
+  const ask = { name: "deploy", scopes: ["write"], days: 1 };
+  const { state } = await client.confirmApiKey(ask);
+  assert.deepEqual(s.seen.at(-1).body, { api_key: { name: "deploy", scopes: ["write"], lifetime: 86400 } });
+  await client.newApiKey(ask, { state, code: "abcd-efgh" });
+  assert.equal(s.seen.at(-1).headers.get("email-proof"), "a.b:abcdefgh");
+  await client.confirmConsent({ userCode: "BCDF-GHJK", scopes: ["write"] });
+  assert.deepEqual(s.seen.at(-1).body, { connect_app: { user_code: "BCDF-GHJK", scopes: ["write"] } });
+});
+
 test("the first passkey replaces the key-bound session, and another one does not", async () => {
   let first = true;
   const s = server({

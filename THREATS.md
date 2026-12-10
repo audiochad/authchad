@@ -73,6 +73,7 @@ that turns it on accepts that the mailbox is the credential of an account withou
 | A thief of the session asks for a code and waits for the owner to type it | The code works only with the state that the thief has, and the mail names the action. **Not stopped** if the owner gives the code away |
 | A proof for one action is used for another, in another session, or twice | Refused: the MAC covers the session and the action, and the first use commits a mark |
 | A thief of the mailbox and the session adds a passkey | **Not stopped** for an account without a passkey. The notice goes to the same mailbox. With a passkey, the mailbox alone adds none |
+| `approve_access` is on: a thief of the mailbox and the session makes an API key, or gives an app write scopes | **Not stopped** for an account without a passkey, as for every action that a mail confirms. The proof names the key or the request and the scopes, so it approves nothing else, and the mail shows them, with the name that the app registered as untrusted text. The key and the app are in the lists of the account, and the application can log them with `commit_api_key` and `commit_consent` |
 | A sign-in by mail, a consent or a deletion by mail at the moment of the first passkey | One of the two commits fails, so nothing escapes the end of the others. An action of the application with `Confirmed` needs its own check for this |
 
 ## Sign-in with another provider
@@ -140,7 +141,7 @@ The application that turns it on accepts that the person is the only check of wh
 | A thief refreshes at the moment when reuse of the code ends the grant | The end wins. The same for the authorization code, for reuse of a refresh token and for a revocation |
 | A lost answer, or two polls at once | One grant. A second use of the code ends it |
 | The person ends all sessions after the consent and before the poll, or at the moment of the consent | The consent ends too |
-| A thief of the session | Can connect an app for read scopes, as on the consent page. Write scopes need a fresh login |
+| A thief of the session | Can connect an app for read scopes, as on the consent page. Write scopes need a fresh login, or, where `approve_access` is on, the mailbox or the provider account of a person without a passkey |
 | A thief of a database copy | Hashes and MACs only. The address of the request is in the row for at most 15 minutes, if the application keeps addresses |
 
 ## Long passkey sessions

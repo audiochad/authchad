@@ -1,6 +1,10 @@
 export {
   AuthClient,
+  actionFor,
+  apiKeyAction,
+  consentAction,
   createClient,
+  deviceConsentAction,
   linkWarning,
   proofHeaders,
   type Binding,

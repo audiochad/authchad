@@ -124,9 +124,10 @@ await auth.logout();
 | Identities at other providers | `externals()`, `linkExternal({ identity?, proof?, link? })`, `unlinkExternal(issuer, subject, proof?)` |
 | Confirm an action with another provider | `confirmWithProvider(provider, action)`, go to `redirect`, then the proof `{ external: true }` |
 | Confirm an action without a passkey | `confirmByEmail(action)`, then `proofHeaders({ state, code })` in `fetch`, or `proof` in `addPasskey` and `deleteAccount` |
+| Approve a key or a consent without a passkey | `confirmApiKey(ask)`, then `newApiKey(ask, proof)`; `confirmConsent({ request or userCode, scopes })`, then the proof in the consent's `fetch`. With a provider: `apiKeyAction(ask)`, `consentAction(request, scopes)` or `deviceConsentAction(userCode, scopes)` as the action of `confirmWithProvider` |
 | Invites | `invites()`, `createInvite({ identifier?, data? })`, `checkInvite(token)`, `cancelInvite(id)` |
 | The account | `deleteAccount(confirm, app?, proof?)`, `exportAccount()`, `events()` |
-| Connected apps, API keys | `apps()`, `endApp(id)`, `apiKeys()`, `newApiKey({ name, scopes, days })`, `endApiKey(id)` |
+| Connected apps, API keys | `apps()`, `endApp(id)`, `apiKeys()`, `newApiKey({ name, scopes, days }, proof?)`, `endApiKey(id)` |
 | View as a user (cookie) | `viewAs(user)`, `endView()` |
 | Any other account route | `call(method, path, body?, headers?)`, `publicCall(method, path, body?)` |
 

@@ -9,6 +9,7 @@ While it is off, its routes answer `not_found`, and every session that it opened
 | New accounts | off | A proved address without an account gets one. The policy must allow signups by the application ([05](05-signup.md)) |
 | With passkey | off | An account that has a passkey can sign in by email link too |
 | Delete account | off | An [emailed proof](#emailed-proof) is enough to delete an account ([18](18-account.md#deletion)) |
+| Approve access | off | An emailed proof of its details is enough for a new API key and a consent with write scopes ([04](04-sessions.md#approval-without-a-passkey)) |
 
 ## Asking
 
@@ -111,6 +112,19 @@ server names that action for it. Every action that needs a fresh login refuses i
    The address of the account gets a mail with a code and without a link. The event is `email_confirm`, with the action
    as its target.
 3. The client sends `<state>:<code>` in the header `email-proof` of the request for the action.
+
+The actions of a new API key and of a consent ([04](04-sessions.md#approval-without-a-passkey)) need their details in the
+request of the mail, in place of the name or with it: the key's name, scopes and lifetime, or the consent's request ID or
+user code and the granted scopes. Details are `forbidden` while `approve_access` is off. The server checks them as the
+action will: a key needs API keys on (else `not_found`), the policy, name, lifetime and offered scopes of
+[13](13-api-keys.md), and the application's consent to the scopes; a consent needs scopes with a write scope, since others
+need no proof (else `invalid_request`). The server computes the action from them. A name that is not theirs is
+`invalid_request`, and so is such an action without details. For a consent, the server reads the app's name from its own
+row, and a scope that the app did not ask for is `invalid_scope`; a user code counts as a typed code. The mail has the
+details, so the person sees what the code approves. The names are untrusted text: the server removes control and
+invisible characters and keeps at most 100† characters of each, and the mail shows them as quoted text, never as a link.
+The scopes are never cut: a list of more than 1,000† characters, or with a control or invisible character, gets no mail
+(`invalid_request`).
 
 The code has the form of a sign-in code, from a MAC over the purpose, the account, the session, the action and the
 challenge. It works for 10 minutes†, in that session only. The server commits its single-use mark before the action runs,

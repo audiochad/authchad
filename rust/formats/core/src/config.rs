@@ -100,6 +100,7 @@ impl Limits {
 
 /// Sign-in by email link ([`Config::with_email_links`], spec 19). Every switch is off by default.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[allow(clippy::struct_excessive_bools, reason = "independent switches, one for each row of the table of spec 19")]
 pub struct EmailLinks {
     /// A proved address without an account gets one. The policy must allow [`SignupMode::App`].
     pub new_accounts: bool,
@@ -108,6 +109,9 @@ pub struct EmailLinks {
     pub with_passkey: bool,
     /// A person without a passkey can delete the account with an emailed proof. Needs account deletion to be on.
     pub delete_account: bool,
+    /// A person without a passkey can make an API key, and give an app write scopes, with an emailed proof of that key or
+    /// that consent.
+    pub approve_access: bool,
     /// Requests for a link to the whole server in an hour, of people with and without an account. After them, an address
     /// without an account gets no mail until the hour is over. People with an account still get theirs. 500 by default, at
     /// most 10 000. Used with `new_accounts` only.
@@ -122,6 +126,7 @@ impl Default for EmailLinks {
             new_accounts: false,
             with_passkey: false,
             delete_account: false,
+            approve_access: false,
             per_hour: 500,
             per_domain_per_hour: 500,
         }
@@ -129,8 +134,8 @@ impl Default for EmailLinks {
 }
 
 /// Sign-in with one other provider ([`Config::with_provider_sign_in`], spec 20). Every switch is off by default.
-#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[allow(clippy::struct_excessive_bools, reason = "independent switches, one for each row of the table of spec 20")]
 pub struct ProviderSignIn {
     /// An identity that is not linked gets an account. The policy must allow [`SignupMode::External`].
     pub new_accounts: bool,
@@ -140,6 +145,9 @@ pub struct ProviderSignIn {
     /// A person without a passkey can delete the account after a new login at this provider. Needs account deletion to be
     /// on.
     pub delete_account: bool,
+    /// A person without a passkey can make an API key, and give an app write scopes, after a new login at this provider for
+    /// that key or that consent.
+    pub approve_access: bool,
     /// A login at this provider that matches no account can wait in its client for a sign-in by email link, which links it
     /// to the account of the mailbox if the person agrees. Needs [`EmailLinks`].
     pub link_by_email: bool,

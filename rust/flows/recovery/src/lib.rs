@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 
 use auth_chad_core::ceremony;
 use auth_chad_core::crypto::hkdf;
-use auth_chad_core::encoding::{b64, labelled};
+use auth_chad_core::encoding::{b64, invisible, labelled};
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::{
     ApiKey, AuthCode, Device, Envelope, ExternalIdentity, Grant, Outbox, Passkey, Recovery, RecoveryKey,
@@ -64,8 +64,9 @@ pub enum Mail<'a> {
     /// address. `code` is for the application that asked, for example on another device.
     SignIn { to: &'a str, token: &'a str, code: &'a str, minutes: u64 },
     /// A person without a passkey confirms `action`, a name such as `delete_account`. Say what the action does: a thief
-    /// of the session can ask for this mail. `code` is a secret.
-    Confirm { to: &'a str, action: &'a str, code: &'a str, minutes: u64 },
+    /// of the session can ask for this mail. `about` has the details of an API key or a consent: show them, so that the
+    /// person sees that the code is for what they started. `code` is a secret.
+    Confirm { to: &'a str, action: &'a str, about: Option<About<'a>>, code: &'a str, minutes: u64 },
     /// `to` has an account, so the mail for `purpose` has no code: for `signup` and `sign_in` it says how to log in, for
     /// `identifier` that the address belongs to an account. `sign_in` is an account that logs in with its passkey.
     Known { to: &'a str, purpose: &'a str },
@@ -82,6 +83,74 @@ pub enum Mail<'a> {
 /// Sends messages for [`deliver`].
 pub trait Mailer: Sync {
     fn send(&self, mail: Mail<'_>) -> impl Future<Output = bool> + Send;
+}
+
+/// What the code of [`Mail::Confirm`] approves. `name`, `scopes` and `app` are untrusted text, chosen by the person or by
+/// an app: escape them, and show them as quoted text, never as a link. They have no control or invisible characters.
+/// `name` and `app` have at most [`MAX_SHOWN`] characters. `scopes` are never cut: a mail must show every scope that its
+/// code approves, so a list that does not [`fit`](About::fits) gets no mail.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum About<'a> {
+    /// A new API key: its name, its scopes with a space between them, and its lifetime in seconds.
+    ApiKey { name: &'a str, scopes: &'a str, lifetime: u64 },
+    /// A consent to the app with the name `app`, which the app chose, for these scopes with a space between them.
+    ConnectApp { app: &'a str, scopes: &'a str },
+}
+
+/// The most characters of a name in [`About`]. A longer one ends with `…`.
+pub const MAX_SHOWN: usize = 100;
+/// The most characters of the scopes in [`About`].
+pub const MAX_SCOPES: usize = 1000;
+
+impl<'a> About<'a> {
+    /// The kind of the action, the start of its name: `api_key` or `connect_app`.
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::ApiKey { .. } => "api_key",
+            Self::ConnectApp { .. } => "connect_app",
+        }
+    }
+
+    /// Can a mail show these details? The scopes fit in [`MAX_SCOPES`] characters, without control or invisible ones.
+    pub fn fits(&self) -> bool {
+        let (Self::ApiKey { scopes, .. } | Self::ConnectApp { scopes, .. }) = self;
+        scopes.chars().count() <= MAX_SCOPES && !scopes.chars().any(|c| c.is_control() || invisible(c))
+    }
+
+    /// The lines of an outbox entry after its first one. The texts come last, one on each line: names cleaned and cut,
+    /// scopes as they are (check [`fits`](About::fits) first).
+    pub fn lines(&self) -> String {
+        match self {
+            Self::ApiKey { name, scopes, lifetime } => {
+                format!("api_key\n{lifetime}\n{scopes}\n{}", shown(name))
+            }
+            Self::ConnectApp { app, scopes } => format!("connect_app\n{scopes}\n{}", shown(app)),
+        }
+    }
+
+    fn read(lines: &'a str) -> Option<Self> {
+        let mut parts = lines.split('\n');
+        let about = match parts.next()? {
+            "api_key" => {
+                let lifetime = parts.next()?.parse().ok()?;
+                Self::ApiKey { lifetime, scopes: parts.next()?, name: parts.next()? }
+            }
+            "connect_app" => Self::ConnectApp { scopes: parts.next()?, app: parts.next()? },
+            _ => return None,
+        };
+        parts.next().is_none().then_some(about)
+    }
+}
+
+/// A text for a mail: without control and invisible characters, and at most [`MAX_SHOWN`] characters.
+fn shown(text: &str) -> String {
+    let mut seen = text.trim().chars().filter(|c| !c.is_control() && !invisible(*c));
+    let mut out: String = seen.by_ref().take(MAX_SHOWN).collect();
+    if seen.next().is_some() {
+        out.pop();
+        out.push('…');
+    }
+    out
 }
 
 /// The data of a mail with a code: two words and the minutes.
@@ -101,7 +170,12 @@ fn read(row: &Outbox) -> Option<Mail<'_>> {
             three(&row.data).map(|(token, code, minutes)| Mail::SignIn { to: &row.to, token, code, minutes })
         }
         EMAIL_CONFIRM => {
-            three(&row.data).map(|(action, code, minutes)| Mail::Confirm { to: &row.to, action, code, minutes })
+            let (first, rest) = row.data.split_once('\n').map_or((row.data.as_str(), None), |(f, r)| (f, Some(r)));
+            let about = match rest {
+                Some(lines) => Some(About::read(lines)?),
+                None => None,
+            };
+            three(first).map(|(action, code, minutes)| Mail::Confirm { to: &row.to, action, about, code, minutes })
         }
         EMAIL_KNOWN => Some(Mail::Known { to: &row.to, purpose: &row.data }),
         EMAIL_CHANGED => Some(Mail::Changed { to: &row.to, new: &row.data }),
@@ -639,4 +713,33 @@ pub async fn upgrade_finish<const S: u64>(
     };
     let event = ctx.event(draws, Some(user), "recovery_key_upgrade");
     Ok(Decision { out: (), writes: [state.used, owner.touch(), stored.replace(row), Write::insert(event)].into() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_details_of_a_mail_are_plain_text_on_their_own_lines() {
+        let long = "n".repeat(MAX_SHOWN + 1);
+        let about = About::ConnectApp { app: "Notes\n\u{202e}Bank\u{7}", scopes: "read write" };
+        let row = |about: About<'_>| Outbox {
+            kind: EMAIL_CONFIRM.into(),
+            to: "jane@example.com".into(),
+            data: format!("connect_app_x 123 10\n{}", about.lines()),
+            id: [0; 16],
+            created: UnixTime(0),
+            attempts: 0,
+        };
+        let row_one = row(about);
+        let Some(Mail::Confirm { about: Some(About::ConnectApp { app, scopes }), .. }) = read(&row_one) else {
+            panic!("unread")
+        };
+        assert_eq!((app, scopes), ("NotesBank", "read write"));
+        let row_two = row(About::ApiKey { name: &long, scopes: "read", lifetime: 60 });
+        let Some(Mail::Confirm { about: Some(About::ApiKey { name, .. }), .. }) = read(&row_two) else {
+            panic!("unread")
+        };
+        assert_eq!((name.chars().count(), name.ends_with('…')), (MAX_SHOWN, true));
+    }
 }

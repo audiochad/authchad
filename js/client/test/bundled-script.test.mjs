@@ -117,6 +117,14 @@ test("a proof goes in the header of its kind, and a login that proves nothing ke
   assert.deepEqual(went, ["https://idp.example/go"]);
 });
 
+test("the script mails the details of a key or a consent", async () => {
+  const seen = serve({ "POST confirm/email": { state: "a.b", minutes: 10 } });
+  await script.confirmApiKey({ name: "deploy", scopes: ["write"], days: 1 });
+  assert.deepEqual(seen["POST confirm/email"], { api_key: { name: "deploy", scopes: ["write"], lifetime: 86400 } });
+  await script.confirmConsent({ request: "r1", scopes: ["write"] });
+  assert.deepEqual(seen["POST confirm/email"], { connect_app: { request: "r1", scopes: ["write"] } });
+});
+
 test("the script warns before a link as the client does", () => {
   for (const [email, relay, address] of [["a@example.com", false, "A@example.com "], ["a@example.com", false, "b@example.com"], [null, false, "a@example.com"], ["x@privaterelay.appleid.com", true, "a@example.com"]]) {
     const ours = linkWarning({ provider: "apple", email, privateRelay: relay, link: "n" }, address);

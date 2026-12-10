@@ -33,11 +33,20 @@ async fn reports(key: ApiKey) -> Result<String, auth_chad::axum::Refused> {
 
 | Call | Does |
 |---|---|
-| `POST /auth/keys` with `name`, `scopes`, `lifetime` in seconds | Makes a key. Needs a fresh login. `secret` is in the answer once |
+| `POST /auth/keys` with `name`, `scopes`, `lifetime` in seconds | Makes a key. Needs a fresh login, or a proof of this key. `secret` is in the answer once |
 | `GET /auth/keys` | Lists them, with the last use and its address (up to five minutes old) |
 | `DELETE /auth/keys/{id}` | Ends one |
 
 In the browser: `newApiKey({ name, scopes, days })`, `apiKeys()`, `endApiKey(id)`. Show the secret once, and keep it nowhere.
+
+A person without a passkey needs `approve_access` on for the method of the proof, in `EmailLinks` or `ProviderSignIn`, and a
+proof of exactly this key: `confirmApiKey(ask)`, then `newApiKey({ ...ask, proof: { state, code } })`. Your mailer gets
+`Mail::Confirm` with `about: Some(About::ApiKey { name, scopes, lifetime })`: name the key in the mail, as quoted text that it cannot end:
+`format!("the API key {name:?}")` in plain text, escaped for HTML in an HTML mail. For a
+new login at a provider, `apiKeyAction(ask)` is the action of `confirmWithProvider`.
+
+`Hooks::commit_api_key` gets each new key (its ID, name, scopes and end, never the secret): add the row of your activity log
+to the same commit.
 
 - A key lives at most 90 days, and has no renewal. Make the next one before it ends.
 - Only `ApiKey` accepts a key. `FirstParty`, `InPerson`, `FreshLogin` and `ConnectedApp` refuse it, and so does the whole
