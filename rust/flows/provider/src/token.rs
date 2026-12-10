@@ -314,6 +314,6 @@ pub async fn revoke_grant(
 ) -> Result<Decision<()>, Error> {
     let grant = reader.get::<Grant>(&[id.store()]).await?.filter(|g| g.row.user == user).ok_or(Code::NotFound)?;
     let mut event = ctx.event(draws, Some(user), "grant_revoke");
-    event.target = Some(grant.row.client.clone());
+    event.target = Some(grant.row.client);
     Ok(Decision { out: (), writes: end_grant(id).into() }.and([Write::insert(event)]))
 }
