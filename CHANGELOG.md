@@ -10,6 +10,10 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", fea
 
 ## Unreleased
 
+- **The time of a request is one reading of the clock.** The seconds and the milliseconds came from two readings, so at the end of a
+  second an event or an entry of the outbox could sort almost a second too late. A clock of `with_sources` now
+  gives the milliseconds too, where the system clock did before. **API addition:** `Clock::now_millis`, with a default of 0
+  milliseconds.
 - **Sign-in with another provider, as an opt-in** (spec 20, decision 008, recipe `provider-sign-in`): `Config::with_provider_sign_in`
   turns it on for one issuer, for example Apple or Google. The account is found by issuer and subject, never by an address.
   The session has the method `external`, the limits of a session without a passkey, and is never fresh. Off by default,

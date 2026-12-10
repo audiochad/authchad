@@ -44,17 +44,32 @@ pub use time::UnixTime;
 
 pub trait Clock {
     fn now(&self) -> UnixTime;
+
+    /// The time and the milliseconds of its second, for the order of events and of the outbox. Both come from one reading:
+    /// with two, the second can end between them, and the result is almost a second wrong. A clock without milliseconds
+    /// gives 0.
+    fn now_millis(&self) -> (UnixTime, u16) {
+        (self.now(), 0)
+    }
 }
 
 impl<C: Clock + ?Sized> Clock for &C {
     fn now(&self) -> UnixTime {
         (**self).now()
     }
+
+    fn now_millis(&self) -> (UnixTime, u16) {
+        (**self).now_millis()
+    }
 }
 
 impl<C: Clock + ?Sized> Clock for alloc::sync::Arc<C> {
     fn now(&self) -> UnixTime {
         (**self).now()
+    }
+
+    fn now_millis(&self) -> (UnixTime, u16) {
+        (**self).now_millis()
     }
 }
 
