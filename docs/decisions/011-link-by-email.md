@@ -24,6 +24,8 @@ the account first": the sign-in by email link of the same client is that proof. 
   `ceremony_invalid`.
 - **An account with a passkey is not linked by mail.** The login waits for `external/link` after a step-up, as every link of
   such an account.
+- **Every new session in a browser takes the login back**, except the sign-in by email link that answers `step_up_required`.
+  A login that waits must not reach the session of the next person.
 - **The notice of a new identity goes out**, and the event is `identity_link`, as for every link.
 
 ## Why

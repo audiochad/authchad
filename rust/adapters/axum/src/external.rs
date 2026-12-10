@@ -674,7 +674,7 @@ async fn finish<A: Service>(
     }
     p.hooks.commit_external_sign_in(p.store, signed_in, &b.app, writes).await?;
     let mut res = opened(&p, user, next.out, bind, None);
-    if b.identity.is_none() {
+    if b.identity.is_none() && !p.config.links_by_email() {
         res.headers_mut().append(header::SET_COOKIE, set_cookie(&p, "", "", 0)?);
     }
     Ok(res)
@@ -784,8 +784,13 @@ pub(crate) async fn link_waiting<A: Service>(
 
 /// The cookie that takes a login back from the browser, if one can wait there for a mail.
 pub(crate) fn drop_waiting<A: Service>(p: &Parts<'_, A>, headers: &HeaderMap) -> Option<HeaderValue> {
-    cookie(headers, cookie_name(p.secure, "")).filter(|_| p.config.links_by_email())?;
-    set_cookie(p, "", "", 0).ok()
+    cookie(headers, cookie_name(p.secure, ""))?;
+    clear_waiting(p)
+}
+
+/// The same for a new session in a browser: a login that waits must not reach the session of the next person.
+pub(crate) fn clear_waiting<A: Service>(p: &Parts<'_, A>) -> Option<HeaderValue> {
+    p.config.links_by_email().then(|| set_cookie(p, "", "", 0).ok()).flatten()
 }
 
 /// The login that waits in this browser, for the question to the person.

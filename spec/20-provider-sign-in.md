@@ -66,7 +66,9 @@ Every other case signs the person in, links nothing, and answers why in the fiel
 | Another account has the identity | `taken` |
 | The account has a passkey. The login stays in the client for `external/link` after a step-up | `step_up_required` |
 
-A sign-in whose answer is not `step_up_required` clears the cookie. Of two sign-ins with the same login at the same moment,
+Every new session with a cookie clears the cookie of a login that waits: a passkey, a provider, an email link, a signup or a
+recovery. The only exception is the sign-in by email link whose `link` is `step_up_required`: the person who proved the
+mailbox can link it after the step-up. Of two sign-ins with the same login at the same moment,
 one gets `conflict`, and the next try links nothing more. The account is new or changes its version in the commit, so a
 first passkey at the same moment stops one of the two. The login can also be linked with `external/link` and a fresh login;
 the page then names it with `link`.

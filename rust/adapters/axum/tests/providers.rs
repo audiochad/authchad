@@ -364,6 +364,13 @@ fn param(url: &str, name: &str) -> String {
     url.split(['?', '&']).find_map(|p| p.strip_prefix(&format!("{name}="))).unwrap().to_owned()
 }
 
+fn asserted(soft: &SoftAuthenticator, user: &str, options: &Value) -> Value {
+    let got = soft.get(&unb64_array::<32>(options["challenge"].as_str().unwrap()).unwrap(), 1);
+    json!({ "ceremony": options["ceremony"], "credential": { "id": b64(&soft.credential_id), "user_handle": user,
+        "client_data_json": b64(&got.client_data_json), "authenticator_data": b64(&got.authenticator_data),
+        "signature": b64(&got.signature) } })
+}
+
 fn created(soft: &SoftAuthenticator, options: &Value) -> Value {
     let made = soft.create(&unb64_array::<32>(options["challenge"].as_str().unwrap()).unwrap());
     json!({ "ceremony": options["ceremony"], "credential": { "id": b64(&soft.credential_id),
@@ -1325,17 +1332,33 @@ async fn a_login_that_cannot_be_linked_does_not_stop_the_sign_in() {
 }
 
 #[tokio::test]
-async fn an_account_with_a_passkey_links_after_the_passkey_and_without_a_second_mail() {
+async fn an_account_with_a_passkey_links_after_the_passkey_and_a_passkey_login_takes_the_login_back() {
     for with_passkey in [true, false] {
         let s = waiting_site(false, with_passkey);
         let owner = join(&s).await;
         let id = s.call("GET", "/auth/session", &owner, json!(null)).await.body["user"].clone();
+        let handle = id.as_str().unwrap().to_owned();
         let id: UserId = serde_json::from_value(id).unwrap();
         let user = s.store.get::<User>(&[id.store()]).await.unwrap().unwrap();
         let named = User { identifier: Some(JANE.into()), ..user.row.clone() };
         s.store.commit(vec![user.replace(named)]).await.unwrap();
         let (identity, link) = s.unknown("google", "g1").await;
-        let waits = if with_passkey {
+        if !with_passkey {
+            // This person gets a mail without a link, and logs in with the passkey. That takes the login back.
+            let body = json!({ "address": JANE, "link": link });
+            let waits = s.call("POST", "/auth/sign-in/email", &identity, body).await.cookie("__Host-external");
+            let options = s.call("POST", "/auth/login/start", &waits, json!({})).await;
+            let assertion = asserted(&World::passkey(1), &handle, &options.body);
+            let login = s.call("POST", "/auth/login/finish", &waits, assertion).await;
+            assert!(login.status == StatusCode::OK && dropped(&login), "{}", login.body);
+            // The login at the provider again, now to link it, in the session that the passkey opened.
+            let session = login.cookie("__Host-session");
+            let again = s.trip("google", &session, json!({ "purpose": "link" }), "g1").await;
+            let linked = s.call("POST", "/auth/external/link", &format!("{session}; {again}"), json!({})).await;
+            assert_eq!((linked.status, s.store.count("identities")), (StatusCode::NO_CONTENT, 1), "{}", linked.body);
+            continue;
+        }
+        let waits = {
             let mailed = s.ask_to_link(&identity, &link, JANE).await;
             let body = json!({ "token": mailed.token, "state": mailed.state, "link": link });
             let done = s.finish(&mailed.waits, body).await;
@@ -1346,10 +1369,6 @@ async fn an_account_with_a_passkey_links_after_the_passkey_and_without_a_second_
             let bare = s.call("POST", "/auth/external/link", &bare, json!({ "link": link })).await;
             assert_eq!(bare.error().1, "step_up_required");
             mailed.waits
-        } else {
-            // This person gets a mail without a link, and logs in with the passkey.
-            let body = json!({ "address": JANE, "link": link });
-            s.call("POST", "/auth/sign-in/email", &identity, body).await.cookie("__Host-external")
         };
         assert_eq!(s.store.count("identities"), 0);
         let cookies = format!("{owner}; {waits}");

@@ -201,6 +201,12 @@ pub(crate) fn opened_with<A: Service>(
         if let Some(value) = named_cookie(view_cookie_name(p.secure), p.secure, "", 0, "Strict") {
             res.headers_mut().append(header::SET_COOKIE, value);
         }
+        // Nor does it link a provider login of somebody else. With a passkey, the person who proved the mailbox can still
+        // link it with `external/link` after a step-up.
+        let waits = link == Some(Code::StepUp.as_str());
+        if let Some(value) = crate::external::clear_waiting(p).filter(|_| !waits) {
+            res.headers_mut().append(header::SET_COOKIE, value);
+        }
     }
     res
 }

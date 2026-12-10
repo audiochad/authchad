@@ -176,14 +176,14 @@ if (session.link && session.link !== "linked") { /* say that it was not linked; 
 | `linked` | Linked. The account's owner gets the notice of a new identity |
 | `ceremony_invalid` | This browser has no such login any more, or the mail was asked for without it. Nothing is linked |
 | `taken` | Another account has this login |
-| `step_up_required` | The account has a passkey: `stepUp()`, then `linkExternal(undefined, link)` within five minutes |
+| `step_up_required` | The account has a passkey: `stepUp()`, then `linkExternal(undefined, link)` while the mail would still work |
 
 - **Show the provider's account twice, and send `link` only after "yes".** Somebody else can have left the login in this
-  browser. The usual form without `link` takes it back, and a logout too.
+  browser. The usual form without `link` takes it back, and so do a logout and every new session in the browser.
 - A link that is opened in another browser or on the phone signs in there and links nothing. Tell the person to finish
   where they started, or to sign in with the provider again later.
-- An account with a passkey and `with_passkey` off gets a mail without a link. `login()`, then
-  `linkExternal(undefined, link)`: no second mail.
+- An account with a passkey and `with_passkey` off gets a mail without a link. `login()` takes the waiting login back:
+  then `external(provider, "link")` and `linkExternal()` link it with a new login at the provider. No mail is needed.
 
 In a native app, the `identity` of step 3 below is the login. Send `{ "address", "identity" }` to `sign-in/email` with
 the DPoP proof, keep the `identity` of the answer, and send it with the code to `sign-in/email/finish` only after "yes".

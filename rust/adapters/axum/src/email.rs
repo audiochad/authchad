@@ -256,13 +256,7 @@ async fn sign_in_finish<A: Service>(
         outcome
     });
     p.hooks.commit_sign_in(p.store, &signed_in, &b.app, writes).await?;
-    let mut res = opened_with(&p, user, next.out, bind, None, link);
-    // With a passkey the person can still link it: `external/link` after a step-up.
-    let kept = link == Some(Code::StepUp.as_str());
-    if let Some(value) = external::drop_waiting(&p, &headers).filter(|_| !kept) {
-        res.headers_mut().append(header::SET_COOKIE, value);
-    }
-    Ok(res)
+    Ok(opened_with(&p, user, next.out, bind, None, link))
 }
 
 #[derive(Deserialize)]
