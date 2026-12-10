@@ -72,7 +72,13 @@ async fn start_email<A: Service>(auth: &A, ip: Option<&str>, address: &str) -> R
         }
         _ => None,
     };
-    let address = stored.as_ref().map_or(address, |a| a.display.as_str());
+    // Another verified address of the person gets the mail itself: the mailbox of the identifier can be the one they lost.
+    // Text that is no simple address never does, because a loose comparison can take it for the address of another person.
+    let second = auth_chad_core::email::key(address).filter(|key| stored.as_ref().is_some_and(|s| s.key != *key));
+    let address = match (&stored, second) {
+        (Some(stored), None) => stored.display.as_str(),
+        _ => address,
+    };
     let account = user.map(|user| Account { user, address });
     let ctx = p.ctx(Tenant::ROOT, ip);
     let decided = recovery::email_start(&ctx, p.store, &mut p.draws(), account).await?;

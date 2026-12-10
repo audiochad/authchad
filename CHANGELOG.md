@@ -21,7 +21,7 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.1", fea
   email identity must check its stored identifiers once: recipe `email-identity`, "Identifiers from before". **API addition:**
   `Config::{email_identity, identifier}`.
 - **Mails to an account go to its stored address** with email identity, and not to the spelling of the request: recovery by
-  email, and the mails that say that an address has an account.
+  email (a second address that the application verified still gets its own mail), and the mails that say that an address has an account.
 - **The limits of emailed codes hold for requests at the same moment** (spec 17): for one account and for one address. One
   of two such requests can be `conflict`. **API addition:** `auth_chad_core::shared::place`.
 - **Email links in the clients:** the script `auth-chad.js` and the TypeScript client have `signInByEmail`,

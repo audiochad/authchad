@@ -55,7 +55,9 @@ impl Hooks<MemStore> for App {
     }
 
     async fn verified_address(&self, store: &MemStore, address: &str) -> Option<auth_chad_core::UserId> {
-        let key = auth_chad_core::email::key(address)?;
+        // A second verified address, and an application that compares too loosely.
+        let janes = address == "second@example.net" || !address.is_ascii();
+        let key = if janes { "jane@example.com".into() } else { auth_chad_core::email::key(address)? };
         auth_chad_email::by_key(store, &key).await.ok()?.map(|u| u.row.id)
     }
 
@@ -795,6 +797,27 @@ async fn recovery_finds_the_account_of_an_address_as_typed() {
         let body = json!({ "identifier": typed, "display_name": "Jane" });
         let options = s.call("POST", "/auth/recovery/key/start", "", body).await;
         assert_eq!(options.body["user_id"], me.body["user"], "{typed}: {}", options.body);
+    }
+}
+
+#[tokio::test]
+async fn a_recovery_mail_goes_to_the_stored_spelling_or_to_a_second_verified_address() {
+    let cases = [
+        ("JANE@Example.com", "jane@example.com"),
+        ("second@example.net", "second@example.net"),
+        ("jane@example.com\u{212a}", "jane@example.com"),
+    ];
+    for (typed, to) in cases {
+        let config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap().with_email_recovery();
+        let s = site_of(config, false, true, None, false);
+        let jane = join(&s, 1, "").await;
+        prove(&s, &jane.cookie, "jane@example.com").await;
+        s.app.mails.lock().unwrap().clear();
+        s.call("POST", "/auth/recovery/email", "", json!({ "address": typed })).await;
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(s.mails().await.first().unwrap(), &format!("other {to}"), "{typed}");
     }
 }
 
