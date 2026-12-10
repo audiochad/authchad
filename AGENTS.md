@@ -58,7 +58,7 @@ One crate: `cargo nextest run -p <crate> --all-features` in `rust`. The PostgreS
 
 `scripts/docs_gate.py` lists the docs that a change usually needs and checks that they changed. Its rules are a table
 at the top of the script: for example a flow expects `spec/`, a table `docs/wiki/data.md`, a new crate `map.md`. The
-workflow `docs` runs it on each pull request, and again when you edit the body.
+workflow `docs-gate` runs it on each pull request, and again when you edit the body.
 
 ```sh
 python3 scripts/docs_gate.py                 # the commits of this branch against origin/main
@@ -79,6 +79,7 @@ The key is a doc from the output, a rule name or `all`. A rule that is wrong oft
 
 Add a line to `CHANGELOG.md` for each change that a user of the crates or the spec notices. A release bumps the workspace version, moves the lines under a new heading with the date, and tags `vX.Y.Z` on main.
 
-Publish the release on GitHub: `.github/workflows/docs.yml` then publishes its wiki to https://docs.authchad.com. After each
-release, check that the run passed and that the site shows the new version. To publish again by hand:
-`gh workflow run docs.yml -f ref=vX.Y.Z`.
+Publish the release on GitHub: `.github/workflows/docs.yml` then publishes the wiki to https://docs.authchad.com
+(`scripts/wiki.py site`: the newest release at `/`, the newest release of each minor version at `/vX.Y.Z/`, with the
+theme of main). After each release, check that the run passed and that the version menu shows the new version. To
+publish again by hand: `gh workflow run docs.yml`.
