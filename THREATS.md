@@ -165,6 +165,7 @@ application's own code can do it, and the library believes what that code says a
 | The account was disabled or recovered | Refused, also at the same moment |
 | A thief of an old cookie or refresh token waits until the account is enabled again, or the recovery is undone | Refused: disabling and recovery write a closed mark for the account, which stays |
 | "Log out everywhere" or a first passkey, while old rows wait | Refused: these flows write the closed mark too. **Not stopped** if the setting was off at that moment, or if the application ends everything in its own code without `carry::close` |
+| A thief of an old refresh token waits until a suspended member is resumed in a tenant, or joins it again | Refused: suspending and ending a membership write a closed mark for the account in that tenant, which stays |
 | A person ends a connected app, and the import runs again, also much later | It stays ended: the mark of the refresh token never expires |
 | An old grant was bound to a `DPoP` key | It stays bound if the application gives the thumbprint. **Not stopped** without it: a thief of the refresh token uses it first, and binds the grant to the thief's key |
 | An app refreshed at the old server after the copy | The app must connect again. Stop the old token endpoint first |

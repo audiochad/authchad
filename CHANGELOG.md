@@ -53,7 +53,8 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", fea
   and `provider::carry_over_client` its registered client. **API additions:** `Method::CarriedOver`, `WithoutPasskey::CarriedOver`,
   `carried_end`, `core::carry`, `session::{carry_over, CheckedOldSession}`, `provider::{OldGrant, OldToken, Carried}`. `SessionMethod` of
   the TypeScript client has `carried_over`. While the setting is on, disabling, recovery, "log out everywhere" and a first
-  passkey that replaces the other logins close the account for old logins, and the marks of old rows never expire.
+  passkey that replaces the other logins close the account for old logins, suspending and ending a membership close it in
+  that tenant, and the marks of old rows never expire. `carry::close` takes the tenant.
 - **A registered client from a release before schema version 10 lives as long as its refresh tokens.** The migration to
   version 10 sets its end to that of the last refresh token of its grants, and 30 days more. **A database that ran an
   unreleased version 10** runs this once, with your prefix (and schema):

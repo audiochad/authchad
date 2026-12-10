@@ -114,7 +114,8 @@ async fn connected_app(
 
 ## 4. The end
 
-- An account that was disabled, recovered or logged out everywhere since the start takes no old login. If you commit
-  `session::end_everything` in your own code, commit `auth_chad::core::carry::close` with it.
+- An account that was disabled, recovered or logged out everywhere since the start takes no old login. A member who was
+  suspended or ended in a tenant takes none there. If you commit `session::end_everything` or `session::end_in_tenant` in
+  your own code, commit `auth_chad::core::carry::close` with it.
 - After the last old session is over, remove your route and then `with_carry_over()`. Removing the setting ends all
   sessions that were carried over.

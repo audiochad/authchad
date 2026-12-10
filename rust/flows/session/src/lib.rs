@@ -356,7 +356,8 @@ pub async fn enter_with_code(
 }
 
 /// Ends the access of a user to one tenant: sessions, tokens, devices of the user and their envelopes of the identity
-/// key, connected-app grants and API keys. Machines that the user approved stay: they act as themselves.
+/// key, connected-app grants and API keys. Machines that the user approved stay: they act as themselves. Commit
+/// [`auth_chad_core::carry::close`] for the tenant with it: otherwise an old login can still be carried over there.
 pub async fn end_in_tenant(reader: &impl Reader, tenant: Tenant, user: UserId) -> Result<Vec<Write>, Error> {
     let mut writes = Vec::new();
     for s in reader.find_by::<Session>("user", user.store()).await?.into_iter().filter(|s| s.row.tenant == tenant) {
@@ -645,7 +646,7 @@ pub async fn logout_everywhere(
     let owner = reader.get::<User>(&[user.store()]).await?.ok_or(Code::NotFound)?;
     let mut writes = Vec::from([owner.touch()]);
     writes.extend(end_everything(user));
-    writes.extend(auth_chad_core::carry::close(ctx, reader, user).await?);
+    writes.extend(auth_chad_core::carry::close(ctx, reader, Tenant::ROOT, user).await?);
     writes.push(Write::insert(ctx.event(draws, Some(user), "logout_everywhere")));
     Ok(Decision { out: (), writes })
 }
@@ -722,7 +723,7 @@ pub async fn set_disabled(
     let mut writes = Vec::from([found.replace(User { disabled, ..found.row.clone() })]);
     if disabled {
         writes.extend(end_everything(user));
-        writes.extend(auth_chad_core::carry::close(ctx, reader, user).await?);
+        writes.extend(auth_chad_core::carry::close(ctx, reader, Tenant::ROOT, user).await?);
     }
     writes.push(Write::insert(ctx.event(draws, Some(user), if disabled { "disable" } else { "enable" })));
     Ok(Decision { out: (), writes })

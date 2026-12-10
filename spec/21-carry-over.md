@@ -4,9 +4,10 @@ An application that had another login before MAY carry over its sessions and its
 sign in and consent again. The library cannot check the old credentials: **the application does, and vouches for each one.**
 There is no route for this. The application calls it from its own code, with its accounts already in the users table.
 
-It is off by default, and never on with end-to-end encryption ([12](12-e2ee.md)). While it is off, the functions for sessions, grants and
-clients answer `not_found`, and every session that was carried over is refused. The setting MUST be on from the deploy that starts the move
-until the last old session is over. Every refusal below changes nothing.
+It is off by default, and never on with end-to-end encryption ([12](12-e2ee.md)). While it is off, the functions for
+sessions, grants and clients answer `not_found` before they check anything else, and every session that was carried over is
+refused. The setting MUST be on from the deploy that starts the move until the last old session is over. Every refusal below
+changes nothing.
 
 ## Marks
 
@@ -17,7 +18,11 @@ until the last old session is over. Every refusal below changes nothing.
   end every login that the library knows, and the mark ends the old ones too: an account with it takes no old session and no
   old grant. Undoing a recovery or enabling the account again does not remove it. A flow and a carry-over at the same
   moment change the same account, so one commit fails.
-- An application that commits `end_everything` itself MUST commit the write of `carry::close` with it.
+- A **closed mark in a tenant** names an account and a tenant ([14](14-tenants.md)). Suspending or ending the membership
+  writes it while the setting is on. In that tenant the account takes no old session and no old grant, also after a resume
+  or a new membership. A flow and a carry-over at the same moment change the same membership, so one commit fails.
+- An application that commits `end_everything` or `end_in_tenant` itself MUST commit the write of `carry::close` (with the
+  root tenant or with that tenant) with it.
 
 ## A session
 

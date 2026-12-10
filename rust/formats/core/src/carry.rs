@@ -5,7 +5,7 @@ use crate::encoding::labelled;
 use crate::member;
 use crate::row::Field;
 use crate::rows::{Membership, Passkey, Used, User};
-use crate::{Code, Ctx, Error, Reader, Stored, UnixTime, UserId, Write};
+use crate::{Code, Ctx, Error, Reader, Stored, Tenant, UnixTime, UserId, Write};
 
 /// Marks of a carry-over never expire: an old login that a run read once, or that an account closed, stays used for ever.
 pub const FOREVER: UnixTime = UnixTime(i64::MAX.unsigned_abs());
@@ -16,19 +16,23 @@ pub fn mark(kind: &'static str, id: &[u8]) -> Used {
     Used { hash: sha256(&labelled(&["carried over ", kind], &[id])), expires: FOREVER }
 }
 
-/// The mark of an account that takes no old login any more: it was disabled, recovered or logged out everywhere, or its first
-/// passkey ended the other logins, while [`crate::Config::with_carry_over`] was on.
-fn closed(user: UserId) -> Used {
-    mark("closed", &user.0)
+/// The mark of an account that takes no old login any more, while [`crate::Config::with_carry_over`] was on. In the root
+/// tenant: it was disabled, recovered or logged out everywhere, or its first passkey ended the other logins. In another
+/// tenant: its membership there was suspended or ended.
+fn closed(tenant: Tenant, user: UserId) -> Used {
+    if tenant == Tenant::ROOT {
+        return mark("closed", &user.0);
+    }
+    mark("closed in tenant", &[tenant.0, user.0].concat())
 }
 
-/// For a flow that ends every login of an account: the write that also ends the old logins that wait to be carried over.
-/// Nothing if the setting is off, or if the account has the mark.
-pub async fn close(ctx: &Ctx<'_>, reader: &impl Reader, user: UserId) -> Result<Option<Write>, Error> {
+/// For a flow that ends every login of an account, with [`Tenant::ROOT`], or its access to one tenant: the write that also
+/// ends the old logins that wait to be carried over there. Nothing if the setting is off, or if the mark is there.
+pub async fn close(ctx: &Ctx<'_>, reader: &impl Reader, tenant: Tenant, user: UserId) -> Result<Option<Write>, Error> {
     if !ctx.config.carry_over {
         return Ok(None);
     }
-    let mark = closed(user);
+    let mark = closed(tenant, user);
     Ok(reader.get::<Used>(&[mark.hash.store()]).await?.is_none().then(|| Write::insert(mark)))
 }
 
@@ -54,8 +58,10 @@ pub async fn owner(
         Code::NotFound => Code::Forbidden.into(),
         _ => e,
     })?;
-    if reader.get::<Used>(&[closed(user).hash.store()]).await?.is_some() {
-        return Err(Code::Unauthenticated.into());
+    for tenant in [Tenant::ROOT, ctx.tenant] {
+        if reader.get::<Used>(&[closed(tenant, user).hash.store()]).await?.is_some() {
+            return Err(Code::Unauthenticated.into());
+        }
     }
     if before_passkey
         && ctx.config.first_passkey_replaces()

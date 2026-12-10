@@ -2,7 +2,7 @@
 
 use auth_chad_core::policy::Policy;
 use auth_chad_core::row::Field;
-use auth_chad_core::rows::{Session, User};
+use auth_chad_core::rows::{MemberState, Session, User};
 use auth_chad_core::{
     Authenticated, Code, EmailLinks, Error, Limits, Method, Reader as _, Store as _, Tenant, UnixTime, UserId, Write,
     token_hash,
@@ -407,5 +407,31 @@ fn a_tenant_takes_old_logins_of_its_active_members_only() {
         let t = done(&w, tenant::create(&w.ctx(), &w.store, &mut w.draws(), "acme", None).await.unwrap()).await.id;
         assert_eq!(code(bring_in(&w, t, grant(&w)).await), Some(Code::Forbidden));
         assert_eq!(code(carry_in(&w, t, old(&w, b"1", DAY)).await), Some(Code::Forbidden));
+    });
+}
+
+#[test]
+fn a_suspension_or_end_of_a_membership_ends_the_old_logins_in_that_tenant() {
+    block_on(async {
+        let w = world().await;
+        client(&w, APP).await.unwrap();
+        let other = OldGrant { refresh: OldToken { sha256: token_hash("other"), ..grant(&w).refresh }, ..grant(&w) };
+        let new = async |name| {
+            let made = tenant::create(&w.ctx(), &w.store, &mut w.draws(), name, Some(JANE)).await.unwrap();
+            done(&w, made).await.id
+        };
+        let (paused, left) = (new("paused").await, new("left").await);
+        assert!(matches!(bring_in(&w, left, other).await, Ok(Carried::Now(_))), "a member takes old logins");
+        for state in [MemberState::Suspended, MemberState::Active] {
+            let d = tenant::set_state(&w.ctx_in(paused), &w.store, &mut w.draws(), None, JANE, state).await;
+            attempt(&w, d).await.unwrap();
+        }
+        attempt(&w, tenant::end(&w.ctx_in(left), &w.store, &mut w.draws(), None, JANE).await).await.unwrap();
+        attempt(&w, tenant::join(&w.ctx_in(left), &w.store, &mut w.draws(), None, JANE).await).await.unwrap();
+        for t in [paused, left] {
+            assert_eq!(code(bring_in(&w, t, grant(&w)).await), Some(Code::Forbidden));
+            assert_eq!(code(carry_in(&w, t, old(&w, b"1", DAY)).await), Some(Code::Unauthenticated));
+        }
+        assert!(matches!(bring(&w, grant(&w)).await, Ok(Carried::Now(_))), "the account is not closed");
     });
 }
