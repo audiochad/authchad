@@ -44,6 +44,11 @@ mailbox once ([decision 011](../docs/decisions/011-link-by-email.md)). The login
 email link of that client links it, if the person agrees. Only the mailbox decides which account opens: the provider's
 address MAY fill in the form, and nothing else.
 
+The start of a sign-in at a provider with this setting asks the provider to let the person pick the account
+(`prompt=select_account` where the provider has it): a session at the provider in a shared browser can be of somebody else.
+The page MUST show the provider and its verified address in both questions below, and warn when that address is hidden or is
+not the address of the mail.
+
 1. **A name.** The checked identity of a sign-in, in the cookie or with the key of a native application, can wait. Its name
    is a hash of the issuer and the subject. `GET external/waiting` answers it for the cookie, with the provider and the
    address if the provider calls it verified, or `null`.

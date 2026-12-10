@@ -73,7 +73,8 @@ pub struct External {
     pub scope: String,
     /// The provider answers with a form post. Apple needs it for a name or an address.
     pub form_post: bool,
-    /// The `prompt` of a login that confirms an action.
+    /// The `prompt` that makes the provider ask the person which account: for a login that confirms an action, and for a
+    /// sign-in with "link by email". Google: `select_account`. Apple documents no such parameter.
     pub confirm_prompt: Option<String>,
     /// The client IDs of native apps. Empty turns the native login off.
     pub native_client_ids: Vec<String>,

@@ -145,6 +145,20 @@ export interface WaitingLogin {
   link: string;
 }
 
+/** Why the page must warn before the person agrees to link a login that waits. */
+export type LinkWarning = "private_relay" | "no_address" | "other_address";
+
+/** The warning for the question "link this account?", or `null`. A session at the provider in this browser can be of
+ * somebody else, and linking it gives them the account. `private_relay`: Apple hides the address, so the person cannot see
+ * whose account it is. `no_address`: the provider verified no address. `other_address`: the address of the account that
+ * the mail opens is not the provider's. Show the provider's address, the warning, and a way to sign in without the link. */
+export function linkWarning(waiting: WaitingLogin, address: string): LinkWarning | null {
+  if (waiting.privateRelay) return "private_relay";
+  if (!waiting.email) return "no_address";
+  const same = (a: string) => a.trim().toLowerCase();
+  return same(waiting.email) === same(address) ? null : "other_address";
+}
+
 /** The login to link in a sign-in by email link: `link` of {@link WaitingLogin} in a browser, the `identity` of
  * {@link AuthClient.providerToken} in a native app. Send it only after the person agreed. */
 export interface LinkLogin {

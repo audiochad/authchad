@@ -53,7 +53,8 @@ pub struct ExternalProvider<'a> {
     /// The provider answers with a form that its page posts (`response_mode=form_post`). Apple needs it for a name or
     /// an address.
     pub form_post: bool,
-    /// The `prompt` of a login that confirms an action, so that the provider asks the person.
+    /// The `prompt` that makes the provider ask the person which account: for a login that confirms an action, and for a
+    /// sign-in at a provider with "link by email", where a session at the provider of somebody else would be linked.
     pub confirm_prompt: Option<&'a str>,
     /// The client IDs of native apps, for ID tokens that an app gets from its system. The web login never accepts them,
     /// and an app never uses [`ExternalProvider::client_id`] unless it is here too.
@@ -156,7 +157,9 @@ pub fn start(
     if provider.form_post {
         add(&mut url, "response_mode", "form_post");
     }
-    if let Some(prompt) = provider.confirm_prompt.filter(|_| purpose.name == sign_in::CONFIRM) {
+    let links = || ctx.config.signs_in(provider.issuer).is_some_and(|s| s.link_by_email);
+    let asks = purpose.name == sign_in::CONFIRM || (purpose.name == sign_in::SIGN_IN && links());
+    if let Some(prompt) = provider.confirm_prompt.filter(|_| asks) {
         add(&mut url, "prompt", prompt);
     }
     add(&mut url, "state", &state);

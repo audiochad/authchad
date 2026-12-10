@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { AuthClient, AuthError, b64, browserPasskeys, memoryStore, parseRecoveryKey, proofHeaders, unb64 } from "../dist/index.js";
+import { AuthClient, AuthError, b64, browserPasskeys, linkWarning, memoryStore, parseRecoveryKey, proofHeaders, unb64 } from "../dist/index.js";
 import { recoveryMessage, recoveryVerifier, recoveryVerifierMldsa, upgradeMessage } from "../dist/recovery.js";
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import * as e2ee from "../dist/e2ee/index.js";
@@ -417,6 +417,10 @@ test("a login at another provider waits for a mail, and the sign-in links it onl
   assert.deepEqual(s.seen.at(-1).body, { address: "jane@example.com", link: "n1" });
   assert.equal((await client.signInWithLink({ token: "tok", state, link: waiting.link })).link, "linked");
   assert.equal((await client.signInWithCode({ state, code: "ABCDEFGH" })).link, undefined, "the person said no");
+  assert.equal(linkWarning(waiting, "jane@example.com"), "private_relay");
+  const google = { provider: "google", email: "Jane@example.com", privateRelay: false, link: "n2" };
+  assert.deepEqual([linkWarning(google, " jane@example.com"), linkWarning(google, "bob@example.com")], [null, "other_address"]);
+  assert.equal(linkWarning({ ...google, email: null }, "jane@example.com"), "no_address");
 });
 
 test("an emailed proof goes in its header, for the first passkey and a deletion", async () => {

@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
-import { b64, parseRecoveryKey, unb64 } from "../dist/index.js";
+import { b64, linkWarning, parseRecoveryKey, unb64 } from "../dist/index.js";
 import { recoveryMessage, recoveryVerifier, recoveryVerifierMldsa, upgradeMessage } from "../dist/recovery.js";
 
 const script = await import("../../../rust/adapters/axum/js/auth-chad.js");
@@ -115,4 +115,11 @@ test("a proof goes in the header of its kind, and a login that proves nothing ke
   assert.deepEqual(went, []);
   assert.equal(await script.confirmWithProvider("apple", "delete_account", { anyway: true }), true);
   assert.deepEqual(went, ["https://idp.example/go"]);
+});
+
+test("the script warns before a link as the client does", () => {
+  for (const [email, relay, address] of [["a@example.com", false, "A@example.com "], ["a@example.com", false, "b@example.com"], [null, false, "a@example.com"], ["x@privaterelay.appleid.com", true, "a@example.com"]]) {
+    const ours = linkWarning({ provider: "apple", email, privateRelay: relay, link: "n" }, address);
+    assert.equal(script.linkWarning({ provider: "apple", email, private_relay: relay, link: "n" }, address), ours);
+  }
 });

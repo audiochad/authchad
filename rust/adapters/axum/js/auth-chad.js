@@ -118,6 +118,17 @@ export const signInWithCode = ({ state, code, app, link }) => call("POST", "sign
 // private_relay, link }`. Show it, and send `link` only if the person agrees.
 export const waitingLogin = () => call("GET", "external/waiting");
 
+// Why the page must warn before the person agrees to link the login that waits, or null. A session at the provider in this
+// browser can be of somebody else, and linking it gives them the account. "private_relay": Apple hides the address, so the
+// person cannot see whose account it is. "no_address": the provider verified no address. "other_address": `address`, of
+// the account that the mail opens, is not the provider's. Show the provider's address, the warning, and a way to say no.
+export const linkWarning = (waiting, address) => {
+  if (waiting.private_relay) return "private_relay";
+  if (!waiting.email) return "no_address";
+  const same = (a) => a.trim().toLowerCase();
+  return same(waiting.email) === same(address) ? null : "other_address";
+};
+
 // Mails a code that confirms one action, for a person without a passkey. The answer has a `state`.
 export const confirmByEmail = (action) => call("POST", "confirm/email", { action });
 

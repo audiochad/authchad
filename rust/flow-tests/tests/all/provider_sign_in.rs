@@ -289,6 +289,10 @@ fn the_url_asks_for_what_the_provider_needs() {
         let purpose = sign_in::to_confirm(&w.ctx(), &w.store, &who, ONE.issuer, "a").await.unwrap();
         let url = oidc::start(&w.ctx(), &mut w.draws(), ONE, purpose).unwrap().url;
         assert_eq!(param(&url, "prompt"), "select_account", "the provider asks the person");
+        let mut w = w;
+        w.config = w.config.with_provider_sign_in(ONE.issuer, ProviderSignIn { link_by_email: true, ..ALL });
+        let url = oidc::start(&w.ctx(), &mut w.draws(), ONE, SIGN_IN).unwrap().url;
+        assert_eq!(param(&url, "prompt"), "select_account", "a session at the provider can be of somebody else");
     });
 }
 
