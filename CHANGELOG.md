@@ -5,17 +5,11 @@ version (0.x) may change the API. The spec has its own draft number and profile 
 a git tag `vX.Y.Z`. Depend on a tag:
 
 ```toml
-auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.1", features = ["axum", "sqlite"] }
+auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", features = ["axum", "sqlite"] }
 ```
 
 ## Unreleased
 
-- **Security: a credential that is added at the same moment as the undo of a recovery does not survive** (spec 06). A
-  passkey, a device or an external identity could stay in the account if its request and the undo ran at the same time.
-  A request that was authenticated before the undo could also make an API key, set a recovery key or connect an app after
-  it. Now one of the two requests is `conflict`, or the addition is `unauthenticated` because its session ended. A login at
-  the same moment as an addition can be `conflict` too. Every application with recovery needs this version. **API
-  additions:** `auth_chad_core::owner::{adding, acting}`.
 - **Sign-in with another provider, as an opt-in** (spec 20, decision 008, recipe `provider-sign-in`): `Config::with_provider_sign_in`
   turns it on for one issuer, for example Apple or Google. The account is found by issuer and subject, never by an address.
   The session has the method `external`, the limits of a session without a passkey, and is never fresh. Off by default,
@@ -89,6 +83,15 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.1", fea
   without_passkey_absolute}`, `Hooks::{may_join, commit_sign_in}`, `SignedIn`, `auth_chad_email::sign_in`,
   `CodeKind::SignIn`. `GET session` and `GET sessions` have the field `method`. **Breaking (minor version):** `Mail` has
   the variants `SignIn` and `Confirm`, and `Mailing`, `Purpose` and `Claims` have new members: a full `match` or literal needs them.
+
+## 0.8.2 (2026-12-10)
+
+- **Security: a credential that is added at the same moment as the undo of a recovery does not survive** (spec 06). A
+  passkey, a device or an external identity could stay in the account if its request and the undo ran at the same time.
+  A request that was authenticated before the undo could also make an API key, set a recovery key or connect an app after
+  it. Now one of the two requests is `conflict`, or the addition is `unauthenticated` because its session ended. A login at
+  the same moment as an addition can be `conflict` too. Every application with recovery needs this version. **API
+  additions:** `auth_chad_core::owner::{adding, acting}`.
 
 ## 0.8.1 (2026-12-09)
 

@@ -64,7 +64,7 @@ fn routes(auth: Auth<SqliteStore, App>) -> Arc<Auth<SqliteStore, App>> {
 
 ## Identifiers from before
 
-Accounts from before email identity, or from an invite of release 0.8.1 or older, can have an address with capital
+Accounts from before email identity, or from an invite of release 0.8.2 or older, can have an address with capital
 letters. A lookup by address does not find them, and a person could then get a second account. Check this once, before you
 turn email identity on and when you [upgrade to schema version 10](start.md#upgrading-to-schema-version-10).
 
