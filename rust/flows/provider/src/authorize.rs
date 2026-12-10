@@ -105,16 +105,21 @@ fn check(provider: &Provider, c: &Client, r: &Parameters) -> Result<(), Authoriz
     if !short || r.code_challenge_method != "S256" || !challenge_ok {
         return refuse(Code::InvalidRequest);
     }
-    if !provider.audiences.contains(&r.resource) {
-        return refuse(Code::InvalidTarget);
+    check_target(provider, c, &r.scope, &r.resource).map_err(AuthorizeError::Page)
+}
+
+/// The audience and the scopes that a client may ask for, in every flow.
+pub(crate) fn check_target(provider: &Provider, c: &Client, scope: &str, resource: &str) -> Result<(), Code> {
+    if !provider.audiences.iter().any(|a| a == resource) {
+        return Err(Code::InvalidTarget);
     }
     let first = c.kind == ClientKind::Configured;
     let scope_ok = |name: &str| {
         (name == OPENID && !provider.id_token_keys.is_empty())
             || provider.scope(name).is_some_and(|s| first || s.connected)
     };
-    if names(&r.scope).next().is_none() || !names(&r.scope).all(scope_ok) {
-        return refuse(Code::InvalidScope);
+    if names(scope).next().is_none() || !names(scope).all(scope_ok) {
+        return Err(Code::InvalidScope);
     }
     Ok(())
 }

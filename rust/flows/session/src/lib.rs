@@ -2,6 +2,8 @@
 
 extern crate alloc;
 
+mod carry;
+
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -17,10 +19,12 @@ use auth_chad_core::rows::{
 };
 use auth_chad_core::{
     Authenticated, Binding, Code, Ctx, Decision, Draws, Error, Fresh, Level, Method, Proved, Reader, SessionId, Stored,
-    Subject, Tenant, UnixTime, UserId, View, Write, token_hash,
+    Subject, Tenant, UnixTime, UserId, View, Write, carried_end, token_hash,
 };
 use auth_chad_dpop::Proof;
 use serde::{Deserialize, Serialize};
+
+pub use carry::{CheckedOldSession, carry_over};
 
 /// How long a code to enter a tenant on its own host works.
 const ENTER_CODE_SECS: u64 = 60;
@@ -69,6 +73,12 @@ fn limits(ctx: &Ctx<'_>, s: &Session) -> (u64, u64) {
         (_, SessionKind::Native) => (l.native_idle.min(l.without_passkey_idle), l.without_passkey_absolute),
         (_, _) => (l.without_passkey_idle, l.without_passkey_absolute),
     };
+    let absolute = if s.method == Method::CarriedOver {
+        let end = carried_end(&s.credential).map_or(0, |end| end.0);
+        absolute.min(end.saturating_sub(s.created.0))
+    } else {
+        absolute
+    };
     if ctx.config.policy.external.is_empty() {
         (idle, absolute)
     } else {
@@ -83,6 +93,7 @@ fn accepted(ctx: &Ctx<'_>, s: &Session) -> bool {
         Method::EmailLink => ctx.config.email_links.is_some() && !ctx.config.policy.device_bound_passkeys,
         // The session of a viewer has the viewer's method, and the viewer's own session is checked too.
         Method::External => ctx.config.signed_in_by(&s.credential).is_some(),
+        Method::CarriedOver => ctx.config.carried_sessions && !ctx.config.policy.device_bound_passkeys,
     }
 }
 
@@ -93,6 +104,7 @@ async fn still_without_passkey(ctx: &Ctx<'_>, reader: &impl Reader, s: &Session)
         Method::Passkey => true,
         Method::EmailLink => ctx.config.email_links.is_some_and(|l| l.with_passkey),
         Method::External => ctx.config.signed_in_by(&s.credential).is_some_and(|p| p.with_passkey),
+        Method::CarriedOver => !ctx.config.first_passkey_replaces(),
     };
     // The method of a view is the viewer's, whose own session is checked.
     if s.actor.is_some() || both {

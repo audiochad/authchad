@@ -275,6 +275,16 @@ Ed25519 only is refused, except on the upgrade route.
 2. The person logs in and consents to named scopes, which creates a **grant**.
 3. The app receives short-lived tokens for one audience. These tokens cannot change passkeys, sessions or recovery.
 
+## Carrying over an old login
+
+An application that moves to authchad can keep its sessions and connected apps. It has no route of the library.
+
+- **A session:** your route checks the old session, and `carry_over_session` decides a session with the method
+  `carried_over` for the same client. You commit it with the end of the old one.
+- **A connected app:** a script gives `provider::carry_over` the hash of each refresh token. It can run again.
+
+The rules are in [spec 21](../../spec/21-carry-over.md), the code in the [recipe](../recipes/carry-over.md).
+
 ## After the commit: outbox and worker
 
 `work(&auth)` runs every few seconds, in the web process or in a separate worker process. It:

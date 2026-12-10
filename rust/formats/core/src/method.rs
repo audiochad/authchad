@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 
 use crate::encoding::labelled;
-use crate::{crypto, text_enum};
+use crate::{UnixTime, crypto, text_enum};
 
 text_enum! {
     /// How a person opened a session, in the `method` column of its row. A row with a text that this version does not know
@@ -14,6 +14,8 @@ text_enum! {
         EmailLink => "email_link",
         // A login at another provider.
         External => "external",
+        // A session of the login that the application had before.
+        CarriedOver => "carried_over",
     }
 }
 
@@ -40,6 +42,15 @@ pub enum WithoutPasskey<'a> {
         issuer: &'a str,
         subject: &'a str,
     },
+    /// A session of the application's old login, which would have ended then.
+    CarriedOver {
+        ends: UnixTime,
+    },
+}
+
+/// The end of a session with [`Method::CarriedOver`], from its `credential`. No other end is stored for it.
+pub fn carried_end(credential: &[u8]) -> Option<UnixTime> {
+    Some(UnixTime(u64::from_be_bytes(credential.try_into().ok()?)))
 }
 
 impl WithoutPasskey<'_> {
@@ -47,6 +58,7 @@ impl WithoutPasskey<'_> {
         match self {
             Self::EmailLink => Vec::new(),
             Self::External { issuer, subject } => external_credential(issuer, subject),
+            Self::CarriedOver { ends } => ends.0.to_be_bytes().to_vec(),
         }
     }
 }
@@ -56,6 +68,7 @@ impl From<WithoutPasskey<'_>> for Method {
         match method {
             WithoutPasskey::EmailLink => Self::EmailLink,
             WithoutPasskey::External { .. } => Self::External,
+            WithoutPasskey::CarriedOver { .. } => Self::CarriedOver,
         }
     }
 }
@@ -68,7 +81,7 @@ mod tests {
 
     #[test]
     fn an_unknown_or_empty_method_is_no_method() {
-        for known in [Method::Passkey, Method::EmailLink, Method::External] {
+        for known in [Method::Passkey, Method::EmailLink, Method::External, Method::CarriedOver] {
             assert_eq!(Method::load(known.store()), Ok(known));
         }
         for unknown in ["", "later", "Passkey"] {

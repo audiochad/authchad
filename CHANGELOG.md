@@ -23,6 +23,12 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", fea
   every method without a passkey that is on has `with_passkey`. Off by default; fresh logins do not change. **API
   additions:** `Config::{long_passkey_sessions, passkey_sessions_are_long}`. **Breaking (minor version):** `ConfigError` has
   the variant `LongPasskeySessions`.
+- **Carrying over an old login** (spec 21, decision 010, recipe `carry-over`), for an application that moves to authchad:
+  `Config::with_carried_sessions` and `carry_over_session` open a session in exchange for a session that the application
+  checked. It is never fresh, and ends when the old one would have. `provider::carry_over` takes over the grant of a connected app by the hash of its tokens,
+  and `provider::carry_over_client` its registered client. **API additions:** `Method::CarriedOver`, `WithoutPasskey::CarriedOver`,
+  `carried_end`, `core::carry`, `session::{carry_over, CheckedOldSession}`, `provider::{OldGrant, OldToken, Carried}`. `SessionMethod` of
+  the TypeScript client has `carried_over`.
 - **Sign-in with another provider, as an opt-in** (spec 20, decision 008, recipe `provider-sign-in`): `Config::with_provider_sign_in`
   turns it on for one issuer, for example Apple or Google. The account is found by issuer and subject, never by an address.
   The session has the method `external`, the limits of a session without a passkey, and is never fresh. Off by default,

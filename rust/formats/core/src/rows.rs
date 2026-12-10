@@ -44,7 +44,8 @@ table! {
         jkt: Option<[u8; 32]>,
         /// How the person opened it.
         method: Method,
-        /// The ID of the passkey, for [`Method::Passkey`]. Empty for a session that was opened without one.
+        /// The ID of the passkey, for [`Method::Passkey`]. Empty for an email link. [`crate::external_credential`] and
+        /// [`crate::carried_end`] say what it holds for the other methods.
         credential: Vec<u8>,
         created: UnixTime,
         renewed: UnixTime,

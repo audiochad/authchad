@@ -144,6 +144,7 @@ pub struct ProviderSignIn {
 /// One realm. Build it with [`Config::new`], which applies the profile's limits.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
+#[allow(clippy::struct_excessive_bools)] // Independent settings.
 pub struct Config {
     /// Prefix of every label, for example `example/v1`. Never change it for stored data.
     pub namespace: Box<str>,
@@ -163,6 +164,8 @@ pub struct Config {
     pub email_identity: bool,
     /// Sign-in by email link is off unless the application turns it on. Off also ends the sessions that it opened.
     pub email_links: Option<EmailLinks>,
+    /// Sessions of an old login can be carried over ([`Config::with_carried_sessions`]). Off also ends those that were.
+    pub carried_sessions: bool,
     /// Issuers that can sign people in. Empty unless the application turns one on. Read it with
     /// [`Config::signs_in`], which also looks at the policy.
     pub provider_sign_in: Vec<(Box<str>, ProviderSignIn)>,
@@ -237,6 +240,7 @@ impl Config {
             email_recovery: false,
             email_identity: false,
             email_links: None,
+            carried_sessions: false,
             provider_sign_in: Vec::new(),
             long_passkey_sessions: false,
             ed25519_verifier_until: None,
@@ -265,6 +269,15 @@ impl Config {
     #[must_use]
     pub const fn with_email_recovery(mut self) -> Self {
         self.email_recovery = true;
+        self
+    }
+
+    /// For an application that had another login before: it can carry over the sessions of that login (spec 21). They are
+    /// sessions without a passkey, and each ends when the old one would have. Never with end-to-end encryption. Remove this
+    /// when the last of them is over: it ends them all.
+    #[must_use]
+    pub const fn with_carried_sessions(mut self) -> Self {
+        self.carried_sessions = true;
         self
     }
 

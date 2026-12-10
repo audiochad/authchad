@@ -74,7 +74,8 @@ keep device keys. Both are commits: after them, no token works.
 
 Tokens in URLs, tokens in `localStorage` without encryption, sessions without an absolute limit, and "remember me" that
 skips the passkey. An application that opts in to email links or to sign-in with another provider has sessions
-without a passkey, with their own limits, and MAY use these for web sessions with a passkey ([19](19-email-links.md#the-session), [20](20-provider-sign-in.md#the-session)).
+without a passkey, with their own limits, and MAY use these for web sessions with a passkey ([19](19-email-links.md#the-session), [20](20-provider-sign-in.md#the-session)). An application that carries over
+the sessions of an old login has such sessions too ([21](21-carry-over.md#a-session)).
 
 ## View as another user
 

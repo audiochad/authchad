@@ -146,13 +146,16 @@ pub fn from_document(ctx: &Ctx<'_>, url: &str, document: &str) -> Result<Client,
 
 /// RFC 7591. Public clients only.
 pub fn register(ctx: &Ctx<'_>, draws: &mut impl Draws, document: &str) -> Result<Decision<Client>, Error> {
+    let row = registered(ctx, draws.token("client"), document)?;
+    Ok(Decision { out: row.clone(), writes: [Write::insert(row)].into() })
+}
+
+pub(crate) fn registered(ctx: &Ctx<'_>, id: String, document: &str) -> Result<Client, Error> {
     let metadata: Metadata = serde_json::from_str(document).map_err(|_| Code::InvalidRequest)?;
     if metadata.token_endpoint_auth_method.as_deref().is_some_and(|m| m != "none") || metadata.client_id.is_some() {
         return Err(Code::InvalidRequest.into());
     }
-    let id = draws.token("client");
-    let row = build(metadata, id, ClientKind::Registered, ctx.now, UNUSED_SECS)?;
-    Ok(Decision { out: row.clone(), writes: [Write::insert(row)].into() })
+    build(metadata, id, ClientKind::Registered, ctx.now, UNUSED_SECS)
 }
 
 /// A first-party client, from the application's configuration. Without keys it is a public client. Keys that no
