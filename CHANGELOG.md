@@ -8,6 +8,14 @@ a git tag `vX.Y.Z`. Depend on a tag:
 auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.0", features = ["axum", "sqlite"] }
 ```
 
+## Unreleased
+
+- **A device that polls while the person decides:** the poll and the decision change the same row. An approval or a
+  denial at that moment was `conflict`, or the device got `invalid_grant` and its login failed. Now the routes decide
+  again when only a poll changed the request, and the device gets `authorization_pending`. `Hooks::commit_approve` can
+  be called again after a conflict. **API additions:** `auth_chad_device::Waiting::after_poll`,
+  `auth_chad_testing::MemStore::race`.
+
 ## 0.8.0 (2026-12-07)
 
 - **Extra header fields on mail:** `auth_chad_mail::Message` has a field `headers` (`Headers`), empty by default, for

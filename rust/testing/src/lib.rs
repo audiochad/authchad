@@ -27,6 +27,7 @@ type Rows = BTreeMap<Vec<Value>, RawRow>;
 #[derive(Clone, Debug)]
 pub struct MemStore {
     tables: Arc<Mutex<HashMap<&'static str, Rows>>>,
+    races: Arc<Mutex<Vec<Write>>>,
 }
 
 impl Default for MemStore {
@@ -45,7 +46,13 @@ impl Default for MemStore {
 impl MemStore {
     /// A database that has no optional feature.
     pub fn without_features() -> Self {
-        Self { tables: Arc::default() }
+        Self { tables: Arc::default(), races: Arc::default() }
+    }
+
+    /// Another request makes this write just before the next commit that changes the same table. Each commit meets one
+    /// race, in the order of the calls.
+    pub fn race(&self, write: Write) {
+        self.races.lock().unwrap().push(write);
     }
 
     pub fn count(&self, table: &str) -> usize {
@@ -134,6 +141,11 @@ impl Reader for MemStore {
 impl Store for MemStore {
     async fn commit(&self, writes: Writes) -> Result<(), CommitError> {
         let mut tables = self.tables.lock().unwrap();
+        let mut races = self.races.lock().unwrap();
+        if let Some(at) = races.iter().position(|r| writes.iter().any(|w| w.table().name == r.table().name)) {
+            apply(&mut tables, races.remove(at)).unwrap();
+        }
+        drop(races);
         let mut next = tables.clone();
         for write in writes {
             apply(&mut next, write)?;
