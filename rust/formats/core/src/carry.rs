@@ -4,27 +4,53 @@ use crate::crypto::sha256;
 use crate::encoding::labelled;
 use crate::row::Field;
 use crate::rows::{Passkey, Used, User};
-use crate::{Code, Ctx, Error, Reader, Stored, UnixTime, UserId};
+use crate::{Code, Ctx, Error, Reader, Stored, UnixTime, UserId, Write};
 
-/// The single-use mark of one old session or grant. It stays when the new one is ended, so that a second run does not
-/// bring it back.
-pub fn mark(kind: &'static str, id: &[u8], expires: UnixTime) -> Used {
-    Used { hash: sha256(&labelled(&["carried over ", kind], &[id])), expires }
+/// Marks of a carry-over never expire: an old login that a run read once, or that an account closed, stays used for ever.
+pub const FOREVER: UnixTime = UnixTime(i64::MAX.unsigned_abs());
+
+/// The single-use mark of one old session or grant. It stays when the new one is ended, so that a later run does not bring
+/// it back.
+pub fn mark(kind: &'static str, id: &[u8]) -> Used {
+    Used { hash: sha256(&labelled(&["carried over ", kind], &[id])), expires: FOREVER }
 }
 
-/// The account that gets an old login. Commit [`Stored::touch`] of it.
+/// The mark of an account that takes no old login any more: it was disabled, recovered or logged out everywhere, or its first
+/// passkey ended the other logins, while [`crate::Config::with_carry_over`] was on.
+fn closed(user: UserId) -> Used {
+    mark("closed", &user.0)
+}
+
+/// For a flow that ends every login of an account: the write that also ends the old logins that wait to be carried over.
+/// Nothing if the setting is off, or if the account has the mark.
+pub async fn close(ctx: &Ctx<'_>, reader: &impl Reader, user: UserId) -> Result<Option<Write>, Error> {
+    if !ctx.config.carry_over {
+        return Ok(None);
+    }
+    let mark = closed(user);
+    Ok(reader.get::<Used>(&[mark.hash.store()]).await?.is_none().then(|| Write::insert(mark)))
+}
+
+/// The account that gets an old login. Commit [`Stored::touch`] of it: each flow that closes an account changes it.
 ///
-/// Refused for an account that is disabled, or that was recovered: a recovery ends every login, and it does not know the old
-/// ones. With `before_passkey`, refused for an account with a passkey too.
+/// Refused with `forbidden` for an account that is unknown, disabled or recovered, and with `unauthenticated` for one that
+/// [`close`] closed. With `before_passkey`, refused for an account with a passkey too, while a first passkey ends the other
+/// logins.
 pub async fn owner(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
     user: UserId,
     before_passkey: bool,
 ) -> Result<Stored<User>, Error> {
+    if !ctx.config.carry_over {
+        return Err(Code::NotFound.into());
+    }
     let found = reader.get::<User>(&[user.store()]).await?;
     let usable = |u: &Stored<User>| !u.row.disabled && u.row.recovered_at.is_none();
     let owner = found.filter(usable).ok_or(Code::Forbidden)?;
+    if reader.get::<Used>(&[closed(user).hash.store()]).await?.is_some() {
+        return Err(Code::Unauthenticated.into());
+    }
     if before_passkey
         && ctx.config.first_passkey_replaces()
         && !reader.find_by::<Passkey>("user", user.store()).await?.is_empty()

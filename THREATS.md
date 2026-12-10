@@ -159,12 +159,14 @@ application's own code can do it, and the library believes what that code says a
 |---|---|
 | The application names the wrong account, or does not check the old session | **Not stopped.** Whoever can choose the account logs in as anybody. The type `CheckedOldSession` names the promise |
 | A thief of an old session exchanges it first | **Not stopped**: the thief had the session before. The thief gets a session that is not fresh and ends when the old one would have. The owner is logged out, and sees the session and its event |
-| An old session is exchanged twice, or after a logout | Refused by a mark, also if the application did not delete its row |
+| An old session is exchanged twice, or after a logout | Refused by a mark that never expires, also if the application did not delete its row |
 | A page of another site starts the exchange with the old cookie | Refused: the cookie needs an allowed `Origin` |
 | The old login was weaker, and the person has a passkey now | Refused, unless "with passkey" is on for every method without one |
 | The account was disabled or recovered | Refused, also at the same moment |
-| "Log out everywhere" or a first passkey, while old rows wait | **Not solved** by the library for rows that it does not know. The application deletes them in the same places |
-| A person ends a connected app, and the import runs again | It stays ended: the mark of the refresh token is there |
+| A thief of an old cookie or refresh token waits until the account is enabled again, or the recovery is undone | Refused: disabling and recovery write a closed mark for the account, which stays |
+| "Log out everywhere" or a first passkey, while old rows wait | Refused: these flows write the closed mark too. **Not stopped** if the setting was off at that moment, or if the application ends everything in its own code without `carry::close` |
+| A person ends a connected app, and the import runs again, also much later | It stays ended: the mark of the refresh token never expires |
+| An old grant was bound to a `DPoP` key | It stays bound if the application gives the thumbprint. **Not stopped** without it: a thief of the refresh token uses it first, and binds the grant to the thief's key |
 | An app refreshed at the old server after the copy | The app must connect again. Stop the old token endpoint first |
 | A stranger registers a client with the ID of an old one | Not possible: a registration gets a random ID |
 | A client had a secret | It is public afterwards. A thief of its refresh token needs no secret. One use and the detection of reuse stay |

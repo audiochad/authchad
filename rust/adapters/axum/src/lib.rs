@@ -756,7 +756,7 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
     pub fn with_e2ee(mut self) -> Self {
         self.e2ee = true;
         self.config.email_links = None;
-        self.config.carried_sessions = false;
+        self.config.carry_over = false;
         self.config.provider_sign_in.clear();
         self
     }

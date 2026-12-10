@@ -164,8 +164,8 @@ pub struct Config {
     pub email_identity: bool,
     /// Sign-in by email link is off unless the application turns it on. Off also ends the sessions that it opened.
     pub email_links: Option<EmailLinks>,
-    /// Sessions of an old login can be carried over ([`Config::with_carried_sessions`]). Off also ends those that were.
-    pub carried_sessions: bool,
+    /// Sessions of an old login can be carried over ([`Config::with_carry_over`]). Off also ends those that were.
+    pub carry_over: bool,
     /// Issuers that can sign people in. Empty unless the application turns one on. Read it with
     /// [`Config::signs_in`], which also looks at the policy.
     pub provider_sign_in: Vec<(Box<str>, ProviderSignIn)>,
@@ -240,7 +240,7 @@ impl Config {
             email_recovery: false,
             email_identity: false,
             email_links: None,
-            carried_sessions: false,
+            carry_over: false,
             provider_sign_in: Vec::new(),
             long_passkey_sessions: false,
             ed25519_verifier_until: None,
@@ -276,8 +276,8 @@ impl Config {
     /// sessions without a passkey, and each ends when the old one would have. Never with end-to-end encryption. Remove this
     /// when the last of them is over: it ends them all.
     #[must_use]
-    pub const fn with_carried_sessions(mut self) -> Self {
-        self.carried_sessions = true;
+    pub const fn with_carry_over(mut self) -> Self {
+        self.carry_over = true;
         self
     }
 

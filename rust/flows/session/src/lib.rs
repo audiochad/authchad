@@ -93,7 +93,7 @@ fn accepted(ctx: &Ctx<'_>, s: &Session) -> bool {
         Method::EmailLink => ctx.config.email_links.is_some() && !ctx.config.policy.device_bound_passkeys,
         // The session of a viewer has the viewer's method, and the viewer's own session is checked too.
         Method::External => ctx.config.signed_in_by(&s.credential).is_some(),
-        Method::CarriedOver => ctx.config.carried_sessions && !ctx.config.policy.device_bound_passkeys,
+        Method::CarriedOver => ctx.config.carry_over && !ctx.config.policy.device_bound_passkeys,
     }
 }
 
@@ -621,7 +621,8 @@ pub async fn logout(
 }
 
 /// Ends every session, token, connected-app grant and API key of a user. Device keys stay. Commit a change or
-/// [`Stored::touch`] of the user with it: otherwise a consent at the same moment survives.
+/// [`Stored::touch`] of the user with it: otherwise a consent at the same moment survives. Commit
+/// [`auth_chad_core::carry::close`] with it too: otherwise an old login can still be carried over.
 pub fn end_everything(user: UserId) -> [Write; 5] {
     [
         Write::delete_where::<Token>("user", user.store()),
@@ -644,6 +645,7 @@ pub async fn logout_everywhere(
     let owner = reader.get::<User>(&[user.store()]).await?.ok_or(Code::NotFound)?;
     let mut writes = Vec::from([owner.touch()]);
     writes.extend(end_everything(user));
+    writes.extend(auth_chad_core::carry::close(ctx, reader, user).await?);
     writes.push(Write::insert(ctx.event(draws, Some(user), "logout_everywhere")));
     Ok(Decision { out: (), writes })
 }
@@ -720,6 +722,7 @@ pub async fn set_disabled(
     let mut writes = Vec::from([found.replace(User { disabled, ..found.row.clone() })]);
     if disabled {
         writes.extend(end_everything(user));
+        writes.extend(auth_chad_core::carry::close(ctx, reader, user).await?);
     }
     writes.push(Write::insert(ctx.event(draws, Some(user), if disabled { "disable" } else { "enable" })));
     Ok(Decision { out: (), writes })

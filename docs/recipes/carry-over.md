@@ -22,7 +22,8 @@ fn account(id: UserId, proved_address: &str, created: UnixTime) -> Result<Write,
 
 ## 2. Sessions, when a person comes back
 
-Set `config.with_carried_sessions()`. The page or the native app calls your route once, with the old credential. The new
+Set `config.with_carry_over()` before the move starts, and keep it on until the last old session is over: while it is on,
+disabling an account, a recovery, "log out everywhere" and a first passkey also end that account's old logins. The page or the native app calls your route once, with the old credential. The new
 session goes to the same client: a cookie, or an access token for the key of the `DPoP` proof.
 
 ```rust
@@ -72,8 +73,9 @@ async fn carry_over(State(auth): State<Arc<Auth<SqliteStore>>>, request: Parts) 
 
 ## 3. Connected apps, once
 
-Run this in a script or at the start. It can run again: a grant that is there, or that the person ended since, is skipped.
-Commit after each grant.
+Run this in a script or at the start, with `with_carry_over()` on. It can run again: a grant that was carried over before
+is skipped, also if the person ended it since. Commit after each grant, and delete the old grant in the same commit
+(`commit_with`, as for sessions).
 
 ```rust
 use auth_chad::axum::{Auth, Service as _};
@@ -98,6 +100,8 @@ async fn connected_app(
 }
 ```
 
+- Give `OldGrant::jkt` for a grant that was bound to a `DPoP` key. Without it, a thief of the refresh token can use it
+  without the key.
 - `OldToken::sha256` is the hash of the whole token. If your old table has another hash, the app must connect again.
 - Stop the old token endpoint first. A refresh there during the import makes the copied hash useless.
 - For a client whose ID is the URL of a metadata document, skip `carry_over_client`: fetch the document with your fetcher and
@@ -110,6 +114,7 @@ async fn connected_app(
 
 ## 4. The end
 
-- "Log out everywhere", a recovery and a first passkey do not know your old tables. Delete the person's old rows there too.
-- After the last old session is over, remove your route and then `with_carried_sessions()`. Removing the setting ends all
+- An account that was disabled, recovered or logged out everywhere since the start takes no old login. If you commit
+  `session::end_everything` in your own code, commit `auth_chad::core::carry::close` with it.
+- After the last old session is over, remove your route and then `with_carry_over()`. Removing the setting ends all
   sessions that were carried over.

@@ -531,7 +531,7 @@ async fn an_old_session_becomes_a_session_of_the_same_client() {
     };
     store.commit(vec![Write::insert(row)]).await.unwrap();
     let (clock, draws) = (FakeClock::default(), SeqDraws::default());
-    let config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap().with_carried_sessions();
+    let config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap().with_carry_over();
     let auth = Auth::new(config, &[1; 32], store).unwrap().with_sources(clock.clone(), draws.clone());
     let auth = Arc::new(auth);
     let (state, ends) = (Arc::clone(&auth), clock.now().plus(1000));

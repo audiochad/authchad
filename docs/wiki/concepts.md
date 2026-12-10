@@ -143,7 +143,7 @@ with a fake clock and fake random bytes.
 | **Emailed code** | Six digits that prove an address once, for 10 minutes; a wrong code uses its state up | `email` flow, `wrong_code` |
 | **Email link** | A mail with a link and a code that signs a person in without a passkey, once, for 10 minutes. Off by default | `EmailLinks`, `email::sign_in` |
 | **Session method** | How a person opened a session, in the column `method`: with a passkey, an email link or another provider, or in exchange for a session of an old login. A session without a passkey has its own limits and is never fresh until a passkey is used in it | `Method`, `Authenticated::method` |
-| **Carry-over** | A session or a connected app of the login that the application had before, for which the application vouches. It works once for each old one, and the session ends when the old one would have | `with_carried_sessions`, `CheckedOldSession`, `OldGrant` |
+| **Carry-over** | A session or a connected app of the login that the application had before, for which the application vouches. It works once for each old one, and the session ends when the old one would have | `with_carry_over`, `CheckedOldSession`, `OldGrant` |
 | **Emailed proof** | The code of a second mail, with which a person without a passkey confirms one named action of one session, once. Weaker than a fresh login | `EmailProof`, `Confirmed<A>` |
 | **Provider sign-in** | A login at Apple, Google or another OpenID provider that opens an account without a passkey. Off by default, for each issuer | `ProviderSignIn`, `oidc::sign_in` |
 | **External identity** | A person at another provider, named by issuer and subject, never by an address. It is linked to one account | `ExternalIdentity`, `external_credential` |

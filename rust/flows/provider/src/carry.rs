@@ -35,6 +35,8 @@ pub struct OldGrant<'a> {
     pub refresh: OldToken,
     /// An access token that still works. Without it, the app uses its refresh token after one refusal.
     pub access: Option<OldToken>,
+    /// The thumbprint (RFC 7638) of the `DPoP` key that the grant is bound to. The grant and its tokens stay with this key.
+    pub jkt: Option<[u8; 32]>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -80,8 +82,10 @@ pub async fn carry_over(
     old: OldGrant<'_>,
 ) -> Result<Decision<Carried>, Error> {
     let l = &ctx.config.limits;
-    let last = ctx.now.plus(l.connected_refresh);
-    let mark = carry::mark("grant", &old.refresh.sha256, last);
+    let mark = carry::mark("grant", &old.refresh.sha256);
+    if !ctx.config.carry_over {
+        return Err(Code::NotFound.into());
+    }
     if reader.get::<Used>(&[mark.hash.store()]).await?.is_some() {
         return Ok(Decision { out: Carried::Before, writes: Vec::new() });
     }
@@ -98,7 +102,10 @@ pub async fn carry_over(
     check_target(provider, &c.row, old.scope, old.audience)?;
     // Where a first passkey ends the connected apps of an account, it also ends those that wait in the old tables.
     let ends_apps = ctx.config.email_links.is_some() || !ctx.config.provider_sign_in.is_empty();
-    let owner = carry::owner(ctx, reader, old.user, ends_apps).await?;
+    let owner = carry::owner(ctx, reader, old.user, ends_apps).await.map_err(|e| match e.code() {
+        Code::Unauthenticated => Code::Forbidden.into(),
+        _ => e,
+    })?;
     let member = member::active(ctx, reader, old.user).await?;
     let grant = Grant {
         id: GrantId(draws.bytes("grant")),
@@ -107,7 +114,7 @@ pub async fn carry_over(
         client: c.row.id.clone(),
         scope: old.scope.into(),
         audience: old.audience.into(),
-        jkt: None,
+        jkt: old.jkt,
         created: old.created,
         last_used: old.last_used,
     };
@@ -119,7 +126,7 @@ pub async fn carry_over(
         device: None,
         session: None,
         grant: Some(grant.id),
-        jkt: None,
+        jkt: old.jkt,
         used: false,
         expires: t.ends,
     };

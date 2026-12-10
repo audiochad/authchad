@@ -23,7 +23,7 @@ pub struct CheckedOldSession<'a> {
 }
 
 /// Opens a session without a passkey in exchange for a session of the application's old login
-/// ([`Config::with_carried_sessions`](auth_chad_core::Config::with_carried_sessions)). It is never fresh.
+/// ([`Config::with_carry_over`](auth_chad_core::Config::with_carry_over)). It is never fresh.
 ///
 /// Delete the old session in the same transaction as the writes. A second exchange of it is `unauthenticated`.
 pub async fn carry_over(
@@ -37,7 +37,7 @@ pub async fn carry_over(
     if old.id.is_empty() || old.ends > last {
         return Err(Code::InvalidRequest.into());
     }
-    let mark = carry::mark("session", old.id, last);
+    let mark = carry::mark("session", old.id);
     if old.ends <= ctx.now || reader.get::<Used>(&[mark.hash.store()]).await?.is_some() {
         return Err(Code::Unauthenticated.into());
     }

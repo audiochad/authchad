@@ -12,6 +12,7 @@ use auth_chad_keys::SigningKey;
 use auth_chad_provider::{
     self as provider, Carried, ClientAuth, Exchange, OldGrant, OldToken, Provider, Scope, TokenRequest, TokenResponse,
 };
+use auth_chad_recovery as recovery;
 use auth_chad_session::{self as session, Bind, CheckedOldSession, Opened};
 
 const DAY: u64 = 24 * 60 * 60;
@@ -28,7 +29,7 @@ fn user(id: UserId) -> User {
 /// Jane's account has no passkey.
 async fn world() -> World {
     let mut w = World::default();
-    w.config = w.config.with_email_links(EmailLinks::default()).with_carried_sessions();
+    w.config = w.config.with_email_links(EmailLinks::default()).with_carry_over();
     w.store.commit(vec![Write::insert(user(JANE))]).await.unwrap();
     w
 }
@@ -131,12 +132,15 @@ fn old_sessions_that_are_refused() {
             Policy { key_bound: true, ..config.policy.clone() },
         ];
         let mut off = config.clone();
-        off.carried_sessions = false;
-        for c in strict.map(|p| config.clone().with_policy(p)).into_iter().chain([off]) {
+        off.carry_over = false;
+        let strict = strict.map(|p| (config.clone().with_policy(p), Code::Forbidden));
+        for (c, refused) in strict.into_iter().chain([(off, Code::NotFound)]) {
             w.config = c;
             assert_eq!(code(cookie(&w, &opened).await), Some(Code::Unauthenticated));
-            assert_eq!(code(carry(&w, old(&w, b"1", DAY), Bind::Cookie).await), Some(Code::Forbidden));
+            assert_eq!(code(carry(&w, old(&w, b"1", DAY), Bind::Cookie).await), Some(refused));
         }
+        w.config.carry_over = false;
+        assert_eq!(code(bring(&w, grant(&w)).await), Some(Code::NotFound), "grants too");
         w.config = config;
         assert!(cookie(&w, &opened).await.is_ok());
     });
@@ -178,6 +182,7 @@ fn grant(w: &World) -> OldGrant<'static> {
         last_used: UnixTime(6),
         refresh: token(REFRESH, 60 * DAY),
         access: Some(token(ACCESS, 600)),
+        jkt: None,
     }
 }
 
@@ -278,5 +283,88 @@ fn old_grants_that_are_refused() {
         assert_eq!(code(bring(&w, g).await), Some(Code::Forbidden));
         change(&w, |u| u.disabled = false).await;
         assert!(matches!(bring(&w, g).await, Ok(Carried::Now(_))));
+    });
+}
+
+#[test]
+fn a_later_import_does_not_bring_back_an_ended_app() {
+    block_on(async {
+        let w = world().await;
+        client(&w, APP).await.unwrap();
+        let Carried::Now(id) = bring(&w, grant(&w)).await.unwrap() else { panic!("the first run") };
+        attempt(&w, provider::revoke_grant(&w.ctx(), &w.store, &mut w.draws(), JANE, id).await).await.unwrap();
+        w.clock.advance(Limits::PROFILE.connected_refresh + DAY);
+        w.store.prune(w.ctx().now).await.unwrap();
+        client(&w, APP).await.unwrap();
+        assert_eq!(bring(&w, grant(&w)).await, Ok(Carried::Before), "the ends are now + 60 days again");
+        assert_eq!(refresh(&w, REFRESH).await.err(), Some(Code::InvalidGrant));
+    });
+}
+
+#[test]
+fn an_account_that_was_disabled_takes_no_old_login() {
+    block_on(async {
+        let w = world().await;
+        client(&w, APP).await.unwrap();
+        for disabled in [true, false] {
+            let d = session::set_disabled(&w.ctx(), &w.store, &mut w.draws(), JANE, disabled).await;
+            attempt(&w, d).await.unwrap();
+        }
+        assert_eq!(code(carry(&w, old(&w, b"1", DAY), Bind::Cookie).await), Some(Code::Unauthenticated));
+        assert_eq!(code(bring(&w, grant(&w)).await), Some(Code::Forbidden));
+    });
+}
+
+#[test]
+fn a_logout_everywhere_ends_the_old_logins_too() {
+    block_on(async {
+        let w = world().await;
+        let opened = carry(&w, old(&w, b"1", DAY), Bind::Cookie).await.unwrap();
+        let who = cookie(&w, &opened).await.unwrap();
+        attempt(&w, session::logout_everywhere(&w.ctx(), &w.store, &mut w.draws(), &who).await).await.unwrap();
+        assert_eq!(code(carry(&w, old(&w, b"2", DAY), Bind::Cookie).await), Some(Code::Unauthenticated));
+    });
+}
+
+#[test]
+fn an_undone_recovery_does_not_open_the_account_to_old_logins() {
+    block_on(async {
+        let mut w = world().await;
+        w.config.email_links = Some(EmailLinks { with_passkey: true, ..EmailLinks::default() });
+        let jane = Person::join(&w, 1, "jane").await;
+        let olga = Person::join(&w, 8, "olga").await;
+        w.clock.advance(1);
+        let mut draws = w.draws();
+        let token = recovery::owner_start(&w.ctx(), &w.store, &mut draws, olga.fresh(&w).await, jane.id).await;
+        let token = attempt(&w, token).await.unwrap();
+        let options = recovery::link_start(&w.ctx(), &w.store, &mut draws, &token, NAMES).await.unwrap();
+        let new = new_credential(&World::passkey(9), &options);
+        let end = recovery::link_finish(&w.ctx(), &w.store, &mut draws, &options.ceremony, &new).await;
+        attempt(&w, end).await.unwrap();
+        let mine = jane.login(&w, &jane.soft, Bind::Cookie, 1).await.unwrap();
+        let me = session::authenticate_cookie(&w.ctx(), &w.store, &mine.token).await.unwrap().out;
+        attempt(&w, recovery::undo(&w.ctx(), &w.store, &mut draws, &me).await).await.unwrap();
+        let theirs = CheckedOldSession { user: jane.id, ..old(&w, b"1", DAY) };
+        assert_eq!(code(carry(&w, theirs, Bind::Cookie).await), Some(Code::Unauthenticated));
+    });
+}
+
+#[test]
+fn a_grant_with_a_key_stays_with_it() {
+    block_on(async {
+        let w = world().await;
+        client(&w, APP).await.unwrap();
+        let key = SigningKey::es256(&[70; 32]).unwrap();
+        let bound = OldGrant { jkt: Some(key.public().thumbprint()), ..grant(&w) };
+        bring(&w, bound).await.unwrap();
+        assert_eq!(code(bearer(&w, ACCESS).await), Some(Code::Unauthenticated), "not without the key");
+        let with = proof(&w, &key, Some(ACCESS));
+        assert!(session::authenticate_key(&w.ctx(), &w.store, ACCESS, &with).await.is_ok());
+        assert_eq!(refresh(&w, REFRESH).await.err(), Some(Code::InvalidGrant));
+        let auth = ClientAuth { client_id: APP, ..ClientAuth::default() };
+        let mine = proof(&w, &key, None);
+        let call = Exchange { auth, request: TokenRequest::Refresh { refresh_token: REFRESH }, proof: Some(&mine) };
+        let d = provider::exchange(&w.ctx(), &w.store, &mut w.draws(), &offers(), call).await;
+        assert_eq!(attempt(&w, d).await.unwrap().unwrap().token_type, "DPoP");
     });
 }
