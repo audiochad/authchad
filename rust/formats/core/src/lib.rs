@@ -8,6 +8,7 @@ extern crate std;
 pub mod ceremony;
 pub mod config;
 pub mod crypto;
+pub mod device_code;
 pub mod email;
 pub mod encoding;
 mod error;
