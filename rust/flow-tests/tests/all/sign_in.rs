@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use auth_chad_core::row::Field;
-use auth_chad_core::rows::{AuthCode, Outbox as Entry, Session, Token, User};
+use auth_chad_core::rows::{AuthCode, Invite, Outbox as Entry, Session, Token, User};
 use auth_chad_core::store::settle;
 use auth_chad_core::{
     Authenticated, Code, Config, EmailLinks, Error, Limits, Method, Proved, Reader as _, Store as _, Stored, UnixTime,
@@ -13,6 +13,7 @@ use auth_chad_flow_tests::{Person, World, actions, block_on, code, done, proof};
 use auth_chad_keys::SigningKey;
 use auth_chad_passkey as passkey;
 use auth_chad_session::{self as session, Bind, Opened};
+use auth_chad_signup::{self as signup, Permission};
 
 const CLIENT: Option<&str> = Some("192.0.2.1");
 const DAY: u64 = 24 * 60 * 60;
@@ -553,6 +554,32 @@ fn requests_at_the_same_moment_do_not_pass_the_limit_of_an_address() {
             sent += usize::from(settle(&w.store, job.unwrap()).await.is_ok());
         }
         assert_eq!(sent, 1, "the same for a signup code");
+    });
+}
+
+/// With email identity, an invite for an address and the account that it makes have the lookup key.
+#[test]
+fn an_invite_as_written_makes_the_account_that_a_mail_finds() {
+    block_on(async {
+        let mut w = open();
+        let invite = |w: &World| signup::create_invite(&w.ctx(), &mut w.draws(), None, Some("Jane@Example.com"), "");
+        let before = done(&w, invite(&w)).await;
+        w.config.email_identity = true;
+        let stored = w.store.get::<Invite>(&[token_hash(&before.token).store()]).await.unwrap().unwrap();
+        assert_eq!(stored.row.identifier.as_deref(), Some("Jane@Example.com"), "from before email identity");
+        let made = done(&w, invite(&w)).await;
+        let stored = w.store.get::<Invite>(&[token_hash(&made.token).store()]).await.unwrap().unwrap();
+        assert_eq!(stored.row.identifier.as_deref(), Some(JANE));
+
+        let typed = Some("JANE@example.com");
+        let jane = Person::join_with(&w, 1, Permission::Invite(&before.token), typed).await;
+        assert_eq!(user(&w, jane.id).await.identifier.as_deref(), Some(JANE));
+        ask(&w, CLIENT, "Jane@Example.com", true).await.unwrap();
+        assert_eq!(mails(&w).await.pop().unwrap().0, EMAIL_KNOWN, "no second account");
+        let (ctx, mut draws) = (w.ctx(), w.draws());
+        let again = Permission::Invite(&made.token);
+        let again = signup::start(&ctx, &w.store, &mut draws, again, None, auth_chad_flow_tests::NAMES).await;
+        assert_eq!(code(again), Some(Code::Taken));
     });
 }
 

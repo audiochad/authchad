@@ -65,6 +65,7 @@ that turns it on accepts that the mailbox is the credential of an account withou
 | The option is turned off | Its sessions are refused at once. **Connected apps stay**, and their refresh has no end. The application ends them ([recipe](docs/recipes/email-links.md#turning-it-off)) |
 | An older server runs after a rollback | It refuses the schema version, so it does not accept sessions by email link as passkey sessions |
 | Somebody makes an account for another person's address first | An account by email link needs the mail. An invite that names an address must go to that address alone, above all with `with_passkey` |
+| One address gets two accounts, because an invite has it with capital letters | The invite and the account have the lookup key. Identifiers from before email identity need the [check](docs/recipes/email-identity.md#identifiers-from-before) |
 | A thief of the session | 30 days without use and one year in all; no fresh login. The owner sees the session and can end it. A sensitive action also needs the code of a second mail. The limits of these mails count for the session, so the thief cannot stop the owner in another session with fewer than three sessions |
 | A thief of the session asks for a code and waits for the owner to type it | The code works only with the state that the thief has, and the mail names the action. **Not stopped** if the owner gives the code away |
 | A proof for one action is used for another, in another session, or twice | Refused: the MAC covers the session and the action, and the first use commits a mark |

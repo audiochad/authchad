@@ -20,7 +20,7 @@ impl<S: Store> Hooks<S> for App {
 ```
 
 `POST /auth/invites` gives a token once. For a tenant: `/auth/tenants/{name}/invites`, and the new user becomes a member. The link is `https://app.example.com/signup?invite=<token>`, for one account and
-7 days. `GET` lists and `DELETE /auth/invites/{id}` cancels.
+7 days. With [email identity](email-identity.md), an invite for an address stores it in lower case. `GET` lists and `DELETE /auth/invites/{id}` cancels.
 
 The first account, from the host: `signup::create_invite(&ctx, &mut draws, None, None, "admin")`, then commit. The last
 argument is your own data: it comes back in `Created.invite` at signup.

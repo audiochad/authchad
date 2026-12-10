@@ -44,7 +44,8 @@ pub struct NewInvite {
     pub expires: UnixTime,
 }
 
-/// The application decides who may call this. The token is shown once.
+/// The application decides who may call this. The token is shown once. With email identity, an invite for an address keeps
+/// its lookup key.
 pub fn create_invite(
     ctx: &Ctx<'_>,
     draws: &mut impl Draws,
@@ -58,7 +59,7 @@ pub fn create_invite(
         hash: token_hash(&token),
         tenant: ctx.tenant,
         creator,
-        identifier: identifier.map(Into::into),
+        identifier: identifier.map(|i| ctx.config.identifier(i)),
         data: data.into(),
         created: ctx.now,
         expires,
@@ -84,7 +85,10 @@ pub async fn invites(ctx: &Ctx<'_>, reader: &impl Reader) -> Result<Vec<Invite>,
 
 pub async fn invite(ctx: &Ctx<'_>, reader: &impl Reader, hash: [u8; 32]) -> Result<Stored<Invite>, Error> {
     let found = reader.get::<Invite>(&[hash.store()]).await?;
-    found.filter(|i| i.row.tenant == ctx.tenant && i.row.expires > ctx.now).ok_or_else(|| Code::NotFound.into())
+    let mut found = found.filter(|i| i.row.tenant == ctx.tenant && i.row.expires > ctx.now).ok_or(Code::NotFound)?;
+    // An invite from before, or from a program without email identity, can have the address as written.
+    found.row.identifier = found.row.identifier.map(|i| ctx.config.identifier(&i));
+    Ok(found)
 }
 
 pub async fn cancel_invite(
@@ -133,7 +137,7 @@ pub async fn identifier(
         Permission::Invite(token) => invite(ctx, reader, token_hash(token)).await?.row.identifier,
         _ => None,
     };
-    Ok(fixed.or_else(|| given.map(Into::into)))
+    Ok(fixed.or_else(|| given.map(|i| ctx.config.identifier(i))))
 }
 
 /// Starts a signup. `identifier` is unique in the realm, if the application uses one. An invite for an identifier gives
@@ -166,10 +170,11 @@ pub async fn start(
         Some(hash) => invite(ctx, reader, hash).await?.row.identifier,
         None => None,
     };
-    if fixed.is_some() && identifier.is_some() && fixed.as_deref() != identifier {
+    let identifier = identifier.map(|i| ctx.config.identifier(i));
+    if fixed.is_some() && identifier.is_some() && fixed != identifier {
         return Err(Code::Forbidden.into());
     }
-    let identifier = identifier.or(fixed.as_deref());
+    let identifier = identifier.as_deref().or(fixed.as_deref());
     if let Some(e) = &external {
         let key = [e.issuer.clone().store(), e.subject.clone().store()];
         if reader.get::<ExternalIdentity>(&key).await?.is_some() {
@@ -239,7 +244,7 @@ pub async fn finish(
     let passkey = check_new(ctx, &state.challenge, credential, data.user)?;
     let user = User {
         id: data.user,
-        identifier: data.identifier,
+        identifier: data.identifier.map(|i| ctx.config.identifier(&i)),
         created: ctx.now,
         disabled: false,
         hold_until: None,

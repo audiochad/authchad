@@ -12,7 +12,8 @@ sign-in by email link ([19](19-email-links.md)).
 - One `@`, a local part of 1 to 64 bytes that does not start or end with `.`, a domain with a dot and no empty or
   hyphen-edged label, at most 254 bytes, no space, control or quoting character.
 - The address as written keeps its local part, with the domain in lower case. The **lookup key** is the whole address
-  in ASCII lower case. The identifier of the account is the lookup key; uniqueness and lookups use it.
+  in ASCII lower case. The identifier of the account is the lookup key; uniqueness and lookups use it. An identifier
+  from before email identity can be an address as written: the application changes it to the key before it turns this on.
 - An identifier is set only from a proved address: an emailed code, or an invite that names it. A signup that gives an
   identifier of its own, without an invite that names one, is refused (`invalid_request`). A signup without an
   identifier makes an account without one, which can prove an address later.

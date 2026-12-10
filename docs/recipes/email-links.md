@@ -150,4 +150,5 @@ the person connects an app again. With `with_passkey` on, all of them stay, and 
 People of an application with its own users table need no import. Let `may_join` accept the addresses in your table. At
 the first sign-in, `commit_sign_in` gets `created: true` and the proved address: connect the row there. Use your stored
 addresses only if their lower-case form is unique. Connect only a row that has no user ID, and never replace one: the
-row of somebody else could get the new account.
+row of somebody else could get the new account. Check the identifiers of accounts that you have already
+([email identity](email-identity.md#identifiers-from-before)): a mail finds an account only by its lookup key.

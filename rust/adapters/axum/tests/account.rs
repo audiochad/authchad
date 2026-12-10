@@ -774,3 +774,16 @@ async fn requests_at_the_same_moment_send_the_mails_of_the_limit() {
     let mails = s.mails().await;
     assert_eq!(mails.len(), 2, "{mails:?}");
 }
+
+#[tokio::test]
+async fn recovery_finds_the_account_of_an_address_as_typed() {
+    let s = site(false, true);
+    let jane = join(&s, 1, "").await;
+    prove(&s, &jane.cookie, "jane@example.com").await;
+    let me = s.call("GET", "/auth/session", &jane.cookie, json!(null)).await;
+    for typed in ["jane@example.com", "Jane@Example.com"] {
+        let body = json!({ "identifier": typed, "display_name": "Jane" });
+        let options = s.call("POST", "/auth/recovery/key/start", "", body).await;
+        assert_eq!(options.body["user_id"], me.body["user"], "{typed}: {}", options.body);
+    }
+}

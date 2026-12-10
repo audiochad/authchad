@@ -13,7 +13,12 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.0", fea
 - **Schema version 10, for every application:** the required column `sessions.method` (spec 10 and 19). Existing sessions
   get `passkey`. Run the migration step before the new version starts; a server of an older release then refuses to
   start. Recipe `start`, section "Upgrading to schema version 10". With SeaORM or Loco, add a migration that calls
-  `upgrade`. **Breaking (minor version):** a literal of `rows::Session` needs `method`.
+  `upgrade`. **Breaking (minor version):** a literal of `rows::Session` needs `method`, and one of `Config` needs
+  `email_identity`.
+- **With email identity, an invite for an address has the lookup key** (spec 05): `Jane@Example.com` is stored as
+  `jane@example.com`, in the realm and in a tenant. An older invite is read as the key, and recovery with the key finds
+  an address as typed. The recipe `email-identity` has a check for identifiers that are stored already. **API addition:**
+  `Config::{email_identity, identifier}`.
 - **The limits of emailed codes hold for requests at the same moment** (spec 17): for one account and for one address. One
   of two such requests can be `conflict`. **API addition:** `auth_chad_core::shared::place`.
 - **Email links in the clients:** the script `auth-chad.js` and the TypeScript client have `signInByEmail`,

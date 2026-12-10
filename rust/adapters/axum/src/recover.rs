@@ -198,7 +198,13 @@ async fn key_start<A: Service>(
     if !p.hooks.valid_names(Some(&b.identifier), &b.display_name) {
         return Err(Refused(Code::InvalidRequest));
     }
-    let user = p.hooks.find_account(p.store, &b.identifier).await;
+    let mut user = p.hooks.find_account(p.store, &b.identifier).await;
+    // With email identity, an account has the lookup key of its address. One from before can have it as written.
+    let key = p.config.identifier(&b.identifier);
+    if key != b.identifier {
+        let by_key = p.hooks.find_account(p.store, &key).await;
+        user = user.or(by_key);
+    }
     let names = Names { user_name: &b.identifier, display_name: &b.display_name };
     let ctx = p.ctx(Tenant::ROOT, ip.as_deref());
     let options = recovery::key_start(&ctx, p.store, &mut p.draws(), user, names).await?;

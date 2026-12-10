@@ -126,6 +126,9 @@ pub struct Config {
     pub policy: Policy,
     /// Recovery by email is off unless the application turns it on.
     pub email_recovery: bool,
+    /// The identifier of an account is an email address. `Auth::with_email_identity` sets it. Then an identifier that is
+    /// an address is always its lookup key: see [`Config::identifier`].
+    pub email_identity: bool,
     /// Sign-in by email link is off unless the application turns it on. Off also ends the sessions that it opened.
     pub email_links: Option<EmailLinks>,
     /// From then on, a recovery key verifier of Ed25519 only is refused: a new one, and a stored one in a recovery.
@@ -190,9 +193,16 @@ impl Config {
             limits: Limits::PROFILE,
             policy: Policy::default(),
             email_recovery: false,
+            email_identity: false,
             email_links: None,
             ed25519_verifier_until: None,
         })
+    }
+
+    /// The form of an identifier that a row keeps and a lookup uses. With email identity, an address becomes its lookup key,
+    /// so that `Jane@Example.com` and `jane@example.com` are one account. Other text stays as written.
+    pub fn identifier(&self, text: &str) -> String {
+        self.email_identity.then(|| crate::email::key(text)).flatten().unwrap_or_else(|| text.into())
     }
 
     /// Shorter lifetimes. Longer ones have no effect.

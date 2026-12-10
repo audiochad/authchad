@@ -662,10 +662,12 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
     }
 
     /// Email identity: the identifier of an account is an email address. A person changes it with a mailed code
-    /// (`me/identifier/start`, then `me/identifier`). The mails are queued as `Mail::Code` and `Mail::Known`.
+    /// (`me/identifier/start`, then `me/identifier`). The mails are queued as `Mail::Code` and `Mail::Known`. An invite for an
+    /// address, and the account that it makes, have the lookup key of the address ([`Config::identifier`]).
     #[must_use]
     pub fn with_email_identity(mut self) -> Self {
         self.email = Some(EmailIdentity::default());
+        self.config.email_identity = true;
         self
     }
 
@@ -677,6 +679,7 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             return Err(Error(auth_chad_core::Code::InvalidRequest));
         }
         self.email = Some(EmailIdentity { signup: Some(settings) });
+        self.config.email_identity = true;
         Ok(self)
     }
 
