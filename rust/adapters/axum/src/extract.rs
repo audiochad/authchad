@@ -1,11 +1,14 @@
+use std::marker::PhantomData;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use auth_chad_api_key::{self as api_key, ApiKeys};
 use auth_chad_core::{
-    Authenticated, Code, Ctx, Draws, Error, Fresh, Level, Once, Store, Subject, Tenant, UnixTime, UserId, shared,
+    Authenticated, Code, Ctx, Draws, EmailProof, Error, Fresh, Level, Once, Store, Subject, Tenant, UnixTime, UserId,
+    shared,
 };
 use auth_chad_dpop::{Proof, Target};
+use auth_chad_email::Checked;
 use auth_chad_session as session;
 use axum::extract::{ConnectInfo, FromRequestParts, OptionalFromRequestParts, Request, State};
 use axum::http::request::Parts;
@@ -19,6 +22,9 @@ use crate::{Refused, RefusedApp, Service};
 pub const COOKIE: &str = "__Host-session";
 /// Browsers refuse `__Host-` cookies without TLS, so local development has another name.
 pub const LOCAL_COOKIE: &str = "session";
+
+/// `<state>:<code>` of an emailed proof.
+const EMAIL_PROOF: &str = "email-proof";
 
 /// A view as another user has its own cookie, beside the person's own.
 const VIEW_COOKIE: &str = "__Host-view";
@@ -160,6 +166,7 @@ pub struct Caller {
     now: UnixTime,
     audience: Arc<str>,
     proof: Option<Proof>,
+    emailed: Option<Result<EmailProof, Refused>>,
     ip: Option<String>,
 }
 
@@ -195,6 +202,18 @@ impl Caller {
 
     pub fn fresh<const SECS: u64>(&self) -> Result<Fresh<SECS>, Refused> {
         Ok(self.first_party()?.fresh::<SECS>(self.now)?)
+    }
+
+    /// A passkey use in the last `SECS` seconds, or an emailed proof of `action`. [`Confirmed`] is the extractor.
+    pub fn confirmed<const SECS: u64>(&self, action: &str) -> Result<Confirmation<SECS>, Refused> {
+        match (self.fresh::<SECS>(), &self.emailed) {
+            (Ok(fresh), _) => Ok(Confirmation::Passkey(fresh)),
+            (Err(Refused(Code::StepUp)), Some(Ok(proof))) if proof.action() == action => {
+                Ok(Confirmation::Email(proof.clone()))
+            }
+            (Err(Refused(Code::StepUp)), Some(Err(e))) => Err(*e),
+            (Err(e), _) => Err(e),
+        }
     }
 
     pub fn connected(&self) -> Result<&Authenticated, Refused> {
@@ -248,6 +267,7 @@ async fn caller<A: Service>(auth: &A, parts: &Parts, here: Result<&Here, Refused
         now: p.now,
         audience: Arc::clone(&p.paths.audience),
         proof: None,
+        emailed: None,
         ip: ip.clone(),
     };
     let here = match here {
@@ -302,6 +322,10 @@ async fn caller<A: Service>(auth: &A, parts: &Parts, here: Result<&Here, Refused
             }
         }
     }
+    found.emailed = match &found.who {
+        Ok(who) => emailed(&p, &ctx, parts, who).await,
+        Err(_) => None,
+    };
     if let Ok(who) = &found.who
         && let Some(view) = who.view()
     {
@@ -311,6 +335,39 @@ async fn caller<A: Service>(auth: &A, parts: &Parts, here: Result<&Here, Refused
         }
     }
     found
+}
+
+/// The emailed proof of a request, if it has one. Its single-use mark is committed here, before any handler runs.
+async fn emailed<A: Service>(
+    p: &crate::Parts<'_, A>,
+    ctx: &Ctx<'_>,
+    parts: &Parts,
+    who: &Authenticated,
+) -> Option<Result<EmailProof, Refused>> {
+    crate::email::links(p).ok()?;
+    let text = match single(&parts.headers, EMAIL_PROOF) {
+        Ok(text) => text?,
+        Err(e) => return Some(Err(e)),
+    };
+    Some(match text.rsplit_once(':') {
+        Some((state, code)) => use_emailed(p.store, ctx, who, state, code).await,
+        None => Err(Refused(Code::InvalidRequest)),
+    })
+}
+
+async fn use_emailed(
+    store: &impl Store,
+    ctx: &Ctx<'_>,
+    who: &Authenticated,
+    state: &str,
+    code: &str,
+) -> Result<EmailProof, Refused> {
+    let checked = auth_chad_email::confirm::check(ctx, store, who, state, code).await?;
+    store.commit(checked.writes).await?;
+    match checked.out {
+        Checked::Right(proof) => Ok(proof),
+        Checked::Wrong => Err(Refused(Code::WrongCode)),
+    }
 }
 
 async fn by_cookie(store: &impl Store, ctx: &Ctx<'_>, value: &str) -> Result<Authenticated, Refused> {
@@ -446,6 +503,47 @@ impl<S: Sync, const SECS: u64> FromRequestParts<S> for FreshLogin<SECS> {
 
     fn from_request_parts(parts: &mut Parts, _: &S) -> impl Future<Output = Result<Self, Refused>> + Send {
         std::future::ready(Caller::of(parts).and_then(Caller::fresh::<SECS>).map(Self))
+    }
+}
+
+/// An action that an emailed proof can confirm, for [`Confirmed`]. `NAME` has 1 to 64 lower-case letters, digits and `_`.
+pub trait Action: Send + Sync + 'static {
+    const NAME: &'static str;
+}
+
+/// How a person confirmed an action.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Confirmation<const SECS: u64> {
+    Passkey(Fresh<SECS>),
+    /// A person without a passkey typed the code of a mail for this action. Single use.
+    Email(EmailProof),
+}
+
+impl<const SECS: u64> Confirmation<SECS> {
+    pub const fn user(&self) -> UserId {
+        match self {
+            Self::Passkey(fresh) => fresh.user(),
+            Self::Email(proof) => proof.user(),
+        }
+    }
+}
+
+/// A passkey use in the last `SECS` seconds, or, for a person without a passkey, an emailed proof of the action `A` in the
+/// header `email-proof`. Otherwise the answer is `step_up_required`. It is weaker than [`FreshLogin`]: name it only for an
+/// action that the mailbox may confirm.
+///
+/// The proof is checked before the handler runs. The account can get its first passkey between the check and the handler's
+/// commit. If the mailbox must not decide the action then, read the passkeys again and require the user's version in that
+/// commit, as `auth_chad_account::delete_confirmed` does.
+#[derive(Clone, Debug)]
+pub struct Confirmed<A, const SECS: u64 = 900>(pub Confirmation<SECS>, PhantomData<fn() -> A>);
+
+impl<S: Sync, A: Action, const SECS: u64> FromRequestParts<S> for Confirmed<A, SECS> {
+    type Rejection = Refused;
+
+    fn from_request_parts(parts: &mut Parts, _: &S) -> impl Future<Output = Result<Self, Refused>> + Send {
+        let found = Caller::of(parts).and_then(|c| c.confirmed::<SECS>(A::NAME));
+        std::future::ready(found.map(|c| Self(c, PhantomData)))
     }
 }
 

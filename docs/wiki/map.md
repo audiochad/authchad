@@ -60,7 +60,7 @@ flowchart TB
 | `auth-chad-webauthn` | format | Verifies passkey registrations and assertions |
 | `auth-chad-jose` | format | A strict subset of JWS, JWK and JWT |
 | `auth-chad-dpop` | format | DPoP proofs and nonces |
-| `auth-chad-signup` | flow | Open, invite-only and external signup |
+| `auth-chad-signup` | flow | Open, invite-only and external signup; the first passkey of an account that has none |
 | `auth-chad-passkey` | flow | Register, log in, add and remove passkeys |
 | `auth-chad-session` | flow | Cookie or key-bound sessions, renewal, fresh login, logout, entering a tenant |
 | `auth-chad-tenant` | flow | Tenants and memberships |
@@ -71,7 +71,7 @@ flowchart TB
 | `auth-chad-oidc` | flow | Identity proof from another provider |
 | `auth-chad-provider` | flow | OAuth for first-party and connected apps |
 | `auth-chad-account` | flow | The account as a whole: deletion, export, disable and enable |
-| `auth-chad-email` | flow | Email identity: a new identifier with an emailed code, open signup with an emailed code |
+| `auth-chad-email` | flow | Email identity: a new identifier with an emailed code, open signup with an emailed code, sign-in by email link, an emailed proof for one action |
 | `auth-chad-e2ee` | flow | End-to-end encryption: identity secrets, envelopes, recovery |
 | `auth-chad-sqlite` | adapter | Store on SQLite |
 | `auth-chad-postgres` | adapter | Store on PostgreSQL |
@@ -94,7 +94,7 @@ flowchart TB
 
 1. `formats` depend on `formats` only. `flows` depend on `formats`. Adapters depend on both.
 2. A flow depends on no other flow, with these exceptions: `signup` and `recovery` use `passkey`; `recovery` and
-   `tenant` use `session` to end sessions; `email` uses `recovery` to queue mail; `account` uses `session` and `device` to disable an account. Shared types are in `core`.
+   `tenant` use `session` to end sessions; `signup` uses `session` and `recovery` for the first passkey of an account; `email` uses `recovery` to queue mail; `account` uses `session` and `device` to disable an account. Shared types are in `core`.
 3. `formats` and `flows` are `no_std` with `alloc`: no async runtime, clock, randomness or environment.
 4. Only adapters name a database, a web framework or an async runtime.
 5. No crate knows an application's domain.

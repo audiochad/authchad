@@ -170,6 +170,8 @@ impl Hooks<MemStore> for App {
             Mail::Notice { to, ready_at } => format!("notice {to} {}", ready_at.0),
             Mail::App { kind, to, data } => format!("{kind} {to} {data}"),
             Mail::Code { to, purpose, code, minutes } => format!("code {purpose} {to} {code} {minutes}"),
+            Mail::SignIn { to, token, code, minutes } => format!("sign_in {to} {token} {code} {minutes}"),
+            Mail::Confirm { to, action, code, minutes } => format!("confirm {to} {action} {code} {minutes}"),
             Mail::Known { to, purpose } => format!("known {purpose} {to}"),
             Mail::Changed { to, new } => format!("changed {to} {new}"),
             Mail::Passkey { to, added } => format!("passkey {to} {added}"),
@@ -1179,6 +1181,7 @@ async fn a_view_changes_no_account() {
     let me = s.call("GET", "/auth/session", &both, json!(null)).await.body;
     assert_eq!(me["view"], json!({ "by": admin.user, "read_only": false }));
     assert_eq!(me["proved_at"], json!(null));
+    assert_eq!(me.get("method"), Some(&json!(null)), "always in the answer");
     for (method, path, body) in [
         ("POST", "/mine", json!({})),
         ("POST", "/delete", json!({})),
@@ -1216,6 +1219,7 @@ async fn a_view_changes_no_account() {
 
     let rows = s.call("GET", "/auth/sessions", &jane.cookie, json!(null)).await.body;
     let seen = rows.as_array().unwrap().iter().find(|r| r["view"] == true).unwrap();
+    assert_eq!(seen.get("method"), Some(&json!(null)), "always in the answer");
     let events = s.call("GET", "/auth/events", &jane.cookie, json!(null)).await.body;
     let viewed = events.as_array().unwrap().iter().find(|e| e["action"] == "viewed").unwrap();
     assert_eq!(viewed["target"], json!(admin.user), "the user sees who");

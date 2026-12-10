@@ -23,5 +23,6 @@ Draft 0, profile `AC1`. The key words MUST, MUST NOT, SHOULD and MAY are used as
 | [16-encrypted-sync](16-encrypted-sync.md) | Draft, not built: an encrypted keyring and log for each user |
 | [17-email-identity](17-email-identity.md) | Email addresses as identifiers, emailed codes (optional) |
 | [18-account](18-account.md) | Deleting and exporting an account |
+| [19-email-links](19-email-links.md) | Sign-in by email link, without a passkey (optional) |
 
 Values marked † are proposals that need a review before the profile is final.

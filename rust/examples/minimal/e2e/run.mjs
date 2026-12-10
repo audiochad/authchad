@@ -1,5 +1,6 @@
 // Drives an example in headless Chromium with a virtual passkey: `run.mjs`, `run.mjs loco`, or `run.mjs js` for the
-// page of the TypeScript client (build `js/client` first) with cookies, DPoP and end-to-end encryption. Needs no packages.
+// page of the TypeScript client (build `js/client` first) with cookies, DPoP and end-to-end encryption, or `run.mjs links`
+// for sign-in by email link. Needs no packages.
 import { spawn } from "node:child_process";
 import { cpSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
@@ -11,6 +12,9 @@ import assert from "node:assert/strict";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const loco = process.argv[2] === "loco";
 const js = process.argv[2] === "js";
+const links = process.argv[2] === "links";
+/** What the server printed: with email links, its mails. */
+let printed = "";
 const children = [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // A server that stops when the run did not stop it ends the run: the page would talk to nothing, or to the server of
@@ -39,7 +43,8 @@ function server(extra = {}) {
   if (loco) cpSync(join(root, "loco/example/config"), join(cwd, "config"), { recursive: true });
   const env = { ...process.env, AUTH_CHAD_MASTER: Buffer.alloc(32, 1).toString("base64url"), MINIMAL_PORT: String(port), ...extra };
   const [bin, args] = loco ? ["loco/target/debug/example-loco", ["start"]] : [process.env.MINIMAL_BIN ?? "target/debug/example-minimal", []];
-  const child = spawn(resolve(root, bin), args, { cwd, env, stdio: "inherit" });
+  const child = spawn(resolve(root, bin), args, { cwd, env, stdio: ["inherit", links ? "pipe" : "inherit", "inherit"] });
+  child.stdout?.on("data", (d) => (printed += d));
   child.once("exit", (code, signal) => { if (!child.stopping) died = new Error(`the server stopped: ${signal ?? code}`); });
   children.push(child);
   return child;
@@ -54,7 +59,7 @@ async function stop(child) {
 }
 
 try {
-  let running = server();
+  let running = server(links ? { MINIMAL_LINKS: "1" } : {});
   await until("server", async () => (await fetch(url)).ok);
   const flags = ["--headless=new", "--remote-debugging-port=0", "--no-first-run", "--no-sandbox", `--user-data-dir=${join(dir, "chrome")}`, "about:blank"];
   children.push(spawn(process.env.CHROMIUM ?? "chromium", flags, { stdio: "ignore", env: { ...process.env, TMPDIR: dir } }));
@@ -124,6 +129,83 @@ try {
     }
     console.log("all ok");
     process.exitCode = 0;
+  } else if (links) {
+    const type = (id, text) => evaluate(`document.querySelector("${id}").value = ${JSON.stringify(text)}`);
+    const submit = (id) => evaluate(`document.querySelector("${id}").requestSubmit()`);
+    const mail = async (to, pattern) => {
+      const found = await until(`a mail to ${to}`, () => printed.match(new RegExp(`mail to ${to}: ${pattern}`)));
+      printed = "";
+      return found;
+    };
+    const signIn = (to) => mail(to, "open (\\S+) or type (\\w{8})");
+    const confirm = async (to) => {
+      const [, code] = await mail(to, "type (\\w{8}) to confirm");
+      await type("#typed", code);
+      await submit("#code");
+    };
+    const open = async (to) => {
+      await send("Page.navigate", { url: "about:blank" });
+      await until("blank", async () => (await evaluate("location.href")) === "about:blank");
+      await send("Page.navigate", { url: to });
+    };
+    const askFor = async (address) => {
+      await type("#address", address);
+      await submit("#ask");
+      await shows("a mail is on its way");
+    };
+    // The link, in the browser that asked. Opening it does nothing.
+    await open(`${url}sign-in`);
+    await shows("logged out");
+    await askFor("jane@example.com");
+    const [, link] = await signIn("jane@example.com");
+    await open(link);
+    await shows("logged out");
+    assert.equal(await evaluate("location.hash"), "", "the token left the address bar");
+    await submit("#link");
+    await shows("by email_link");
+    const hello = (await out()).split(" by ")[0];
+    await click("#logout");
+    await shows("logged out");
+    // The code, then the first passkey, which replaces the link.
+    await askFor("jane@example.com");
+    const [, , code] = await signIn("jane@example.com");
+    await type("#typed", `${code.slice(0, 4)} ${code.slice(4).toLowerCase()}`);
+    await submit("#code");
+    await shows(`${hello} by email_link`);
+    await click("#add");
+    await shows("Type the code");
+    await confirm("jane@example.com");
+    await shows("your recovery key: ");
+    await click("#logout");
+    await shows("logged out");
+    await click("#login");
+    await shows(`${hello} by passkey`);
+    await click("#logout");
+    await shows("logged out");
+    // A link that another browser asked for needs the typed address. Then the account goes, with a mail.
+    const body = JSON.stringify({ address: "bob@example.com" });
+    const elsewhere = { method: "POST", headers: { "content-type": "application/json", origin: url.slice(0, -1) }, body };
+    assert.equal((await fetch(`${url}auth/sign-in/email`, elsewhere)).status, 200);
+    const [, foreign] = await signIn("bob@example.com");
+    await open(foreign);
+    await shows("logged out");
+    await submit("#link");
+    await shows("Type your email address");
+    await type("#address", "jane@example.com");
+    await evaluate("document.querySelector('#out').textContent = ''");
+    await submit("#link");
+    await shows("Type your email address");
+    assert.equal(await cookies(), 0, "another address does not open the link");
+    await type("#address", "bob@example.com");
+    await submit("#link");
+    await shows("by email_link");
+    assert.ok(!(await out()).startsWith(hello), "another account");
+    await evaluate(`window.prompt = () => "bob@example.com"`);
+    await click("#delete");
+    await shows("Type the code");
+    await confirm("bob@example.com");
+    await shows("logged out");
+    console.log("all ok");
   } else {
   await send("Page.navigate", { url });
   await shows("logged out");

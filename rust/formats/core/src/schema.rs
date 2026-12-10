@@ -4,13 +4,15 @@ use core::fmt::Write as _;
 
 use crate::row::Row as _;
 use crate::row::{Kind, Table};
-use crate::rows::{CORE, DeviceRequest, Envelope, FeatureRow, Lease, Limit, Membership, Place, RecoveryKey, TenantRow};
+use crate::rows::{
+    CORE, DeviceRequest, Envelope, FeatureRow, Lease, Limit, Membership, Place, RecoveryKey, Session, TenantRow,
+};
 
 /// Version of the core schema.
-pub const VERSION: u32 = 9;
+pub const VERSION: u32 = 10;
 
 /// A migration of the core: from a version to [`VERSION`], the tables and the nullable columns that it adds, then the
-/// values that it sets in existing rows.
+/// values that it sets in existing rows. Each one also adds [`REQUIRED`].
 struct Migration {
     from: u32,
     tables: &'static [&'static Table],
@@ -25,6 +27,10 @@ struct Mark {
     value: &'static str,
     filter: &'static str,
 }
+
+/// Columns that cannot be null, with the value of the rows from before. The value stays the column's default in an upgraded
+/// database, so that a server of the version before can still insert rows during a deploy.
+const REQUIRED: &[(&Table, &str, &str)] = &[(Session::TABLE, "method", "passkey")];
 
 const ENC_KEY: (&Table, &str) = (DeviceRequest::TABLE, "enc_key");
 const ENC_SUITE: (&Table, &str) = (DeviceRequest::TABLE, "enc_suite");
@@ -49,6 +55,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration { from: 6, tables: &[], columns: &[ENC_KEY, ENC_SUITE, SUITE, MLDSA, MLDSA_ADDED], marks: OLD_SUITES },
     Migration { from: 7, tables: &[], columns: &[ENC_SUITE, SUITE, MLDSA, MLDSA_ADDED], marks: OLD_SUITES },
     Migration { from: 8, tables: &[], columns: &[MLDSA, MLDSA_ADDED], marks: &[] },
+    Migration { from: 9, tables: &[], columns: &[], marks: &[] },
 ];
 
 /// An optional group of tables. An application adds it when it uses it, and never removes it.
@@ -211,6 +218,11 @@ pub fn upgrade(dialect: Dialect, place: &str, prefix: &Prefix, from: u32) -> Opt
         let kind = dialect.kind(column.kind);
         writeln!(out, "ALTER TABLE {place}\"{}\" ADD COLUMN \"{name}\" {kind};", prefix.name(table.name)).ok();
     }
+    for (table, name, value) in REQUIRED {
+        let column = table.columns.iter().find(|c| c.name == *name && !c.null)?;
+        let (kind, table) = (dialect.kind(column.kind), prefix.name(table.name));
+        writeln!(out, "ALTER TABLE {place}\"{table}\" ADD COLUMN \"{name}\" {kind} NOT NULL DEFAULT '{value}';").ok();
+    }
     for m in step.marks {
         let (table, column, value, filter) = (prefix.name(m.table.name), m.column, m.value, m.filter);
         writeln!(out, "UPDATE {place}\"{table}\" SET \"{column}\" = '{value}' WHERE {filter};").ok();
@@ -260,12 +272,12 @@ mod tests {
                 && up.contains("\"auth_leases\"")
                 && up.contains("\"auth_features\"")
         );
-        assert!(!up.contains("\"auth_tenants\"") && !up.contains("\"auth_users\"") && up.ends_with("= 9;\n"));
+        assert!(!up.contains("\"auth_tenants\"") && !up.contains("\"auth_users\"") && up.ends_with("= 10;\n"));
         let column = "ALTER TABLE \"auth_device_requests\" ADD COLUMN \"enc_key\" BLOB;";
         assert!(up.contains(column));
         let six = upgrade(Dialect::Postgres, "\"s\".", &Prefix::default(), 6).unwrap_or_default();
         assert!(six.contains("ALTER TABLE \"s\".\"auth_device_requests\" ADD COLUMN \"enc_key\" BYTEA;"));
-        assert!(!six.contains("CREATE TABLE") && six.ends_with("= 9;\n"));
+        assert!(!six.contains("CREATE TABLE") && six.ends_with("= 10;\n"));
         let seven = upgrade(Dialect::Sqlite, "", &Prefix::default(), 7).unwrap_or_default();
         assert!(!seven.contains("\"enc_key\" BLOB") && seven.contains("ADD COLUMN \"enc_suite\" TEXT;"));
         assert!(seven.contains("ALTER TABLE \"auth_envelopes\" ADD COLUMN \"suite\" TEXT;"));
@@ -276,9 +288,13 @@ mod tests {
         }
         let eight = upgrade(Dialect::Sqlite, "", &Prefix::default(), 8).unwrap_or_default();
         assert!(eight.contains("ALTER TABLE \"auth_recovery_keys\" ADD COLUMN \"mldsa\" BLOB;"));
-        assert!(eight.contains("ADD COLUMN \"mldsa_added\" INTEGER;") && eight.ends_with("= 9;\n"));
+        assert!(eight.contains("ADD COLUMN \"mldsa_added\" INTEGER;") && eight.ends_with("= 10;\n"));
         assert!(!eight.contains("suite") && !eight.contains("enc_key"), "only the columns of version 9");
-        for none in [0, 3, 5, 9, 10] {
+        let nine = upgrade(Dialect::Postgres, "\"s\".", &Prefix::default(), 9).unwrap_or_default();
+        let method = "ALTER TABLE \"s\".\"auth_sessions\" ADD COLUMN \"method\" TEXT NOT NULL DEFAULT 'passkey';\n";
+        assert_eq!(nine, format!("{method}UPDATE \"s\".\"auth_meta\" SET \"version\" = 10;\n"));
+        assert!([&up, &six, &seven, &eight].iter().all(|from| from.matches("\"method\" TEXT NOT NULL").count() == 1));
+        for none in [0, 3, 5, 10, 11] {
             assert_eq!(upgrade(Dialect::Postgres, "", &Prefix::default(), none), None, "{none}");
         }
     }

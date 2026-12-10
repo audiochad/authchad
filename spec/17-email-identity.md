@@ -2,7 +2,8 @@
 
 An application MAY make the identifier of an account an email address. The library then checks addresses, gives each a
 lookup key, and proves a new address with an emailed code. An application without email identity uses none of this. An
-address is a contact and a lookup key: it never logs anyone in and never recovers an account.
+address is a contact and a lookup key. It logs nobody in and recovers no account, unless the application turns on
+sign-in by email link ([19](19-email-links.md)).
 
 ## Addresses
 
@@ -11,7 +12,8 @@ address is a contact and a lookup key: it never logs anyone in and never recover
 - One `@`, a local part of 1 to 64 bytes that does not start or end with `.`, a domain with a dot and no empty or
   hyphen-edged label, at most 254 bytes, no space, control or quoting character.
 - The address as written keeps its local part, with the domain in lower case. The **lookup key** is the whole address
-  in ASCII lower case. The identifier of the account is the lookup key; uniqueness and lookups use it.
+  in ASCII lower case. The identifier of the account is the lookup key; uniqueness and lookups use it. An identifier
+  from before email identity can be an address as written: the application changes it to the key before it turns this on.
 - An identifier is set only from a proved address: an emailed code, or an invite that names it. A signup that gives an
   identifier of its own, without an invite that names one, is refused (`invalid_request`). A signup without an
   identifier makes an account without one, which can prove an address later.
@@ -25,7 +27,8 @@ JSON of the account, the address, the challenge and the expiry, with a MAC under
 - A code works for 10 minutes†, once. The state's challenge is marked as used ([10](10-storage.md#shared-state)) when a
   code is checked, right or wrong: a wrong code uses the state up, and the person asks for a new code.
 - Codes are compared in constant time, after trimming spaces.
-- If another account has the address, the answer is a state of the same form and the mail to the address has no code.
+- If another account has the address, the answer is a state of the same form and the mail has no code. It goes to
+  the address that the account has.
   Every code for that state is wrong. The answer tells nobody whether the address has an account.
 
 ## Limits
@@ -40,7 +43,10 @@ The client address counts an IPv6 client by its /64 ([10](10-storage.md#shared-s
 | Codes to one address from all clients in a day | 30 | `too_many_codes` |
 | Wrong codes for one address from one client in a day; after them, that client gets no code for the address | 5 | `too_many_codes` |
 
-A refused request writes nothing.
+A refused request writes nothing. The limits of codes also hold for requests at the same moment: each code takes one
+numbered place of its window in the commit that queues the mail. Of two codes that take the same place, one commit fails
+with `conflict`. The limits for a whole server, a domain and a client address, and of wrong codes, can be passed by the
+requests that run at the same moment.
 
 ## A new identifier
 
@@ -87,5 +93,5 @@ domain raises `per_domain_per_hour` and `per_hour`, or puts a bot check in front
 ## Mail
 
 The library's mail kinds are `email_code` (data `<purpose> <code> <minutes>`, a secret), `email_known` (data
-`<purpose>`), with the purpose `identifier` or `signup`, and `email_changed` (data: the new address, shortened). An
-application MAY queue its own kinds instead.
+`<purpose>`), with the purpose `identifier`, `signup` or `sign_in` (`email_known` only), and `email_changed` (data: the new address, shortened). An
+application MAY queue its own kinds instead. [19](19-email-links.md#mail) adds `email_sign_in` and `email_confirm`.

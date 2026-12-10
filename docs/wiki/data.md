@@ -38,7 +38,7 @@ erDiagram
 
 | Table | One row is | Notes |
 |---|---|---|
-| `sessions` | A login | Tenant, kind (`browser`, `cookie`, `native`), key thumbprint, last passkey use, expiry |
+| `sessions` | A login | Tenant, kind (`browser`, `cookie`, `native`), key thumbprint, `method` (`passkey` or `email_link`), the ID of the passkey (empty without one), last passkey use (0: none), expiry |
 | `tokens` | An access, cookie, refresh or connected-app token | Stored as a hash. A used refresh token stays, so reuse is detected |
 | `devices` | An approved CLI, app or machine | Public key, kind (`user` or `machine`), scope, your `data` |
 | `device_requests` | A device waiting for approval, or an approved device that asks to be approved again | User code (hash), address, state, with e2ee the device's encryption key (`enc_key`) and its suite (`enc_suite`: `xwing` or `x25519`) |
@@ -50,7 +50,7 @@ erDiagram
 |---|---|---|
 | `clients` | A connected app | Redirect URIs, keys |
 | `grants` | A user's consent to an app | Scope, audience, the key it is bound to |
-| `codes` | An authorization code, a pushed request, or a code to enter a tenant | Hash, single use |
+| `codes` | An authorization code, a pushed request, a code to enter a tenant, or an emailed sign-in link | Hash, single use |
 
 ### Account recovery
 
@@ -88,7 +88,8 @@ Run `auth-chad schema sqlite --with tenants` to print the SQL.
 | `Stored<T>` | A row and its version | The store, on a read |
 | `Write` | A change with its condition | A flow, or your code |
 | `Decision<T>` | `out` and `writes` | A flow |
-| `Authenticated` | Who, tenant, level, binding, session, device, last passkey use, scopes | The library only |
+| `Authenticated` | Who, tenant, level, binding, session, its method, device, last passkey use, scopes | The library only |
+| `EmailProof` | User, session, action | The library only |
 | `Refused` | A refusal code, sent as `{"error": "<code>"}` | Extractors and routes |
 
 ```rust

@@ -2,7 +2,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::row::{Row, Table};
-use crate::{DeviceId, GrantId, KeyId, SessionId, Tenant, UnixTime, UserId, table, text_enum};
+use crate::{DeviceId, GrantId, KeyId, Method, SessionId, Tenant, UnixTime, UserId, table, text_enum};
 
 table! {
     /// Names and profile data belong to the application.
@@ -42,9 +42,13 @@ table! {
         kind: SessionKind,
         /// Thumbprint of the session's key.
         jkt: Option<[u8; 32]>,
+        /// How the person opened it.
+        method: Method,
+        /// The ID of the passkey, for [`Method::Passkey`]. Empty for a session that was opened without one.
         credential: Vec<u8>,
         created: UnixTime,
         renewed: UnixTime,
+        /// The last passkey use. 0: none yet.
         proved_at: UnixTime,
         /// The session of the person who views as this user. This session ends with it.
         parent: Option<SessionId>,
@@ -276,17 +280,18 @@ table! {
     }
 }
 
-text_enum! { CodeKind { Request => "request", Code => "code", Enter => "enter" } }
+text_enum! { CodeKind { Request => "request", Code => "code", Enter => "enter", SignIn => "sign_in" } }
 
 table! {
-    /// Pushed authorization requests, authorization codes, and codes that enter a tenant on its own host.
+    /// Pushed authorization requests, authorization codes, codes that enter a tenant on its own host, and emailed
+    /// sign-in links.
     AuthCode = "codes", unique(), index(user, expires) {
         key { hash: [u8; 32] }
         kind: CodeKind,
         tenant: Tenant,
         user: Option<UserId>,
         client: String,
-        /// The request, as JSON.
+        /// The request, as JSON. For a sign-in link, the address.
         data: String,
         /// Set when the code was used, so that reuse revokes the grant.
         grant: Option<GrantId>,

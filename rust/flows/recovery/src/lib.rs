@@ -15,7 +15,7 @@ use auth_chad_core::rows::{
     RecoveryMethod, Session, Token, User,
 };
 use auth_chad_core::{
-    Authenticated, Clock, Code, CommitError, Ctx, Decision, Draws, Error, Fresh, Proved, Reader, Store, Stored,
+    Authenticated, Clock, Code, CommitError, Ctx, Decision, Draws, Error, Fresh, Method, Proved, Reader, Store, Stored,
     UnixTime, UserId, Write, shared, token_hash,
 };
 use auth_chad_keys::{MlDsa65Key, MlDsa65Signer, PublicKey, SigningKey};
@@ -33,6 +33,10 @@ pub const EMAIL_CODE: &str = "email_code";
 pub const EMAIL_KNOWN: &str = "email_known";
 /// A notice to the old address of an account whose address changed: `data` is the new address, shortened.
 pub const EMAIL_CHANGED: &str = "email_changed";
+/// A sign-in link and its code: `data` is `<token> <code> <minutes>`, and a secret.
+pub const EMAIL_SIGN_IN: &str = "email_sign_in";
+/// A code that confirms an action: `data` is `<action> <code> <minutes>`, and a secret.
+pub const EMAIL_CONFIRM: &str = "email_confirm";
 pub use auth_chad_core::outbox::PASSKEY_CHANGED;
 
 async fn active(reader: &impl Reader, user: UserId) -> Result<Stored<User>, Error> {
@@ -56,8 +60,14 @@ pub enum Mail<'a> {
     Notice { to: &'a str, ready_at: UnixTime },
     /// A code that proves `to`, for `purpose` (`identifier` or `signup`). `code` is a secret.
     Code { to: &'a str, purpose: &'a str, code: &'a str, minutes: u64 },
-    /// `to` has an account, so the mail for `purpose` has no code: for `signup` it says how to log in, for
-    /// `identifier` that the address belongs to an account.
+    /// Sign-in by email link. Both are secrets. `token` is for a link to a page with a button, after the `#` of its
+    /// address. `code` is for the application that asked, for example on another device.
+    SignIn { to: &'a str, token: &'a str, code: &'a str, minutes: u64 },
+    /// A person without a passkey confirms `action`, a name such as `delete_account`. Say what the action does: a thief
+    /// of the session can ask for this mail. `code` is a secret.
+    Confirm { to: &'a str, action: &'a str, code: &'a str, minutes: u64 },
+    /// `to` has an account, so the mail for `purpose` has no code: for `signup` and `sign_in` it says how to log in, for
+    /// `identifier` that the address belongs to an account. `sign_in` is an account that logs in with its passkey.
     Known { to: &'a str, purpose: &'a str },
     /// The account of `to` now has another address, shortened in `new` (for example `j…@example.org`). No link.
     Changed { to: &'a str, new: &'a str },
@@ -72,14 +82,24 @@ pub trait Mailer: Sync {
     fn send(&self, mail: Mail<'_>) -> impl Future<Output = bool> + Send;
 }
 
+/// The data of a mail with a code: two words and the minutes.
+fn three(data: &str) -> Option<(&str, &str, u64)> {
+    let mut parts = data.splitn(3, ' ');
+    Some((parts.next()?, parts.next()?, parts.next()?.parse().ok()?))
+}
+
 fn read(row: &Outbox) -> Option<Mail<'_>> {
     match row.kind.as_str() {
         RECOVERY_LINK => Some(Mail::Link { to: &row.to, token: &row.data }),
         RECOVERY_NOTICE => Some(Mail::Notice { to: &row.to, ready_at: UnixTime(row.data.parse().ok()?) }),
         EMAIL_CODE => {
-            let mut parts = row.data.splitn(3, ' ');
-            let (purpose, code, minutes) = (parts.next()?, parts.next()?, parts.next()?.parse().ok()?);
-            Some(Mail::Code { to: &row.to, purpose, code, minutes })
+            three(&row.data).map(|(purpose, code, minutes)| Mail::Code { to: &row.to, purpose, code, minutes })
+        }
+        EMAIL_SIGN_IN => {
+            three(&row.data).map(|(token, code, minutes)| Mail::SignIn { to: &row.to, token, code, minutes })
+        }
+        EMAIL_CONFIRM => {
+            three(&row.data).map(|(action, code, minutes)| Mail::Confirm { to: &row.to, action, code, minutes })
         }
         EMAIL_KNOWN => Some(Mail::Known { to: &row.to, purpose: &row.data }),
         EMAIL_CHANGED => Some(Mail::Changed { to: &row.to, new: &row.data }),
@@ -299,7 +319,7 @@ pub async fn complete(
 }
 
 /// Undoes a recovery, with a passkey that is older than it. The answer lists the devices that it revoked. Everything that was added since then goes: passkeys and their
-/// sessions, devices, connected apps, API keys, external identities, a recovery key and the envelopes of the identity
+/// sessions, sessions that were opened without a passkey, devices, connected apps, API keys, external identities, a recovery key and the envelopes of the identity
 /// key that were sealed since.
 pub async fn undo(
     ctx: &Ctx<'_>,
@@ -326,6 +346,12 @@ pub async fn undo(
             writes.push(s.delete());
         }
         writes.push(passkey.delete());
+    }
+    for s in reader.find_by::<Session>("user", user.store()).await? {
+        if s.row.method != Method::Passkey && s.row.created >= at {
+            writes.push(Write::delete_where::<Token>("session", s.row.id.store()));
+            writes.push(s.delete());
+        }
     }
     let devices = reader.find_by::<Device>("user", user.store()).await?;
     let mut revoked = Vec::new();

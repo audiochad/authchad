@@ -366,3 +366,46 @@ async fn an_x25519_device_is_approved_again_and_moves_to_xwing() {
     assert_eq!(*laptop.device_secret(&new).await.unwrap().unwrap(), *secret, "the new key opens it");
     assert_eq!(laptop.device_secret(&old).await.err(), Some(Error::Key), "the old envelope is gone");
 }
+
+/// Keeps the mailed codes.
+#[derive(Clone, Default)]
+struct Mails(Arc<Mutex<Vec<String>>>);
+
+impl auth_chad_axum::Hooks<MemStore> for Mails {
+    async fn send(&self, mail: auth_chad_axum::Mail<'_>) -> bool {
+        use auth_chad_axum::Mail;
+        if let Mail::SignIn { code, .. } | Mail::Confirm { code, .. } = mail {
+            self.0.lock().unwrap().push(code.to_owned());
+        }
+        true
+    }
+}
+
+#[tokio::test]
+async fn a_native_client_signs_in_with_a_mailed_code_and_confirms_an_action() {
+    let links = auth_chad_core::EmailLinks { new_accounts: true, delete_account: true, ..Default::default() };
+    let mut config = Config::new(NAMESPACE, ISSUER, RP_ID, "Test", &[ORIGIN]).unwrap().with_email_links(links);
+    config.policy.signup = vec![auth_chad_core::config::SignupMode::App];
+    let (clock, mails) = (FakeClock::default(), Mails::default());
+    let auth = Auth::new(config, &[1; 32], MemStore::default()).unwrap().with_hooks(mails.clone());
+    let auth = auth.with_email_identity().with_account_deletion().with_sources(clock.clone(), SeqDraws::default());
+    let auth = Arc::new(auth);
+    let key = SigningKey::ed25519(&[7; 32]);
+    let mut client = Client::new(Local(auth.router()), clock, SeqDraws::default(), ISSUER, NAMESPACE, key);
+    let sent = client.sign_in_by_email("jane@example.com").await.unwrap();
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    auth_chad_axum::work(auth.as_ref()).await.unwrap();
+    let code = mails.0.lock().unwrap().pop().unwrap();
+    client.sign_in_with_code(&sent.state, &code, serde_json::Value::Null).await.unwrap();
+    assert!(client.token().is_some(), "bound to the key of the client");
+    let body = br#"{"confirm":"jane@example.com"}"#;
+    let refused = client.call_with("POST", "/auth/me/delete", &[], Some(body)).await;
+    assert!(matches!(refused, Err(Error::StepUp)));
+    let sent = client.confirm_by_email("delete_account").await.unwrap();
+    auth_chad_axum::work(auth.as_ref()).await.unwrap();
+    let code = mails.0.lock().unwrap().pop().unwrap();
+    let proof = [("email-proof", format!("{}:{code}", sent.state))];
+    assert_eq!(client.call_with("POST", "/auth/me/delete", &proof, Some(body)).await.unwrap().status, 204);
+}

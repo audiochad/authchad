@@ -1,13 +1,39 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use auth_chad::axum::{Auth, FirstParty, FreshLogin};
+use auth_chad::axum::{Auth, FirstParty, FreshLogin, Hooks, Mail};
+use auth_chad::core::EmailLinks;
+use auth_chad::core::config::SignupMode;
 use auth_chad::sqlite::SqliteStore;
 use auth_chad::{Config, Prefix, UnixTime};
 use axum::extract::Path as UrlPath;
 use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
+use tokio::io::AsyncWriteExt as _;
+
+/// Prints each mail, for a test of the page on this computer. A real application sends it, and logs no secret.
+struct Terminal {
+    url: String,
+}
+
+impl Hooks<SqliteStore> for Terminal {
+    async fn send(&self, mail: Mail<'_>) -> bool {
+        let text = match mail {
+            Mail::SignIn { to, token, code, minutes } => {
+                format!("mail to {to}: open {}/sign-in#token={token} or type {code}, {minutes} minutes\n", self.url)
+            }
+            Mail::Confirm { to, action, code, minutes } => {
+                format!("mail to {to}: type {code} to confirm {action}, {minutes} minutes\n")
+            }
+            Mail::Known { to, .. } => format!("mail to {to}: log in with your passkey\n"),
+            Mail::Passkey { to, .. } => format!("mail to {to}: your passkeys changed\n"),
+            _ => return false,
+        };
+        let mut terminal = tokio::io::stdout();
+        terminal.write_all(text.as_bytes()).await.is_ok() && terminal.flush().await.is_ok()
+    }
+}
 
 async fn home() -> Html<&'static str> {
     Html(include_str!("index.html"))
@@ -51,12 +77,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let url = format!("http://localhost:{port}");
     // Both clients send the composite recovery key verifier, so the example refuses one of Ed25519 only.
-    let config =
+    let mut config =
         Config::new("minimal/v1", &url, "localhost", "Minimal", &[&url])?.with_ed25519_verifier_until(UnixTime(1));
+    // `MINIMAL_LINKS=1`: people can sign in with a mail, at `/sign-in`. The mails are in the terminal.
+    let links = std::env::var_os("MINIMAL_LINKS").is_some();
+    if links {
+        config.policy.signup.push(SignupMode::App);
+        config =
+            config.with_email_links(EmailLinks { new_accounts: true, delete_account: true, ..EmailLinks::default() });
+    }
     let store = SqliteStore::create(Path::new("minimal.db"), &Prefix::default(), 4, &[])?;
     let mut master = [0; 32];
     getrandom::fill(&mut master).map_err(|e| e.to_string())?;
-    let auth = Auth::new(config, &master, store)?;
+    let auth = Auth::new(config, &master, store)?.with_hooks(Terminal { url });
+    let auth = if links { auth.with_email_identity().with_account_deletion() } else { auth };
     // `MINIMAL_E2EE=1`: end-to-end encryption, for the page of the TypeScript client.
     let auth = Arc::new(if std::env::var_os("MINIMAL_E2EE").is_some() { auth.with_e2ee() } else { auth });
     auth.check_tables().await?;
@@ -64,11 +98,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tokio::spawn(async move {
         loop {
             auth_chad::axum::work(worker.as_ref()).await.ok();
-            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
     });
     let mut app =
         axum::Router::new().route("/", get(home)).route("/secret", get(secret)).route("/danger", post(danger));
+    if links {
+        app = app.route("/sign-in", get(async || Html(include_str!("sign-in.html"))));
+    }
     // `MINIMAL_JS=../js`: the TypeScript client and its example page, at `/js/examples/minimal/index.html`.
     if let Some(dir) = std::env::var_os("MINIMAL_JS") {
         let root = Arc::new(PathBuf::from(dir));

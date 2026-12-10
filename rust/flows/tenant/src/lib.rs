@@ -103,7 +103,8 @@ pub async fn accept(
     let found = reader.get::<Invite>(&[token_hash(token).store()]).await?;
     let found = found.filter(|i| i.row.tenant == ctx.tenant && i.row.expires > ctx.now).ok_or(Code::NotFound)?;
     let u = active_user(reader, user).await?;
-    if found.row.identifier.is_some() && found.row.identifier != u.row.identifier {
+    let named = found.row.identifier.as_deref().map(|i| ctx.config.identifier(i));
+    if named.is_some() && named != u.row.identifier.as_deref().map(|i| ctx.config.identifier(i)) {
         return Err(Code::Forbidden.into());
     }
     if reader.get::<Membership>(&[ctx.tenant.store(), user.store()]).await?.is_some() {

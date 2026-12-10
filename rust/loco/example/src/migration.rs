@@ -7,7 +7,7 @@ pub struct Migrator;
 #[async_trait::async_trait]
 impl MigratorTrait for Migrator {
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        vec![Box::new(Auth), Box::new(Tables), Box::new(AuthUpgrade)]
+        vec![Box::new(Auth), Box::new(Tables), Box::new(AuthUpgrade), Box::new(AuthMethod)]
     }
 }
 
@@ -41,6 +41,23 @@ impl MigrationTrait for AuthUpgrade {
     async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
         let prefix = Prefix::new("auth_").map_err(|e| DbErr::Custom(e.to_string()))?;
         auth_chad::sea_orm::upgrade(m.get_connection(), &prefix, &[]).await.map_err(|e| DbErr::Custom(e.to_string()))
+    }
+}
+
+/// Schema version 10: the method of a session. A migration that ran does not run again, so each release that changes the
+/// schema needs its own.
+struct AuthMethod;
+
+impl MigrationName for AuthMethod {
+    fn name(&self) -> &'static str {
+        "m20261209_000004_auth_chad_upgrade"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for AuthMethod {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        AuthUpgrade.up(m).await
     }
 }
 

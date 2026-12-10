@@ -11,11 +11,11 @@ export class AuthError extends Error {
   }
 }
 
-export async function call(method, path, body) {
+export async function call(method, path, body, headers = {}) {
   const res = await fetch(BASE + path, {
     method,
     credentials: "same-origin",
-    headers: body === undefined ? {} : { "content-type": "application/json" },
+    headers: body === undefined ? headers : { ...headers, "content-type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (res.status === 204 || res.status === 201 || res.status === 202) return null;
@@ -64,15 +64,19 @@ async function get(o) {
 // text, which the server never sees. Show it once.
 export async function signup({ displayName, identifier, invite, external }) {
   const options = await call("POST", "signup/start", { display_name: displayName, identifier, invite, external });
-  if (!options.recovery_key) return call("POST", "signup/finish", await create(options));
+  return finishNew("signup/finish", options);
+}
+
+async function finishNew(path, options) {
+  if (!options.recovery_key) return call("POST", path, await create(options));
   // The verifier comes before the passkey: a failure here leaves no passkey without an account.
   const key = crypto.getRandomValues(new Uint8Array(32));
   try {
     const { verifier, verifier_mldsa } = await verifiers(options.namespace, key);
     const text = await keyText(key);
     const body = await create(options);
-    const session = await call("POST", "signup/finish", { ...body, recovery_verifier: verifier, recovery_verifier_mldsa: verifier_mldsa });
-    return { ...session, recovery_key: text };
+    const answer = await call("POST", path, { ...body, recovery_verifier: verifier, recovery_verifier_mldsa: verifier_mldsa });
+    return { ...answer, recovery_key: text };
   } finally {
     key.fill(0);
   }
@@ -89,10 +93,33 @@ export async function stepUp(action) {
   return call("POST", "step-up/finish", { action, ...answer });
 }
 
-export async function addPasskey({ userName, displayName }) {
-  const options = await call("POST", "passkeys/start", { user_name: userName, display_name: displayName });
-  return call("POST", "passkeys", await create(options));
+// Adds a passkey. Needs a recent passkey. The first one of an account takes `proof`, the `{ state, code }` of
+// `confirmByEmail("add_passkey")`. A new session then replaces this one, and the answer can have a `recovery_key` to show once, as at a signup.
+export async function addPasskey({ userName, displayName, proof }) {
+  const options = await call("POST", "passkeys/start", { user_name: userName, display_name: displayName }, proofHeaders(proof));
+  return finishNew("passkeys", options);
 }
+
+// Sign-in by email link, if the application has it. The answer has a `state`, the same for every address: keep it for the
+// next step, for example in `localStorage`.
+export const signInByEmail = (address) => call("POST", "sign-in/email", { address });
+
+// Uses the link of the mail. Call it from a click, not when the page opens: mail scanners open links. Without the `state`
+// of this browser, and after `unconfirmed`, let the person type the `address`. Never take it from the link.
+export const signInWithLink = ({ token, state, address, app }) => call("POST", "sign-in/email/finish", { token, state, address, app });
+
+// Uses the code of the mail, where the person asked for it. A wrong code uses the state up.
+export const signInWithCode = ({ state, code, app }) => call("POST", "sign-in/email/finish", { state, code, app });
+
+// Mails a code that confirms one action, for a person without a passkey. The answer has a `state`.
+export const confirmByEmail = (action) => call("POST", "confirm/email", { action });
+
+// The header that carries the code to the route of that action, for `fetch`. It works once.
+export const proofHeaders = (proof) => (proof ? { "email-proof": `${proof.state}:${proof.code.replace(/[^0-9A-Za-z]/g, "")}` } : {});
+
+// Deletes the account, if the application has it. `confirm` is the identifier as the person typed it. Needs a recent
+// passkey, or the `proof` of `confirmByEmail("delete_account")` if the application accepts it.
+export const deleteAccount = ({ confirm, app, proof }) => call("POST", "me/delete", { confirm, app }, proofHeaders(proof));
 
 // The logged-in user, or null.
 export async function session() {

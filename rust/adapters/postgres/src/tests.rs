@@ -101,6 +101,10 @@ async fn version_4_gets_the_core_tables_then_a_feature_and_memberships_keep_the_
              ALTER TABLE {schema}.auth_envelopes DROP COLUMN suite;
              ALTER TABLE {schema}.auth_recovery_keys DROP COLUMN mldsa;
              ALTER TABLE {schema}.auth_recovery_keys DROP COLUMN mldsa_added;
+             ALTER TABLE {schema}.auth_sessions DROP COLUMN method;
+             INSERT INTO {schema}.auth_sessions (\"id\", \"user\", \"tenant\", \"kind\", \"credential\", \"created\", \"renewed\",
+               \"proved_at\", \"read_only\", \"expires\", \"version\")
+               VALUES ('\\x01', '\\x01', '\\x00', 'cookie', '\\x07', 1, 1, 1, 0, 9, 1);
              UPDATE {schema}.auth_meta SET version = 4;"
         ))
         .await
@@ -119,6 +123,8 @@ async fn version_4_gets_the_core_tables_then_a_feature_and_memberships_keep_the_
     assert!(has(first.query_one(&column, &[]).await.unwrap()), "the column of version 7");
     let mldsa = column.replace("auth_device_requests", "auth_recovery_keys").replace("'enc_key'", "'mldsa'");
     assert!(has(first.query_one(&mldsa, &[]).await.unwrap()), "the column of version 9");
+    let method = format!("SELECT \"method\" = 'passkey' FROM {schema}.auth_sessions");
+    assert!(has(first.query_one(&method, &[]).await.unwrap()), "version 10: a row from before is a passkey session");
     assert!(!has(first.query_one(&exists("auth_memberships"), &[]).await.unwrap()), "no feature, no tables");
     let store = PostgresStore::new(vec![connect(&url).await], &schema, &prefix).await.unwrap();
     assert_eq!(auth_chad_core::store::missing(&store, &[Feature::Tenants]).await, Ok(Some(Feature::Tenants)));

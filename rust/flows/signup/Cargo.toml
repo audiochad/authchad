@@ -12,6 +12,7 @@ publish.workspace = true
 auth-chad-core.workspace = true
 auth-chad-passkey.workspace = true
 auth-chad-recovery.workspace = true
+auth-chad-session.workspace = true
 serde.workspace = true
 
 [lints]

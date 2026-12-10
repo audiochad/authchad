@@ -2,13 +2,13 @@
 
 > **Summary:** why authchad logs people in with keys only, leaves authorization to the application, and has no weaker settings.\
 > **Key terms:** passkey, device key, profile, policy, refused, not now.\
-> **Related:** [Concepts](../wiki/concepts.md) · [Threats](../../THREATS.md)
+> **Related:** [Concepts](../wiki/concepts.md) · [007](007-email-links.md) · [Threats](../../THREATS.md)
 
-**Date:** 2026-11-24. **State:** in force.
+**Date:** 2026-11-24. **State:** in force, amended by [007](007-email-links.md) (sign-in by email link, 2026-12-09).
 
 ## Decided
 
-- **Login is proof of a key.** Anything that can be copied must be short-lived, single-use or limited. A stolen
+- **Login is proof of a key**, unless an application opts in to email links ([007](007-email-links.md)). Anything that can be copied must be short-lived, single-use or limited. A stolen
   database, log line or token must not let a thief log in.
 - **Authentication only.** The library answers who, how, how recently, with which key, in which tenant. The
   application answers what they may do. Roles, permissions and sharing are out of scope.
@@ -22,7 +22,6 @@
 | Refused | Reason |
 |---|---|
 | Passwords, SMS codes, TOTP as login | They can be phished or copied |
-| Sign-in by email link alone | The mailbox becomes the credential |
 | Sign-in at another provider alone | That provider, or its account recovery, becomes the credential |
 | OAuth implicit and password grants, PKCE `plain` | Replaced by RFC 9700 |
 | SAML | XML signatures are a large attack surface |
@@ -34,8 +33,9 @@
 
 | Not now | What can change it |
 |---|---|
-| Email links as login | An application that needs them. Then only as an opt-in, with short sessions, no fresh login, never with e2ee |
 | Passwords | Only to move old accounts: check an old password once, and use the result as permission to create a passkey |
+
+Sign-in by email link was in both tables. [007](007-email-links.md) decided it as an opt-in, with its limits.
 
 ## What we write and what we use
 

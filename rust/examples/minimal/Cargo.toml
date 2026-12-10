@@ -12,7 +12,7 @@ publish.workspace = true
 auth-chad = { workspace = true, features = ["axum", "sqlite", "e2ee"] }
 axum = { workspace = true, features = ["http1", "tokio"] }
 getrandom.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time", "fs"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time", "fs", "io-std", "io-util"] }
 
 [lints]
 workspace = true

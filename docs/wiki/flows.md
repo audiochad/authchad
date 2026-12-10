@@ -117,6 +117,43 @@ invite and a passkey, as with any invite.
 - Blocked and allowed domains, and limits per client, per server and per domain for each hour.
 - `Hooks::open_invite_data` gives the invite your data, for example a mark that it came from an open signup.
 
+## Sign-in by email link
+
+`Config::with_email_links` with email identity lets a person sign in with a mail, without a passkey. It is off by
+default.
+
+```mermaid
+sequenceDiagram
+    participant A as Client that asks
+    participant S as Server
+    participant M as Mailbox
+    participant B as Browser that opens the link
+    A->>S: sign-in/email (address)
+    S-->>A: sealed state, the same for every address
+    Note over S: after the answer: limits, lookup, may_join, row
+    S->>M: link (token) and code
+    alt the code, typed where the person asked
+        A->>S: sign-in/email/finish (state, code)
+        S-->>A: session
+    else the link, after a button
+        B->>S: sign-in/email/finish (token, and the state or the typed address)
+        S-->>B: session
+    end
+```
+
+- The link and the code work once, for 10 minutes; one ends the other.
+- The session opens in the client that sends the link or the code, and nowhere else.
+- `commit_sign_in` connects or makes your own row in the same commit, or refuses.
+- The session has the method `email_link`, lasts 30 days without use and a year in all, and is never fresh.
+- An account with a passkey gets a mail that says so, unless `EmailLinks::with_passkey` is on.
+
+A second mail confirms a sensitive action: `confirm/email` mails a code for one action of this session, and the request
+for the action carries it. `Confirmed<A>` accepts it; `FreshLogin` does not. It also starts the first passkey of the
+account. The answer is a new session with that passkey. The passkey also replaces the email link, unless
+`EmailLinks::with_passkey` is on: the other sessions and the connected apps of the account end in the same commit.
+
+See the [recipe](../recipes/email-links.md) and [spec 19](../../spec/19-email-links.md).
+
 ## Deleting and exporting an account
 
 With `with_account_deletion`, `me/delete` deletes the caller's account after a passkey use in the last 15 minutes and

@@ -8,9 +8,15 @@
 //!
 //! Open signup works the same way: a proved address gets a short invite for itself, and the person signs up with it
 //! and a passkey as with any invite.
+//!
+//! [`sign_in`] opens an account with a mail alone, if the configuration allows it, and [`confirm`] proves one action of
+//! such an account with a second mail.
 #![no_std]
 
 extern crate alloc;
+
+pub mod confirm;
+pub mod sign_in;
 
 use alloc::format;
 use alloc::string::String;
@@ -21,9 +27,9 @@ use auth_chad_core::email::{self, Address};
 use auth_chad_core::encoding::{b64, b64_into, unb64, unb64_array};
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::{Invite, Used, User};
-use auth_chad_core::shared::{address_bucket, counted, ip_bucket, mark};
+use auth_chad_core::shared::{address_bucket, counted, ip_bucket, mark, place};
 use auth_chad_core::{
-    Code, Ctx, Decision, Draws, Error, Fresh, Keys, Reader, Stored, UnixTime, UserId, Write, token_hash,
+    Code, Ctx, Decision, Draws, Error, Fresh, Keys, Reader, SessionId, Stored, UnixTime, UserId, Write, token_hash,
 };
 use serde::{Deserialize, Serialize};
 
@@ -42,8 +48,10 @@ const MINUTE: u64 = 60;
 const DAY: u64 = 24 * 60 * 60;
 const LABEL: &[u8] = b"email code";
 
-/// Kinds of the outbox entries of [`Outbox`]. `EMAIL_CODE` has a secret: the entry is removed when it is sent.
+/// Kinds of the outbox entries of [`Outbox`]. `EMAIL_CODE`, `EMAIL_SIGN_IN` and `EMAIL_CONFIRM` have a secret: the entry is removed when it is sent.
 pub const EMAIL_CODE: &str = auth_chad_recovery::EMAIL_CODE;
+pub const EMAIL_CONFIRM: &str = auth_chad_recovery::EMAIL_CONFIRM;
+pub const EMAIL_SIGN_IN: &str = auth_chad_recovery::EMAIL_SIGN_IN;
 pub const EMAIL_KNOWN: &str = auth_chad_recovery::EMAIL_KNOWN;
 pub const EMAIL_CHANGED: &str = auth_chad_recovery::EMAIL_CHANGED;
 
@@ -54,6 +62,10 @@ pub enum Purpose {
     Identifier,
     /// The address of a new account.
     Signup,
+    /// The address of an account, to open a session.
+    SignIn,
+    /// The address of an account, to confirm an action.
+    Confirm,
 }
 
 impl Purpose {
@@ -61,6 +73,8 @@ impl Purpose {
         match self {
             Self::Identifier => "identifier",
             Self::Signup => "signup",
+            Self::SignIn => "sign_in",
+            Self::Confirm => "confirm",
         }
     }
 }
@@ -70,7 +84,11 @@ impl Purpose {
 pub enum Mailing<'a> {
     /// The code, which works for `minutes`.
     Code { code: &'a str, minutes: u64 },
-    /// The address has an account: no code. For [`Purpose::Signup`], say how to log in; for [`Purpose::Identifier`],
+    /// A sign-in link and its code, which work for `minutes`.
+    Link { token: &'a str, code: &'a str, minutes: u64 },
+    /// A code that confirms `action`, which works for `minutes`.
+    Confirm { action: &'a str, code: &'a str, minutes: u64 },
+    /// The address has an account: no code. For [`Purpose::Signup`] and [`Purpose::SignIn`], say how to log in; for [`Purpose::Identifier`],
     /// say that the address belongs to an account.
     Known,
     /// To the old address of an account: the account now has the address `new`, shortened (`j…@example.org`).
@@ -99,6 +117,8 @@ impl Mails for Outbox {
     ) -> Write {
         let (kind, data) = match mail {
             Mailing::Code { code, minutes } => (EMAIL_CODE, format!("{} {code} {minutes}", purpose.name())),
+            Mailing::Link { token, code, minutes } => (EMAIL_SIGN_IN, format!("{token} {code} {minutes}")),
+            Mailing::Confirm { action, code, minutes } => (EMAIL_CONFIRM, format!("{action} {code} {minutes}")),
             Mailing::Known => (EMAIL_KNOWN, purpose.name().into()),
             Mailing::Changed { new } => (EMAIL_CHANGED, new.into()),
         };
@@ -117,6 +137,12 @@ pub enum Checked<T> {
 struct State {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     user: Option<UserId>,
+    /// For [`Purpose::Confirm`] only.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    session: Option<SessionId>,
+    /// For [`Purpose::Confirm`] only.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    action: Option<String>,
     address: String,
     #[serde(with = "auth_chad_core::encoding::serde_b64::array")]
     challenge: [u8; 32],
@@ -172,23 +198,24 @@ pub async fn by_key(reader: &impl Reader, key: &str) -> Result<Option<Stored<Use
     Ok(reader.find_by::<User>("identifier", String::from(key).store()).await?.into_iter().next())
 }
 
-/// A minute limit and a day limit of codes for one sender: an account, or an address.
-async fn sender_allowed(reader: &impl Reader, minute_key: &str, day_key: &str, now: UnixTime) -> Result<(), Error> {
-    if counted(reader, minute_key, now, CODES_PER_MINUTE).await? >= CODES_PER_MINUTE {
-        return Err(Code::RateLimited.into());
-    }
-    if counted(reader, day_key, now, CODES_PER_DAY).await? >= CODES_PER_DAY {
-        return Err(Code::TooManyCodes.into());
-    }
-    Ok(())
+/// A minute limit and a day limit of codes for one sender: an account, a session, or an address. Returns the writes that
+/// count one code. Codes at the same moment do not pass the limits: see [`place`].
+async fn sender_allowed(
+    reader: &impl Reader,
+    minute_key: &str,
+    day_key: &str,
+    now: UnixTime,
+) -> Result<[Write; 2], Error> {
+    let minute = place(reader, minute_key, now, MINUTE, CODES_PER_MINUTE).await?.ok_or(Code::RateLimited)?;
+    let day = place(reader, day_key, now, DAY, CODES_PER_DAY).await?.ok_or(Code::TooManyCodes)?;
+    Ok([minute, day])
 }
 
 /// The limits of the codes that one address gets, for every purpose together. Wrong codes and the daily count are per
 /// address and client, so one client cannot block an address for everyone; the address has a higher daily cap over all
-/// clients. Returns the marks that a code to the address writes.
+/// clients. Returns the writes that count a code to the address.
 pub(crate) async fn address_allowed(
     reader: &impl Reader,
-    draws: &mut impl Draws,
     address: &Address,
     client: Option<&str>,
     now: UnixTime,
@@ -196,14 +223,13 @@ pub(crate) async fn address_allowed(
     let a = address_bucket(&address.key);
     let bucket = ip_bucket(client);
     let (wrong, all) = (format!("wrong.{a}.{bucket}"), format!("codes_to.{a}"));
-    if counted(reader, &wrong, now, WRONG_CODES_PER_DAY).await? >= WRONG_CODES_PER_DAY
-        || counted(reader, &all, now, ADDRESS_CODES_PER_DAY).await? >= ADDRESS_CODES_PER_DAY
-    {
+    if counted(reader, &wrong, now, WRONG_CODES_PER_DAY).await? >= WRONG_CODES_PER_DAY {
         return Err(Code::TooManyCodes.into());
     }
+    let all = place(reader, &all, now, DAY, ADDRESS_CODES_PER_DAY).await?.ok_or(Code::TooManyCodes)?;
     let (minute, day) = (format!("email_code_to.{a}"), format!("codes_to.{a}.{bucket}"));
-    sender_allowed(reader, &minute, &day, now).await?;
-    Ok([mark(&minute, now, MINUTE, draws), mark(&day, now, DAY, draws), mark(&all, now, DAY, draws)])
+    let [minute, day] = sender_allowed(reader, &minute, &day, now).await?;
+    Ok([minute, day, all])
 }
 
 fn wrong_mark(address: &Address, client: Option<&str>, now: UnixTime, draws: &mut impl Draws) -> Write {
@@ -239,27 +265,26 @@ pub async fn change_start<const S: u64>(
     let address = email::parse(address).ok_or(Code::InvalidRequest)?;
     let mine = format!("codes.{}", b64(&user.0));
     let minute = format!("email_code.{}", b64(&user.0));
-    sender_allowed(reader, &minute, &mine, ctx.now).await?;
-    let marks = address_allowed(reader, draws, &address, client, ctx.now).await?;
+    let mine = sender_allowed(reader, &minute, &mine, ctx.now).await?;
+    let marks = address_allowed(reader, &address, client, ctx.now).await?;
     let state = State {
         user: Some(user),
+        session: None,
+        action: None,
         address: address.display.clone(),
         challenge: draws.bytes("email_code"),
         expires: ctx.now.plus(CODE_MINUTES * 60).0,
     };
     let token = seal(ctx.keys, Purpose::Identifier, &state)?;
     let code = code_of(ctx.keys, Purpose::Identifier, &state, &address.key)?;
-    let mailing = if by_key(reader, &address.key).await?.is_some() {
-        Mailing::Known
-    } else {
-        Mailing::Code { code: &code, minutes: CODE_MINUTES }
-    };
+    let known = by_key(reader, &address.key).await?;
+    let to = known.as_ref().and_then(stored_address).unwrap_or_else(|| address.clone());
+    let mailing = if known.is_some() { Mailing::Known } else { Mailing::Code { code: &code, minutes: CODE_MINUTES } };
     let mut writes = Vec::from([
-        mails.queue(ctx, draws, Purpose::Identifier, &address, mailing),
+        mails.queue(ctx, draws, Purpose::Identifier, &to, mailing),
         Write::insert(ctx.event(draws, Some(user), "email_code")),
-        mark(&mine, ctx.now, DAY, draws),
-        mark(&minute, ctx.now, MINUTE, draws),
     ]);
+    writes.extend(mine);
     writes.extend(marks);
     Ok(Decision { out: token, writes })
 }
@@ -375,6 +400,31 @@ fn wide(n: u32) -> usize {
     usize::try_from(n).unwrap_or(usize::MAX)
 }
 
+/// Room in the counts of an hour for the whole server and for the domain of `address`, or `None`. `name` keeps the counts of
+/// open signup and of sign-in apart. Returns the marks that count the address.
+async fn hourly(
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    name: &str,
+    (all, per_domain): (u32, u32),
+    address: &Address,
+    now: UnixTime,
+) -> Result<Option<[Write; 2]>, Error> {
+    let (all, per_domain) = (wide(all.min(MAX_PER_HOUR)), wide(per_domain.min(MAX_PER_HOUR)));
+    let by_domain = format!("{name}_domain.{}", address.domain());
+    if counted(reader, name, now, all).await? >= all
+        || counted(reader, &by_domain, now, per_domain).await? >= per_domain
+    {
+        return Ok(None);
+    }
+    Ok(Some([mark(name, now, HOUR, draws), mark(&by_domain, now, HOUR, draws)]))
+}
+
+/// The address of an account, as it is stored. A mail goes there, and not to the spelling of whoever asks.
+pub(crate) fn stored_address(user: &Stored<User>) -> Option<Address> {
+    user.row.identifier.as_deref().and_then(email::parse)
+}
+
 /// Mails a signup code to `address`, or, if an account has it, a mail that says so. Both answer a state of the same
 /// form, and both write the same marks, so the answer tells nobody whether the address has an account. `client` is the
 /// client address for the limits.
@@ -387,42 +437,34 @@ pub async fn signup_start(
     client: Option<&str>,
     address: &str,
 ) -> Result<Decision<String>, Error> {
+    let address = email::parse(address).ok_or(Code::InvalidRequest)?;
     let by_ip = format!("signup_ip.{}", ip_bucket(client));
-    let (per_ip, all) = (wide(settings.per_ip_per_hour), wide(settings.per_hour));
-    if counted(reader, &by_ip, ctx.now, per_ip).await? >= per_ip
-        || counted(reader, "signup", ctx.now, all).await? >= all
-    {
+    let per_ip = wide(settings.per_ip_per_hour);
+    if counted(reader, &by_ip, ctx.now, per_ip).await? >= per_ip {
         return Err(Code::RateLimited.into());
     }
-    let address = email::parse(address).ok_or(Code::InvalidRequest)?;
+    let limits = (settings.per_hour, settings.per_domain_per_hour);
+    let signup_marks = hourly(reader, draws, "signup", limits, &address, ctx.now).await?.ok_or(Code::RateLimited)?;
     if !settings.allows(address.domain()) {
         return Err(Code::DomainRefused.into());
     }
-    let by_domain = format!("signup_domain.{}", address.domain());
-    let per_domain = wide(settings.per_domain_per_hour);
-    if counted(reader, &by_domain, ctx.now, per_domain).await? >= per_domain {
-        return Err(Code::RateLimited.into());
-    }
-    let marks = address_allowed(reader, draws, &address, client, ctx.now).await?;
+    let marks = address_allowed(reader, &address, client, ctx.now).await?;
     let state = State {
         user: None,
+        session: None,
+        action: None,
         address: address.display.clone(),
         challenge: draws.bytes("signup_code"),
         expires: ctx.now.plus(CODE_MINUTES * 60).0,
     };
     let token = seal(ctx.keys, Purpose::Signup, &state)?;
     let code = code_of(ctx.keys, Purpose::Signup, &state, &address.key)?;
-    let mailing = if by_key(reader, &address.key).await?.is_some() {
-        Mailing::Known
-    } else {
-        Mailing::Code { code: &code, minutes: CODE_MINUTES }
-    };
-    let mut writes = Vec::from([
-        mails.queue(ctx, draws, Purpose::Signup, &address, mailing),
-        mark(&by_ip, ctx.now, HOUR, draws),
-        mark("signup", ctx.now, HOUR, draws),
-        mark(&by_domain, ctx.now, HOUR, draws),
-    ]);
+    let known = by_key(reader, &address.key).await?;
+    let to = known.as_ref().and_then(stored_address).unwrap_or_else(|| address.clone());
+    let mailing = if known.is_some() { Mailing::Known } else { Mailing::Code { code: &code, minutes: CODE_MINUTES } };
+    let mut writes = Vec::from([mails.queue(ctx, draws, Purpose::Signup, &to, mailing)]);
+    writes.push(mark(&by_ip, ctx.now, HOUR, draws));
+    writes.extend(signup_marks);
     writes.extend(marks);
     Ok(Decision { out: token, writes })
 }

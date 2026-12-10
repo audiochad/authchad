@@ -1,5 +1,6 @@
 mod account;
 mod api_key;
+mod confirm;
 mod device;
 mod email;
 mod oidc;
@@ -9,5 +10,6 @@ mod provider;
 mod recovery;
 mod session;
 mod shared;
+mod sign_in;
 mod tenant;
 mod view;

@@ -22,6 +22,7 @@ copy the code, and adapt the names. The table lists the `auth-chad` crate featur
 | A person deletes their account or downloads their data | [delete-account](../recipes/delete-account.md) | `axum` |
 | A way back into an account | [recovery](../recipes/recovery.md) | `axum` |
 | Email addresses as identifiers, changed with a code | [email-identity](../recipes/email-identity.md) | `axum`, `email` |
+| Sign-in with an email link, without a passkey | [email-links](../recipes/email-links.md) | `axum`, `email` |
 | Mail from the outbox, branded, over SMTP | [mail](../recipes/mail.md) | `axum`, `smtp` |
 | "Sign in with…", company login | [external-login](../recipes/external-login.md) | `axum` |
 | Organizations with members (tenants) | [tenants](../recipes/tenants.md) | `axum` |

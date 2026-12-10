@@ -1,5 +1,5 @@
 CREATE TABLE "public"."auth_meta" ("version" BIGINT NOT NULL);
-INSERT INTO "public"."auth_meta" VALUES (9);
+INSERT INTO "public"."auth_meta" VALUES (10);
 
 CREATE TABLE "public"."auth_users" (
     "id" BYTEA NOT NULL,
@@ -33,6 +33,7 @@ CREATE TABLE "public"."auth_sessions" (
     "tenant" BYTEA NOT NULL,
     "kind" TEXT NOT NULL,
     "jkt" BYTEA,
+    "method" TEXT NOT NULL,
     "credential" BYTEA NOT NULL,
     "created" BIGINT NOT NULL,
     "renewed" BIGINT NOT NULL,
