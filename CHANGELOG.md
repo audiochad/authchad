@@ -10,6 +10,8 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", fea
 
 ## Unreleased
 
+## 0.9.0-rc.1 (2026-12-10)
+
 - **The clients renew a shared key-bound session safely** (spec 04, issue 54). The TypeScript client renews one token at
   a time, so two requests after a time without use no longer get `conflict`. Before a renewal, and before it deletes the
   session, it reads the store again: a tab with an old token takes the newer token that another tab saved, and a refused
