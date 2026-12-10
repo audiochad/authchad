@@ -59,14 +59,19 @@ address MAY fill in the form, and nothing else.
    A link from another client without the state links nothing. The commit of the sign-in marks the login as used and
    inserts the identity, with the event `identity_link` and the notice `identity_changed`.
 
-Every other case signs the person in, links nothing, and answers why in the field `link` of the session:
+Every other case signs the person in, links nothing, and answers why in the field `link` of the session. A refusal of the
+sign-in itself (a wrong code, `conflict`) has no session and no `link`.
 
 | Case | `link` |
 |---|---|
+| The request has no `link` and no `identity`: the person did not agree | no field |
 | Linked, also if the account had this identity already | `linked` |
-| The client, the state or the consent names no login, or another one; the login ended or is used | `ceremony_invalid` |
+| The state or the consent names another login or none; the client has no login, or one that ended or is used; `link` is not a name | `ceremony_invalid` |
 | Another account has the identity | `taken` |
 | The account has a passkey. The login stays in the client for `external/link` after a step-up | `step_up_required` |
+| The provider of the login has no "link by email" any more | `not_found` |
+| A native application sends `identity` without a key proof | `invalid_dpop_proof` |
+| The request has both `link` and `identity` | `invalid_request` |
 
 Every new session with a cookie clears the cookie of a login that waits: a passkey, a provider, an email link, a signup or a
 recovery. The only exception is the sign-in by email link whose `link` is `step_up_required`: the person who proved the

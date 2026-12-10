@@ -177,6 +177,8 @@ if (session.link && session.link !== "linked") { /* say that it was not linked; 
 | `ceremony_invalid` | This browser has no such login any more, or the mail was asked for without it. Nothing is linked |
 | `taken` | Another account has this login |
 | `step_up_required` | The account has a passkey: `stepUp()`, then `linkExternal(undefined, link)` while the mail would still work |
+| none | The request did not send `link`: the person said no |
+| another code | See [spec 20](../../spec/20-provider-sign-in.md#linking-with-the-first-email-link). Nothing is linked |
 
 - **Show the provider's account twice, and send `link` only after "yes".** Somebody else can have left the login in this
   browser. The usual form without `link` takes it back, and so do a logout and every new session in the browser.

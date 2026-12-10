@@ -1424,3 +1424,20 @@ async fn no_login_waits_for_a_mail_by_default() {
     let plain = s.call("POST", "/auth/sign-in/email", &identity, json!({ "address": JANE })).await;
     assert!(plain.status == StatusCode::OK && plain.cookies().is_empty(), "the login stays for external/link");
 }
+
+#[tokio::test]
+async fn a_request_that_names_the_login_badly_signs_in_and_says_why() {
+    let s = waiting_site(true, false);
+    for (login, code) in [
+        (json!({ "identity": "x" }), "invalid_dpop_proof"),
+        (json!({ "identity": "x", "link": "x" }), "invalid_request"),
+    ] {
+        let (identity, link) = s.unknown("google", "g1").await;
+        let mailed = s.ask_to_link(&identity, &link, JANE).await;
+        let mut body = json!({ "token": mailed.token, "state": mailed.state });
+        body.as_object_mut().unwrap().extend(login.as_object().unwrap().clone());
+        let done = s.finish(&mailed.waits, body).await;
+        assert_eq!((&done.body["link"], s.store.count("identities")), (&json!(code), 0));
+        s.clock.advance(61);
+    }
+}
