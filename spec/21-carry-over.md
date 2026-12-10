@@ -4,8 +4,8 @@ An application that had another login before MAY carry over its sessions and its
 sign in and consent again. The library cannot check the old credentials: **the application does, and vouches for each one.**
 There is no route for this. The application calls it from its own code, with its accounts already in the users table.
 
-It is off by default, and never on with end-to-end encryption ([12](12-e2ee.md)). While it is off, both functions answer
-`not_found`, and every session that was carried over is refused. The setting MUST be on from the deploy that starts the move
+It is off by default, and never on with end-to-end encryption ([12](12-e2ee.md)). While it is off, the functions for sessions, grants and
+clients answer `not_found`, and every session that was carried over is refused. The setting MUST be on from the deploy that starts the move
 until the last old session is over. Every refusal below changes nothing.
 
 ## Marks

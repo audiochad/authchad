@@ -56,6 +56,9 @@ pub async fn carry_over_client(
     id: &str,
     document: &str,
 ) -> Result<Decision<()>, Error> {
+    if !ctx.config.carry_over {
+        return Err(Code::NotFound.into());
+    }
     let id_ok = (1..=MAX_CLIENT_ID).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_graphic());
     if !id_ok || id.contains("://") {
         return Err(Code::InvalidClient.into());

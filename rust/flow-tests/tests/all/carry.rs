@@ -380,3 +380,12 @@ fn with_the_setting_off_no_session_is_carried_over() {
         }
     });
 }
+
+#[test]
+fn with_the_setting_off_no_client_is_carried_over() {
+    block_on(async {
+        let mut w = world().await;
+        w.config.carry_over = false;
+        assert_eq!(code(client(&w, APP).await), Some(Code::NotFound));
+    });
+}
