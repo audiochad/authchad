@@ -616,3 +616,16 @@ fn a_mail_never_hides_a_scope() {
         assert!(asked.is_ok(), "a short list");
     });
 }
+
+/// Without `approve_access`, nothing accepts the proof of a key or a consent, so nobody gets its mail.
+#[test]
+fn details_get_no_mail_without_approve_access() {
+    block_on(async {
+        let w = world(EmailLinks::default()).await;
+        let jane = who(&w, &log_in(&w, JANE).await).await.unwrap();
+        let action = auth_chad_core::proof::api_key_action("deploy", &["read"], 60);
+        let about = About::ApiKey { name: "deploy", scopes: "read", lifetime: 60 };
+        let asked = start(&w.ctx(), &w.store, &mut w.draws(), &Outbox, &jane, &action, Some(about)).await;
+        assert_eq!(code(asked), Some(Code::Forbidden));
+    });
+}

@@ -287,11 +287,21 @@ async fn details<A: Service>(
     b: &ConfirmBody,
 ) -> Result<(String, Option<Details>)> {
     let ctx = seen.ctx(p, Tenant::ROOT);
+    let detailed = b.api_key.is_some() || b.connect_app.is_some();
+    if detailed && !ctx.config.email_links.is_some_and(|l| l.approve_access) {
+        return Err(Refused(Code::Forbidden));
+    }
     let (action, details) = match (&b.api_key, &b.connect_app) {
         (None, None) => return b.action.clone().map(|a| (a, None)).ok_or(Refused(Code::InvalidRequest)),
         (Some(k), None) => {
-            let scopes = sorted(&k.scopes);
-            let action = api_key::action(&api_key::Request { name: &k.name, scopes: &scopes, lifetime: k.lifetime });
+            let keys = p.api_keys.ok_or(Code::NotFound)?;
+            let asked: Vec<&str> = k.scopes.iter().map(String::as_str).collect();
+            let request = api_key::Request { name: &k.name, scopes: &asked, lifetime: k.lifetime };
+            let scopes = api_key::check(&seen.ctx(p, who.0.tenant()), keys, &request)?;
+            if !p.hooks.may_create_key(&who.0, &scopes).await {
+                return Err(Refused(Code::Forbidden));
+            }
+            let action = api_key::action(&request);
             let name = k.name.trim_ascii().into();
             (action, Details::Key { name, scopes: scopes.join(" "), lifetime: k.lifetime })
         }
@@ -312,6 +322,10 @@ async fn details<A: Service>(
             };
             if scopes.is_empty() || !scopes.iter().all(|s| asked.iter().any(|a| a.name == *s)) {
                 return Err(Refused(Code::InvalidScope));
+            }
+            // Scopes without a write scope need no proof, so they get no mail.
+            if !provider::needs_fresh(p.provider, &scopes.join(" ")) {
+                return Err(Refused(Code::InvalidRequest));
             }
             (action, Details::App { app, scopes: scopes.join(" ") })
         }

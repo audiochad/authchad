@@ -235,7 +235,8 @@ pub(crate) fn asked(provider: &Provider, scope: &str) -> Vec<Scope> {
     names(scope).filter_map(|n| provider.scope(n).cloned().or_else(|| (n == OPENID).then(openid))).collect()
 }
 
-pub(crate) fn needs_fresh(provider: &Provider, scope: &str) -> bool {
+/// Do these scopes (space-separated) need a fresh login, or a proof without a passkey? Any write scope does.
+pub fn needs_fresh(provider: &Provider, scope: &str) -> bool {
     names(scope).any(|n| provider.scope(n).is_some_and(|s| s.write))
 }
 

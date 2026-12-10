@@ -101,6 +101,25 @@ pub fn action(request: &Request<'_>) -> String {
     api_key_action(request.name, request.scopes, request.lifetime)
 }
 
+/// Checks a request as [`create`] does: the policy, the name, the lifetime and the offered scopes. Answers the scopes,
+/// sorted and without repeats.
+pub fn check<'a>(ctx: &Ctx<'_>, keys: &ApiKeys, request: &Request<'a>) -> Result<Vec<&'a str>, Error> {
+    if ctx.config.policy.key_bound {
+        return Err(Code::Forbidden.into());
+    }
+    let name = request.name.trim_ascii();
+    let name_ok = !name.is_empty() && name.chars().count() <= MAX_NAME && !name.chars().any(char::is_control);
+    let lifetime_ok = (1..=ctx.config.limits.api_key).contains(&request.lifetime);
+    if !name_ok || !lifetime_ok {
+        return Err(Code::InvalidRequest.into());
+    }
+    let scopes = sorted(request);
+    if scopes.is_empty() || !scopes.iter().all(|s| keys.offers(s)) {
+        return Err(Code::InvalidScope.into());
+    }
+    Ok(scopes)
+}
+
 /// Makes a key, with a passkey use or, for a person without a passkey, a proof of [`action`]. The application decides
 /// first who may.
 pub async fn create<'p, const S: u64>(
@@ -111,19 +130,8 @@ pub async fn create<'p, const S: u64>(
     approval: impl Into<Approval<'p, S>>,
     request: Request<'_>,
 ) -> Result<Decision<Created>, Error> {
-    if ctx.config.policy.key_bound {
-        return Err(Code::Forbidden.into());
-    }
+    let scopes = check(ctx, keys, &request)?;
     let name = request.name.trim_ascii();
-    let name_ok = !name.is_empty() && name.chars().count() <= MAX_NAME && !name.chars().any(char::is_control);
-    let lifetime_ok = (1..=ctx.config.limits.api_key).contains(&request.lifetime);
-    if !name_ok || !lifetime_ok {
-        return Err(Code::InvalidRequest.into());
-    }
-    let scopes = sorted(&request);
-    if scopes.is_empty() || !scopes.iter().all(|s| keys.offers(s)) {
-        return Err(Code::InvalidScope.into());
-    }
     let (user, owner) = match approval.into() {
         Approval::Passkey(fresh) => (fresh.user(), owner::adding(reader, fresh.user(), fresh.session()).await?),
         Approval::Proof(proof) => (proof.user(), owner::approving(ctx, reader, proof, &action(&request)).await?),

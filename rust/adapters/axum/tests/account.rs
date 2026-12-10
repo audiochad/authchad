@@ -876,11 +876,10 @@ async fn mails_to_an_account_go_to_its_stored_address() {
     assert_eq!(s.mails().await.last().unwrap(), "known identifier jane@example.com");
 }
 
-#[tokio::test]
-async fn without_a_passkey_a_mail_approves_a_key_and_write_scopes() {
-    use auth_chad_axum::Service as _;
-    use auth_chad_provider::{self as provider, Parameters, Provider, Scope};
-    let links = auth_chad_core::EmailLinks { approve_access: true, ..NEW };
+/// A site with email links, API keys (if `keys`) and a provider with the scopes `read` and `write`.
+fn access_site(approve_access: bool, keys: bool) -> Site {
+    use auth_chad_provider::{Provider, Scope};
+    let links = auth_chad_core::EmailLinks { approve_access, ..NEW };
     let config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap().with_email_links(links);
     let (clock, store, app) = (FakeClock::default(), MemStore::default(), App::default());
     let scope = |name: &str, write| Scope { name: name.into(), description: name.into(), connected: true, write };
@@ -895,11 +894,46 @@ async fn without_a_passkey_a_mail_approves_a_key_and_write_scopes() {
         .with_sources(clock.clone(), SeqDraws::default())
         .with_limit(None)
         .with_email_identity()
-        .with_api_keys(auth_chad_api_key::ApiKeys::new("test_", &["read", "write"]).unwrap())
         .with_provider(offers);
+    let auth = if keys {
+        auth.with_api_keys(auth_chad_api_key::ApiKeys::new("test_", &["read", "write"]).unwrap())
+    } else {
+        auth
+    };
     let auth = Arc::new(auth);
     let router = auth.router();
-    let s = Site { router, auth, clock, app, store, e2ee: false };
+    Site { router, auth, clock, app, store, e2ee: false }
+}
+
+/// A consent request of an app with the name `Notes`, for `read write`. Answers its ID.
+async fn consent_request(s: &Site) -> String {
+    use auth_chad_axum::Service as _;
+    use auth_chad_provider::{self as provider, Parameters};
+    let doc = "https://app.example.org/client.json";
+    let text = r#"{"client_id":"https://app.example.org/client.json","client_name":"Notes","redirect_uris":["https://app.example.org/cb"]}"#;
+    let p = s.auth.auth();
+    let ctx = p.ctx(auth_chad_core::Tenant::ROOT, None);
+    let client = provider::from_document(&ctx, doc, text).unwrap();
+    auth_chad_core::Store::commit(&s.store, vec![auth_chad_core::Write::insert(client)]).await.unwrap();
+    let ask = Parameters {
+        response_type: "code".into(),
+        client_id: doc.into(),
+        redirect_uri: "https://app.example.org/cb".into(),
+        scope: "read write".into(),
+        code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM".into(),
+        code_challenge_method: "S256".into(),
+        resource: "https://api.example.com/mcp".into(),
+        ..Parameters::default()
+    };
+    let made = provider::authorize(&ctx, p.store, &mut p.draws(), p.provider, &ask).await.unwrap();
+    auth_chad_core::Store::commit(&s.store, made.writes).await.unwrap();
+    made.out
+}
+
+#[tokio::test]
+async fn without_a_passkey_a_mail_approves_a_key_and_write_scopes() {
+    use auth_chad_provider as provider;
+    let s = access_site(true, true);
     let cookie = by_mail(&s, "jane@example.com").await;
 
     let body = json!({ "name": "deploy", "scopes": ["write"], "lifetime": 3600 });
@@ -923,38 +957,49 @@ async fn without_a_passkey_a_mail_approves_a_key_and_write_scopes() {
     let (status, made) = send(&s.router, "/auth/keys", &cookie, &proof, body).await;
     assert_eq!(status, StatusCode::CREATED, "{made}");
 
-    let doc = "https://app.example.org/client.json";
-    let text = r#"{"client_id":"https://app.example.org/client.json","client_name":"Notes","redirect_uris":["https://app.example.org/cb"]}"#;
-    let p = s.auth.auth();
-    let ctx = p.ctx(auth_chad_core::Tenant::ROOT, None);
-    let client = provider::from_document(&ctx, doc, text).unwrap();
-    auth_chad_core::Store::commit(&s.store, vec![auth_chad_core::Write::insert(client)]).await.unwrap();
-    let ask = Parameters {
-        response_type: "code".into(),
-        client_id: doc.into(),
-        redirect_uri: "https://app.example.org/cb".into(),
-        scope: "read write".into(),
-        code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM".into(),
-        code_challenge_method: "S256".into(),
-        resource: "https://api.example.com/mcp".into(),
-        ..Parameters::default()
-    };
-    let made = provider::authorize(&ctx, p.store, &mut p.draws(), p.provider, &ask).await.unwrap();
-    auth_chad_core::Store::commit(&s.store, made.writes).await.unwrap();
-    let path = format!("/auth/consent/{}", made.out);
+    let request = consent_request(&s).await;
+    let path = format!("/auth/consent/{request}");
     let shown = s.call("GET", &path, &cookie, json!(null)).await.body;
     assert_eq!(shown["needs_fresh"], true);
     s.clock.advance(60);
-    let more = json!({ "connect_app": { "request": made.out, "scopes": ["write", "admin"] } });
+    let more = json!({ "connect_app": { "request": request, "scopes": ["write", "admin"] } });
     let asked = s.call("POST", "/auth/confirm/email", &cookie, more).await;
     assert_eq!(asked.body["error"], "invalid_scope", "only scopes that the app asked for");
     let (proof, mail) =
-        confirm_with(&s, &cookie, json!({ "connect_app": { "request": made.out, "scopes": ["write"] } })).await;
+        confirm_with(&s, &cookie, json!({ "connect_app": { "request": request, "scopes": ["write"] } })).await;
     assert!(mail.ends_with(r#"Some(ConnectApp { app: "Notes", scopes: "write" })"#), "{mail}");
-    assert_eq!(mail.split(' ').nth(2), Some(provider::consent_action(&made.out, &["write"]).as_str()));
+    assert_eq!(mail.split(' ').nth(2), Some(provider::consent_action(&request, &["write"]).as_str()));
     let (status, out) = send(&s.router, &path, &cookie, &proof, json!({ "allow": true, "scopes": ["write"] })).await;
     assert_eq!(status, StatusCode::OK, "{out}");
     assert!(out["redirect"].as_str().unwrap().starts_with("https://app.example.org/cb?code="));
     let log = s.app.activity.lock().unwrap().clone();
     assert_eq!(log, ["api_key deploy write", "consent https://app.example.org/client.json write Some(\"192.0.2.1\")"]);
+}
+
+#[tokio::test]
+async fn a_mail_for_a_key_or_a_consent_needs_what_the_action_needs() {
+    let key = json!({ "name": "deploy", "scopes": ["write"], "lifetime": 3600 });
+    for (approve, keys, want) in [(false, true, "forbidden"), (true, false, "not_found")] {
+        let s = access_site(approve, keys);
+        let cookie = by_mail(&s, "jane@example.com").await;
+        let asked = s.call("POST", "/auth/confirm/email", &cookie, json!({ "api_key": key })).await;
+        assert_eq!(asked.body["error"], want, "approve_access {approve}, keys {keys}");
+        assert!(s.mails().await.iter().all(|m| !m.starts_with("confirm ")));
+    }
+    let s = access_site(true, true);
+    let cookie = by_mail(&s, "jane@example.com").await;
+    for (wrong, want) in [
+        (json!({ "name": "evil\u{7}", "scopes": ["write"], "lifetime": 3600 }), "invalid_request"),
+        (json!({ "name": "x".repeat(65), "scopes": ["write"], "lifetime": 3600 }), "invalid_request"),
+        (json!({ "name": "deploy", "scopes": ["write"], "lifetime": 0 }), "invalid_request"),
+        (json!({ "name": "deploy", "scopes": ["admin"], "lifetime": 3600 }), "invalid_scope"),
+    ] {
+        let asked = s.call("POST", "/auth/confirm/email", &cookie, json!({ "api_key": wrong })).await;
+        assert_eq!(asked.body["error"], want, "{wrong}");
+    }
+    let request = consent_request(&s).await;
+    let read = json!({ "connect_app": { "request": request, "scopes": ["read"] } });
+    let asked = s.call("POST", "/auth/confirm/email", &cookie, read).await;
+    assert_eq!(asked.body["error"], "invalid_request", "reading needs no proof, so no mail");
+    assert!(s.mails().await.iter().all(|m| !m.starts_with("confirm ")));
 }

@@ -51,7 +51,8 @@ fn detailed(action: &str) -> Option<&'static str> {
 
 /// Mails a code that confirms `action` in the session of the caller. An action with details, of an API key or a consent,
 /// needs `about` of its kind, and no other action has it: check first that `action` is the action of these details.
-/// Details that a mail cannot show in full are `invalid_request`. The limits of codes count for
+/// Details that a mail cannot show in full are `invalid_request`, and details without
+/// [`EmailLinks::approve_access`](auth_chad_core::EmailLinks::approve_access) are `forbidden`. The limits of codes count for
 /// the session, so that a stolen session cannot use up the codes of the owner's other sessions.
 pub async fn start(
     ctx: &Ctx<'_>,
@@ -62,7 +63,10 @@ pub async fn start(
     action: &str,
     about: Option<About<'_>>,
 ) -> Result<Decision<String>, Error> {
-    settings(ctx)?;
+    let links = settings(ctx)?;
+    if about.is_some() && !links.approve_access {
+        return Err(Code::Forbidden.into());
+    }
     let shows = about.is_none_or(|a| a.fits());
     if !valid_action(action) || detailed(action) != about.map(|a| a.kind()) || !shows {
         return Err(Code::InvalidRequest.into());

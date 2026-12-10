@@ -111,7 +111,10 @@ server names that action for it. Every action that needs a fresh login refuses i
 
 The actions of a new API key and of a consent ([04](04-sessions.md#approval-without-a-passkey)) need their details in the
 request of the mail, in place of the name or with it: the key's name, scopes and lifetime, or the consent's request ID or
-user code and the granted scopes. The server computes the action from them. A name that is not theirs is
+user code and the granted scopes. Details are `forbidden` while `approve_access` is off. The server checks them as the
+action will: a key needs API keys on (else `not_found`), the policy, name, lifetime and offered scopes of
+[13](13-api-keys.md), and the application's consent to the scopes; a consent needs scopes with a write scope, since others
+need no proof (else `invalid_request`). The server computes the action from them. A name that is not theirs is
 `invalid_request`, and so is such an action without details. For a consent, the server reads the app's name from its own
 row, and a scope that the app did not ask for is `invalid_scope`; a user code counts as a typed code. The mail has the
 details, so the person sees what the code approves. The names are untrusted text: the server removes control and

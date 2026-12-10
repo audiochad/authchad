@@ -27,7 +27,9 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", fea
   at 100 characters; scopes never cut: a list that does not fit is `invalid_request`).
   `confirmApiKey` and `confirmConsent` in both JavaScript clients. **Breaking (minor version):** a match on
   `Mail::Confirm` or `Mailing::Confirm` needs `about`, `confirm::start` takes it, and an action `api_key_<digest>` or
-  `connect_app_<digest>` without details is `invalid_request`.
+  `connect_app_<digest>` without details is `invalid_request`. Details need `approve_access`, and the checks of the action
+  (`api_key::check`, shared with `create`, and `provider::needs_fresh`), so a session thief cannot mail the owner text that
+  no action accepts.
 - **A person can grant some of the scopes that an app asked for**, on the consent page and for a device code: `"scopes"` in
   the body. Never more, and never none. The token answer names the granted scopes. **Breaking (minor version):**
   `provider::Choice` has the fields `scopes` and `proof` (`Choice::ALLOW` grants everything), `provider::decide` answers
