@@ -290,9 +290,11 @@ dependencies = [
  "auth-chad-recovery",
  "auth-chad-session",
  "auth-chad-signup",
+ "auth-chad-sqlite",
  "auth-chad-tenant",
  "auth-chad-testing",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

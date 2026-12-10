@@ -11,7 +11,13 @@ For JavaScript clients, native apps and CLIs. The client makes a key pair for th
 - `htm`, `htu`, `iat`, `nonce` and, with a token, `ath` are checked. The key's thumbprint (RFC 7638) is in the token
   record.
 - The access token is opaque: 256 random bits. The server stores its hash.
-- A renewal needs a proof with the session's key. It gives a new token and does not extend the absolute limit.
+- A renewal needs a token of the session and a proof with the session's key. It gives a new token and does not extend the
+  absolute limit. The token MAY be expired: an expired token only renews, until its session ends. Every other request
+  refuses it.
+- A renewal does not end the token that asked, so a client that did not get the answer asks again with the same one. It
+  deletes the other expired tokens of the session, and keeps at most 50† others that still work.
+- Two renewals of one session at the same moment: one can be `conflict`, and that client asks again. Parts of an
+  application that share the key MUST share the last token too, and read it again before a renewal.
 - Platform hardware keys SHOULD be used where they exist. That is why the profile has ES256.
 - The session key is ES256 or Ed25519. A login with a proof of a device-only key (ML-DSA-44,
   [00](00-conventions.md#profile-ac1)) is refused with `invalid_dpop_proof`, and a token of a session never accepts one.
@@ -29,6 +35,19 @@ session too. A script on another origin uses a key-bound session.
   present. `GET` changes nothing. The callback of a provider that answers with a form post is the one exception, without
   a session ([20](20-provider-sign-in.md#the-login-in-a-browser)).
 - A cookie session reaches sensitive handlers only with a fresh login.
+
+## Long passkey sessions
+
+A web session (key-bound in a browser, or with a cookie) that a passkey opened has shorter limits than one without a passkey
+([00](00-conventions.md#upper-limits)). An application MAY give it the limits of a session without a passkey. This is off by
+default, and allowed only if all of this is true:
+
+- [Email links](19-email-links.md) or [sign-in with another provider](20-provider-sign-in.md) is on, and the setting "with
+  passkey" is on for each of these methods. Then they open an account with a passkey too.
+- The policy needs no passkeys that do not sync, no login at another provider, and has no longest age of the passkey use.
+
+The configuration is refused otherwise. While a later change breaks a condition, the shorter limits apply, also to sessions
+that are open. Fresh logins, native sessions and views do not change.
 
 ## Fresh login
 
@@ -55,7 +74,7 @@ keep device keys. Both are commits: after them, no token works.
 
 Tokens in URLs, tokens in `localStorage` without encryption, sessions without an absolute limit, and "remember me" that
 skips the passkey. An application that opts in to email links or to sign-in with another provider has sessions
-without a passkey, with their own limits ([19](19-email-links.md#the-session), [20](20-provider-sign-in.md#the-session)).
+without a passkey, with their own limits, and MAY use these for web sessions with a passkey ([19](19-email-links.md#the-session), [20](20-provider-sign-in.md#the-session)).
 
 ## View as another user
 

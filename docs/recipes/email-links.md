@@ -105,6 +105,11 @@ mail if you accept the link only.
 `Authenticated::method` in a handler. A session without a passkey lasts 30 days without use and one year in all. `Limits::without_passkey_idle` and
 `without_passkey_absolute` shorten this. `FreshLogin` refuses it with `step_up_required`.
 
+A web session with a passkey ends earlier: 1 day without use, 7 days in all. If `with_passkey` is on for email links and for
+each provider that signs in, call `Config::with_long_passkey_sessions()?` after them and after `with_policy`. Web sessions
+with a passkey then have the limits above, and a stolen cookie works for longer too. `FreshLogin` asks for the passkey as
+often as before. The call fails if a method or the policy does not fit ([spec 04](../../spec/04-sessions.md#long-passkey-sessions)).
+
 While `policy.external` names a provider, these sessions also have the limits of a browser session.
 
 ## Turning it on
