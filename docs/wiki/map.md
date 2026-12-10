@@ -136,6 +136,8 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.0", fea
 
 ## Tests
 
+`scripts/test.sh` runs all of them.
+
 | Test | Covers |
 |---|---|
 | Official vectors, Wycheproof | `formats` |

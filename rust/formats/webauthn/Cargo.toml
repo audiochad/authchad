@@ -21,7 +21,6 @@ thiserror.workspace = true
 [dev-dependencies]
 ciborium.workspace = true
 ed25519-dalek.workspace = true
-p256.workspace = true
 proptest.workspace = true
 serde_json = { workspace = true, features = ["std"] }
 sha2.workspace = true

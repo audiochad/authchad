@@ -484,7 +484,7 @@ fn first_party_apps_push_their_requests_and_bind_tokens() {
 fn id_tokens_can_use_rs256() {
     block_on(async {
         let mut s = set().await;
-        let key = SigningKey::rs256(include_bytes!("rsa2048.p8")).unwrap();
+        let key = SigningKey::rs256(include_bytes!("../rsa2048.p8")).unwrap();
         s.offers.id_token_keys.insert(0, IdTokenKey { kid: "r1".into(), key });
         let t = s.redeem(&s.code(&Parameters { scope: "openid read".into(), ..ask() }).await).await.unwrap();
         let text = t.id_token.unwrap();

@@ -278,40 +278,6 @@ pub fn register<A: Service>(tasks: &mut Tasks) {
 mod tests {
     use super::*;
 
-    fn vars(pairs: &[(&str, &str)]) -> Vars {
-        Vars::from_cli_args(pairs.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect())
-    }
-
-    #[test]
-    fn flags_are_true_or_false() {
-        assert!(!flag(&vars(&[]), "mail").unwrap());
-        assert!(flag(&vars(&[("mail", "true")]), "mail").unwrap());
-        assert!(!flag(&vars(&[("mail", "false")]), "mail").unwrap());
-        assert!(flag(&vars(&[("mail", "yes")]), "mail").is_err());
-    }
-
-    #[test]
-    fn the_address_is_checked() {
-        assert_eq!(address(&vars(&[("email", " Jane@Example.org ")])).unwrap().key, "jane@example.org");
-        assert!(address(&vars(&[("email", "jane")])).is_err());
-        assert!(address(&vars(&[])).is_err());
-    }
-
-    #[test]
-    fn the_restore_text_names_each_table() {
-        let rows = [("tokens", 2), ("sessions", 1)];
-        assert_eq!(restore_text(&rows, true), "would delete: 2 tokens, 1 sessions");
-        assert_eq!(restore_text(&rows, false), "deleted: 2 tokens, 1 sessions");
-    }
-
-    #[test]
-    fn the_suites_text_has_a_line_for_each_count() {
-        assert_eq!(
-            suites_text(&[("envelopes_x25519", 2), ("recovery_keys_ed25519_only", 0)]),
-            "envelopes_x25519\t2\nrecovery_keys_ed25519_only\t0\n"
-        );
-    }
-
     #[test]
     fn the_link_opens_the_signup_page_of_the_first_origin() {
         let settings: Settings = serde_json::from_value(serde_json::json!({

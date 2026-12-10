@@ -484,7 +484,6 @@ dependencies = [
  "auth-chad-keys",
  "ciborium",
  "ed25519-dalek",
- "p256",
  "proptest",
  "serde",
  "serde_json",

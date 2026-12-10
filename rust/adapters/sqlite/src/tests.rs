@@ -25,16 +25,24 @@ fn user(n: u8) -> User {
     }
 }
 
-fn dir(name: &str) -> std::path::PathBuf {
+struct Dir(std::path::PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+fn dir(name: &str) -> Dir {
     let dir = std::env::temp_dir().join(format!("auth-chad-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    dir
+    Dir(dir)
 }
 
 #[tokio::test]
 async fn a_wrong_prefix_does_not_open() {
     let dir = dir("prefix");
-    let path = dir.join("a.db");
+    let path = dir.0.join("a.db");
     let a = Prefix::default();
     assert!(SqliteStore::open(&path, &a, 1).is_err(), "no file");
     SqliteStore::create(&path, &a, 1, &[]).unwrap().commit(vec![Write::insert(user(1))]).await.unwrap();
@@ -45,7 +53,6 @@ async fn a_wrong_prefix_does_not_open() {
     SqliteStore::create(&path, &b, 1, &[]).unwrap();
     let other = SqliteStore::open(&path, &b, 1).unwrap();
     assert!(other.get::<User>(&user(1).key()).await.unwrap().is_none(), "two installations share nothing");
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[tokio::test]
@@ -110,7 +117,7 @@ fn the_reference_schema_is_current() {
 #[tokio::test]
 async fn version_4_gets_the_core_tables_then_features_and_keeps_its_rows() {
     let dir = dir("upgrade");
-    let path = dir.join("a.db");
+    let path = dir.0.join("a.db");
     let prefix = Prefix::default();
     SqliteStore::create(&path, &prefix, 1, &[]).unwrap().commit(vec![Write::insert(user(1))]).await.unwrap();
     let conn = Connection::open(&path).unwrap();
@@ -150,7 +157,7 @@ async fn version_6_gets_the_encryption_key_of_device_requests() {
     use auth_chad_core::rows::{DeviceRequest, RequestState};
     use auth_chad_core::{DeviceId, Tenant};
     let dir = dir("upgrade6");
-    let path = dir.join("a.db");
+    let path = dir.0.join("a.db");
     let prefix = Prefix::default();
     SqliteStore::create(&path, &prefix, 1, &[]).unwrap();
     let conn = Connection::open(&path).unwrap();
@@ -190,7 +197,7 @@ async fn version_6_gets_the_encryption_key_of_device_requests() {
 async fn version_7_marks_the_device_keys_and_envelopes_x25519() {
     use auth_chad_core::rows::{DeviceSuite, Envelope};
     let dir = dir("upgrade7");
-    let path = dir.join("a.db");
+    let path = dir.0.join("a.db");
     let prefix = Prefix::default();
     SqliteStore::create(&path, &prefix, 1, &[]).unwrap();
     let conn = Connection::open(&path).unwrap();
@@ -229,7 +236,7 @@ async fn version_7_marks_the_device_keys_and_envelopes_x25519() {
 async fn version_8_gets_the_ml_dsa_key_of_recovery_keys() {
     use auth_chad_core::rows::RecoveryKey;
     let dir = dir("upgrade8");
-    let path = dir.join("a.db");
+    let path = dir.0.join("a.db");
     let prefix = Prefix::default();
     let old =
         RecoveryKey { user: UserId([1; 16]), verifier: [2; 32], created: UnixTime(1), mldsa: None, mldsa_added: None };
@@ -272,7 +279,7 @@ async fn memberships_have_the_applications_columns() {
     use auth_chad_core::member::{self, Member};
     use auth_chad_core::rows::{MemberState, Membership};
     let dir = dir("member");
-    let path = dir.join("a.db");
+    let path = dir.0.join("a.db");
     let store = SqliteStore::create(&path, &Prefix::default(), 1, &[Feature::Tenants]).unwrap();
     let conn = Connection::open(&path).unwrap();
     conn.execute_batch(

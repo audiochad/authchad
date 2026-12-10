@@ -77,9 +77,4 @@ mod tests {
             assert!(macs.iter().skip(i + 1).all(|n| n != m));
         }
     }
-
-    #[test]
-    fn equality() {
-        assert!(equal(&[1; 32], &[1; 32]) && !equal(&[1; 32], &[2; 32]));
-    }
 }

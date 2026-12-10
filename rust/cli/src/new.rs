@@ -88,7 +88,7 @@ mod tests {
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("auth-chad-new-{}", std::process::id())).join(name);
+        let dir = std::env::temp_dir().join(format!("auth-chad-new-{}-{name}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         dir
     }
