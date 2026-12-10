@@ -76,4 +76,5 @@
     - [Email links](docs/decisions/007-email-links.md)
     - [Sign-in with another provider](docs/decisions/008-provider-sign-in.md)
     - [Device flow of connected apps](docs/decisions/009-app-device-flow.md)
+    - [Link by email](docs/decisions/011-link-by-email.md)
 - [Index for agents](docs/wiki/INDEX.md)

@@ -5,6 +5,7 @@ export {
   consentAction,
   createClient,
   deviceConsentAction,
+  linkWarning,
   proofHeaders,
   type Binding,
   type ClientConfig,
@@ -23,7 +24,10 @@ export {
   type SessionRow,
   type SignedUp,
   type SignupAsk,
+  type LinkLogin,
+  type LinkWarning,
   type WaitingDevice,
+  type WaitingLogin,
 } from "./client.js";
 export { AuthError, CLIENT_CODES, SERVER_CODES, isAuthError, type ClientCode, type ErrorCode, type ServerCode } from "./errors.js";
 export { b64, unb64 } from "./encoding.js";

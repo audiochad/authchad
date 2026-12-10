@@ -143,6 +143,72 @@ The session cookie must be set on this origin: a page on another origin (`with_w
 | `external_identity_refused` | The provider's answer is not good, or the account is disabled |
 | `access_denied` | The person cancelled at the provider |
 
+## People who have an account already
+
+A person who has an account by email and logs in at the provider for the first time finds no account: the library never
+looks up an account by the address. With `ProviderSignIn { link_by_email: true, .. }` and email links on, one sign-in by
+email link opens the account and links that login ([decision 011](../decisions/011-link-by-email.md)). The next sign-in
+with the provider needs no mail.
+
+The login waits in the browser after `signup_closed`, or after your hook refuses `created`. With `new_accounts` on,
+refuse `created` until the person says "make a new account", for example with `app: { new: true }`; otherwise every
+login makes an account.
+
+```js
+import { linkWarning, signInByEmail, signInWithCode, waitingLogin } from "/auth/auth-chad.js";
+
+// on /welcome, after signup_closed or your own refusal
+const waiting = await waitingLogin();     // null, or { provider, email, private_relay, link }
+// Show: "Sign in with your email address. Then we link <provider> <email> to your account." Fill the address field
+// with `waiting.email` (it can be a relay address: the person can type another one), and offer "make a new account".
+const warning = linkWarning(waiting, address);
+const { state } = await signInByEmail(address, { link: waiting.link });
+localStorage.setItem("mail", JSON.stringify({ state, link: waiting.link, email: waiting.email, warning }));
+
+// where the person types the code, or on the page of the link, after a button
+const { link, email } = JSON.parse(localStorage.getItem("mail"));
+// Ask again, in the same words: "Link <provider> <email> to this account?", with the warning, and "No, only sign in".
+// Send `link` only for "yes".
+const session = await signInWithCode({ state, code, link: agreed ? link : undefined });
+if (session.link && session.link !== "linked") { /* say that it was not linked; the session is open */ }
+```
+
+**The provider's session in this browser can be of somebody else.** On a shared computer, the last person can still be
+logged in at Google or Apple, and the provider can give their account without a question. If the person agrees to link it,
+that other person can sign in to the account. So:
+
+- With `link_by_email`, the sign-in asks the provider to show its account chooser: `confirm_prompt`, which is
+  `prompt=select_account` for `External::google`. Apple documents no such parameter. Its page shows its own sign-in, and a
+  browser that is logged in at Apple can pass with one click.
+- Show the provider's address in both questions. `linkWarning(waiting, address)` says when to warn:
+  - `other_address`: the address that the mail goes to is not the provider's. Say "This is the <provider> account of
+    <email>, not of <address>. Link it only if it is yours."
+  - `private_relay`: Apple hides the address, so nobody can see whose account it is. Say "Link only if you signed in to
+    Apple yourself, on your own Apple Account, a moment ago."
+  - `no_address`: the provider verified no address. Warn in the same way.
+- Make "No, only sign in" as easy as "Yes".
+
+| `link` in the answer | Meaning |
+|---|---|
+| `linked` | Linked. The account's owner gets the notice of a new identity |
+| `ceremony_invalid` | This browser has no such login any more, or the mail was asked for without it. Nothing is linked |
+| `taken` | Another account has this login |
+| `step_up_required` | The account has a passkey: `stepUp()`, then `linkExternal(undefined, link)` while the mail would still work |
+| none | The request did not send `link`: the person said no |
+| another code | See [spec 20](../../spec/20-provider-sign-in.md#linking-with-the-first-email-link). Nothing is linked |
+
+- **Show the provider's account twice, and send `link` only after "yes".** Somebody else can have left the login in this
+  browser. The usual form without `link` takes it back, and so do a logout and every new session in the browser.
+- A link that is opened in another browser or on the phone signs in there and links nothing. Tell the person to finish
+  where they started, or to sign in with the provider again later.
+- An account with a passkey and `with_passkey` off gets a mail without a link. `login()` takes the waiting login back:
+  then `external(provider, "link")` and `linkExternal()` link it with a new login at the provider. No mail is needed.
+
+In a native app, the `identity` of step 3 below is the login. Show the address of the ID token and the same warnings: the
+`email` and `is_private_email` claims of the token that the app got are the ones that the server checked. Send `{ "address", "identity" }` to `sign-in/email` with
+the DPoP proof, keep the `identity` of the answer, and send it with the code to `sign-in/email/finish` only after "yes".
+The [Rust client](client.md) has `sign_in_by_email_to_link` and `sign_in_with_code_and_link`.
+
 ## A native app
 
 1. `POST /auth/external/apple/nonce` with `{"purpose": "sign_in"}` and a DPoP proof. The answer is `{state, nonce}`.

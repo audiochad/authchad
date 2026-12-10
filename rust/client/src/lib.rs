@@ -117,6 +117,9 @@ pub struct Session {
     pub expires_in: u64,
     #[serde(default)]
     envelope: Option<Envelope>,
+    /// After a sign-in by email link that should link a login at another provider: `linked`, or the code of the refusal.
+    #[serde(default)]
+    pub link: Option<String>,
 }
 
 /// The state of a mailed code, and the minutes that the code works.
@@ -124,6 +127,10 @@ pub struct Session {
 pub struct CodeSent {
     pub state: String,
     pub minutes: u64,
+    /// The login at another provider that waits for this mail ([`Client::sign_in_by_email_to_link`]). It replaces the one
+    /// that the client had.
+    #[serde(default)]
+    pub identity: Option<String>,
 }
 
 /// A login at another provider that a native application starts ([`Client::provider_nonce`]).
@@ -661,9 +668,28 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         self.public("POST", &self.account("/sign-in/email"), Body::Json(json!({ "address": address }))).await
     }
 
+    /// [`Client::sign_in_by_email`] for a person who agreed to link a login at another provider that found no account:
+    /// `identity` of [`Client::provider_token`]. Keep [`CodeSent::identity`] for the sign-in.
+    pub async fn sign_in_by_email_to_link(&mut self, address: &str, identity: &str) -> Result<CodeSent, Error> {
+        let body = Body::Json(json!({ "address": address, "identity": identity }));
+        self.public("POST", &self.account("/sign-in/email"), body).await
+    }
+
     /// Opens a session, bound to this client's key, with the code of the mail. A wrong code uses the state up.
     pub async fn sign_in_with_code(&mut self, state: &str, code: &str, app: Value) -> Result<Session, Error> {
-        let body = Body::Json(json!({ "state": state, "code": code, "app": app }));
+        self.sign_in_with_code_and_link(state, code, None, app).await
+    }
+
+    /// [`Client::sign_in_with_code`] that also links the login `identity` of [`CodeSent::identity`], if the person agreed.
+    /// [`Session::link`] says if it worked: the session opens also when it did not.
+    pub async fn sign_in_with_code_and_link(
+        &mut self,
+        state: &str,
+        code: &str,
+        identity: Option<&str>,
+        app: Value,
+    ) -> Result<Session, Error> {
+        let body = Body::Json(json!({ "state": state, "code": code, "identity": identity, "app": app }));
         let session: Session = self.public("POST", &self.account("/sign-in/email/finish"), body).await?;
         Ok(self.opened(session))
     }

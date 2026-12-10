@@ -150,6 +150,13 @@ struct State {
     /// For [`Purpose::Confirm`] only.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     action: Option<String>,
+    /// For [`Purpose::SignIn`] only: see [`sign_in::SignedIn::link`].
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        default,
+        with = "auth_chad_core::encoding::serde_b64::option_array"
+    )]
+    link: Option<[u8; 32]>,
     address: String,
     #[serde(with = "auth_chad_core::encoding::serde_b64::array")]
     challenge: [u8; 32],
@@ -278,6 +285,7 @@ pub async fn change_start<const S: u64>(
         user: Some(user),
         session: None,
         action: None,
+        link: None,
         address: address.display.clone(),
         challenge: draws.bytes("email_code"),
         expires: ctx.now.plus(CODE_MINUTES * 60).0,
@@ -460,6 +468,7 @@ pub async fn signup_start(
         user: None,
         session: None,
         action: None,
+        link: None,
         address: address.display.clone(),
         challenge: draws.bytes("signup_code"),
         expires: ctx.now.plus(CODE_MINUTES * 60).0,

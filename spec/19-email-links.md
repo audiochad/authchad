@@ -62,6 +62,9 @@ A token or state that is unknown, used, expired or for another purpose is `cerem
 when something changed since the mail: the account is disabled, has a passkey and the setting does not allow it, or
 another account has the address. The account is required at its version in the commit.
 
+With the setting "link by email" of a provider, the request for the mail and the sign-in can also name a login at that
+provider, which the sign-in then links ([20](20-provider-sign-in.md#linking-with-the-first-email-link)).
+
 A request without a key proof gets a cookie, so it needs an allowed `Origin` ([04](04-sessions.md#cookie-sessions)). A
 request with a key proof gets a key-bound session, also for a native application.
 

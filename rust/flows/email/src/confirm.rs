@@ -85,6 +85,7 @@ pub async fn start(
         user: Some(user),
         session: Some(session),
         action: Some(action.into()),
+        link: None,
         address: address.display.clone(),
         challenge: draws.bytes("confirm"),
         expires: ctx.now.plus(ctx.config.limits.email_link).0,

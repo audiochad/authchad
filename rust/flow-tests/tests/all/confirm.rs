@@ -125,7 +125,7 @@ fn a_code_for_one_purpose_is_none_for_another() {
         let (ctx, mut draws) = (w.ctx(), w.draws());
         let answer = Answer::Code { state: &state, code: &right };
         assert_eq!(code(sign_in::finish(&ctx, &w.store, &mut draws, CLIENT, answer).await), Some(Code::Ceremony));
-        let asked = sign_in::start(&ctx, &w.store, &mut draws, CLIENT, "jane@example.com").await.unwrap();
+        let asked = sign_in::start(&ctx, &w.store, &mut draws, CLIENT, "jane@example.com", None).await.unwrap();
         let (state, _) = done(&w, asked).await;
         assert_eq!(code(take(&w, &jane, &state, &right).await), Some(Code::Ceremony));
     });
@@ -231,7 +231,7 @@ fn the_first_passkey_replaces_the_email_link_and_ends_the_other_sessions() {
 /// Asks for a link to Jane's address, and decides its use without the commit.
 async fn decided(w: &World) -> auth_chad_core::Decision<Checked<sign_in::SignedIn>> {
     let (ctx, mut draws) = (w.ctx(), w.draws());
-    let asked = sign_in::start(&ctx, &w.store, &mut draws, CLIENT, "jane@example.com").await.unwrap();
+    let asked = sign_in::start(&ctx, &w.store, &mut draws, CLIENT, "jane@example.com", None).await.unwrap();
     let (state, asked) = done(w, asked).await;
     let limits = OpenSignup::default();
     let job = sign_in::mail(&ctx, &w.store, &mut draws, &Outbox, &limits, CLIENT, &asked, false).await;
