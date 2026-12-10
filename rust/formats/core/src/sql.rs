@@ -3,7 +3,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::row::{Row as _, Table};
-use crate::rows::TABLES;
+use crate::rows::{Session, TABLES, Token};
 use crate::schema::{Dialect, Prefix};
 use crate::store::{Query, Write};
 
@@ -147,14 +147,22 @@ impl Sql {
         )
     }
 
-    /// Deletes a batch of expired rows.
+    /// Deletes a batch of expired rows. An expired token stays while its session lives: it still renews the session.
     pub fn prune(&self, table: &'static Table) -> Option<String> {
         let mark = self.mark();
         let name = self.name(table);
         table.position("expires")?;
         let key = joined(table.columns.iter().take(table.key).map(|c| format!("\"{}\"", c.name)), ", ");
+        let but = if table.name == Token::TABLE.name {
+            let sessions = self.name(Session::TABLE);
+            format!(
+                " AND NOT EXISTS (SELECT 1 FROM {sessions} s WHERE s.\"id\" = {name}.\"session\" AND s.\"expires\" > {mark}1)"
+            )
+        } else {
+            String::new()
+        };
         Some(format!(
-            "DELETE FROM {name} WHERE ({key}) IN (SELECT {key} FROM {name} WHERE \"expires\" <= {mark}1 LIMIT 500)"
+            "DELETE FROM {name} WHERE ({key}) IN (SELECT {key} FROM {name} WHERE \"expires\" <= {mark}1{but} LIMIT 500)"
         ))
     }
 
@@ -170,8 +178,7 @@ impl Sql {
     /// The tables that [`Sql::after_restore`] empties, each with a statement that counts its rows and one that deletes
     /// them.
     pub fn after_restore_steps(&self) -> Vec<Ending> {
-        use crate::row::Row as _;
-        use crate::rows::{ApiKey, AuthCode, Session, Token};
+        use crate::rows::{ApiKey, AuthCode};
         [Token::TABLE, Session::TABLE, AuthCode::TABLE, ApiKey::TABLE]
             .iter()
             .map(|t| Ending {

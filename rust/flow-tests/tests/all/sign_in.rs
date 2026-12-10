@@ -448,6 +448,33 @@ fn a_passkey_makes_the_session_fresh_and_keeps_its_method() {
 }
 
 #[test]
+fn a_passkey_session_can_have_the_limits_of_the_others() {
+    block_on(async {
+        let mut w = world(EmailLinks { with_passkey: true, ..EmailLinks::default() });
+        w.config.email_identity = true;
+        let alice = Person::join(&w, 1, "alice@example.com").await;
+        let short = alice.login(&w, &alice.soft, Bind::Cookie, 1).await.unwrap();
+        let normal = w.config.clone();
+        w.config = normal.clone().with_long_passkey_sessions().unwrap();
+        let l = Limits::PROFILE;
+        let long = alice.login(&w, &alice.soft, Bind::Cookie, 2).await.unwrap();
+        assert_eq!((short.expires_in, long.expires_in), (l.browser_absolute, l.without_passkey_absolute));
+        for _ in 0..12 {
+            w.clock.advance(l.without_passkey_idle - 1);
+            w.store.prune(w.ctx().now).await.unwrap();
+            let who = cookie(&w, &long).await.unwrap();
+            assert_eq!(code(who.fresh::<900>(w.ctx().now)), Some(Code::StepUp), "a fresh login is as short as before");
+        }
+        w.config = normal;
+        assert_eq!(code(cookie(&w, &long).await), Some(Code::Unauthenticated), "turned off");
+        w.config = w.config.clone().with_long_passkey_sessions().unwrap();
+        assert!(cookie(&w, &long).await.is_ok());
+        w.clock.advance(l.without_passkey_absolute - 12 * (l.without_passkey_idle - 1));
+        assert_eq!(code(cookie(&w, &long).await), Some(Code::Unauthenticated), "the longest life");
+    });
+}
+
+#[test]
 fn a_policy_with_another_provider_ends_the_session_with_the_browser_limits() {
     block_on(async {
         let mut w = open();

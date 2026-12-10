@@ -1,10 +1,16 @@
 #![allow(clippy::unwrap_used)]
 
 use auth_chad_core::policy::Policy;
-use auth_chad_core::{Code, Limits, Tenant};
+use auth_chad_core::row::Field;
+use auth_chad_core::rows::Token;
+use auth_chad_core::schema::Prefix;
+use auth_chad_core::store::settle;
+use auth_chad_core::{Code, Error, Limits, Proved, Store, Tenant, UserId};
 use auth_chad_flow_tests::*;
 use auth_chad_keys::SigningKey;
-use auth_chad_session::{self as session, Bind};
+use auth_chad_session::{self as session, Bind, Opened};
+use auth_chad_sqlite::SqliteStore;
+use auth_chad_testing::MemStore;
 
 #[test]
 fn a_token_needs_its_key_and_its_tenant() {
@@ -64,6 +70,82 @@ fn idle_sessions_end() {
         let got = session::renew(&w.ctx(), &w.store, &mut w.draws(), &p.opened.token, &proof).await;
         assert_eq!(code(got), Some(Code::Unauthenticated));
     });
+}
+
+async fn open_native(w: &World, store: &impl Store, key: &SigningKey) -> Opened {
+    let proved = Proved::assert(UserId([1; 16]), vec![1], w.ctx().now);
+    let bind = Bind::Key { jkt: key.public().thumbprint(), native: true };
+    settle(store, session::open(&w.ctx(), store, &mut w.draws(), &proved, bind).await.unwrap()).await.unwrap()
+}
+
+async fn renew_at(w: &World, store: &impl Store, key: &SigningKey, token: &str) -> Result<String, Error> {
+    let proof = proof(w, key, Some(token));
+    let next = session::renew(&w.ctx(), store, &mut w.draws(), token, &proof).await?;
+    Ok(settle(store, next).await?.token)
+}
+
+async fn a_day_without_use(w: &World, store: &impl Store) {
+    w.clock.advance(24 * 60 * 60);
+    store.prune(w.ctx().now).await.unwrap();
+}
+
+async fn native_sessions_live_through_the_cleanup(store: impl Store) {
+    let (w, key) = (World::default(), SigningKey::ed25519(&[5; 32]));
+    let refused = Some(Code::Unauthenticated);
+    let opened = open_native(&w, &store, &key).await;
+    let kept = opened.token;
+    let works = async |token: &str| {
+        session::authenticate_key(&w.ctx(), &store, token, &proof(&w, &key, Some(token))).await.map(|_| ())
+    };
+
+    a_day_without_use(&w, &store).await;
+    assert_eq!(code(works(&kept).await), refused, "an expired token only renews");
+    assert_eq!(code(renew_at(&w, &store, &SigningKey::ed25519(&[6; 32]), &kept).await), refused, "another key");
+    renew_at(&w, &store, &key, &kept).await.unwrap();
+
+    a_day_without_use(&w, &store).await;
+    // The answer of the last renewal was lost, so the client still has the first token.
+    let mut token = renew_at(&w, &store, &key, &kept).await.unwrap();
+    let other = renew_at(&w, &store, &key, &kept).await.unwrap();
+    assert!(works(&token).await.is_ok() && works(&other).await.is_ok(), "two parts of one application");
+
+    let both = [0, 1].map(|_| proof(&w, &key, Some(&token)));
+    let [a, b] = both.each_ref().map(|p| async { session::renew(&w.ctx(), &store, &mut w.draws(), &token, p).await });
+    let (a, b) = (a.await.unwrap(), b.await.unwrap());
+    let first = settle(&store, a).await.unwrap().token;
+    assert_eq!(code(settle(&store, b).await), Some(Code::Conflict), "both were decided, one commits");
+    renew_at(&w, &store, &key, &token).await.unwrap();
+    assert!(works(&first).await.is_ok(), "the second one asked again");
+
+    for _ in 0..5 {
+        a_day_without_use(&w, &store).await;
+        token = renew_at(&w, &store, &key, &token).await.unwrap();
+    }
+    let rows = async || store.find_by::<Token>("session", Some(opened.session).store()).await.unwrap().len();
+    assert_eq!(rows().await, 2, "the token that renewed, and the new one");
+    for _ in 0..60 {
+        renew_at(&w, &store, &key, &token).await.unwrap();
+    }
+    assert_eq!(rows().await, 52, "many renewals at one time");
+
+    w.clock.advance(Limits::PROFILE.native_idle);
+    assert_eq!(code(renew_at(&w, &store, &key, &token).await), refused, "the limit of the session");
+    store.prune(w.ctx().now).await.unwrap();
+    assert_eq!(rows().await, 0);
+
+    let ended = open_native(&w, &store, &key).await.token;
+    store.commit(session::end_everything(UserId([1; 16])).into()).await.unwrap();
+    assert_eq!(code(renew_at(&w, &store, &key, &ended).await), refused);
+}
+
+#[tokio::test]
+async fn native_sessions_live_through_the_cleanup_in_memory() {
+    native_sessions_live_through_the_cleanup(MemStore::default()).await;
+}
+
+#[tokio::test]
+async fn native_sessions_live_through_the_cleanup_in_sqlite() {
+    native_sessions_live_through_the_cleanup(SqliteStore::in_memory(&Prefix::default()).unwrap()).await;
 }
 
 #[test]

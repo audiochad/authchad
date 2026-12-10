@@ -104,3 +104,6 @@ A limit that counts an email address counts it without a `+tag` in the local par
 Expired rows (tokens, challenges, invites, single-use marks, limits and leases) are removed in small batches, by
 background work that runs every few seconds. Audit events and client addresses have separate
 retention times that the application sets.
+
+An expired access token of a session stays until the session expires or ends, because it can still renew the session
+([04](04-sessions.md#key-bound-sessions)).

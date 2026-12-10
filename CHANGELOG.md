@@ -10,6 +10,16 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", fea
 
 ## Unreleased
 
+- **A key-bound session renews after time without use** (spec 04 and 10). The cleanup deleted the expired access token, and
+  the renewal needs it: an application that was idle for more than 15 minutes had to sign in again, although a native
+  session lives for 90 days. An expired token now stays until its session ends, and only renews it. A renewal deletes the
+  older ones. No schema change. **Your own `Store` must keep these rows in `prune`:** the new conformance test
+  `pruning_keeps_what_renews_a_session` checks it.
+- **Long passkey sessions, as an opt-in** (spec 04): `Config::with_long_passkey_sessions` gives web sessions with a passkey
+  the limits of sessions without one (30 days without use, one year in all, and not 1 day and 7 days). It is refused unless
+  every method without a passkey that is on has `with_passkey`. Off by default; fresh logins do not change. **API
+  additions:** `Config::{long_passkey_sessions, passkey_sessions_are_long}`. **Breaking (minor version):** `ConfigError` has
+  the variant `LongPasskeySessions`.
 - **The time of a request is one reading of the clock.** The seconds and the milliseconds came from two readings, so at the end of a
   second an event or an entry of the outbox could sort almost a second too late. A clock of `with_sources` now
   gives the milliseconds too, where the system clock did before. **API addition:** `Clock::now_millis`, with a default of 0
