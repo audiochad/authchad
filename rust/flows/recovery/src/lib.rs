@@ -16,7 +16,7 @@ use auth_chad_core::rows::{
 };
 use auth_chad_core::{
     Authenticated, Clock, Code, CommitError, Ctx, Decision, Draws, Error, Fresh, Proved, Reader, Store, Stored,
-    UnixTime, UserId, Write, shared, token_hash,
+    UnixTime, UserId, Write, owner, shared, token_hash,
 };
 use auth_chad_keys::{MlDsa65Key, MlDsa65Signer, PublicKey, SigningKey};
 use auth_chad_passkey::{CreationOptions, Names, NewCredential, check_new, creation_options};
@@ -433,7 +433,7 @@ pub async fn set_key<const S: u64>(
     verifier: &Verifier,
 ) -> Result<Decision<()>, Error> {
     let user = fresh.user();
-    let owner = active(reader, user).await?;
+    let owner = owner::adding(reader, user, fresh.session()).await?;
     verifier.check(ctx)?;
     let stored = reader.get::<RecoveryKey>(&[user.store()]).await?;
     let held = owner.row.hold_until.is_some_and(|until| ctx.now < until);
@@ -446,7 +446,7 @@ pub async fn set_key<const S: u64>(
     let row = verifier.row(ctx, user);
     let change = stored.map_or_else(|| Write::insert(row.clone()), |s| s.replace(row.clone()));
     let event = ctx.event(draws, Some(user), "recovery_key_set");
-    Ok(Decision { out: (), writes: [owner.require(), change, Write::insert(event)].into() })
+    Ok(Decision { out: (), writes: [owner.touch(), change, Write::insert(event)].into() })
 }
 
 /// For a signup: the row of a recovery key, for the same commit.
@@ -556,12 +556,12 @@ pub async fn upgrade_finish<const S: u64>(
     if state.data.user != user {
         return Err(Code::Ceremony.into());
     }
-    let owner = active(reader, user).await?;
+    let owner = owner::adding(reader, user, fresh.session()).await?;
     let stored = reader.get::<RecoveryKey>(&[user.store()]).await?.ok_or(Code::NotFound)?;
     let message = upgrade_message(&ctx.config.namespace, &state.challenge, user);
     let Some(row) = prove(ctx, &stored.row, &message, signature, Some(mldsa), false)? else {
         return Ok(Decision { out: (), writes: [state.used, stored.require()].into() });
     };
     let event = ctx.event(draws, Some(user), "recovery_key_upgrade");
-    Ok(Decision { out: (), writes: [state.used, owner.require(), stored.replace(row), Write::insert(event)].into() })
+    Ok(Decision { out: (), writes: [state.used, owner.touch(), stored.replace(row), Write::insert(event)].into() })
 }

@@ -11,8 +11,8 @@ use auth_chad_core::ceremony;
 use auth_chad_core::crypto::sha256;
 use auth_chad_core::encoding::b64;
 use auth_chad_core::row::Field;
-use auth_chad_core::rows::{ExternalIdentity, User};
-use auth_chad_core::{Code, Ctx, Decision, Draws, Error, Fresh, Reader, Stored, UserId, Write};
+use auth_chad_core::rows::ExternalIdentity;
+use auth_chad_core::{Code, Ctx, Decision, Draws, Error, Fresh, Reader, Stored, UserId, Write, owner};
 pub use auth_chad_jose::KeySet;
 use auth_chad_jose::{Audience, SKEW_SECS, Unverified};
 use serde::{Deserialize, Serialize};
@@ -287,7 +287,7 @@ pub async fn link<const S: u64>(
     who: &Identity,
 ) -> Result<Decision<()>, Error> {
     let user = fresh.user();
-    let owner = reader.get::<User>(&[user.store()]).await?.filter(|u| !u.row.disabled).ok_or(Code::Forbidden)?;
+    let owner = owner::adding(reader, user, fresh.session()).await?;
     if stored(reader, who).await?.is_some() {
         return Err(Code::Taken.into());
     }
@@ -300,7 +300,7 @@ pub async fn link<const S: u64>(
         checked: ctx.now,
     };
     let event = ctx.event(draws, Some(user), "identity_link");
-    Ok(Decision { out: (), writes: [owner.require(), Write::insert(row), Write::insert(event)].into() })
+    Ok(Decision { out: (), writes: [owner.touch(), Write::insert(row), Write::insert(event)].into() })
 }
 
 /// Records that the identity was checked again, for a policy that needs a recent company login.

@@ -8,6 +8,15 @@ a git tag `vX.Y.Z`. Depend on a tag:
 auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.1", features = ["axum", "sqlite"] }
 ```
 
+## Unreleased
+
+- **Security: a credential that is added at the same moment as the undo of a recovery does not survive** (spec 06). A
+  passkey, a device or an external identity could stay in the account if its request and the undo ran at the same time.
+  A request that was authenticated before the undo could also make an API key, set a recovery key or connect an app after
+  it. Now one of the two requests is `conflict`, or the addition is `unauthenticated` because its session ended. A login at
+  the same moment as an addition can be `conflict` too. Every application with recovery needs this version. **API
+  additions:** `auth_chad_core::owner::{adding, acting}`.
+
 ## 0.8.1 (2026-12-09)
 
 - **A device that polls while the person decides:** the poll and the decision change the same row. An approval or a

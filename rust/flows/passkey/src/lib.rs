@@ -11,7 +11,7 @@ use auth_chad_core::row::Field;
 use auth_chad_core::rows::{Event, Passkey, Session, Token, User};
 use auth_chad_core::{
     Authenticated, Code, CommitError, Ctx, Decision, Draws, Error, Fresh, Proved, Reader, SessionId, Store, Stored,
-    UserId, Write,
+    UserId, Write, owner,
 };
 use auth_chad_webauthn::{AssertionInput, RelyingParty, WebauthnError, verify_assertion, verify_registration};
 use serde::{Deserialize, Serialize};
@@ -315,9 +315,9 @@ pub async fn add_finish<const S: u64>(
         return Err(Code::Ceremony.into());
     }
     let row = check_new(ctx, &state.challenge, new, user)?;
-    let owner = reader.get::<User>(&[user.store()]).await?.filter(|u| !u.row.disabled).ok_or(Code::Forbidden)?;
+    let owner = owner::adding(reader, user, fresh.session()).await?;
     let event = ctx.event(draws, Some(user), "passkey_add");
-    let mut writes = Vec::from([state.used, owner.require(), Write::insert(row), Write::insert(event)]);
+    let mut writes = Vec::from([state.used, owner.touch(), Write::insert(row), Write::insert(event)]);
     writes.extend(notice(ctx, draws, notify, "added"));
     Ok(Decision { out: (), writes })
 }
