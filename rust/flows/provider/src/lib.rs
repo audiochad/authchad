@@ -17,7 +17,10 @@ use alloc::vec::Vec;
 
 use auth_chad_keys::SigningKey;
 
-pub use authorize::{AuthorizeError, Choice, Consent, Parameters, authorize, consent, decide, push, resume};
+pub use authorize::{
+    AuthorizeError, Choice, Consent, Decided, Granted, Parameters, authorize, consent, consent_action, decide, push,
+    resume,
+};
 pub use client::{check_client, client, configured, from_document, redirect_ok, register};
 pub use device::{DeviceAsk, DeviceConsent, DeviceStart, device_consent, device_decide, device_start, is_device_code};
 pub use metadata::{authorization_server, protected_resource};

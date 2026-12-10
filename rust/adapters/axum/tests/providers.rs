@@ -36,7 +36,8 @@ use tower::ServiceExt;
 const APPLE: &str = "https://appleid.apple.com";
 const GOOGLE: &str = "https://accounts.google.com";
 const APP: &str = "com.example.app";
-const ON: ProviderSignIn = ProviderSignIn { new_accounts: true, with_passkey: false, delete_account: true };
+const ON: ProviderSignIn =
+    ProviderSignIn { new_accounts: true, with_passkey: false, delete_account: true, approve_access: false };
 
 #[derive(Clone)]
 struct App {

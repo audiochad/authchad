@@ -21,10 +21,10 @@ use auth_chad_core::{
 use auth_chad_dpop::Proof;
 use serde::{Deserialize, Serialize};
 
-use crate::authorize::{MAX_FIELD, asked, check_target, consenting, needs_fresh};
+use crate::authorize::{MAX_FIELD, asked, check_target, chosen, consenting, needs_fresh};
 use crate::client::client;
 use crate::token::{Answer, Consented, new_grant, used, used_twice};
-use crate::{Choice, Provider, Scope};
+use crate::{Choice, Granted, Provider, Scope};
 
 const HOUR: u64 = 60 * 60;
 const STARTS_PER_ADDRESS_PER_HOUR: usize = 30;
@@ -242,30 +242,37 @@ pub async fn device_decide(
     provider: &Provider,
     who: &Authenticated,
     code: &str,
-    choice: Choice,
-) -> Result<Decision<Result<(), Code>>, Error> {
+    choice: Choice<'_>,
+) -> Result<Decision<Result<Option<Granted>, Code>>, Error> {
     let user = who.in_person()?;
     let w = match find(ctx, reader, provider, user, code).await? {
         Ok(w) => w,
         Err(wrong) => return Ok(Decision { out: Err(Code::NotFound), writes: [wrong].into() }),
     };
     let mut writes = Vec::from([w.room]);
-    let action = if choice == Choice::Allow {
-        match consenting(ctx, reader, provider, who, &w.asked.scope).await {
+    let (mut asked, shown) = (w.asked, shown(&w.code));
+    let granted = if let Choice::Allow { scopes, proof } = choice {
+        // A refusal here shows that the code is right, so it takes the place too.
+        let scope = match chosen(&asked.scope, scopes) {
+            Ok(scope) => scope,
+            Err(code) => return Ok(Decision { out: Err(code), writes }),
+        };
+        match consenting(ctx, reader, provider, who, (&shown, &scope), proof).await {
             Ok(depends) => writes.extend(depends),
-            // It shows that the code is right, so it takes the place too.
             Err(e) => return Ok(Decision { out: Err(e.code()), writes }),
         }
-        "device_consent"
+        asked.scope = scope;
+        Some(Granted { client: w.client.id.clone(), audience: asked.audience.clone(), scope: asked.scope.clone() })
     } else {
-        "device_consent_deny"
+        None
     };
+    let action = if granted.is_some() { "device_consent" } else { "device_consent_deny" };
     let mut event = ctx.event(draws, Some(user), action);
     event.target = Some(w.client.id);
-    let data = to_json(&Asked { allowed: Some(choice == Choice::Allow), ..w.asked })?;
+    let data = to_json(&Asked { allowed: Some(granted.is_some()), ..asked })?;
     let next = AuthCode { user: Some(user), data, ..w.stored.row.clone() };
     writes.extend([w.stored.replace(next), Write::insert(event)]);
-    Ok(Decision { out: Ok(()), writes })
+    Ok(Decision { out: Ok(granted), writes })
 }
 
 /// Is this the device code of a connected app? An app that polls with a `DPoP` key looks like a device of the

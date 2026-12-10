@@ -460,3 +460,97 @@ fn a_recovery_from_before_the_first_passkey_does_not_take_the_account() {
         }
     });
 }
+
+/// A person without a passkey makes an API key, and gives an app write scopes, with a proof of exactly that key or consent.
+#[test]
+fn a_proof_approves_the_key_or_the_consent_that_it_names() {
+    use auth_chad_api_key::{self as api_key, ApiKeys, Request};
+    use auth_chad_core::ActionProof;
+    use auth_chad_provider::{self as provider, Choice, Parameters, Provider, Scope};
+    let fresh_proof = async |w: &World, who: &Authenticated, action: &str| {
+        w.clock.advance(60);
+        proof(w, who, action).await
+    };
+    block_on(async {
+        let mut w = world(EmailLinks { approve_access: true, ..EmailLinks::default() }).await;
+        let jane = who(&w, &log_in(&w, JANE).await).await.unwrap();
+        let keys = ApiKeys::new("test_", &["read", "write"]).unwrap();
+        let key = Request { name: " deploy ", scopes: &["write", "read"], lifetime: 3600 };
+        let other = Request { scopes: &["write"], ..key };
+        assert_eq!(
+            api_key::action(&key),
+            api_key::action(&Request { name: "deploy", scopes: &["read", "write"], ..key })
+        );
+        let right = fresh_proof(&w, &jane, &api_key::action(&key)).await;
+        let make = async |w: &World, proof: &EmailProof, request| {
+            let ctx = w.ctx();
+            api_key::create::<900>(&ctx, &w.store, &mut w.draws(), &keys, ActionProof::from(proof), request).await
+        };
+        assert_eq!(code(make(&w, &right, other).await), Some(Code::StepUp), "another key");
+        done(&w, make(&w, &right, key).await.unwrap()).await;
+
+        let scope = |name: &str, write| Scope { name: name.into(), description: name.into(), connected: true, write };
+        let offers = Provider {
+            scopes: vec![scope("read", false), scope("write", true)],
+            audiences: vec!["https://api.example.com/mcp".into()],
+            ..Provider::default()
+        };
+        let doc = "https://app.example.org/client.json";
+        let text =
+            r#"{"client_id":"https://app.example.org/client.json","redirect_uris":["https://app.example.org/cb"]}"#;
+        w.store.commit(vec![Write::insert(provider::from_document(&w.ctx(), doc, text).unwrap())]).await.unwrap();
+        let ask = Parameters {
+            response_type: "code".into(),
+            client_id: doc.into(),
+            redirect_uri: "https://app.example.org/cb".into(),
+            scope: "read write".into(),
+            code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM".into(),
+            code_challenge_method: "S256".into(),
+            resource: "https://api.example.com/mcp".into(),
+            ..Parameters::default()
+        };
+        let request = async |w: &World| {
+            done(w, provider::authorize(&w.ctx(), &w.store, &mut w.draws(), &offers, &ask).await.unwrap()).await
+        };
+        let (first, second) = (request(&w).await, request(&w).await);
+        let consent = async |w: &World, id: &str, proof: Option<&EmailProof>| {
+            let choice = Choice::Allow { scopes: None, proof: proof.map(ActionProof::from) };
+            let d = provider::decide(&w.ctx(), &w.store, &mut w.draws(), &offers, &jane, id, choice).await;
+            Ok::<_, Error>(settle(&w.store, d?).await?.granted.unwrap().scope)
+        };
+        assert_eq!(code(consent(&w, &first, None).await), Some(Code::StepUp));
+        let for_first = fresh_proof(&w, &jane, &provider::consent_action(&first, &["write", "read"])).await;
+        assert_eq!(code(consent(&w, &second, Some(&for_first)).await), Some(Code::StepUp), "another request");
+        let read_only = fresh_proof(&w, &jane, &provider::consent_action(&first, &["read"])).await;
+        assert_eq!(code(consent(&w, &first, Some(&read_only)).await), Some(Code::StepUp), "other scopes");
+        assert_eq!(code(consent(&w, &first, Some(&right)).await), Some(Code::StepUp), "a proof of a key");
+        w.config.email_links = Some(EmailLinks::default());
+        assert_eq!(
+            code(consent(&w, &first, Some(&for_first)).await),
+            Some(Code::StepUp),
+            "the application did not turn it on"
+        );
+        w.config.email_links = Some(EmailLinks { approve_access: true, ..EmailLinks::default() });
+        assert_eq!(consent(&w, &first, Some(&for_first)).await.unwrap(), "read write");
+        let fewer = Choice::Allow { scopes: Some(&["read"]), proof: None };
+        let d = provider::decide(&w.ctx(), &w.store, &mut w.draws(), &offers, &jane, &second, fewer).await;
+        assert_eq!(
+            settle(&w.store, d.unwrap()).await.unwrap().granted.unwrap().scope,
+            "read",
+            "reading needs no proof"
+        );
+
+        // A session that stays after the first passkey, with a proof from before it.
+        w.config.email_links = Some(EmailLinks { approve_access: true, with_passkey: true, ..EmailLinks::default() });
+        let there = who(&w, &log_in(&w, JANE).await).await.unwrap();
+        let later = fresh_proof(&w, &there, &api_key::action(&other)).await;
+        let first = fresh_proof(&w, &jane, FIRST_PASSKEY).await;
+        let (ctx, mut draws) = (w.ctx(), w.draws());
+        let options = first_passkey_start(&ctx, &w.store, &mut draws, &first, NAMES).await.unwrap();
+        let new = new_credential(&World::passkey(3), &options);
+        let added =
+            first_passkey_finish(&ctx, &w.store, &mut draws, &jane, &options.ceremony, &new, RECOVERY.as_ref(), None);
+        done(&w, added.await.unwrap()).await;
+        assert_eq!(code(make(&w, &later, other).await), Some(Code::StepUp), "a passkey since the proof");
+    });
+}

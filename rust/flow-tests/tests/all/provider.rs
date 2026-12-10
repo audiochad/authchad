@@ -86,15 +86,15 @@ impl Set {
         Ok(done(&self.w, d).await)
     }
 
-    async fn decide(&self, id: &str, choice: Choice) -> Result<String, Error> {
+    async fn decide(&self, id: &str, choice: Choice<'_>) -> Result<String, Error> {
         let (ctx, mut draws) = (self.w.ctx(), self.w.draws());
         let d = provider::decide(&ctx, &self.w.store, &mut draws, &self.offers, &self.who, id, choice).await;
-        attempt(&self.w, d).await
+        attempt(&self.w, d).await.map(|d| d.redirect)
     }
 
     async fn code(&self, r: &Parameters) -> String {
         let id = self.authorize(r).await.unwrap();
-        param(&self.decide(&id, Choice::Allow).await.unwrap(), "code").unwrap()
+        param(&self.decide(&id, Choice::ALLOW).await.unwrap(), "code").unwrap()
     }
 
     async fn exchange(
@@ -182,9 +182,9 @@ fn a_session_that_an_undo_ended_connects_no_app() {
         let id = s.authorize(&ask()).await.unwrap();
         let me = cookie(&s, &s.p.soft).await;
         attempt(&s.w, recovery::undo(&s.w.ctx(), &s.w.store, &mut s.w.draws(), &me).await).await.unwrap();
-        assert_eq!(code(s.decide(&id, Choice::Allow).await), Some(Code::Unauthenticated));
+        assert_eq!(code(s.decide(&id, Choice::ALLOW).await), Some(Code::Unauthenticated));
         s.who = me;
-        assert!(s.decide(&id, Choice::Allow).await.is_ok());
+        assert!(s.decide(&id, Choice::ALLOW).await.is_ok());
     });
 }
 
@@ -204,11 +204,11 @@ fn consent_and_a_change_of_the_account_at_once() {
         let s = set().await;
         let id = s.authorize(&ask()).await.unwrap();
         let (ctx, mut draws) = (s.w.ctx(), s.w.draws());
-        let yes = provider::decide(&ctx, &s.w.store, &mut draws, &s.offers, &s.who, &id, Choice::Allow).await;
+        let yes = provider::decide(&ctx, &s.w.store, &mut draws, &s.offers, &s.who, &id, Choice::ALLOW).await;
         let off = session::set_disabled(&ctx, &s.w.store, &mut draws, s.p.id, true).await;
         attempt(&s.w, off).await.unwrap();
         assert_eq!(code(attempt(&s.w, yes).await), Some(Code::Conflict));
-        let late = provider::decide(&ctx, &s.w.store, &mut draws, &s.offers, &s.who, &id, Choice::Allow).await;
+        let late = provider::decide(&ctx, &s.w.store, &mut draws, &s.offers, &s.who, &id, Choice::ALLOW).await;
         assert_eq!(code(late), Some(Code::Forbidden));
     });
 }
@@ -220,8 +220,8 @@ fn no_consent_survives_the_end_of_all_sessions_at_the_same_moment() {
         let (app, id) = (agent(&s).await, s.authorize(&ask()).await.unwrap());
         let waiting = s.start(&app.id, "read", Some(API)).await.unwrap().user_code;
         let (ctx, store, mut draws) = (s.w.ctx(), &s.w.store, s.w.draws());
-        let page = provider::decide(&ctx, store, &mut draws, &s.offers, &s.who, &id, Choice::Allow).await;
-        let device = provider::device_decide(&ctx, store, &mut draws, &s.offers, &s.who, &waiting, Choice::Allow).await;
+        let page = provider::decide(&ctx, store, &mut draws, &s.offers, &s.who, &id, Choice::ALLOW).await;
+        let device = provider::device_decide(&ctx, store, &mut draws, &s.offers, &s.who, &waiting, Choice::ALLOW).await;
         s.logout_everywhere().await;
         assert_eq!(code(attempt(&s.w, page).await), Some(Code::Conflict));
         assert_eq!(code(attempt(&s.w, device).await), Some(Code::Conflict));
@@ -237,7 +237,7 @@ fn no_consent_survives_the_end_of_a_membership_at_the_same_moment() {
         let ctx = w.ctx_in(t);
         let id = provider::authorize(&ctx, &w.store, &mut draws, &s.offers, &ask()).await.unwrap();
         let id = done(w, id).await;
-        let yes = provider::decide(&ctx, &w.store, &mut draws, &s.offers, &s.who, &id, Choice::Allow).await;
+        let yes = provider::decide(&ctx, &w.store, &mut draws, &s.offers, &s.who, &id, Choice::ALLOW).await;
         for state in [MemberState::Suspended, MemberState::Active] {
             attempt(w, tenant::set_state(&ctx, &w.store, &mut draws, None, s.p.id, state).await).await.unwrap();
         }
@@ -252,11 +252,11 @@ fn a_connected_app_gets_a_limited_bearer_token() {
         let id = s.authorize(&ask()).await.unwrap();
         let shown = provider::consent(&s.w.ctx(), &s.w.store, &s.offers, &id).await.unwrap();
         assert_eq!((shown.client.name.as_str(), shown.first_party, shown.needs_fresh), ("App", false, false));
-        let url = s.decide(&id, Choice::Allow).await.unwrap();
+        let url = s.decide(&id, Choice::ALLOW).await.unwrap();
         assert!(url.starts_with("https://app.example.org/cb?code="));
         assert_eq!(param(&url, "state").as_deref(), Some("st%20ate"));
         assert_eq!(param(&url, "iss").as_deref(), Some("https%3A%2F%2Fapi.example.com"));
-        assert!(s.decide(&id, Choice::Allow).await.is_err(), "one choice");
+        assert!(s.decide(&id, Choice::ALLOW).await.is_err(), "one choice");
         let t = s.redeem(&param(&url, "code").unwrap()).await.unwrap();
         assert_eq!((t.token_type.as_str(), t.expires_in, t.scope.as_str()), ("Bearer", 3600, "read"));
         assert_eq!(t.id_token, None);
@@ -358,7 +358,7 @@ fn the_end_of_a_grant_wins_over_a_refresh_at_the_same_moment() {
         let (w, app) = (&s.w, agent(&s).await);
         for case in ["code", "device code", "refresh token", "revoke", "person"] {
             let start = s.start(&app.id, "read", Some(API)).await.unwrap();
-            s.choose(&start.user_code, Choice::Allow).await.unwrap();
+            s.choose(&start.user_code, Choice::ALLOW).await.unwrap();
             let code = s.code(&ask_as(&app)).await;
             let auth = ClientAuth { client_id: &app.id, ..AUTH };
             let first = match case {
@@ -405,12 +405,12 @@ fn write_scopes_need_a_fresh_login() {
         let r = Parameters { scope: "read write".into(), ..ask() };
         let id = s.authorize(&r).await.unwrap();
         assert!(provider::consent(&s.w.ctx(), &s.w.store, &s.offers, &id).await.unwrap().needs_fresh);
-        assert!(s.decide(&id, Choice::Allow).await.is_ok());
+        assert!(s.decide(&id, Choice::ALLOW).await.is_ok());
         s.w.clock.advance(Limits::PROFILE.fresh + 1);
         let id = s.authorize(&r).await.unwrap();
-        assert_eq!(code(s.decide(&id, Choice::Allow).await), Some(Code::StepUp));
+        assert_eq!(code(s.decide(&id, Choice::ALLOW).await), Some(Code::StepUp));
         let id = s.authorize(&ask()).await.unwrap();
-        assert!(s.decide(&id, Choice::Allow).await.is_ok(), "reading does not");
+        assert!(s.decide(&id, Choice::ALLOW).await.is_ok(), "reading does not");
     });
 }
 
@@ -569,7 +569,7 @@ fn first_party_apps_push_their_requests_and_bind_tokens() {
         let id = done(&s.w, pushed).await;
         assert!(provider::resume(&s.w.ctx(), &s.w.store, &id, "other").await.is_err());
         assert!(provider::resume(&s.w.ctx(), &s.w.store, &id, &c.id).await.is_ok());
-        let code = param(&s.decide(&id, Choice::Allow).await.unwrap(), "code").unwrap();
+        let code = param(&s.decide(&id, Choice::ALLOW).await.unwrap(), "code").unwrap();
         let request = TokenRequest::Code { code: &code, verifier: VERIFIER, redirect_uri: "https://tenant.example/cb" };
         let auth_text = || auth_chad_dpop::assertion(&key, s.w.ctx().now, &mut s.w.draws(), &c.id, ISSUER).unwrap();
         let (one, two) = (auth_text(), auth_text());
@@ -693,10 +693,10 @@ impl Set {
         attempt(&self.w, d).await.map_err(Error::code)?
     }
 
-    async fn choose(&self, code: &str, choice: Choice) -> Result<(), Code> {
+    async fn choose(&self, code: &str, choice: Choice<'_>) -> Result<(), Code> {
         let (ctx, mut draws) = (self.w.ctx(), self.w.draws());
         let d = provider::device_decide(&ctx, &self.w.store, &mut draws, &self.offers, &self.who, code, choice).await;
-        attempt(&self.w, d).await.map_err(Error::code)?
+        attempt(&self.w, d).await.map_err(Error::code)?.map(|_| ())
     }
 
     async fn poll(&self, client_id: &str, device_code: &str) -> Result<TokenResponse, Code> {
@@ -718,7 +718,7 @@ fn an_app_without_a_browser_gets_the_grant_of_a_connected_app() {
         let shown = s.shown(&r.user_code.to_lowercase().replace('-', " ")).await.unwrap();
         assert_eq!((shown.client.name.as_str(), &shown.client.id), ("Agent", &app.id), "no hidden characters");
         assert_eq!((&shown.user_code, shown.audience.as_str(), shown.needs_fresh), (&r.user_code, API, false));
-        s.choose(&r.user_code, Choice::Allow).await.unwrap();
+        s.choose(&r.user_code, Choice::ALLOW).await.unwrap();
         assert_eq!(s.choose(&r.user_code, Choice::Deny).await, Err(Code::NotFound), "one choice");
         assert_eq!(s.poll(&other.id, &r.device_code).await, Err(Code::InvalidGrant), "another client");
         let t = s.poll(&app.id, &r.device_code).await.unwrap();
@@ -746,7 +746,7 @@ fn a_device_code_gives_one_grant() {
         let s = set().await;
         let app = agent(&s).await;
         let r = s.start(&app.id, "read", Some(API)).await.unwrap();
-        s.choose(&r.user_code, Choice::Allow).await.unwrap();
+        s.choose(&r.user_code, Choice::ALLOW).await.unwrap();
         let (ctx, mut draws) = (s.w.ctx(), s.w.draws());
         let request = TokenRequest::Device { device_code: &r.device_code };
         let call = Exchange { auth: ClientAuth { client_id: &app.id, ..AUTH }, request, proof: None };
@@ -788,7 +788,7 @@ fn only_a_registered_public_client_starts_the_device_flow() {
         s.offers.device_flow = false;
         assert_eq!(code(s.start(&app.id, "read", Some(API)).await), Some(Code::UnsupportedGrant));
         assert_eq!(s.shown(&waiting.user_code).await, Err(Code::NotFound));
-        assert_eq!(s.choose(&waiting.user_code, Choice::Allow).await, Err(Code::NotFound));
+        assert_eq!(s.choose(&waiting.user_code, Choice::ALLOW).await, Err(Code::NotFound));
         assert_eq!(s.poll(&app.id, &waiting.device_code).await, Err(Code::UnsupportedGrant));
     });
 }
@@ -807,14 +807,14 @@ fn device_codes_of_apps_are_denied_expire_and_end_with_the_sessions() {
 
         let (late, allowed) =
             (s.start(&app.id, "read", Some(API)).await.unwrap(), s.start(&app.id, "read", Some(API)).await.unwrap());
-        s.choose(&allowed.user_code, Choice::Allow).await.unwrap();
+        s.choose(&allowed.user_code, Choice::ALLOW).await.unwrap();
         s.w.clock.advance(Limits::PROFILE.device_code);
         assert_eq!(s.poll(&app.id, &late.device_code).await, Err(Code::Expired));
         assert_eq!(s.poll(&app.id, &allowed.device_code).await, Err(Code::Expired), "also after the consent");
-        assert_eq!(s.choose(&late.user_code, Choice::Allow).await, Err(Code::NotFound));
+        assert_eq!(s.choose(&late.user_code, Choice::ALLOW).await, Err(Code::NotFound));
 
         let open = s.start(&app.id, "read", Some(API)).await.unwrap();
-        s.choose(&open.user_code, Choice::Allow).await.unwrap();
+        s.choose(&open.user_code, Choice::ALLOW).await.unwrap();
         s.logout_everywhere().await;
         assert_eq!(s.poll(&app.id, &open.device_code).await, Err(Code::InvalidGrant));
         assert_eq!(provider::grants(&s.w.store, s.p.id).await.unwrap(), []);
@@ -832,13 +832,13 @@ fn a_device_consent_needs_the_proof_of_every_consent() {
             s.start(&app.id, "read", Some(API)).await.unwrap(),
         );
         assert!(s.shown(&write.user_code).await.unwrap().needs_fresh);
-        assert_eq!(s.choose(&write.user_code, Choice::Allow).await, Err(Code::StepUp));
-        assert_eq!(s.choose(&read.user_code, Choice::Allow).await, Ok(()), "reading does not");
+        assert_eq!(s.choose(&write.user_code, Choice::ALLOW).await, Err(Code::StepUp));
+        assert_eq!(s.choose(&read.user_code, Choice::ALLOW).await, Ok(()), "reading does not");
         let t = s.poll(&app.id, &read.device_code).await.unwrap();
         s.who = s.bearer(&t.access_token, API).await.unwrap();
-        assert_eq!(s.choose(&write.user_code, Choice::Allow).await, Err(Code::Forbidden), "an app connects no app");
+        assert_eq!(s.choose(&write.user_code, Choice::ALLOW).await, Err(Code::Forbidden), "an app connects no app");
         s.who = cookie(&s, &s.p.soft).await;
-        assert_eq!(s.choose(&write.user_code, Choice::Allow).await, Ok(()));
+        assert_eq!(s.choose(&write.user_code, Choice::ALLOW).await, Ok(()));
     });
 }
 
@@ -853,9 +853,9 @@ fn the_codes_of_the_two_device_flows_are_never_exchanged() {
 
         assert_eq!(code(device::find(&w.ctx(), &w.store, &theirs.user_code).await), Some(Code::NotFound));
         assert_eq!(s.shown(&ours.user_code).await, Err(Code::NotFound));
-        assert_eq!(s.choose(&ours.user_code, Choice::Allow).await, Err(Code::NotFound));
+        assert_eq!(s.choose(&ours.user_code, Choice::ALLOW).await, Err(Code::NotFound));
 
-        s.choose(&theirs.user_code, Choice::Allow).await.unwrap();
+        s.choose(&theirs.user_code, Choice::ALLOW).await.unwrap();
         let waiting = device::find(&w.ctx(), &w.store, &ours.user_code).await.unwrap();
         let fresh = s.p.fresh(w).await;
         let yes = device::approve(&w.ctx(), &w.store, &mut w.draws(), fresh, &waiting, DeviceKind::User).await;
@@ -892,11 +892,11 @@ fn starting_and_guessing_are_limited() {
             let got = if n % 2 == 0 {
                 s.shown("BBBB-BBBB").await.err()
             } else {
-                s.choose("BBBB-BBBB", Choice::Allow).await.err()
+                s.choose("BBBB-BBBB", Choice::ALLOW).await.err()
             };
             assert_eq!(got, Some(Code::NotFound));
         }
-        assert_eq!(s.choose(&r.user_code, Choice::Allow).await, Err(Code::RateLimited), "also the right one");
+        assert_eq!(s.choose(&r.user_code, Choice::ALLOW).await, Err(Code::RateLimited), "also the right one");
         s.w.clock.advance(3600);
         assert!(s.start(&app.id, "read", Some(API)).await.is_ok());
         assert_eq!(s.shown("BBBB-BBBB").await, Err(Code::NotFound));
@@ -919,7 +919,7 @@ fn starts_and_guesses_at_the_same_moment_do_not_pass_the_limits() {
         for right_first in [false, true] {
             let wrong = provider::device_consent(&ctx, &w.store, &s.offers, s.p.id, "BBBB-BBBB").await;
             let seen = provider::device_consent(&ctx, &w.store, &s.offers, s.p.id, &r.user_code).await;
-            let chosen = Choice::Allow;
+            let chosen = Choice::ALLOW;
             let chosen =
                 provider::device_decide(&ctx, &w.store, &mut draws, &s.offers, &s.who, &r.user_code, chosen).await;
             let (first, second) = if right_first { (seen, wrong) } else { (wrong, seen) };
@@ -930,7 +930,7 @@ fn starts_and_guesses_at_the_same_moment_do_not_pass_the_limits() {
         for _ in 0..40 {
             assert!(s.shown(&r.user_code).await.is_ok(), "right codes do not count");
         }
-        assert_eq!(s.choose(&r.user_code, Choice::Allow).await, Err(Code::StepUp));
+        assert_eq!(s.choose(&r.user_code, Choice::ALLOW).await, Err(Code::StepUp));
     });
 }
 
@@ -948,7 +948,7 @@ fn the_consent_pages_show_every_scope_that_is_granted() {
                 let shown: Vec<_> = scopes.iter().map(|s| (s.name.as_str(), s.description.as_str())).collect();
                 assert_eq!((shown, fresh), (vec![("openid", text), ("read", "read")], false));
             }
-            s.choose(&r.user_code, Choice::Allow).await.unwrap();
+            s.choose(&r.user_code, Choice::ALLOW).await.unwrap();
             assert!(s.poll(&app.id, &r.device_code).await.unwrap().id_token.is_some());
             s.offers.scopes.push(Scope { description: "Anmelden".into(), ..scope("openid", true, false) });
         }
@@ -971,7 +971,7 @@ fn a_client_of_the_device_flow_alone_needs_no_redirect_address() {
         }
         let app = done(&s.w, register(&s, json!([device, "refresh_token"])).unwrap()).await;
         let r = s.start(&app.id, "read", Some(API)).await.unwrap();
-        s.choose(&r.user_code, Choice::Allow).await.unwrap();
+        s.choose(&r.user_code, Choice::ALLOW).await.unwrap();
         let refresh = s.poll(&app.id, &r.device_code).await.unwrap().refresh_token.unwrap();
         let auth = ClientAuth { client_id: &app.id, ..AUTH };
         assert!(s.exchange(auth, TokenRequest::Refresh { refresh_token: &refresh }, None).await.is_ok());
@@ -984,5 +984,32 @@ fn a_client_of_the_device_flow_alone_needs_no_redirect_address() {
         }
         s.offers.device_flow = false;
         assert_eq!(code(register(&s, json!([device]))), Some(Code::InvalidRequest), "only when it is on");
+    });
+}
+
+#[test]
+fn a_person_grants_some_of_the_scopes_and_never_more() {
+    block_on(async {
+        let s = set().await;
+        let asked = Parameters { scope: "read write".into(), ..ask() };
+        for wrong in [&[][..], &["admin"], &["read", "admin"]] {
+            let id = s.authorize(&asked).await.unwrap();
+            let choice = Choice::Allow { scopes: Some(wrong), proof: None };
+            assert_eq!(code(s.decide(&id, choice).await), Some(Code::InvalidScope), "{wrong:?}");
+        }
+        let id = s.authorize(&asked).await.unwrap();
+        let url = s.decide(&id, Choice::Allow { scopes: Some(&["read", "read"]), proof: None }).await.unwrap();
+        let t = s.redeem(&param(&url, "code").unwrap()).await.unwrap();
+        assert_eq!(t.scope, "read", "the answer names what was granted");
+        assert!(!s.bearer(&t.access_token, API).await.unwrap().has_scope("write"));
+
+        let app = agent(&s).await;
+        let r = s.start(&app.id, "read write", Some(API)).await.unwrap();
+        assert_eq!(
+            s.choose(&r.user_code, Choice::Allow { scopes: Some(&["admin"]), proof: None }).await,
+            Err(Code::InvalidScope)
+        );
+        s.choose(&r.user_code, Choice::Allow { scopes: Some(&["read"]), proof: None }).await.unwrap();
+        assert_eq!(s.poll(&app.id, &r.device_code).await.unwrap().scope, "read");
     });
 }

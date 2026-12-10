@@ -10,11 +10,12 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use auth_chad_core::proof::Claims;
+use auth_chad_core::proof::action_for;
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::ApiKey;
 use auth_chad_core::{
-    Authenticated, Binding, Code, Ctx, Decision, Draws, Error, Fresh, KeyId, Level, Reader, Subject, UnixTime, Write,
-    owner, token_hash,
+    Approval, Authenticated, Binding, Code, Ctx, Decision, Draws, Error, KeyId, Level, Reader, Subject, UnixTime,
+    Write, owner, token_hash,
 };
 use serde::{Deserialize, Serialize};
 
@@ -86,13 +87,29 @@ impl core::fmt::Debug for Created {
     }
 }
 
-/// Makes a key. The application decides first who may.
-pub async fn create<const S: u64>(
+/// The scopes of a request, sorted and without repeats.
+fn sorted<'a>(request: &Request<'a>) -> Vec<&'a str> {
+    let mut scopes = request.scopes.to_vec();
+    scopes.sort_unstable();
+    scopes.dedup();
+    scopes
+}
+
+/// The action that an emailed proof or a new login at a provider confirms for this key: `api_key_` and a digest of the name
+/// without the spaces around it, the sorted scopes with one space between them, and the lifetime in seconds.
+pub fn action(request: &Request<'_>) -> String {
+    let lifetime = request.lifetime.to_string();
+    action_for("api_key", &[request.name.trim(), &sorted(request).join(" "), &lifetime])
+}
+
+/// Makes a key, with a passkey use or, for a person without a passkey, a proof of [`action`]. The application decides
+/// first who may.
+pub async fn create<'p, const S: u64>(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
     draws: &mut impl Draws,
     keys: &ApiKeys,
-    fresh: Fresh<S>,
+    approval: impl Into<Approval<'p, S>>,
     request: Request<'_>,
 ) -> Result<Decision<Created>, Error> {
     if ctx.config.policy.key_bound {
@@ -104,14 +121,14 @@ pub async fn create<const S: u64>(
     if !name_ok || !lifetime_ok {
         return Err(Code::InvalidRequest.into());
     }
-    let mut scopes = request.scopes.to_vec();
-    scopes.sort_unstable();
-    scopes.dedup();
+    let scopes = sorted(&request);
     if scopes.is_empty() || !scopes.iter().all(|s| keys.offers(s)) {
         return Err(Code::InvalidScope.into());
     }
-    let user = fresh.user();
-    let owner = owner::adding(reader, user, fresh.session()).await?;
+    let (user, owner) = match approval.into() {
+        Approval::Passkey(fresh) => (fresh.user(), owner::adding(reader, fresh.user(), fresh.session()).await?),
+        Approval::Proof(proof) => (proof.user(), owner::approving(ctx, reader, proof, &action(&request)).await?),
+    };
     let mut secret = String::with_capacity(keys.prefix.len() + SECRET_LEN);
     secret.push_str(&keys.prefix);
     secret.push_str(&draws.token("api_key"));

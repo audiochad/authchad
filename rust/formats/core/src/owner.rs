@@ -1,8 +1,8 @@
 //! The owner of a new credential.
 
 use crate::row::Field;
-use crate::rows::{Device, Session, User};
-use crate::{Authenticated, Code, Error, Reader, SessionId, Stored, UserId};
+use crate::rows::{Device, Passkey, Session, User};
+use crate::{ActionProof, Authenticated, Code, Ctx, Error, Reader, SessionId, Stored, UserId};
 
 /// The user who adds a credential in `session`. Commit [`Stored::touch`] of it with the new credential.
 ///
@@ -27,4 +27,24 @@ pub async fn acting(reader: &impl Reader, who: &Authenticated) -> Result<Stored<
     let owner = reader.get::<User>(&[user.store()]).await?.filter(|u| !u.row.disabled).ok_or(Code::Forbidden)?;
     reader.get::<Device>(&[device.store()]).await?.filter(|d| !d.row.revoked).ok_or(Code::Unauthenticated)?;
     Ok(owner)
+}
+
+/// As [`adding`], for a person without a passkey who proved `action` ([`crate::proof::action_for`]) by a method that
+/// [`ActionProof::approves_access`]. Otherwise `step_up_required`. The first passkey changes the user's version, so a commit
+/// with [`Stored::touch`] of the answer fails if one came after the read.
+pub async fn approving(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    proof: ActionProof<'_>,
+    action: &str,
+) -> Result<Stored<User>, Error> {
+    if proof.action() != action || !proof.approves_access(ctx.config) {
+        return Err(Code::StepUp.into());
+    }
+    let owner = adding(reader, proof.user(), Some(proof.session())).await?;
+    if reader.find_by::<Passkey>("user", proof.user().store()).await?.is_empty() {
+        Ok(owner)
+    } else {
+        Err(Code::StepUp.into())
+    }
 }
