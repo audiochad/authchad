@@ -41,7 +41,7 @@ no other one has (for example its hash), and the end of the old session.
 |---|---|
 | The end is over | `unauthenticated` |
 | The end is later than the longest life of a session without a passkey (365 days†), or the name is empty | `invalid_request` |
-| The account is unknown, disabled, or was recovered ([06](06-recovery.md)) | `forbidden` |
+| The account is unknown, disabled, or was recovered ([06](06-recovery.md)); in a tenant, no active member | `forbidden` |
 | The account has the closed mark | `unauthenticated` |
 
 The application SHOULD delete the old session in the same commit. If the answer is lost, the person signs in again.

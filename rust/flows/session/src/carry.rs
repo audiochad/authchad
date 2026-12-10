@@ -44,7 +44,8 @@ pub async fn carry_over(
     if old.ends <= ctx.now || reader.get::<Used>(&[mark.hash.store()]).await?.is_some() {
         return Err(Code::Unauthenticated.into());
     }
-    let owner = carry::owner(ctx, reader, old.user, true).await?;
+    // In a tenant, the session needs the membership, and `open` requires it.
+    let (owner, _) = carry::owner(ctx, reader, old.user, true).await?;
     let proved = Proved::without_passkey(old.user, WithoutPasskey::CarriedOver { ends: old.ends });
     let mut event = ctx.event(draws, Some(old.user), "login");
     event.target = Some("carried_over".into());

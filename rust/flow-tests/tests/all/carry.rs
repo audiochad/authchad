@@ -4,7 +4,7 @@ use auth_chad_core::policy::Policy;
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::{Session, User};
 use auth_chad_core::{
-    Authenticated, Code, EmailLinks, Error, Limits, Method, Reader as _, Store as _, UnixTime, UserId, Write,
+    Authenticated, Code, EmailLinks, Error, Limits, Method, Reader as _, Store as _, Tenant, UnixTime, UserId, Write,
     token_hash,
 };
 use auth_chad_flow_tests::*;
@@ -14,6 +14,7 @@ use auth_chad_provider::{
 };
 use auth_chad_recovery as recovery;
 use auth_chad_session::{self as session, Bind, CheckedOldSession, Opened};
+use auth_chad_tenant as tenant;
 
 const DAY: u64 = 24 * 60 * 60;
 const JANE: UserId = UserId([7; 16]);
@@ -387,5 +388,24 @@ fn with_the_setting_off_no_client_is_carried_over() {
         let mut w = world().await;
         w.config.carry_over = false;
         assert_eq!(code(client(&w, APP).await), Some(Code::NotFound));
+    });
+}
+
+async fn bring_in(w: &World, t: Tenant, old: OldGrant<'_>) -> Result<Carried, Error> {
+    attempt(w, provider::carry_over(&w.ctx_in(t), &w.store, &mut w.draws(), &offers(), old).await).await
+}
+
+async fn carry_in(w: &World, t: Tenant, old: CheckedOldSession<'_>) -> Result<Opened, Error> {
+    attempt(w, session::carry_over(&w.ctx_in(t), &w.store, &mut w.draws(), old, Bind::Cookie).await).await
+}
+
+#[test]
+fn a_tenant_takes_old_logins_of_its_active_members_only() {
+    block_on(async {
+        let w = world().await;
+        client(&w, APP).await.unwrap();
+        let t = done(&w, tenant::create(&w.ctx(), &w.store, &mut w.draws(), "acme", None).await.unwrap()).await.id;
+        assert_eq!(code(bring_in(&w, t, grant(&w)).await), Some(Code::Forbidden));
+        assert_eq!(code(carry_in(&w, t, old(&w, b"1", DAY)).await), Some(Code::Forbidden));
     });
 }

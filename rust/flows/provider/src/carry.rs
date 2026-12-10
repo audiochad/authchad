@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 
 use auth_chad_core::row::Field as _;
 use auth_chad_core::rows::{Client, ClientKind, Grant, Token, TokenKind, Used};
-use auth_chad_core::{Code, Ctx, Decision, Draws, Error, GrantId, Reader, UnixTime, UserId, Write, carry, member};
+use auth_chad_core::{Code, Ctx, Decision, Draws, Error, GrantId, Reader, UnixTime, UserId, Write, carry};
 
 use crate::Provider;
 use crate::authorize::check_target;
@@ -105,11 +105,10 @@ pub async fn carry_over(
     check_target(provider, &c.row, old.scope, old.audience)?;
     // Where a first passkey ends the connected apps of an account, it also ends those that wait in the old tables.
     let ends_apps = ctx.config.email_links.is_some() || !ctx.config.provider_sign_in.is_empty();
-    let owner = carry::owner(ctx, reader, old.user, ends_apps).await.map_err(|e| match e.code() {
+    let (owner, member) = carry::owner(ctx, reader, old.user, ends_apps).await.map_err(|e| match e.code() {
         Code::Unauthenticated => Code::Forbidden.into(),
         _ => e,
     })?;
-    let member = member::active(ctx, reader, old.user).await?;
     let grant = Grant {
         id: GrantId(draws.bytes("grant")),
         tenant: ctx.tenant,

@@ -2,8 +2,9 @@
 
 use crate::crypto::sha256;
 use crate::encoding::labelled;
+use crate::member;
 use crate::row::Field;
-use crate::rows::{Passkey, Used, User};
+use crate::rows::{Membership, Passkey, Used, User};
 use crate::{Code, Ctx, Error, Reader, Stored, UnixTime, UserId, Write};
 
 /// Marks of a carry-over never expire: an old login that a run read once, or that an account closed, stays used for ever.
@@ -31,23 +32,28 @@ pub async fn close(ctx: &Ctx<'_>, reader: &impl Reader, user: UserId) -> Result<
     Ok(reader.get::<Used>(&[mark.hash.store()]).await?.is_none().then(|| Write::insert(mark)))
 }
 
-/// The account that gets an old login. Commit [`Stored::touch`] of it: each flow that closes an account changes it.
+/// The account that gets an old login, and in a tenant its active membership. Commit [`Stored::touch`] of the account and
+/// [`Stored::require`] of the membership: each flow that closes an account changes one of them.
 ///
-/// Refused with `forbidden` for an account that is unknown, disabled or recovered, and with `unauthenticated` for one that
-/// [`close`] closed. With `before_passkey`, refused for an account with a passkey too, while a first passkey ends the other
+/// Refused with `forbidden` for an account that is unknown, disabled or recovered, or in a tenant without an active
+/// membership, and with `unauthenticated` for one that [`close`] closed. With `before_passkey`, refused for an account with a passkey too, while a first passkey ends the other
 /// logins.
 pub async fn owner(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
     user: UserId,
     before_passkey: bool,
-) -> Result<Stored<User>, Error> {
+) -> Result<(Stored<User>, Option<Stored<Membership>>), Error> {
     if !ctx.config.carry_over {
         return Err(Code::NotFound.into());
     }
     let found = reader.get::<User>(&[user.store()]).await?;
     let usable = |u: &Stored<User>| !u.row.disabled && u.row.recovered_at.is_none();
     let owner = found.filter(usable).ok_or(Code::Forbidden)?;
+    let member = member::active(ctx, reader, user).await.map_err(|e| match e.code() {
+        Code::NotFound => Code::Forbidden.into(),
+        _ => e,
+    })?;
     if reader.get::<Used>(&[closed(user).hash.store()]).await?.is_some() {
         return Err(Code::Unauthenticated.into());
     }
@@ -57,5 +63,5 @@ pub async fn owner(
     {
         return Err(Code::PasskeyRequired.into());
     }
-    Ok(owner)
+    Ok((owner, member))
 }
