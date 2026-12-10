@@ -16,8 +16,20 @@ For JavaScript clients, native apps and CLIs. The client makes a key pair for th
   refuses it.
 - A renewal does not end the token that asked, so a client that did not get the answer asks again with the same one. It
   deletes the other expired tokens of the session, and keeps at most 50† others that still work.
-- Two renewals of one session at the same moment: one can be `conflict`, and that client asks again. Parts of an
-  application that share the key MUST share the last token too, and read it again before a renewal.
+- Two renewals of one session at the same moment: one can be `conflict`, and that client reads the shared token again
+  and asks again, once. Parts of an application that share the key MUST share the last token too, and read it again
+  before a renewal and before they delete it. A client renews one token at a time: a request that needs a renewal while
+  one runs waits for it.
+- A shared token that differs from the client's own: a newer token of the same account replaces the client's own, with
+  its key, and the client does not renew or delete it. A token of another account, or of an account that the store does
+  not name, ends the session in that client only, with `unauthenticated`: the client keeps no token, switches to no
+  other account, and leaves the shared token as it is. A client that ends its session deletes the shared token only
+  if it is a token of the same session.
+- A client saves a renewed token in one step with a read of the shared token, and only if the shared token is of the
+  same session or did not change since the client read it. Else the client treats the shared token as above. It
+  deletes the shared token in one step with a read too, and only if it did not change since its check.
+- A logout ends the client's own session at the server with the token that the client holds, after a renewal of that
+  token without the shared token if the token ends soon. It then deletes the shared token as above.
 - Platform hardware keys SHOULD be used where they exist. That is why the profile has ES256.
 - The session key is ES256 or Ed25519. A login with a proof of a device-only key (ML-DSA-44,
   [00](00-conventions.md#profile-ac1)) is refused with `invalid_dpop_proof`, and a token of a session never accepts one.

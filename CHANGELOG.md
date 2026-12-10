@@ -10,6 +10,16 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", fea
 
 ## Unreleased
 
+- **The clients renew a shared key-bound session safely** (spec 04, issue 54). The TypeScript client renews one token at
+  a time, so two requests after a time without use no longer get `conflict`. Before a renewal, and before it deletes the
+  session, it reads the store again: a tab with an old token takes the newer token that another tab saved, and a refused
+  renewal no longer deletes the shared session of the other tabs. A stored session of another account ends the session
+  in that tab with `unauthenticated`, and the tab does not switch to it. After `conflict`, the TypeScript client and the
+  Rust client (`Client::renew`) ask again once. A renewal saves its token in one step with a read of the store, and does
+  not save over a login of another account or another session that a second tab saved meanwhile; a deletion checks the
+  same way. `logout()` and `logoutEverywhere()` end the tab's own session at the server with its own token. The stored
+  session now names its user and session; a value from before that has neither, so a tab that loaded one ends its session
+  after another tab renews it. **API addition:** `KeyValueStore.update`, optional: a read and a write in one step.
 - **A person without a passkey can make an API key and give an app write scopes, as an opt-in** (spec 04, 08, 13, 19, 20):
   with `EmailLinks::approve_access` or `ProviderSignIn::approve_access`, an emailed proof or a new login at the provider
   approves exactly one key or one consent. The action names its details: `api_key::action`, `provider::consent_action`,

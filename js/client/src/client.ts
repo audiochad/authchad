@@ -4,7 +4,7 @@ import { AuthError, refusal } from "./errors.js";
 import { type DeviceSuite, deviceFingerprint } from "./fingerprint.js";
 import { browserPasskeys, type CreationOptions, type Passkeys, type RequestOptions } from "./passkeys.js";
 import { compositeProof, newRecoveryKeyBytes, parseRecoveryKey, recoveryKeyText, recoveryMessage, recoveryVerifier, recoveryVerifierMldsa, upgradeMessage } from "./recovery.js";
-import { type KeyValueStore, memoryStore } from "./store.js";
+import { type KeyValueStore, memoryStore, update } from "./store.js";
 
 /** How the browser proves its session (spec 04). */
 export type Binding = "cookie" | "dpop";
@@ -259,13 +259,34 @@ export interface SessionBody {
 /** A token is renewed when it ends within this many seconds. */
 const RENEW_MARGIN = 30;
 
+/** A token is renewed at most this many times for one call: once more after `conflict`, or with a token that another
+ * part of the application saved. */
+const RENEW_TRIES = 2;
+
 interface Saved {
   keys: CryptoKeyPair;
   wrap: CryptoKey;
   iv: Bytes;
   token: ArrayBuffer;
   expires: number;
+  /** The account and the session of the token. A value from before these fields has neither. */
+  user?: string;
+  session?: string;
 }
+
+/** A session that the store holds, with its token in clear. */
+interface Stored {
+  keys: CryptoKeyPair;
+  token: string;
+  expires: number;
+  user: string | undefined;
+  session: string | undefined;
+  /** The IV of the stored value: each save draws a new one, so the same IV means that nobody saved since. */
+  iv: Bytes;
+}
+
+const sameBytes = (a: unknown, b: unknown) =>
+  a instanceof Uint8Array && b instanceof Uint8Array && a.length === b.length && a.every((x, i) => x === b[i]);
 
 type Body = BodyInit | null | undefined;
 
@@ -292,8 +313,14 @@ export class AuthClient {
   readonly #fetch: typeof fetch;
   #keys: CryptoKeyPair | undefined;
   #token: { value: string; expires: number } | undefined;
+  /** The account and the session of `#token`. */
+  #owner: { user: string | undefined; session: string | undefined } | undefined;
   #nonce: string | undefined;
   #loaded: Promise<void> | undefined;
+  /** The renewal that runs now: other callers wait for it. */
+  #renewing: Promise<void> | undefined;
+  /** The IV of the stored value that this client read or saved last. */
+  #iv: Bytes | undefined;
 
   constructor(config: ClientConfig = {}) {
     const origin = config.baseUrl ?? pageOrigin();
@@ -319,35 +346,92 @@ export class AuthClient {
   async #load(): Promise<void> {
     if (this.binding !== "dpop") return;
     this.#loaded ??= (async () => {
-      const saved = (await this.store.get(this.storageKey("session")).catch(() => undefined)) as Saved | undefined;
-      if (saved?.keys && saved.wrap) {
-        try {
-          const token = await crypto.subtle.decrypt({ name: "AES-GCM", iv: saved.iv }, saved.wrap, saved.token);
-          this.#keys = saved.keys;
-          this.#token = { value: new TextDecoder().decode(token), expires: saved.expires };
-        } catch {
-          await this.store.delete(this.storageKey("session")).catch(() => undefined);
-        }
-      }
+      const stored = await this.#stored();
+      if (stored === null) await this.store.delete(this.storageKey("session")).catch(() => undefined);
+      if (stored) this.#use(stored);
     })();
     return this.#loaded;
   }
 
-  async #save(): Promise<void> {
-    if (!this.#keys || !this.#token) return;
+  /** The session in the store: `undefined` if there is none, `null` if its token does not open. */
+  async #stored(): Promise<Stored | null | undefined> {
+    return this.#open(await this.store.get(this.storageKey("session")).catch(() => undefined));
+  }
+
+  async #open(value: unknown): Promise<Stored | null | undefined> {
+    const saved = value as Saved | undefined;
+    if (!saved?.keys || !saved.wrap) return undefined;
+    try {
+      const token = await crypto.subtle.decrypt({ name: "AES-GCM", iv: saved.iv }, saved.wrap, saved.token);
+      return { keys: saved.keys, token: new TextDecoder().decode(token), expires: saved.expires, user: saved.user, session: saved.session, iv: saved.iv };
+    } catch {
+      return null;
+    }
+  }
+
+  #use(stored: Stored): void {
+    this.#keys = stored.keys;
+    this.#token = { value: stored.token, expires: stored.expires };
+    this.#owner = { user: stored.user, session: stored.session };
+    this.#iv = stored.iv;
+  }
+
+  /** Saves the session. `guarded`, for a renewal: the save happens in one step with a read of the store, and only if
+   * the store holds no session of another account or another session (spec 04). The answer is `false` if it did not
+   * save. */
+  async #save(guarded = false): Promise<boolean> {
+    if (!this.#keys || !this.#token) return false;
     const wrap = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
     const iv = random(12);
     const token = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, wrap, new TextEncoder().encode(this.#token.value));
-    const saved: Saved = { keys: this.#keys, wrap, iv, token, expires: this.#token.expires };
-    await this.store.set(this.storageKey("session"), saved).catch(() => undefined);
+    const owner = this.#owner;
+    const saved: Saved = { keys: this.#keys, wrap, iv, token, expires: this.#token.expires, user: owner?.user, session: owner?.session };
+    const [seen, key] = [this.#iv, this.storageKey("session")];
+    const mine = (current: unknown) => {
+      const c = current as Partial<Saved> | undefined;
+      if (!c?.keys || !c.wrap || sameBytes(c.iv, seen)) return true;
+      return c.user !== undefined && c.user === owner?.user && c.session === owner?.session;
+    };
+    const wrote = await update(this.store, key, (current) => (!guarded || mine(current) ? saved : undefined)).catch(() => !guarded);
+    if (wrote) this.#iv = iv;
+    return wrote;
   }
 
-  /** Forgets the session, and an identity that the e2ee entry point saved in the same store. */
-  async #forget(): Promise<void> {
+  /** Reads the store again before a renewal or a forget, because other parts of the application share it (spec 04).
+   * A newer token of this account replaces this client's token: the answer is then `true`. A session of another account
+   * ends this client's session without a change to the store, with `unauthenticated`. */
+  async #reread(): Promise<boolean> {
+    const [mine, owner] = [this.#token, this.#owner];
+    if (this.binding !== "dpop" || !mine || !owner) return false;
+    const stored = await this.#stored();
+    if (!stored || stored.token === mine.value) return false;
+    if (stored.user === undefined || stored.user !== owner.user) {
+      this.#drop();
+      throw new AuthError("unauthenticated", 401);
+    }
+    if (stored.session === owner.session && stored.expires < mine.expires) return false;
+    this.#use(stored);
+    return true;
+  }
+
+  #drop(): void {
     this.#token = undefined;
     this.#keys = undefined;
-    await this.store.delete(this.storageKey("session")).catch(() => undefined);
-    await this.store.delete(this.storageKey("identity")).catch(() => undefined);
+    this.#owner = undefined;
+  }
+
+  /** Forgets the session, and an identity that the e2ee entry point saved in the same store. Another session in the
+   * store, which another part of the application saved, stays. */
+  async #forget(): Promise<void> {
+    const [token, session] = [this.#token?.value, this.#owner?.session];
+    this.#drop();
+    const key = this.storageKey("session");
+    const value = (await this.store.get(key).catch(() => undefined)) as Saved | undefined;
+    const stored = await this.#open(value);
+    if (stored && stored.token !== token && (stored.session === undefined || stored.session !== session)) return;
+    const unchanged = (current: unknown) => current === undefined || sameBytes((current as Partial<Saved>).iv, value?.iv);
+    const deleted = await update(this.store, key, (current) => (unchanged(current) ? null : undefined)).catch(() => false);
+    if (deleted) await this.store.delete(this.storageKey("identity")).catch(() => undefined);
   }
 
   /** The URL of a path or URL on the server's origin. Another origin is refused, so that no token or cookie goes
@@ -390,22 +474,57 @@ export class AuthClient {
     }
   }
 
-  async #renew(): Promise<void> {
+  /** Replaces the token `stale`: the token that ends soon, or the one that the server refused. One renewal runs at a
+   * time; a caller that comes during one waits for it. */
+  #renew(stale: string | undefined): Promise<void> {
+    this.#renewing ??= this.#renewal(stale).finally(() => (this.#renewing = undefined));
+    return this.#renewing;
+  }
+
+  /** `shared`: the renewal reads the store and saves its token there. Without it, for the end of this client's own
+   * session, the new token stays in this client. */
+  async #renewal(stale: string | undefined, shared = true): Promise<void> {
+    await this.#load();
+    if (shared) await this.#reread();
+    for (let tries = 0; ; tries++) {
+      const token = this.#token?.value;
+      if (!token) throw new AuthError("unauthenticated", 401);
+      if (token !== stale && this.#token!.expires > now() + RENEW_MARGIN) return;
+      if (tries === RENEW_TRIES) throw new AuthError("unauthenticated", 401);
+      const res = await this.#send("POST", this.mount + "/session", { token });
+      if (res.ok) {
+        const body = (await res.json().catch(() => null)) as SessionBody;
+        const renewed = session(body);
+        if (typeof body.access_token !== "string") throw new AuthError("malformed");
+        this.#token = { value: body.access_token, expires: now() + body.expires_in };
+        this.#owner = { user: renewed.user, session: renewed.session };
+        if (shared && !(await this.#save(true))) await this.#reread();
+        return;
+      }
+      if (res.status === 401 || res.status === 403) {
+        if (shared && (await this.#reread())) continue;
+        if (shared) await this.#forget();
+        throw new AuthError("unauthenticated", res.status);
+      }
+      if (res.status !== 409 || (await code(res)) !== "conflict" || tries + 1 === RENEW_TRIES) throw await refusal(res);
+      if (shared) await this.#reread();
+    }
+  }
+
+  /** Ends this client's own session at the server with `DELETE` on `path`, with the token that this client holds. It
+   * neither reads nor writes the store: another part of the application may have saved another session there. */
+  async #end(path: string): Promise<void> {
+    if (this.binding === "cookie") return void (await this.call("DELETE", path));
     await this.#load();
     const token = this.#token?.value;
     if (!token) throw new AuthError("unauthenticated", 401);
-    const res = await this.#send("POST", this.mount + "/session", { token });
-    if (res.status === 401 || res.status === 403) {
-      await this.#forget();
-      throw new AuthError("unauthenticated", res.status);
-    }
-    if (!res.ok) throw await refusal(res);
-    await this.adopt((await res.json().catch(() => null)) as SessionBody);
+    if (this.#token!.expires <= now() + RENEW_MARGIN) await this.#renewal(token, false).catch(() => undefined);
+    await answer(await this.#send("DELETE", this.mount + path, { token: this.#token?.value ?? token }));
   }
 
   async #current(): Promise<string> {
     await this.#load();
-    if (!this.#token || this.#token.expires <= now() + RENEW_MARGIN) await this.#renew();
+    if (!this.#token || this.#token.expires <= now() + RENEW_MARGIN) await this.#renew(this.#token?.value);
     if (!this.#token) throw new AuthError("unauthenticated", 401);
     return this.#token.value;
   }
@@ -416,6 +535,7 @@ export class AuthClient {
     if (this.binding === "dpop") {
       if (typeof body.access_token !== "string") throw new AuthError("malformed");
       this.#token = { value: body.access_token, expires: now() + body.expires_in };
+      this.#owner = { user: opened.user, session: opened.session };
       await this.#save();
     }
     return opened;
@@ -438,11 +558,12 @@ export class AuthClient {
     if (this.binding === "cookie") {
       return this.#transport(this.#url(path).href, { ...init, method, credentials: init.credentials ?? "same-origin" });
     }
-    const send = async () => this.#send(method, path, { headers: init.headers ?? {}, body: init.body, token: await this.#current() });
-    const res = await send();
+    const send = (token: string) => this.#send(method, path, { headers: init.headers ?? {}, body: init.body, token });
+    const token = await this.#current();
+    const res = await send(token);
     if (res.status !== 401 || (await code(res)) === "step_up_required") return res;
-    await this.#renew();
-    return send();
+    await this.#renew(token);
+    return send(await this.#current());
   }
 
   /** An authorized call to the account API: `path` is below the mount, for example `/sessions`. The answer is its JSON,
@@ -531,7 +652,7 @@ export class AuthClient {
   /** Ends this session. */
   async logout(): Promise<void> {
     try {
-      await this.call("DELETE", "/session");
+      await this.#end("/session");
     } finally {
       await this.#forget();
     }
@@ -540,7 +661,7 @@ export class AuthClient {
   /** Ends every session, token, connected-app grant and API key of the user. */
   async logoutEverywhere(): Promise<void> {
     try {
-      await this.call("DELETE", "/sessions");
+      await this.#end("/sessions");
     } finally {
       await this.#forget();
     }
