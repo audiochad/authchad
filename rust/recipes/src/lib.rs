@@ -31,6 +31,8 @@ pub mod mail {}
 pub mod own_tables {}
 #[doc = include_str!("../../../docs/recipes/protect-a-route.md")]
 pub mod protect_a_route {}
+#[doc = include_str!("../../../docs/recipes/provider-sign-in.md")]
+pub mod provider_sign_in {}
 #[doc = include_str!("../../../docs/recipes/recovery.md")]
 pub mod recovery {}
 #[doc = include_str!("../../../docs/recipes/sensitive-action.md")]

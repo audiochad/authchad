@@ -154,6 +154,39 @@ account. The answer is a new session with that passkey. The passkey also replace
 
 See the [recipe](../recipes/email-links.md) and [spec 19](../../spec/19-email-links.md).
 
+## Sign-in with another provider
+
+`Config::with_provider_sign_in` lets people sign in with one provider, such as Apple or Google, without a passkey. It is off
+by default.
+
+```mermaid
+sequenceDiagram
+    participant B as Browser
+    participant S as Server
+    participant P as Provider
+    B->>S: external/{id}/start (sign_in)
+    S-->>B: address of the provider, ceremony cookie
+    B->>P: login
+    P-->>B: code and state
+    B->>S: callback (redirect, or form post from the provider's page)
+    S->>P: code and PKCE verifier
+    P-->>S: ID token
+    Note over S: signature, issuer, audience, time, nonce
+    S-->>B: to the application's page, checked identity in a cookie
+    B->>S: sign-in/external (from that page)
+    S-->>B: session
+```
+
+- The account is found by issuer and subject, never by the address. `commit_external_sign_in` makes your row or refuses.
+- A refused sign-in can be linked to an account that the person proves first.
+- A native app asks for a nonce, gives it to the system's login, and sends the ID token. Its session is bound to its key.
+- A new login at the provider confirms a sensitive action for a person who has no passkey and no address. A deletion also
+  uses it to revoke the permission at the provider, through the outbox.
+- A notification of Apple ends the sessions of the identity (`external/{id}/events`).
+- The server keeps the provider's keys for an hour, and fetches at most once in a minute.
+
+See the [recipe](../recipes/provider-sign-in.md) and [spec 20](../../spec/20-provider-sign-in.md).
+
 ## Deleting and exporting an account
 
 With `with_account_deletion`, `me/delete` deletes the caller's account after a passkey use in the last 15 minutes and

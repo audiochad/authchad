@@ -68,7 +68,7 @@ flowchart TB
 | `auth-chad-recovery` | flow | Recovery key, tenant owners, email |
 | `auth-chad-device` | flow | Device login (RFC 8628) and machine keys |
 | `auth-chad-api-key` | flow | API keys (optional, discouraged) |
-| `auth-chad-oidc` | flow | Identity proof from another provider |
+| `auth-chad-oidc` | flow | Identity proof from another provider, sign-in with it, its keys and its notifications; the special rules of Apple (`apple`) |
 | `auth-chad-provider` | flow | OAuth for first-party and connected apps |
 | `auth-chad-account` | flow | The account as a whole: deletion, export, disable and enable |
 | `auth-chad-email` | flow | Email identity: a new identifier with an emailed code, open signup with an emailed code, sign-in by email link, an emailed proof for one action |
@@ -78,6 +78,7 @@ flowchart TB
 | `auth-chad-sea-orm` | adapter | Store on the application's SeaORM connection |
 | `auth-chad-axum` | adapter | The HTTP API, extractors, hooks, the worker, the browser script |
 | `auth-chad-mail` | adapter | Branded mail from templates (plain text and HTML) with checked extra header fields; an SMTP sender with TLS (feature `smtp`), which offers the hybrid key exchange first |
+| `auth-chad-oidc-http` | adapter | The requests to other providers: tokens, keys and revocation, with limits for time and size; Apple's client secret |
 | `auth-chad` | facade | Re-exports the crates by feature. Applications depend on this crate |
 | `auth-chad-client` | client | The account API from a CLI, or from wasm in a browser (feature `browser`) |
 | `auth-chad-wasm` | client | The end-to-end encryption of `auth-chad-e2ee`, compiled with `wasm-bindgen` for the TypeScript client's `e2ee` entry point |
@@ -109,6 +110,7 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.1", fea
 |---|---|
 | `passkey`, `session`, `signup` | The default |
 | `tenant`, `place`, `recovery`, `device`, `provider`, `oidc`, `api-key`, `e2ee`, `email` | One flow each |
+| `oidc-http` | The requests to other providers, for the hooks `tokens`, `provider_keys` and `revoke_token` |
 | `sqlite`, `postgres`, `sea-orm` | A store |
 | `axum` | The HTTP API, with every flow it needs. End-to-end encryption (`Auth::with_e2ee`) needs `e2ee` too |
 | `client` | The Rust client. With `e2ee`: the identity key flows and sealing it to a user device (HPKE) |

@@ -47,7 +47,8 @@ fn routes(auth: Auth<SqliteStore, App>) -> Arc<Auth<SqliteStore, App>> {
 
 - Ask for the passkey again (`step-up`) right before the deletion: it needs a use in the last 15 minutes.
 - People without a passkey ([email links](email-links.md)) can delete the account with the code of a mail if
-  `EmailLinks::delete_account` is on. The action is `delete_account`.
+  `EmailLinks::delete_account` is on. The action is `delete_account`. With
+  [Apple or Google](provider-sign-in.md#deleting-the-account), a new login there confirms it and revokes the permission.
 - Both routes are off by default: `with_account_deletion` and `with_account_export` turn them on.
 - The user's own place goes to `removing`, and the worker removes its data.
 - Machines that the user approved stay. Revoke them in `commit_delete` if they must go.

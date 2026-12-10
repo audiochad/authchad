@@ -118,6 +118,10 @@ await auth.logout();
 | Devices | `devices(kind?)`, `revokeDevice(id)`, `renameDevice(id, name)` |
 | Email identity | `changeIdentifierStart(address)`, `changeIdentifier(state, code)`, `signupCodeStart(address)`, `signupCode(state, code)` |
 | Sign-in by email link | `signInByEmail(address)`, then `signInWithCode({ state, code, app? })` or `signInWithLink({ token, state?, address?, app? })` |
+| Sign-in with another provider (cookie) | `externalStart(provider, "sign_in")`, go to `redirect`, then `signInWithProvider({ app? })` |
+| Sign-in with another provider (native app, DPoP) | `providerNonce(provider, purpose, action?)`, `providerToken(provider, { state, idToken, name?, code? })`, then `signInWithProvider({ identity, app? })` |
+| Identities at other providers | `externals()`, `linkExternal({ identity?, proof? })`, `unlinkExternal(issuer, subject, proof?)` |
+| Confirm an action with another provider | `confirmWithProvider(provider, action)`, go to `redirect`, then the proof `{ external: true }` |
 | Confirm an action without a passkey | `confirmByEmail(action)`, then `proofHeaders({ state, code })` in `fetch`, or `proof` in `addPasskey` and `deleteAccount` |
 | Invites | `invites()`, `createInvite({ identifier?, data? })`, `checkInvite(token)`, `cancelInvite(id)` |
 | The account | `deleteAccount(confirm, app?, proof?)`, `exportAccount()`, `events()` |

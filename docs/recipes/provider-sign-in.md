@@ -1,0 +1,203 @@
+# Sign in with Apple or Google
+
+Turn this on when people should sign in with another provider and without a passkey. The provider is then the credential of
+these accounts. Read [decision 008](../decisions/008-provider-sign-in.md) first. It does not work with end-to-end
+encryption. For a company login in addition to a passkey, see [external login](external-login.md).
+
+```rust
+use std::sync::Arc;
+
+use auth_chad::axum::{Auth, External, ExternalEvents, ExternalSignedIn, Hooks, Refusal, Tokens};
+use auth_chad::core::ProviderSignIn;
+use auth_chad::oidc::KeySet;
+use auth_chad::oidc_http::ProviderHttp;
+use auth_chad::sqlite::SqliteStore;
+use auth_chad::{Config, Error, Store as _, Write};
+use axum::http::StatusCode;
+use zeroize::Zeroizing;
+
+struct App {
+    http: ProviderHttp,
+}
+
+impl Hooks<SqliteStore> for App {
+    async fn tokens(&self, p: &External, form: &[(&'static str, String)]) -> Option<Tokens> {
+        self.http.tokens(&p.issuer, &p.token_endpoint, form).await
+    }
+
+    async fn provider_keys(&self, p: &External) -> Option<KeySet> {
+        self.http.keys(&p.jwks_uri).await
+    }
+
+    async fn revoke_token(&self, p: &External, form: &[(&'static str, Zeroizing<String>)]) -> bool {
+        match &p.revocation_endpoint {
+            Some(endpoint) => self.http.revoke(&p.issuer, endpoint, form).await,
+            None => true,
+        }
+    }
+
+    async fn commit_external_sign_in(
+        &self,
+        store: &SqliteStore,
+        signed_in: &ExternalSignedIn,
+        app: &serde_json::Value,
+        writes: Vec<Write>,
+    ) -> Result<(), Refusal> {
+        let _ = app; // the page's own data, for example an invite
+        if signed_in.created {
+            // Only an address that this provider is trusted for. `claimed_email` is what it said, trusted or not.
+            let known = signed_in.identity.verified_email().is_some_and(|_address| false /* you have a user for it */);
+            if known {
+                // The person proves that account, then `linkExternal` links the same login to it.
+                return Err(Refusal::App(StatusCode::CONFLICT, "prove_your_account"));
+            }
+            // Make your row for `signed_in.user.id` here, in the same transaction (commit_with).
+        }
+        Ok(store.commit(writes).await?)
+    }
+}
+
+fn auth(
+    config: Config,
+    master: &[u8; 32],
+    store: SqliteStore,
+    http: ProviderHttp,
+) -> Result<Arc<Auth<SqliteStore, App>>, Error> {
+    let google = External { native_client_ids: vec!["<iOS client ID>".into()], ..External::google("<web client ID>") };
+    let apple = External {
+        native_client_ids: vec!["com.example.app".into()],
+        events: ExternalEvents::Apple,
+        ..External::apple("com.example.web")
+    };
+    let on = ProviderSignIn { new_accounts: true, delete_account: true, ..ProviderSignIn::default() };
+    let config = config.with_provider_sign_in(&google.issuer, on).with_provider_sign_in(&apple.issuer, on);
+    let auth = Auth::new(config, master, store)?.with_hooks(App { http });
+    Ok(Arc::new(auth.with_external(vec![google, apple], "/welcome").with_account_deletion()))
+}
+
+/// Read the values from your secret store. The library keeps them in memory, and logs nothing.
+fn http(google_secret: &str, team_id: &str, key_id: &str, p8: &str) -> Option<ProviderHttp> {
+    ProviderHttp::new().with_secret("https://accounts.google.com", google_secret).with_apple(team_id, key_id, p8).ok()
+}
+```
+
+It needs the features `axum` and `oidc-http`. `ProviderHttp` has a limit of 5 seconds and 64 KiB for each request, and
+follows no redirect. You can write the three hooks with your own HTTP client instead. Run `auth_chad::axum::work` as always:
+it also sends the revocations.
+
+Another provider is an `External` with its own values. `with_provider_sign_in` needs the same `issuer` text.
+
+## At Google
+
+1. In the Google Cloud console, configure the consent screen with the scopes `openid`, `email` and `profile`.
+2. Make an OAuth client of the type "Web application". Its redirect URI is `<issuer>/auth/external/google/callback`.
+3. Give its ID to `External::google` and its secret to `with_secret`.
+4. For iOS, make a client of the type "iOS". For Android, make one of the type "Android", and use the **web** client ID as the
+   server client ID in the app. Put the audience of the tokens that you get, and their `azp`, into `native_client_ids`.
+
+## At Apple
+
+1. In the developer account, turn on "Sign in with Apple" for the App ID. Its bundle ID is a native client ID.
+2. Make a Services ID and group it with the App ID. It is the web client ID. Register your domain and the return URL
+   `<issuer>/auth/external/apple/callback`. Apple accepts no `localhost` and no IP address.
+3. Make a key for "Sign in with Apple". Give the team ID, the key ID and the text of the `.p8` file to `with_apple`. It signs
+   a new client secret for each request, so no secret ends after six months.
+4. Register `<issuer>/auth/external/apple/events` as the server-to-server notification endpoint of the App ID, and set
+   `events: ExternalEvents::Apple`.
+5. To send mail to private relay addresses, register the domain of your sender.
+
+## The page
+
+`/welcome` is the page of `with_external`. `rust/examples/minimal/src/providers.html` is a whole page: run the example with
+`MINIMAL_PROVIDERS=3001`, which starts two fake providers.
+
+```js
+import { confirmWithProvider, deleteAccount, finishSignIn, linkExternal, signInWithProvider } from "/auth/auth-chad.js";
+
+await signInWithProvider("apple");        // comes back to /welcome?purpose=sign_in or /welcome?error=…
+
+// on /welcome
+const purpose = new URLSearchParams(location.search).get("purpose");
+if (purpose === "sign_in") {
+  try {
+    await finishSignIn({ invite });       // `app` of your hook
+  } catch (e) {
+    if (e.code !== "prove_your_account") throw e;
+    // log in to the account that exists, for example with login(), then within five minutes:
+    await linkExternal();
+  }
+}
+```
+
+The session cookie must be set on this origin: a page on another origin (`with_web_origins`) cannot use this flow.
+
+| Answer | Meaning |
+|---|---|
+| `signup_closed` | No account, and `new_accounts` is off |
+| `passkey_required` | The account has a passkey: use `login()` |
+| `external_identity_refused` | The provider's answer is not good, or the account is disabled |
+| `access_denied` | The person cancelled at the provider |
+
+## A native app
+
+1. `POST /auth/external/apple/nonce` with `{"purpose": "sign_in"}` and a DPoP proof. The answer is `{state, nonce}`.
+2. Set `nonce` in `ASAuthorizationAppleIDRequest`, or in the request of Google's library, as it is. If your library hashes the
+   nonce first, the server refuses the token: give it the value that comes back in the ID token.
+3. `POST /auth/external/apple/token` with `{"state", "id_token", "name"}`. The answer is `{identity}`.
+4. `POST /auth/sign-in/external` with `{"identity", "app"}`. The answer is a key-bound session.
+
+All three requests have the same key. The [Rust client](client.md) has `provider_nonce`, `provider_token` and
+`sign_in_with_provider`. **Drop Apple's authorization code at a sign-in.** The server needs one only for a deletion.
+
+## Addresses
+
+- Never look up an account by the address, and never use it as the proof of one.
+- `verified_email()` is an address that this provider is trusted for: `gmail.com` and the domain in `hd` for Google, the relay
+  domain for Apple. `claimed_email()` has everything else, with `verified` and `private_relay`. Someone else can have such an
+  address now.
+- Connect a row that you had for an address only to a new account, only for `verified_email()`, and only if the row has no
+  user: `UPDATE … SET user_id = ? WHERE email = ? AND user_id IS NULL`.
+- Apple's name comes with the first login only, and nobody signed it. `untrusted_name()` is text for a field that the person
+  can correct. Escape it as any text.
+- The library has no mailbox of these people. Give an address to `Hooks::notice_address` so that they get notices.
+
+## Sensitive actions
+
+`Confirmed<A>` accepts a new login at the provider from a person who has no passkey and no address for an emailed
+proof ([sensitive action](sensitive-action.md#people-without-a-passkey)).
+
+```js
+// The browser goes to the provider and comes back with ?purpose=confirm.
+await confirmWithProvider("apple", "delete_account", { anyway: true });
+// Then, on /welcome:
+await deleteAccount({ confirm: "delete", proof: { external: true } });
+```
+
+Adding the first passkey (`add_passkey`), linking (`link_identity`) and unlinking (`unlink_identity`) work in the same way.
+Changing the address, approving a device and consent to write scopes still need a passkey.
+
+## Deleting the account
+
+Apple needs an app with account creation to offer deletion and to revoke the person's tokens. The login that
+confirms the deletion gives the token, and the worker revokes it after the commit. This is why `anyway` is there: with a
+passkey or an address, the login proves nothing, and the deletion also needs `stepUp` or the code of a mail, but the token is
+revoked. In a native app, start with `{"purpose": "confirm", "action": "delete_account"}`, send Apple's new `code` with the
+ID token, and put the `identity` into the header `external-proof` of `POST /auth/me/delete`.
+
+If the person cannot log in at the provider any more, delete without it, and tell them how to remove the permission: at
+Apple in the settings of the Apple Account, at Google in the account's third-party connections.
+
+With your own deletion route, take `Caller` from the request extensions and add `caller.revocation()` with
+`Revocation::queue` to your commit.
+
+## Notifications of Apple
+
+`consent-revoked` and `account-deleted` end the sessions of the identity. The account stays, and a new login at Apple opens
+it again. Override `commit_external_event` to do more, for example to delete data after `account-deleted`, or to stop mail
+after `email-disabled`. The address can be one that Apple said earlier: do not find a person by it.
+
+## Turning it off
+
+Remove `with_provider_sign_in`, and the sessions of that provider are refused at once. People without another way in cannot
+come back, so let them add a passkey first. The connected apps stay: end them as in
+[email links](email-links.md#turning-it-off).

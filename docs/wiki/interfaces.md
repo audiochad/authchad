@@ -89,6 +89,7 @@ impl Hooks<SqliteStore> for Rules {
 | Notices | `notice_address` | The address of a user for notices such as a passkey change, or none. The default is the identifier with email identity |
 | Tenants | `may_create_tenant`, `may_manage` | Who runs a tenant |
 | Others | `may_view`, `may_create_key`, `send`, `exchange`, `provider_keys` | Support access, API keys, mail, external login |
+| Sign-in with another provider | `tokens`, `revoke_token`, `commit_external_sign_in`, `commit_external_event` | The requests to the provider, your row of a person who signed in, notifications of the provider |
 
 - A commit hook receives the writes of the decision and must commit them, together with any writes of your own.
 - A commit hook refuses with a `Refusal`: a library code (`Code::Forbidden.into()`) or your own status and code
@@ -104,7 +105,7 @@ impl Hooks<SqliteStore> for Rules {
 | `FirstParty` | A session of your own client, or a user device | `unauthenticated` |
 | `InPerson` | The user in person: not a machine, not someone who views as the user | `forbidden` |
 | `FreshLogin<SECS>` | A passkey use in the last `SECS` seconds | `step_up_required` |
-| `Confirmed<A, SECS>` | The same, or the code of a mail for the action `A`, from a person without a passkey. `A` implements `Action`, which has the action's `NAME` | `step_up_required`, `wrong_code` |
+| `Confirmed<A, SECS>` | The same, or the code of a mail or a new login at a provider for the action `A`, from a person without a passkey. `A` implements `Action`, which has the action's `NAME` | `step_up_required`, `wrong_code` |
 | `ConnectedApp` | A token of an app that the user allowed, for this API. Check its scopes | `unauthenticated`, `forbidden` |
 | `ApiKey` | An API key (only if turned on) | `unauthenticated` |
 | `Here` | The tenant of the request (the root tenant outside one) | — |

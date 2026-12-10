@@ -31,14 +31,14 @@ erDiagram
 | `users` | A user | ID (16 bytes), optional handle or address, `disabled`, recovery hold. Names and profiles belong in your tables |
 | `passkeys` | A passkey | Public key (COSE), sign counter, last use |
 | `recovery_keys` | A recovery key | Only the public verifier derived from the key: the Ed25519 key, and the ML-DSA-65 key (`mldsa`, with `mldsa_added` when a recovery or an upgrade added it) |
-| `identities` | An account at another provider | Proof of identity; it cannot log in |
+| `identities` | An account at another provider | Issuer and subject, the user, the last check, the last revocation by the provider. It is a proof of identity; it logs in only with `with_provider_sign_in` |
 | `envelopes` | An encrypted copy of the e2ee secret | One per passkey (PRF), one for the recovery key, one per approved user device (HPKE, key ID `device:<id>`, with its `suite`: `xwing` or `x25519`) |
 
 ### Lasting logins
 
 | Table | One row is | Notes |
 |---|---|---|
-| `sessions` | A login | Tenant, kind (`browser`, `cookie`, `native`), key thumbprint, `method` (`passkey` or `email_link`), the ID of the passkey (empty without one), last passkey use (0: none), expiry |
+| `sessions` | A login | Tenant, kind (`browser`, `cookie`, `native`), key thumbprint, `method` (`passkey`, `email_link` or `external`), the ID of the passkey or the hash of the external identity (empty for an email link), last passkey use (0: none), expiry |
 | `tokens` | An access, cookie, refresh or connected-app token | Stored as a hash. A used refresh token stays, so reuse is detected |
 | `devices` | An approved CLI, app or machine | Public key, kind (`user` or `machine`), scope, your `data` |
 | `device_requests` | A device waiting for approval, or an approved device that asks to be approved again | User code (hash), address, state, with e2ee the device's encryption key (`enc_key`) and its suite (`enc_suite`: `xwing` or `x25519`) |
