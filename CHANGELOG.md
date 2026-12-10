@@ -17,7 +17,9 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", fea
   the mailbox decides which account opens. The answer of the sign-in has `link`: `linked`, `taken`, `step_up_required` or
   `ceremony_invalid`. A request for a mail without it takes a waiting login back. No schema change. **API additions:**
   `ProviderSignIn::link_by_email`, `Config::links_by_email`, `auth_chad_oidc::by_email`, `Identity::waiting_name`,
-  `SignedIn::link`, `ceremony::{start_until, is_used}`, the field `link` of `POST external/link`. **Breaking (minor
+  `SignedIn::link`, `ceremony::{start_until, is_used}`, the field `link` of `POST external/link`, `waitingLogin` and `link` in the script and
+  the TypeScript client, `sign_in_by_email_to_link`, `sign_in_with_code_and_link`, `Session::link` and `CodeSent::identity`
+  in the Rust client. **Breaking (minor
   version):** `email::sign_in::start` takes the name of a login, and a literal of `ProviderSignIn` or `SignedIn` needs the new
   field.
 - **A key-bound session renews after time without use** (spec 04 and 10). The cleanup deleted the expired access token, and

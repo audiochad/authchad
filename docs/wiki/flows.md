@@ -153,6 +153,9 @@ for the action carries it. `Confirmed<A>` accepts it; `FreshLogin` does not. It 
 account. The answer is a new session with that passkey. The passkey also replaces the email link, unless
 `EmailLinks::with_passkey` is on: the other sessions and the connected apps of the account end in the same commit.
 
+With `ProviderSignIn::link_by_email`, the request for the mail and the sign-in can name a provider login that waits in
+the same client. The sign-in then links it in its commit ([decision 009](../decisions/009-link-by-email.md)).
+
 See the [recipe](../recipes/email-links.md) and [spec 19](../../spec/19-email-links.md).
 
 ## Sign-in with another provider
