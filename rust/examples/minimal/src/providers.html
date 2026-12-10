@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in with another provider</title>
+<p id="ask"><button id="form">Sign in with the form provider</button> <button id="redirect">Sign in with the redirect provider</button> <button id="login">Log in with a passkey</button></p>
+<p id="in" hidden><button id="link">Link the other provider</button> <button id="unlink">Unlink the first provider</button> <button id="add">Add a passkey</button> <button id="delete">Delete the account</button> <button id="logout">Log out</button></p>
+<pre id="out"></pre>
+<script type="module">
+  import { addPasskey, confirmWithProvider, deleteAccount, external, externals, finishSignIn, linkExternal, login, logout, session, signInWithProvider, unlinkExternal } from "/auth/auth-chad.js";
+  const $ = (id) => document.querySelector(id);
+  // What the person wanted before the browser went to the provider. It is no secret, and no proof.
+  const TODO = "providers-todo";
+  const proof = { external: true };
+  const other = { form: "redirect", redirect: "form" };
+
+  async function show(text) {
+    const me = await session();
+    $("#ask").hidden = !!me;
+    $("#in").hidden = !me;
+    const linked = me ? (await externals()).map((i) => i.provider).sort().join(" and ") : "";
+    $("#out").textContent = text ?? (me ? `${await (await fetch("/secret")).text()} by ${me.method}, linked: ${linked || "none"}` : "logged out");
+  }
+  const run = (f) => f().then((t) => show(typeof t === "string" ? t : undefined), (e) => show(e.code ?? String(e)));
+  const on = (id, f) => $(id).addEventListener("click", () => run(f));
+
+  // After the new login: what the account page asked for.
+  const actions = {
+    async link_identity({ provider }) {
+      sessionStorage.setItem(TODO, JSON.stringify({ action: "linked" }));
+      await external(other[provider], "link");
+      return "Log in with the account to link.";
+    },
+    async unlink_identity({ issuer, subject }) {
+      await unlinkExternal(issuer, subject, proof);
+    },
+    async delete_account() {
+      await deleteAccount({ confirm: "delete", proof });
+    },
+    // A passkey prompt needs a click.
+    async add_passkey() {
+      adding = true;
+      return "Click again to make the passkey.";
+    },
+  };
+  let adding = false;
+
+  // An account with a passkey uses it. This page is for people without one.
+  async function confirm(action, pick = (all) => all[0]) {
+    const all = await externals();
+    const { provider } = pick(all);
+    const [first] = all;
+    sessionStorage.setItem(TODO, JSON.stringify({ action, provider, issuer: first.issuer, subject: first.subject }));
+    const went = await confirmWithProvider(provider, action);
+    return went ? "Log in again to confirm." : "Use your passkey.";
+  }
+
+  async function back() {
+    const query = new URLSearchParams(location.search);
+    const [purpose, error] = [query.get("purpose"), query.get("error")];
+    if (purpose || error) history.replaceState(null, "", location.pathname);
+    const todo = JSON.parse(sessionStorage.getItem(TODO) ?? "null");
+    sessionStorage.removeItem(TODO);
+    if (error) return error;
+    if (purpose === "sign_in") await finishSignIn();
+    if (purpose === "link") await linkExternal(proof);
+    if (purpose === "confirm") return actions[todo?.action]?.(todo);
+  }
+
+  on("#form", () => signInWithProvider("form"));
+  on("#redirect", () => signInWithProvider("redirect"));
+  on("#login", login);
+  on("#link", () => confirm("link_identity"));
+  on("#unlink", () => confirm("unlink_identity", (all) => all.at(-1)));
+  on("#add", async () => {
+    if (!adding) return confirm("add_passkey");
+    adding = false;
+    const made = await addPasskey({ userName: "Minimal", displayName: "Minimal", proof });
+    return made?.recovery_key ? `passkey added, your recovery key: ${made.recovery_key}` : "passkey added";
+  });
+  on("#delete", () => confirm("delete_account"));
+  on("#logout", logout);
+  run(back);
+</script>
