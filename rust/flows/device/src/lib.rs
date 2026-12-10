@@ -13,7 +13,7 @@ use auth_chad_core::rows::{
     Device, DeviceKind, DeviceRequest, DeviceSuite, Envelope, RequestState, Token, TokenKind, User,
 };
 use auth_chad_core::{
-    Code, Ctx, Decision, DeviceId, Draws, Error, Fresh, Reader, Store, Stored, UserId, Write, token_hash,
+    Code, Ctx, Decision, DeviceId, Draws, Error, Fresh, Reader, Store, Stored, UserId, Write, owner, token_hash,
 };
 use auth_chad_dpop::{Proof, assertion_subject, verify_assertion};
 use auth_chad_keys::{PublicKey, canonical, from_canonical};
@@ -320,7 +320,7 @@ pub async fn approve<const S: u64>(
     kind: DeviceKind,
 ) -> Result<Decision<Device>, Error> {
     let user = fresh.user();
-    let owner = reader.get::<User>(&[user.store()]).await?.filter(|u| !u.row.disabled).ok_or(Code::Forbidden)?;
+    let owner = owner::adding(reader, user, fresh.session()).await?;
     let r = waiting.request();
     if let Some(old) = &waiting.again {
         let o = &old.row;
@@ -354,7 +354,7 @@ pub async fn approve<const S: u64>(
     let mut event = ctx.event(draws, Some(user), action);
     event.target = Some(device.id.to_string());
     let next = DeviceRequest { state: RequestState::Approved, ..r.clone() };
-    let mut writes = Vec::from([owner.require(), waiting.stored.replace(next), stored, Write::insert(event)]);
+    let mut writes = Vec::from([owner.touch(), waiting.stored.replace(next), stored, Write::insert(event)]);
     writes.extend(auth_chad_core::member::active(ctx, reader, user).await?.map(|m| m.require()));
     Ok(Decision { out: device, writes })
 }

@@ -34,6 +34,9 @@ Product name: authchad (no dash); the CLI binary is `auth-chad`.
 - A flow decides and returns writes. It reads through `Reader`, takes time from `Ctx` and random bytes from `Draws`.
 - Every read that a security decision depends on has a write with its version in the same commit (`require`, `replace`,
   `touch`), or cannot become harmful.
+- `require` guards one row. It does not guard a list: an insert at the same moment changes no row that the list has. So
+  a flow that adds a credential of a user reads the user with `owner::adding` and commits `touch`, and a flow that reads
+  a list of credentials and decides changes or touches the user.
 - Refusals that could show if an account exists have one code.
 - No logging, no `unsafe`, no `unwrap` outside tests, no comments that repeat the code.
 - Static dispatch. Borrow before own.

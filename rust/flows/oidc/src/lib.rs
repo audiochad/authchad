@@ -18,10 +18,10 @@ use auth_chad_core::ceremony;
 use auth_chad_core::crypto::sha256;
 use auth_chad_core::encoding::b64;
 use auth_chad_core::row::Field;
-use auth_chad_core::rows::{ExternalIdentity, User};
+use auth_chad_core::rows::ExternalIdentity;
 use auth_chad_core::{
     ActionProof, Authenticated, Code, Ctx, Decision, Draws, Error, Fresh, Reader, SessionId, Stored, UnixTime, UserId,
-    Write,
+    Write, owner,
 };
 pub use auth_chad_jose::KeySet;
 use auth_chad_jose::{Audience, SKEW_SECS, Unverified};
@@ -629,14 +629,13 @@ async fn link_to(
     if !here || who.purpose() == sign_in::CONFIRM {
         return Err(Code::Ceremony.into());
     }
-    let owner = reader.get::<User>(&[user.store()]).await?.filter(|u| !u.row.disabled).ok_or(Code::Forbidden)?;
+    let owner = owner::adding(reader, user, session).await?;
     if stored(reader, who).await?.is_some() {
         return Err(Code::Taken.into());
     }
     let event = ctx.event(draws, Some(user), "identity_link");
     Ok(Decision {
         out: (),
-        // Not `require`: the first passkey unlinks the identities that it sees.
         writes: [owner.touch(), Write::insert(new_row(ctx, user, who)), Write::insert(event)].into(),
     })
 }
