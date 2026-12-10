@@ -38,6 +38,7 @@ pub struct Sql {
     place: String,
     prefix: Prefix,
     tables: Vec<(&'static Table, Statements)>,
+    prune: Vec<String>,
 }
 
 impl core::fmt::Debug for Sql {
@@ -60,8 +61,10 @@ fn joined(items: impl Iterator<Item = String>, by: &str) -> String {
 impl Sql {
     /// `place` is empty, or a quoted PostgreSQL schema with a dot.
     pub fn new(dialect: Dialect, place: &str, prefix: &Prefix) -> Self {
-        let mut sql = Self { dialect, place: place.into(), prefix: prefix.clone(), tables: Vec::new() };
+        let mut sql =
+            Self { dialect, place: place.into(), prefix: prefix.clone(), tables: Vec::new(), prune: Vec::new() };
         sql.tables = TABLES.iter().map(|t| (*t, sql.statements(t))).collect();
+        sql.prune = sql.prune_statements();
         sql
     }
 
@@ -147,23 +150,62 @@ impl Sql {
         )
     }
 
-    /// Deletes a batch of expired rows. An expired token stays while its session lives: it still renews the session.
-    pub fn prune(&self, table: &'static Table) -> Option<String> {
+    /// The statements of one pass of the cleanup, in order. The `ORDER BY` of each batch is that of an index, so that the
+    /// PostgreSQL planner reads the index, also in a generic plan. Each has the time as its one parameter, deletes a batch of at
+    /// most 500 rows, and answers the number. With nothing to delete, each reads a fixed number of index entries.
+    ///
+    /// - A session that expired goes with all its tokens: first the tokens, then the session without tokens.
+    /// - An expired token without a session goes.
+    /// - An expired token whose session is gone (an orphan) goes when a window of 500 tokens finds it: the first 250 by
+    ///   session, and 250 from a random session ID on. A flow deletes the tokens of a session that it ends, so orphans are rare.
+    /// - An expired token of a living session stays: it still renews the session.
+    pub fn prune(&self) -> &[String] {
+        &self.prune
+    }
+
+    fn prune_statements(&self) -> Vec<String> {
         let mark = self.mark();
-        let name = self.name(table);
-        table.position("expires")?;
-        let key = joined(table.columns.iter().take(table.key).map(|c| format!("\"{}\"", c.name)), ", ");
-        let but = if table.name == Token::TABLE.name {
-            let sessions = self.name(Session::TABLE);
-            format!(
-                " AND NOT EXISTS (SELECT 1 FROM {sessions} s WHERE s.\"id\" = {name}.\"session\" AND s.\"expires\" > {mark}1)"
-            )
-        } else {
-            String::new()
+        let (sessions, tokens) = (self.name(Session::TABLE), self.name(Token::TABLE));
+        let random = match self.dialect {
+            Dialect::Sqlite => "randomblob(16)",
+            Dialect::Postgres => "uuid_send(gen_random_uuid())",
         };
-        Some(format!(
-            "DELETE FROM {name} WHERE ({key}) IN (SELECT {key} FROM {name} WHERE \"expires\" <= {mark}1{but} LIMIT 500)"
-        ))
+        let window = |filter: &str| {
+            format!(
+                "SELECT * FROM (SELECT \"hash\", \"session\", \"expires\" FROM {tokens} WHERE {filter} ORDER BY \"session\" LIMIT 250) w"
+            )
+        };
+        let mut out = Vec::from([
+            format!(
+                "DELETE FROM {tokens} WHERE \"hash\" IN (SELECT t.\"hash\" FROM {sessions} s JOIN {tokens} t ON t.\"session\" = s.\"id\" \
+                 WHERE s.\"expires\" <= {mark}1 ORDER BY s.\"expires\" LIMIT 500)"
+            ),
+            format!(
+                "DELETE FROM {sessions} WHERE \"id\" IN (SELECT s.\"id\" FROM {sessions} s WHERE s.\"expires\" <= {mark}1 \
+                 AND NOT EXISTS (SELECT 1 FROM {tokens} t WHERE t.\"session\" = s.\"id\") ORDER BY s.\"expires\" LIMIT 500)"
+            ),
+            format!(
+                "DELETE FROM {tokens} WHERE \"hash\" IN (SELECT \"hash\" FROM {tokens} WHERE \"session\" IS NULL \
+                 AND \"expires\" <= {mark}1 ORDER BY \"session\", \"expires\" LIMIT 500)"
+            ),
+            format!(
+                "DELETE FROM {tokens} WHERE \"hash\" IN (SELECT o.\"hash\" FROM ({} UNION ALL {}) o WHERE o.\"expires\" <= {mark}1 \
+                 AND NOT EXISTS (SELECT 1 FROM {sessions} s WHERE s.\"id\" = o.\"session\"))",
+                window("\"session\" IS NOT NULL"),
+                window(&format!("\"session\" >= (SELECT {random})")),
+            ),
+        ]);
+        for table in TABLES.iter().filter(|t| t.name != Session::TABLE.name && t.name != Token::TABLE.name) {
+            if table.position("expires").is_none() {
+                continue;
+            }
+            let name = self.name(table);
+            let key = joined(table.columns.iter().take(table.key).map(|c| format!("\"{}\"", c.name)), ", ");
+            out.push(format!(
+                "DELETE FROM {name} WHERE ({key}) IN (SELECT {key} FROM {name} WHERE \"expires\" <= {mark}1 LIMIT 500)"
+            ));
+        }
+        out
     }
 
     /// Deletes account events before a time, and addresses before another time.

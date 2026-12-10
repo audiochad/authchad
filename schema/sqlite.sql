@@ -66,9 +66,8 @@ CREATE TABLE "auth_tokens" (
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX "auth_tokens_user" ON "auth_tokens" ("user");
 CREATE INDEX "auth_tokens_device" ON "auth_tokens" ("device");
-CREATE INDEX "auth_tokens_session" ON "auth_tokens" ("session");
+CREATE INDEX "auth_tokens_session_expires" ON "auth_tokens" ("session", "expires");
 CREATE INDEX "auth_tokens_grant" ON "auth_tokens" ("grant");
-CREATE INDEX "auth_tokens_expires" ON "auth_tokens" ("expires");
 
 CREATE TABLE "auth_invites" (
     "hash" BLOB NOT NULL,

@@ -58,7 +58,7 @@ from version 4 on.
 | 7 | The nullable column `device_requests.enc_key` ([12](12-e2ee.md#user-devices)) |
 | 8 | The nullable columns `device_requests.enc_suite` and `envelopes.suite`; existing device keys and device envelopes are marked `x25519` ([12](12-e2ee.md#user-devices)) |
 | 9 | The nullable columns `recovery_keys.mldsa` and `recovery_keys.mldsa_added` ([06](06-recovery.md#verifier)) |
-| 10 | The required column `sessions.method` ([19](19-email-links.md#the-session)); existing sessions get `passkey`. In an upgraded database this stays the default of the column, so that a server of version 9 that still runs can insert rows. The nullable column `identities.revoked`: the time of the last revocation by the provider ([20](20-provider-sign-in.md#events-of-the-provider)). A registered client lives as long as the last refresh token of its grants, and 30 days more ([08](08-provider.md#connected-apps)) |
+| 10 | The required column `sessions.method` ([19](19-email-links.md#the-session)); existing sessions get `passkey`. In an upgraded database this stays the default of the column, so that a server of version 9 that still runs can insert rows. The nullable column `identities.revoked`: the time of the last revocation by the provider ([20](20-provider-sign-in.md#events-of-the-provider)). The index of tokens by `session` and `expires` replaces the two indexes of these columns, and the tokens whose session is gone are deleted once ([retention](#retention)). A registered client lives as long as the last refresh token of its grants, and 30 days more ([08](08-provider.md#connected-apps)) |
 
 Version 5 existed only before a release, and has no migration.
 
@@ -106,4 +106,9 @@ background work that runs every few seconds. Audit events and client addresses h
 retention times that the application sets.
 
 An expired access token of a session stays until the session expires or ends, because it can still renew the session
-([04](04-sessions.md#key-bound-sessions)).
+([04](04-sessions.md#key-bound-sessions)). A session that expires is removed with all its tokens. A flow that ends a session
+deletes its tokens in the same commit. A token whose session is gone in another way (an orphan) is removed when it has expired
+and a batch reaches it: each batch reads the first tokens by session and the tokens from a random session ID on.
+
+With nothing to delete, a batch MUST read a number of rows that does not grow with the number of sessions and tokens. An
+index of tokens by session, then expiry, lets the tokens without a session be found apart from the others.
