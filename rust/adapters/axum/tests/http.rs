@@ -809,6 +809,33 @@ async fn a_connected_app_finds_its_way_from_the_api() {
     assert_eq!(next.status, StatusCode::OK, "reads the old client document again");
 }
 
+/// Each reading is a millisecond later than the one before. The first is the last millisecond of a second.
+struct EndOfSecond(std::sync::atomic::AtomicU64);
+
+impl auth_chad_core::Clock for EndOfSecond {
+    fn now(&self) -> auth_chad_core::UnixTime {
+        self.now_millis().0
+    }
+
+    fn now_millis(&self) -> (auth_chad_core::UnixTime, u16) {
+        let at = self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        (auth_chad_core::UnixTime(at / 1000), u16::try_from(at % 1000).unwrap())
+    }
+}
+
+#[test]
+fn the_time_of_a_request_is_one_reading_of_the_clock() {
+    use auth_chad_axum::Service;
+    let config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap();
+    let clock = EndOfSecond(1_800_000_000_999.into());
+    let auth = Auth::new(config, &[1; 32], MemStore::default()).unwrap().with_sources(clock, SeqDraws::default());
+    let times = [(); 3].map(|()| {
+        let p = auth.auth();
+        (p.now.0, p.millis)
+    });
+    assert_eq!(times, [(1_800_000_000, 999), (1_800_000_001, 0), (1_800_000_001, 1)]);
+}
+
 #[tokio::test]
 async fn limits_and_bad_requests() {
     let s = site_with(|c| c, Some(3));

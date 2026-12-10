@@ -434,7 +434,12 @@ pub struct SystemClock;
 
 impl Clock for SystemClock {
     fn now(&self) -> UnixTime {
-        UnixTime(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()))
+        self.now_millis().0
+    }
+
+    fn now_millis(&self) -> (UnixTime, u16) {
+        let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        (UnixTime(since.as_secs()), u16::try_from(since.subsec_millis()).unwrap_or(0))
     }
 }
 
@@ -922,7 +927,7 @@ where
     type Placement = P;
 
     fn auth(&self) -> Parts<'_, Self> {
-        let millis = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.subsec_millis());
+        let (now, millis) = self.clock.now_millis();
         Parts {
             config: &self.config,
             keys: &self.keys,
@@ -933,8 +938,8 @@ where
             external_keys: &self.external_keys,
             api_keys: self.api_keys.as_ref(),
             paths: &self.paths,
-            now: self.clock.now(),
-            millis: u16::try_from(millis).unwrap_or(0),
+            now,
+            millis,
             tenancy: &self.tenancy,
             placement: &self.placement,
             limit: self.limit,
