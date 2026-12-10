@@ -105,7 +105,7 @@ let app = auth.layer(app).merge(auth.router());   // the account API is below /a
 | Email addresses as identifiers | `auth.with_email_identity()` (feature `email`) |
 | Sign-in with an email link, without a passkey | `config.with_email_links(..)` and email identity; read decision 007 first |
 | Sign-in with Apple or Google, without a passkey | `config.with_provider_sign_in(..)` and `auth.with_external(..)` (feature `oidc-http`); read decision 008 first |
-| A provider login that finds no account linked by one email link | `ProviderSignIn { link_by_email: true, .. }` with email links; read decision 009 first |
+| A provider login that finds no account linked by one email link | `ProviderSignIn { link_by_email: true, .. }` with email links; read decision 011 first |
 | Recovery by email | `config.with_email_recovery()`, and `Hooks::send` for the mails |
 | Account deletion, data export | `auth.with_account_deletion()`, `auth.with_account_export()` |
 | Other apps as clients (OAuth, MCP) | `auth.with_provider(provider)`, and merge `auth.oauth_router()` at the root |

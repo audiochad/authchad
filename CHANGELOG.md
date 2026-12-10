@@ -10,18 +10,41 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", fea
 
 ## Unreleased
 
-- **A provider login that finds no account can be linked by the first email link, as an opt-in** (spec 20, decision 009,
+- **A provider login that finds no account can be linked by the first email link, as an opt-in** (spec 20, decision 011,
   recipe `provider-sign-in`). With `ProviderSignIn::link_by_email`, the login waits in its browser or with the key of its
   native app. `POST sign-in/email` and `POST sign-in/email/finish` take `link` (its name from the new `GET external/waiting`)
   or `identity`, and the sign-in links it if the request for the mail, the client and the consent name the same login. Only
   the mailbox decides which account opens. The answer of the sign-in has `link`: `linked`, `taken`, `step_up_required` or
   `ceremony_invalid`. A request for a mail without it takes a waiting login back. No schema change. **API additions:**
   `ProviderSignIn::link_by_email`, `Config::links_by_email`, `auth_chad_oidc::by_email`, `Identity::waiting_name`,
-  `SignedIn::link`, `ceremony::{start_until, is_used}`, the field `link` of `POST external/link`, `waitingLogin` and `link` in the script and
-  the TypeScript client, `sign_in_by_email_to_link`, `sign_in_with_code_and_link`, `Session::link` and `CodeSent::identity`
-  in the Rust client. **Breaking (minor
-  version):** `email::sign_in::start` takes the name of a login, and a literal of `ProviderSignIn` or `SignedIn` needs the new
-  field.
+  `SignedIn::link`, `ceremony::{start_until, is_used}`, the field `link` of `POST external/link`, `waitingLogin` and `link`
+  in the script and the TypeScript client, `sign_in_by_email_to_link`, `sign_in_with_code_and_link`, `Session::link` and
+  `CodeSent::identity` in the Rust client. **Breaking (minor version):** `email::sign_in::start` takes the name of a login,
+  and a literal of `ProviderSignIn` or `SignedIn` needs the new field.
+- **The device flow (RFC 8628) for connected apps without a key, as an opt-in** (spec 08, decision 009, recipe
+  `connected-apps`): `Provider::device_flow` lets a registered public client, for example an agent without a browser, get the
+  same grant as with the authorization code flow. Off by default. New routes: `GET` and `POST consent/device/{code}`. The page is
+  `/connect`, or the one of `Auth::with_app_device_page`. No change of the schema: the codes are two new kinds in `codes`. The flow
+  of the application's own devices does not change. **API additions:** `Provider::device_flow`, `device_start`,
+  `device_consent`, `device_decide`, `is_device_code`, `DeviceAsk`, `DeviceStart`, `DeviceConsent`, `TokenRequest::Device`,
+  `Paths::app_device`, `auth_chad_core::device_code`, `auth_chad_core::encoding::invisible`, `CodeKind::{DeviceCode, UserCode}`.
+  A client that registers only for this flow needs no `redirect_uris`.
+  **Breaking (minor version):** a literal of `Provider` needs `device_flow`, or `..Provider::default()`.
+  `provider::register` takes the `Provider`.
+- **The server metadata names the device flow only while `Provider::device_flow` is on.** It always had
+  `device_authorization_endpoint` and the grant type, but a connected app could not use them. The endpoint
+  for the application's own devices stays at `/oauth/device_authorization`. A device that reads the path from the metadata must
+  use the fixed path.
+- **The name of a connected app is stored without hidden characters** (format and separator characters), as the name of a
+  device is checked.
+- **No consent survives a logout everywhere at the same moment.** A consent or a new API key of a session that was read just before
+  it could commit just after it. The same for a consent in a tenant while the membership ends. **Breaking (minor
+  version):** `session::logout_everywhere` is async and takes the reader. Decide again after a conflict. An
+  application that commits `session::end_everything` itself changes or touches the user in the same commit.
+- **The end of a grant wins over a refresh at the same moment.** Reuse of an authorization code or of a refresh token answered
+  `invalid_grant`, but a refresh at that moment kept the grant. A revocation failed with a conflict.
+- **The consent page gets `openid` as a scope**, when an app asks for it and `Provider::id_token_keys` has a key. It was granted
+  and not shown. The shape of the answer is the same. For your own text, add a `Scope` with the name `openid`.
 - **A key-bound session renews after time without use** (spec 04 and 10). The cleanup deleted the expired access token, and
   the renewal needs it: an application that was idle for more than 15 minutes had to sign in again, although a native
   session lives for 90 days. An expired token now stays until its session ends, and only renews it. A renewal deletes the
@@ -32,6 +55,10 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", fea
   every method without a passkey that is on has `with_passkey`. Off by default; fresh logins do not change. **API
   additions:** `Config::{long_passkey_sessions, passkey_sessions_are_long}`. **Breaking (minor version):** `ConfigError` has
   the variant `LongPasskeySessions`.
+- **The time of a request is one reading of the clock.** The seconds and the milliseconds came from two readings, so at the end of a
+  second an event or an entry of the outbox could sort almost a second too late. A clock of `with_sources` now
+  gives the milliseconds too, where the system clock did before. **API addition:** `Clock::now_millis`, with a default of 0
+  milliseconds.
 - **Sign-in with another provider, as an opt-in** (spec 20, decision 008, recipe `provider-sign-in`): `Config::with_provider_sign_in`
   turns it on for one issuer, for example Apple or Google. The account is found by issuer and subject, never by an address.
   The session has the method `external`, the limits of a session without a passkey, and is never fresh. Off by default,

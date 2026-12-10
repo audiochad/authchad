@@ -178,7 +178,8 @@ impl Draws for Counting {
 }
 ```
 
-`Auth::new(...).with_sources(clock, draws)` puts them in.
+`Auth::new(...).with_sources(clock, draws)` puts them in. `Clock::now_millis` gives the time with its milliseconds, for the
+order of events and of the outbox. Without an own one, a clock gives 0 milliseconds. `FakeClock` counts its readings there.
 
 ## Placement, Mailer, Columns, Transport
 

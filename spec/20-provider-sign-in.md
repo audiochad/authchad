@@ -40,7 +40,7 @@ provider's account before the link. An identity that is linked already is `taken
 ### Linking with the first email link
 
 With the setting "link by email", a person who has an account and logs in at the provider for the first time proves the
-mailbox once ([decision 009](../docs/decisions/009-link-by-email.md)). The login **waits** in its client; the sign-in by
+mailbox once ([decision 011](../docs/decisions/011-link-by-email.md)). The login **waits** in its client; the sign-in by
 email link of that client links it, if the person agrees. Only the mailbox decides which account opens: the provider's
 address MAY fill in the form, and nothing else.
 

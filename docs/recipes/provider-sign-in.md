@@ -147,7 +147,7 @@ The session cookie must be set on this origin: a page on another origin (`with_w
 
 A person who has an account by email and logs in at the provider for the first time finds no account: the library never
 looks up an account by the address. With `ProviderSignIn { link_by_email: true, .. }` and email links on, one sign-in by
-email link opens the account and links that login ([decision 009](../decisions/009-link-by-email.md)). The next sign-in
+email link opens the account and links that login ([decision 011](../decisions/011-link-by-email.md)). The next sign-in
 with the provider needs no mail.
 
 The login waits in the browser after `signup_closed`, or after your hook refuses `created`. With `new_accounts` on,
