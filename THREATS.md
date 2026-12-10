@@ -129,8 +129,8 @@ The application that turns it on accepts that the person is the only check of wh
 | A first-party client ID in this flow | Refused: `invalid_client` |
 | A code of one device flow in the other one | Unknown: other rows, another label of the MAC, other routes and another page |
 | Fixation: an attacker connects the victim's app to the attacker's account, so that the app writes the victim's data there | The attacker needs the user code while it waits. Guessing is limited. **Not stopped** if the attacker sees the code and is faster: the victim's page then says `not_found`, and the app works with the wrong account |
-| Guessing user codes | 34 bits, 15 minutes, only with a login, 20 wrong codes in an hour for one account. With open signup, an attacker can have many accounts; a hit only gives the fixation above |
-| Somebody starts many flows | 30 in an hour for one client address, and the general limit. The rows go after 20 minutes |
+| Guessing user codes | 34 bits, 15 minutes, only with a login, 20 wrong codes in an hour for one account, also for guesses at the same moment. With open signup, an attacker can have many accounts; a hit only gives the fixation above |
+| Somebody starts many flows | 30 in an hour for one client address, also at the same moment, and the general limit. The rows go after 20 minutes |
 | A thief of the device code | Gets the tokens if the thief also knows the `client_id` and polls first after the consent. The poll of the app then ends the grant |
 | A thief refreshes at the moment when reuse of the code ends the grant | The end wins. The same for the authorization code, for reuse of a refresh token and for a revocation |
 | A lost answer, or two polls at once | One grant. A second use of the code ends it |

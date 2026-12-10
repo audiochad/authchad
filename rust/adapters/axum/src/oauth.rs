@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 use crate::e2ee::{self, DeviceEnvelope};
 use crate::extract::{FreshLogin, InPerson, MaybeProof, Public, Seen};
-use crate::{By, Hooks, Parts, Refusal, Refused, Service};
+use crate::{By, DECISIONS, Hooks, Parts, Refusal, Refused, Service, committed};
 
 type St<A> = State<Arc<A>>;
 type Result<T> = core::result::Result<T, Refused>;
@@ -553,17 +553,20 @@ async fn connected_device<A: Service>(
 ) -> core::result::Result<Json<Value>, Token> {
     let ctx = p.ctx(Tenant::ROOT, ip);
     let ask = DeviceAsk { client_id, scope: &f.scope, resource: f.resource.as_deref() };
-    let d = provider::device_start(&ctx, p.store, &mut p.draws(), p.provider, ip, ask).await?;
-    p.store.commit(d.writes).await?;
-    let page = page(p, &p.paths.app_device);
-    Ok(Json(json!({
-        "device_code": d.out.device_code,
-        "user_code": d.out.user_code,
-        "verification_uri": page,
-        "verification_uri_complete": format!("{page}?user_code={}", d.out.user_code),
-        "expires_in": d.out.expires_in,
-        "interval": d.out.interval,
-    })))
+    for _ in 0..DECISIONS {
+        let made = provider::device_start(&ctx, p.store, &mut p.draws(), p.provider, ip, ask).await?;
+        let Some(d) = committed(p.store, made).await? else { continue };
+        let page = page(p, &p.paths.app_device);
+        return Ok(Json(json!({
+            "device_code": d.device_code,
+            "user_code": d.user_code,
+            "verification_uri": page,
+            "verification_uri_complete": format!("{page}?user_code={}", d.user_code),
+            "expires_in": d.expires_in,
+            "interval": d.interval,
+        })));
+    }
+    Err(Code::RateLimited.into())
 }
 
 #[derive(Serialize)]
@@ -655,20 +658,23 @@ async fn device_consent<A: Service>(
     let p = auth.auth();
     per_user(&p, &who).await?;
     let ctx = seen.ctx(&p, Tenant::ROOT);
-    let d = provider::device_consent(&ctx, p.store, &mut p.draws(), p.provider, who.user()?, &code).await?;
-    p.store.commit(d.writes).await?;
-    let c = d.out.map_err(Refused)?;
-    Ok(Json(DeviceConsentBody {
-        client_name: c.client.name,
-        client_id: c.client.id,
-        client_created: c.client.created,
-        user_code: c.user_code,
-        audience: c.audience,
-        scopes: c.scopes.into_iter().map(Into::into).collect(),
-        needs_fresh: c.needs_fresh,
-        ip: c.ip,
-        created: c.created,
-    }))
+    for _ in 0..DECISIONS {
+        let made = provider::device_consent(&ctx, p.store, p.provider, who.user()?, &code).await?;
+        let Some(found) = committed(p.store, made).await? else { continue };
+        let c = found.map_err(Refused)?;
+        return Ok(Json(DeviceConsentBody {
+            client_name: c.client.name,
+            client_id: c.client.id,
+            client_created: c.client.created,
+            user_code: c.user_code,
+            audience: c.audience,
+            scopes: c.scopes.into_iter().map(Into::into).collect(),
+            needs_fresh: c.needs_fresh,
+            ip: c.ip,
+            created: c.created,
+        }));
+    }
+    Err(Refused(Code::Conflict))
 }
 
 async fn device_decide<A: Service>(
@@ -682,10 +688,13 @@ async fn device_decide<A: Service>(
     per_user(&p, &who).await?;
     let choice = if b.allow { Choice::Allow } else { Choice::Deny };
     let ctx = seen.ctx(&p, Tenant::ROOT);
-    let d = provider::device_decide(&ctx, p.store, &mut p.draws(), p.provider, &who.0, &code, choice).await?;
-    p.store.commit(d.writes).await?;
-    d.out.map_err(Refused)?;
-    Ok(StatusCode::NO_CONTENT)
+    for _ in 0..DECISIONS {
+        let made = provider::device_decide(&ctx, p.store, &mut p.draws(), p.provider, &who.0, &code, choice).await?;
+        if let Some(done) = committed(p.store, made).await? {
+            return done.map(|()| StatusCode::NO_CONTENT).map_err(Refused);
+        }
+    }
+    Err(Refused(Code::Conflict))
 }
 
 #[derive(Serialize)]

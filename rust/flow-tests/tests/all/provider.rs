@@ -683,8 +683,7 @@ impl Set {
     }
 
     async fn shown(&self, code: &str) -> Result<DeviceConsent, Code> {
-        let (ctx, mut draws) = (self.w.ctx(), self.w.draws());
-        let d = provider::device_consent(&ctx, &self.w.store, &mut draws, &self.offers, self.p.id, code).await;
+        let d = provider::device_consent(&self.w.ctx(), &self.w.store, &self.offers, self.p.id, code).await;
         attempt(&self.w, d).await.map_err(Error::code)?
     }
 
@@ -895,5 +894,36 @@ fn starting_and_guessing_are_limited() {
         s.w.clock.advance(3600);
         assert!(s.start(&app.id, "read", Some(API)).await.is_ok());
         assert_eq!(s.shown("BBBB-BBBB").await, Err(Code::NotFound));
+    });
+}
+
+#[test]
+fn starts_and_guesses_at_the_same_moment_do_not_pass_the_limits() {
+    block_on(async {
+        let s = set().await;
+        let (w, app) = (&s.w, agent(&s).await);
+        w.clock.advance(Limits::PROFILE.fresh + 1);
+        let ask = DeviceAsk { client_id: &app.id, scope: "write", resource: Some(API) };
+        let (ctx, mut draws) = (w.ctx(), w.draws());
+        let one = provider::device_start(&ctx, &w.store, &mut draws, &s.offers, None, ask).await;
+        let two = provider::device_start(&ctx, &w.store, &mut draws, &s.offers, None, ask).await;
+        let r = attempt(w, one).await.unwrap();
+        assert_eq!(code(attempt(w, two).await), Some(Code::Conflict));
+
+        for right_first in [false, true] {
+            let wrong = provider::device_consent(&ctx, &w.store, &s.offers, s.p.id, "BBBB-BBBB").await;
+            let seen = provider::device_consent(&ctx, &w.store, &s.offers, s.p.id, &r.user_code).await;
+            let chosen = Choice::Allow;
+            let chosen =
+                provider::device_decide(&ctx, &w.store, &mut draws, &s.offers, &s.who, &r.user_code, chosen).await;
+            let (first, second) = if right_first { (seen, wrong) } else { (wrong, seen) };
+            assert!(attempt(w, first).await.is_ok());
+            assert_eq!(code(attempt(w, second).await), Some(Code::Conflict), "a guess shows nothing without its place");
+            assert_eq!(code(attempt(w, chosen).await), Some(Code::Conflict), "also not step_up_required");
+        }
+        for _ in 0..40 {
+            assert!(s.shown(&r.user_code).await.is_ok(), "right codes do not count");
+        }
+        assert_eq!(s.choose(&r.user_code, Choice::Allow).await, Err(Code::StepUp));
     });
 }

@@ -860,12 +860,18 @@ async fn an_app_without_a_browser_connects_with_a_code() {
         s.call("POST", &format!("/auth/consent/device/{code}"), &j.cookie, json!({ "allow": allow })).await.status
     };
 
+    let taken = async |key: &str| {
+        let write = auth_chad_core::shared::place(&store, key, s.clock.now(), 3600, 30).await.unwrap().unwrap();
+        store.race(write);
+    };
+    taken("app_device_ip.-").await;
     let (device_code, code) = start().await;
     let pending = poll(None, &device_code).await;
     assert_eq!((pending.status, &pending.body["error"]), (StatusCode::BAD_REQUEST, &json!("authorization_pending")));
     assert_eq!(poll(None, &device_code).await.body["error"], "slow_down");
     let path = format!("/auth/consent/device/{code}");
     assert_eq!(s.call("GET", &path, "", json!(null)).await.status, StatusCode::UNAUTHORIZED);
+    taken(&format!("app_user_code.{}", j.user)).await;
     let shown = s.call("GET", &path, &j.cookie, json!(null)).await.body;
     assert_eq!((&shown["client_name"], &shown["client_id"]), (&json!("Agent"), &json!(client)));
     assert_eq!((&shown["user_code"], &shown["scopes"][0]["name"]), (&json!(code), &json!("read")));
@@ -875,6 +881,7 @@ async fn an_app_without_a_browser_connects_with_a_code() {
         let own = s.call(method, &format!("/auth/device/{code}{action}"), &j.cookie, body).await;
         assert_eq!(own.status, StatusCode::NOT_FOUND, "not a device of the application");
     }
+    taken(&format!("app_user_code.{}", j.user)).await;
     assert_eq!(choose(&code, true).await, StatusCode::NO_CONTENT);
 
     let hash = auth_chad_core::token_hash(&device_code);

@@ -59,6 +59,7 @@ An application can let connected apps use RFC 8628 without a key, for example an
 | Device code | 256 random bits, at most 15 minutes, for the `client_id` that asked. Single use |
 | User code | The form of [07](07-devices.md#approval), stored as a MAC with a label of its own |
 | Limit for guessing | Only a person who is logged in can look up a code. 20† wrong codes in an hour for one account; then also a right one is `rate_limited` |
+| Calls at the same moment | Each start and each lookup takes a numbered place of its limit in its commit ([17](17-email-identity.md)). A right code takes it for no time. Without its place, a call gets no answer about the code |
 | Verification address | A page of its own, which is not the approval page of the application's devices |
 | Poll | Every 5 seconds. `authorization_pending`, `slow_down`, `access_denied`, `expired_token`, or `invalid_grant` for an unknown, used or foreign code |
 | Result | The grant and the tokens of the authorization code flow: scopes, one audience, a refresh token of one use, `DPoP` if the poll offers a key. Never a first-party token |

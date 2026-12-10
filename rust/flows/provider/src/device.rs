@@ -14,7 +14,7 @@ use auth_chad_core::device_code::{POLL_INTERVAL_SECS, normalize, shown, user_cod
 use auth_chad_core::encoding::{b64, unb64_array};
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::{AuthCode, Client, ClientKind, CodeKind};
-use auth_chad_core::shared::{counted, ip_bucket, mark};
+use auth_chad_core::shared::{ip_bucket, place};
 use auth_chad_core::{
     Authenticated, Code, Ctx, Decision, Draws, Error, Reader, Stored, UnixTime, UserId, Write, token_hash,
 };
@@ -83,6 +83,7 @@ fn may_start(c: &Client) -> bool {
 }
 
 /// Step 1: an app asks for a code. `address` is the client address for the limit, also when the application stores none.
+/// Each start takes a place in the limit, so after a conflict, decide again.
 pub async fn device_start(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
@@ -95,9 +96,7 @@ pub async fn device_start(
         return Err(Code::UnsupportedGrant.into());
     }
     let starts = format!("app_device_ip.{}", ip_bucket(address));
-    if counted(reader, &starts, ctx.now, STARTS_PER_ADDRESS_PER_HOUR).await? >= STARTS_PER_ADDRESS_PER_HOUR {
-        return Err(Code::RateLimited.into());
-    }
+    let room = place(reader, &starts, ctx.now, HOUR, STARTS_PER_ADDRESS_PER_HOUR).await?.ok_or(Code::RateLimited)?;
     let c = client(ctx, reader, ask.client_id).await?.row;
     if !may_start(&c) {
         return Err(Code::InvalidClient.into());
@@ -136,7 +135,7 @@ pub async fn device_start(
     let writes = [
         Write::insert(row(token_hash(&device_code), CodeKind::DeviceCode, to_json(&polled)?, late)),
         Write::insert(row(request, CodeKind::UserCode, to_json(&asked)?, expires)),
-        mark(&starts, ctx.now, HOUR, draws),
+        room,
     ];
     let out = DeviceStart {
         device_code,
@@ -153,6 +152,8 @@ fn code_hash(ctx: &Ctx<'_>, code: &str) -> Result<[u8; 32], Error> {
 }
 
 struct Waiting {
+    /// The place in the limit of wrong codes.
+    room: Write,
     stored: Stored<AuthCode>,
     asked: Asked,
     client: Client,
@@ -160,19 +161,23 @@ struct Waiting {
 }
 
 /// The request of a typed code, or the write that counts a wrong code of this person.
+///
+/// A right code takes the same place as a wrong one, but for no time. So of lookups at the same moment one commit succeeds, and
+/// the others learn nothing: without this, many guesses at once would pass the limit.
 async fn find(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
-    draws: &mut impl Draws,
     provider: &Provider,
     user: UserId,
     typed: &str,
 ) -> Result<Result<Waiting, Write>, Error> {
     let code = normalize(typed).filter(|_| provider.device_flow).ok_or(Code::NotFound)?;
     let wrong = format!("app_user_code.{user}");
-    if counted(reader, &wrong, ctx.now, WRONG_CODES_PER_USER_PER_HOUR).await? >= WRONG_CODES_PER_USER_PER_HOUR {
-        return Err(Code::RateLimited.into());
-    }
+    let room = async |seconds| {
+        let room = place(reader, &wrong, ctx.now, seconds, WRONG_CODES_PER_USER_PER_HOUR).await?;
+        room.ok_or(Error(Code::RateLimited))
+    };
+    let counted = room(HOUR).await?;
     let found = reader.get::<AuthCode>(&[code_hash(ctx, &code)?.store()]).await?;
     let open = |c: &AuthCode| c.kind == CodeKind::UserCode && c.tenant == ctx.tenant && c.expires > ctx.now;
     if let Some(stored) = found.filter(|f| open(&f.row)) {
@@ -182,10 +187,10 @@ async fn find(
                 Code::InvalidClient => Code::NotFound.into(),
                 _ => e,
             })?;
-            return Ok(Ok(Waiting { stored, asked, client: client.row, code }));
+            return Ok(Ok(Waiting { room: room(0).await?, stored, asked, client: client.row, code }));
         }
     }
-    Ok(Err(mark(&wrong, ctx.now, HOUR, draws)))
+    Ok(Err(counted))
 }
 
 /// What the approval page shows. The person compares `user_code` with the one on the device. Nothing here proves who made
@@ -203,16 +208,16 @@ pub struct DeviceConsent {
     pub created: UnixTime,
 }
 
-/// Step 2: the request of a code that `user` typed. Commit the decision in both cases: it counts wrong codes.
+/// Step 2: the request of a code that `user` typed. Commit the decision in both cases, and show its result only
+/// then: it counts wrong codes. After a conflict, decide again.
 pub async fn device_consent(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
-    draws: &mut impl Draws,
     provider: &Provider,
     user: UserId,
     code: &str,
 ) -> Result<Decision<Result<DeviceConsent, Code>>, Error> {
-    let w = match find(ctx, reader, draws, provider, user, code).await? {
+    let w = match find(ctx, reader, provider, user, code).await? {
         Ok(w) => w,
         Err(wrong) => return Ok(Decision { out: Err(Code::NotFound), writes: [wrong].into() }),
     };
@@ -225,10 +230,11 @@ pub async fn device_consent(
         ip: w.asked.ip,
         created: w.asked.created,
     };
-    Ok(Decision { out: Ok(out), writes: Vec::new() })
+    Ok(Decision { out: Ok(out), writes: [w.room].into() })
 }
 
-/// Step 3: the person's choice, with the proof that [`decide`](crate::decide) needs. Commit the decision in both cases.
+/// Step 3: the person's choice, with the proof that [`decide`](crate::decide) needs. Commit the decision in both cases. After a
+/// conflict, decide again.
 pub async fn device_decide(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
@@ -239,13 +245,17 @@ pub async fn device_decide(
     choice: Choice,
 ) -> Result<Decision<Result<(), Code>>, Error> {
     let user = who.in_person()?;
-    let w = match find(ctx, reader, draws, provider, user, code).await? {
+    let w = match find(ctx, reader, provider, user, code).await? {
         Ok(w) => w,
         Err(wrong) => return Ok(Decision { out: Err(Code::NotFound), writes: [wrong].into() }),
     };
-    let mut writes = Vec::new();
+    let mut writes = Vec::from([w.room]);
     let action = if choice == Choice::Allow {
-        writes.extend(consenting(ctx, reader, provider, who, &w.asked.scope).await?);
+        match consenting(ctx, reader, provider, who, &w.asked.scope).await {
+            Ok(depends) => writes.extend(depends),
+            // It shows that the code is right, so it takes the place too.
+            Err(e) => return Ok(Decision { out: Err(e.code()), writes }),
+        }
         "device_consent"
     } else {
         "device_consent_deny"
