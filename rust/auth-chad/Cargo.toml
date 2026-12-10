@@ -21,6 +21,7 @@ device = ["session", "dep:auth-chad-device"]
 provider = ["session", "dep:auth-chad-provider"]
 rs256-sign = ["provider", "auth-chad-keys/rs256-sign"]
 oidc = ["dep:auth-chad-oidc"]
+oidc-http = ["oidc", "dep:auth-chad-oidc-http"]
 e2ee = ["passkey", "dep:auth-chad-e2ee", "auth-chad-axum?/e2ee", "auth-chad-client?/e2ee"]
 email = ["recovery", "dep:auth-chad-email"]
 account = ["dep:auth-chad-account"]
@@ -45,6 +46,7 @@ auth-chad-email = { workspace = true, optional = true }
 auth-chad-keys.workspace = true
 auth-chad-mail = { workspace = true, optional = true }
 auth-chad-oidc = { workspace = true, optional = true }
+auth-chad-oidc-http = { workspace = true, optional = true }
 auth-chad-passkey = { workspace = true, optional = true }
 auth-chad-place = { workspace = true, optional = true }
 auth-chad-postgres = { workspace = true, optional = true }

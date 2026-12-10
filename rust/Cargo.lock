@@ -91,6 +91,7 @@ dependencies = [
  "auth-chad-keys",
  "auth-chad-mail",
  "auth-chad-oidc",
+ "auth-chad-oidc-http",
  "auth-chad-passkey",
  "auth-chad-place",
  "auth-chad-postgres",
@@ -151,6 +152,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tower",
+ "zeroize",
 ]
 
 [[package]]
@@ -172,6 +174,7 @@ dependencies = [
  "auth-chad-device",
  "auth-chad-dpop",
  "auth-chad-e2ee",
+ "auth-chad-jose",
  "auth-chad-keys",
  "auth-chad-passkey",
  "auth-chad-recovery",
@@ -340,8 +343,28 @@ version = "0.8.1"
 dependencies = [
  "auth-chad-core",
  "auth-chad-jose",
+ "auth-chad-keys",
+ "chacha20poly1305",
  "serde",
  "serde_json",
+ "zeroize",
+]
+
+[[package]]
+name = "auth-chad-oidc-http"
+version = "0.8.1"
+dependencies = [
+ "auth-chad-core",
+ "auth-chad-jose",
+ "auth-chad-keys",
+ "auth-chad-oidc",
+ "base64 0.23.1",
+ "rustls",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "ureq",
+ "zeroize",
 ]
 
 [[package]]
@@ -393,6 +416,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -1035,6 +1059,7 @@ dependencies = [
  "ff",
  "group",
  "hybrid-array",
+ "pem-rfc7468",
  "pkcs8",
  "rand_core",
  "sec1",
@@ -1089,9 +1114,12 @@ name = "example-minimal"
 version = "0.8.1"
 dependencies = [
  "auth-chad",
+ "auth-chad-jose",
  "axum",
  "getrandom 0.4.3",
+ "serde_json",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]

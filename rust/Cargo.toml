@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["formats/*", "flows/*", "adapters/sqlite", "adapters/postgres", "adapters/sea-orm", "adapters/axum", "adapters/mail", "auth-chad", "cli", "client", "doctor", "testing", "flow-tests", "recipes", "wasm", "examples/*"]
+members = ["formats/*", "flows/*", "adapters/sqlite", "adapters/postgres", "adapters/sea-orm", "adapters/axum", "adapters/mail", "adapters/oidc-http", "auth-chad", "cli", "client", "doctor", "testing", "flow-tests", "recipes", "wasm", "examples/*"]
 
 [workspace.package]
 version = "0.8.1"
@@ -34,6 +34,7 @@ auth-chad-postgres = { path = "adapters/postgres" }
 auth-chad-sea-orm = { path = "adapters/sea-orm" }
 auth-chad-axum = { path = "adapters/axum" }
 auth-chad-mail = { path = "adapters/mail" }
+auth-chad-oidc-http = { path = "adapters/oidc-http" }
 auth-chad-client = { path = "client" }
 auth-chad-doctor = { path = "doctor" }
 auth-chad = { path = "auth-chad" }
@@ -69,7 +70,7 @@ tokio = { version = "1.54", default-features = false }
 tokio-postgres = { version = "0.7", default-features = false, features = ["runtime"] }
 webpki-roots = "1.0.12"
 ureq = { version = "3.5", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
-# TLS for the doctor and for SMTP: aws-lc-rs has the hybrid key exchange X25519MLKEM768, and `prefer-post-quantum` offers it first.
+# TLS for the doctor, for SMTP and for other providers: aws-lc-rs has the hybrid key exchange X25519MLKEM768, and `prefer-post-quantum` offers it first.
 rustls = { version = "0.23.46", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std", "tls12"] }
 tower = { version = "0.5", default-features = false }
 lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "tokio1-rustls", "webpki-roots", "aws-lc-rs"] }
