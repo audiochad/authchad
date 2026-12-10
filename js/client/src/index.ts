@@ -1,5 +1,8 @@
 export {
   AuthClient,
+  actionFor,
+  apiKeyAction,
+  consentAction,
   createClient,
   proofHeaders,
   type Binding,

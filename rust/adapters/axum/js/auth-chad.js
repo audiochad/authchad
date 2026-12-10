@@ -115,6 +115,22 @@ export const signInWithCode = ({ state, code, app }) => call("POST", "sign-in/em
 // Mails a code that confirms one action, for a person without a passkey. The answer has a `state`.
 export const confirmByEmail = (action) => call("POST", "confirm/email", { action });
 
+// The name of an action with its details, for `confirmByEmail` and `confirmWithProvider`: the proof then confirms only
+// these details. `kind`, `_`, and 32 hexadecimal digits of SHA-256 of `kind` and the parts, each after a line feed.
+export async function actionFor(kind, parts) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode([kind, ...parts].join("\n")));
+  return `${kind}_${[...new Uint8Array(digest).slice(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+}
+
+const sorted = (scopes) => [...new Set(scopes)].sort().join(" ");
+
+// The action that a person without a passkey confirms for a new API key.
+export const apiKeyAction = ({ name, scopes, days }) => actionFor("api_key", [name.trim(), sorted(scopes), String(days * 86400)]);
+
+// The action that a person without a passkey confirms for a consent with write scopes: `id` is the `request` of the consent
+// page, or the `user_code` that the device page got. `scopes` are the ones that the person grants.
+export const consentAction = (id, scopes) => actionFor("connect_app", [id, sorted(scopes)]);
+
 // The headers that carry a proof to the route of its action, for `fetch`. It works once. `proof` has the `state` and `code`
 // of a mail, or `external: true` after `confirmWithProvider`, or all of them.
 export const proofHeaders = (proof) => ({
@@ -348,5 +364,7 @@ export const endView = () => call("DELETE", "view");
 
 // API keys, if the application has them. `secret` is in the answer once: show it, and keep it nowhere.
 export const apiKeys = () => call("GET", "keys");
-export const newApiKey = ({ name, scopes, days }) => call("POST", "keys", { name, scopes, lifetime: days * 86400 });
+// Needs a recent passkey, or the `proof` of `apiKeyAction` with the same details, if the application accepts it.
+export const newApiKey = ({ name, scopes, days, proof }) =>
+  call("POST", "keys", { name, scopes, lifetime: days * 86400 }, proofHeaders(proof));
 export const endApiKey = (id) => call("DELETE", `keys/${id}`);
