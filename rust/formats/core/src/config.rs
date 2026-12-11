@@ -112,6 +112,11 @@ pub struct EmailLinks {
     /// A person without a passkey can make an API key, and give an app write scopes, with an emailed proof of that key or
     /// that consent.
     pub approve_access: bool,
+    /// The page of a link in another client shows the masked address of the mail, and its button signs the person in to
+    /// that address without the typed address. A person who presses it can be signed in to an account of somebody who
+    /// mailed them the link (login CSRF): the page must show the address and say to continue only after a request of
+    /// one's own. A login at another provider that waits is never linked this way.
+    pub confirm_by_press: bool,
     /// Requests for a link to the whole server in an hour, of people with and without an account. After them, an address
     /// without an account gets no mail until the hour is over. People with an account still get theirs. 500 by default, at
     /// most 10 000. Used with `new_accounts` only.
@@ -127,6 +132,7 @@ impl Default for EmailLinks {
             with_passkey: false,
             delete_account: false,
             approve_access: false,
+            confirm_by_press: false,
             per_hour: 500,
             per_domain_per_hour: 500,
         }

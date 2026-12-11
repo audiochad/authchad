@@ -139,7 +139,7 @@ await auth.logout();
 | Approve a device | `waitingDevice(userCode)`, then `approveDevice(userCode, { machine?, app? })` or `denyDevice(userCode)` |
 | Devices | `devices(kind?)`, `revokeDevice(id)`, `renameDevice(id, name)` |
 | Email identity | `changeIdentifierStart(address)`, `changeIdentifier(state, code)`, `signupCodeStart(address)`, `signupCode(state, code)` |
-| Sign-in by email link | `signInByEmail(address, { link?, identity? })`, then `signInWithCode({ state, code, app?, link?, identity? })` or `signInWithLink({ token, state?, address?, app?, link?, identity? })` |
+| Sign-in by email link | `signInByEmail(address, { link?, identity? })`, then `signInWithCode({ state, code, app?, link?, identity? })` or `signInWithLink({ token, state?, address?, app?, link?, identity? })`. With `confirm_by_press`: `peekLink(token)`, the masked address for the page of the link in another browser |
 | A provider login that waits for an email link | `waitingLogin()`: show it with the warning of `linkWarning(waiting, address)`, then `link` above only after the person agrees. The session's `link` says if it worked |
 | Sign-in with another provider (cookie) | `externalStart(provider, "sign_in")`, go to `redirect`, then `signInWithProvider({ app? })` |
 | Sign-in with another provider (native app, DPoP) | `providerNonce(provider, purpose, action?)`, `providerToken(provider, { state, idToken, name?, code? })`, then `signInWithProvider({ identity, app? })` |

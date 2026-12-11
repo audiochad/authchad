@@ -136,13 +136,19 @@ sequenceDiagram
         A->>S: sign-in/email/finish (state, code)
         S-->>A: session
     else the link, after a button
-        B->>S: sign-in/email/finish (token, and the state or the typed address)
+        opt another browser, with confirm_by_press
+            B->>S: sign-in/email/peek (token)
+            S-->>B: masked address, nothing used
+        end
+        B->>S: sign-in/email/finish (token, and the state or the typed address, or alone with confirm_by_press)
         S-->>B: session
     end
 ```
 
 - The link and the code work once, for 10 minutes; one ends the other.
 - The session opens in the client that sends the link or the code, and nowhere else.
+- Another browser needs the typed address. With `EmailLinks::confirm_by_press`, it shows the masked address of
+  `email::sign_in::peek` and needs one press: the person accepts a link of somebody else's account if they press it.
 - `commit_sign_in` connects or makes your own row in the same commit, or refuses.
 - The session has the method `email_link`, lasts 30 days without use and a year in all, and is never fresh.
 - An account with a passkey gets a mail that says so, unless `EmailLinks::with_passkey` is on. With it on for every

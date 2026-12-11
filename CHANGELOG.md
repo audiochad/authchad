@@ -10,6 +10,14 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", fea
 
 ## Unreleased
 
+- **A link can sign in another browser with one press, as an opt-in** (spec 19): with `EmailLinks::confirm_by_press`,
+  the page of a link without the `state` of its browser shows the masked address of the mail ("Sign in as
+  j•••@example.com?") and a button, and `sign-in/email/finish` takes the token alone. `POST sign-in/email/peek` gives
+  that address while the link is valid and uses nothing; an unknown, used or expired link is `ceremony_invalid`. A login
+  at another provider that waits is never linked by such a press. The cost is login CSRF by a mailed link, which the
+  typed address stops: see THREATS. **API additions:** `email::sign_in::peek` and `masked`, `peekLink` in both
+  JavaScript clients. **Breaking (minor version):** a literal of `EmailLinks` needs `confirm_by_press`.
+
 ## 0.9.0-rc.1 (2026-12-10)
 
 - **The clients renew a shared key-bound session safely** (spec 04, issue 54). The TypeScript client renews one token at

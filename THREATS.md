@@ -50,8 +50,9 @@ that turns it on accepts that the mailbox is the credential of an account withou
 
 | Case | Result |
 |---|---|
-| A mail scanner opens the link | Nothing: a button posts the token, and another browser also needs the typed address |
-| An attacker mails a victim a link of the attacker's account | Refused: the victim's browser has no state for it, and the typed address is another one |
+| A mail scanner opens the link | Nothing: a button posts the token, and another browser also needs the typed address. With `confirm_by_press`, the page may read the masked address when it opens: the peek uses nothing |
+| An attacker mails a victim a link of the attacker's account | Refused: the victim's browser has no state for it, and the typed address is another one. **Not stopped with `confirm_by_press`** if the victim presses the button: the victim is signed in to the attacker's account (login CSRF), and data that the victim adds there goes to the attacker. The page shows the attacker's masked address and says to continue only after a request of one's own. A login at another provider that waits is never linked by such a press. The setting is off by default, because the typed address stops this case fully; an application turns it on when one press in any browser matters more to its people |
+| Somebody uses the peek of `confirm_by_press` to find accounts or addresses | Nothing: it needs the token of a mail, it answers only the masked address of that mail, and an unknown, used or expired token gets one answer. It writes nothing and has the limit of the sign-in |
 | A page of another site posts a token | Refused: the cookie needs an allowed `Origin` |
 | Somebody asks for links to find accounts | The same answer, reads and writes for every address; the rest runs after the answer. That work counts every address as one that got a code, so the limits of the other routes show nothing. Every address also takes a place in the counts of an hour for new accounts, so the last place shows nothing |
 | Somebody uses up the hour for new accounts | 17 client addresses can ask for 500 links. New people then get no mail until the hour is over. People with an account still get theirs. `per_hour` is a setting |

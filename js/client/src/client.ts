@@ -836,10 +836,19 @@ export class AuthClient {
     return this.publicCall("POST", "/sign-in/email", { address, ...login });
   }
 
+  /** The masked address that a link was mailed to, for example `j•••@example.com`, while the server has
+   * `EmailLinks::confirm_by_press`. It uses nothing up, so the page of the link may call it when it opens. An unknown,
+   * used or expired link is `ceremony_invalid`; without the setting, `not_found`. */
+  async peekLink(token: string): Promise<string> {
+    return (await this.publicCall<{ address: string }>("POST", "/sign-in/email/peek", { token })).address;
+  }
+
   /** Uses the link's token. Call it from a click, not when the page opens: mail scanners open links. `state` shows that
    * this browser asked. Without it, and after `unconfirmed`, let the person type the `address`; never take it from the
-   * link, because the typed address is what stops a link of somebody else's account. `link` or `identity`: the person
-   * agreed to link that login. The session's `link` says if it worked. */
+   * link, because the typed address is what stops a link of somebody else's account. With `confirm_by_press`, another
+   * browser shows the address of {@link peekLink} with a button and sends the token alone: say "Only continue if you
+   * asked to sign in". `link` or `identity`: the person agreed to link that login. The session's `link` says if it
+   * worked. */
   async signInWithLink(ask: { token: string; state?: string; address?: string; app?: unknown } & LinkLogin): Promise<Session> {
     return this.adopt(await this.publicCall<SessionBody>("POST", "/sign-in/email/finish", { ...ask, app: ask.app ?? null }));
   }

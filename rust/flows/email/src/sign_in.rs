@@ -179,7 +179,8 @@ fn joins(ctx: &Ctx<'_>, links: EmailLinks) -> bool {
 pub enum Answer<'a> {
     /// The link, after the person pressed the button of its page. The session opens where the button is. `state` shows
     /// that this client asked for the link; another client needs the `address` that the person typed. So a link that
-    /// someone else sent cannot sign a person in to a strange account.
+    /// someone else sent cannot sign a person in to a strange account. With [`EmailLinks::confirm_by_press`], another
+    /// client sends neither, after its page showed the address of [`peek`].
     Link { token: &'a str, state: Option<&'a str>, address: Option<&'a str> },
     /// The code, in the client that asked for it.
     Code { state: &'a str, code: &'a str },
@@ -204,6 +205,25 @@ async fn link(ctx: &Ctx<'_>, reader: &impl Reader, hash: [u8; 32]) -> Result<Sto
     found.filter(|c| ok(&c.row)).ok_or_else(|| Code::Ceremony.into())
 }
 
+/// The address that a link was mailed to, masked: its first character, `•••` and the domain. The page of the link in
+/// another client shows it before the button ([`EmailLinks::confirm_by_press`], else `not_found`). It reads one row and
+/// writes nothing, so the link still works. A token that is unknown, used, expired or of another purpose is
+/// `ceremony_invalid`. The answer shows no account: every link has an address, also one without an account.
+pub async fn peek(ctx: &Ctx<'_>, reader: &impl Reader, token: &str) -> Result<String, Error> {
+    if !settings(ctx)?.confirm_by_press {
+        return Err(Code::NotFound.into());
+    }
+    let found = link(ctx, reader, token_hash(token)).await?;
+    let mailed = email::parse(&found.row.data).ok_or(Code::Ceremony)?;
+    Ok(masked(&mailed))
+}
+
+/// `j•••@example.com` for `jane@example.com`.
+pub fn masked(address: &Address) -> String {
+    let first = address.display.chars().next().unwrap_or('•');
+    format!("{first}•••@{}", address.domain())
+}
+
 /// Signs a person in with the link or the code. The row of the token goes, so each works once, and one ends the other. A
 /// link that is refused with `unconfirmed` still works. A wrong code uses up the state of its client and counts, and the
 /// link still works. Commit the writes in both cases.
@@ -221,7 +241,10 @@ pub async fn finish(
             let found = link(ctx, reader, hash).await?;
             let mailed = email::parse(&found.row.data).ok_or(Code::Ceremony)?;
             let asked = state.and_then(|s| open(ctx, Purpose::SignIn, s).ok()).filter(|s| s.challenge == hash);
-            if asked.is_none() && address.and_then(email::parse).is_none_or(|a| a.key != mailed.key) {
+            // A state of another mail is no press on the page of `peek`, which the client shows without a state.
+            let pressed = links.confirm_by_press && state.is_none() && address.is_none();
+            let typed = || address.and_then(email::parse).is_some_and(|a| a.key == mailed.key);
+            if asked.is_none() && !pressed && !typed() {
                 return Err(Code::Unconfirmed.into());
             }
             (found, mailed, None, asked.and_then(|s| s.link))

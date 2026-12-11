@@ -477,6 +477,7 @@ const NEW: auth_chad_core::EmailLinks = auth_chad_core::EmailLinks {
     with_passkey: false,
     delete_account: false,
     approve_access: false,
+    confirm_by_press: false,
     per_hour: 500,
     per_domain_per_hour: 500,
 };
@@ -507,6 +508,8 @@ async fn sign_in_by_email_link_is_off_by_default_and_with_e2ee() {
         assert_eq!((asked.status, &asked.body["error"]), (StatusCode::NOT_FOUND, &json!("not_found")));
         let body = json!({ "token": "x", "address": "jane@example.com" });
         assert_eq!(s.call("POST", "/auth/sign-in/email/finish", "", body).await.status, StatusCode::NOT_FOUND);
+        let peek = s.call("POST", "/auth/sign-in/email/peek", "", json!({ "token": "x" })).await;
+        assert_eq!(peek.status, StatusCode::NOT_FOUND);
         assert_eq!((s.store.count("limits"), s.store.count("codes")), (0, 0));
     }
 }
@@ -556,6 +559,59 @@ async fn an_email_link_creates_an_account_and_a_session_without_a_passkey() {
     assert_eq!(s.store.count("users"), 1);
     let both = finish(json!({ "state": state, "code": code, "token": "x" })).await;
     assert_eq!(both.body["error"], "invalid_request");
+}
+
+#[tokio::test]
+async fn with_confirm_by_press_another_browser_sees_the_masked_address_and_signs_in_with_a_press() {
+    let off = links_site(NEW);
+    let (_, token, _) = ask(&off, "jane@example.com").await;
+    let peeked = off.call("POST", "/auth/sign-in/email/peek", "", json!({ "token": token })).await;
+    assert_eq!((peeked.status, &peeked.body["error"]), (StatusCode::NOT_FOUND, &json!("not_found")), "opt-in");
+    let alone = off.call("POST", "/auth/sign-in/email/finish", "", json!({ "token": token })).await;
+    assert_eq!(alone.body["error"], "unconfirmed");
+
+    let s = links_site(auth_chad_core::EmailLinks { confirm_by_press: true, ..NEW });
+    let peek = |token: &str| s.call("POST", "/auth/sign-in/email/peek", "", json!({ "token": token }));
+    let finish = |body: Value| s.call("POST", "/auth/sign-in/email/finish", "", body);
+    let (state, token, _) = ask(&s, "Jane@Example.com").await;
+    for _ in 0..2 {
+        let seen = peek(&token).await;
+        assert_eq!((seen.status, &seen.body), (StatusCode::OK, &json!({ "address": "J•••@example.com" })));
+    }
+    let unknown = peek("x").await;
+    assert_eq!((unknown.status, &unknown.body["error"]), (StatusCode::BAD_REQUEST, &json!("ceremony_invalid")));
+    assert_eq!(s.store.count("users"), 0, "a peek makes nothing");
+    let app = json!({ "invite": "right" });
+    let typo = finish(json!({ "token": token, "address": "jane@example.org", "app": app })).await;
+    assert_eq!(typo.body["error"], "unconfirmed", "a typed address must still match");
+    let done = finish(json!({ "token": token, "app": app })).await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+    assert!(done.cookie.is_some());
+    assert_eq!(*s.app.signed_in.lock().unwrap(), [("Jane@example.com".to_owned(), true)]);
+    let used = peek(&token).await;
+    assert_eq!((used.status, &used.body), (unknown.status, &unknown.body), "a used link is unknown");
+    assert_eq!(finish(json!({ "token": token, "state": state })).await.body["error"], "ceremony_invalid");
+}
+
+#[tokio::test]
+async fn a_peek_counts_in_the_limit_of_unauthenticated_calls() {
+    let config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap();
+    let links = auth_chad_core::EmailLinks { confirm_by_press: true, ..NEW };
+    let auth = Auth::new(config.with_email_links(links), &[1; 32], MemStore::default()).unwrap();
+    let auth = Arc::new(auth.with_email_identity().with_limit(Some(1)));
+    let router: Router = auth.router();
+    let peek = || {
+        let req = Request::post("/auth/sign-in/email/peek")
+            .header("origin", ORIGIN)
+            .header("sec-fetch-site", "same-origin")
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "token": "x" }).to_string()))
+            .unwrap();
+        let router = router.clone();
+        async move { router.oneshot(req).await.unwrap().status() }
+    };
+    assert_eq!(peek().await, StatusCode::BAD_REQUEST);
+    assert_eq!(peek().await, StatusCode::TOO_MANY_REQUESTS);
 }
 
 #[tokio::test]
