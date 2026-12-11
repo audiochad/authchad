@@ -155,6 +155,7 @@ with a fake clock and fake random bytes.
 | **Provider proof** | A new login at a linked provider, with which a person without a passkey and without an address confirms one named action of one session, once | `ProviderProof`, `external-proof` |
 | **Private relay address** | An address of Apple that forwards mail to the person, and that the person can turn off | `ClaimedEmail::private_relay` |
 | **Login CSRF** | An attack that signs a person in to the attacker's account, so that the person leaves data there | `unconfirmed` |
+| **Confirm by press** | An opt-in for email links: the page of a link in another browser shows the masked address of the mail, and one press signs in to it, without the typed address. It accepts login CSRF by a mailed link | `EmailLinks::confirm_by_press`, `email::sign_in::peek` |
 | **Account deletion** | One commit that removes the library's rows of an account and the application's rows, after a fresh login and the typed identifier | `account::delete`, `commit_delete` |
 | **Hold** | A period after a recovery when old passkeys cannot be removed, so the owner can undo a theft | `hold_until` |
 | **Profile** | The fixed set of algorithms and limits of a release | `AC1` in the spec |

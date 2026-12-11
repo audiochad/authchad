@@ -106,9 +106,15 @@ export async function addPasskey({ userName, displayName, proof }) {
 // (`waitingLogin()`), if the person wants to link it. Without it, the login that waits ends.
 export const signInByEmail = (address, { link } = {}) => call("POST", "sign-in/email", { address, link });
 
+// The masked address of a link, `{ address: "j•••@example.com" }`, while the server has `EmailLinks::confirm_by_press`. It
+// uses nothing up, so the page of the link may call it when it opens. An unknown, used or expired link is
+// `ceremony_invalid`; without the setting, `not_found`.
+export const peekLink = (token) => call("POST", "sign-in/email/peek", { token });
+
 // Uses the link of the mail. Call it from a click, not when the page opens: mail scanners open links. Without the `state`
-// of this browser, and after `unconfirmed`, let the person type the `address`. Never take it from the link. `link`: the
-// person agreed to link the login that the page showed. The answer then has `link`: `linked`, or why not.
+// of this browser, and after `unconfirmed`, let the person type the `address`. Never take it from the link. With
+// `confirm_by_press`, another browser shows the address of `peekLink` with a button, and sends the token alone. `link`:
+// the person agreed to link the login that the page showed. The answer then has `link`: `linked`, or why not.
 export const signInWithLink = ({ token, state, address, app, link }) => call("POST", "sign-in/email/finish", { token, state, address, app, link });
 
 // Uses the code of the mail, where the person asked for it. A wrong code uses the state up.

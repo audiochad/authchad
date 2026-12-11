@@ -64,7 +64,8 @@ fn auth(config: Config, master: &[u8; 32], store: SqliteStore) -> Result<Arc<Aut
 | Route below `/auth` | Body | Answer |
 |---|---|---|
 | `POST sign-in/email` | `{"address"}` | `{"state", "minutes"}`, the same for every address |
-| `POST sign-in/email/finish` | `{"token", "state"}`, `{"token", "address"}` or `{"state", "code"}`, and `app` | A session, as after a login |
+| `POST sign-in/email/finish` | `{"token", "state"}`, `{"token", "address"}` or `{"state", "code"}`, and `app`. With `confirm_by_press`, also `{"token"}` | A session, as after a login |
+| `POST sign-in/email/peek` | `{"token"}`, with `confirm_by_press` only | `{"address": "j•••@example.com"}`; it uses nothing |
 
 ## The pages
 
@@ -79,6 +80,14 @@ The script `/auth/auth-chad.js` and the [TypeScript client](../wiki/js-client.md
    person to type the address, and send that. Never fill the address in from the link: the typed address is what stops
    a link of somebody else's account.
 
+With `EmailLinks { confirm_by_press: true, .. }`, step 3 has no field. Without a `state`, or after `unconfirmed`, the
+page calls `peekLink(token)` when it opens, and shows "Sign in as j•••@example.com?", a "Sign in" button and the text
+"Only continue if you asked to sign in." The button sends the token alone. The peek uses nothing up, so a mail scanner
+that runs the page does no harm. Keep the typed address as the way back if the peek fails. The cost: a person who
+presses the button of a link that somebody else mailed is signed in to that person's account (login CSRF, see
+[THREATS](../../THREATS.md#sign-in-by-email-link)). A login at another provider that waits is never linked by such a
+press: only the browser with the `state` links it.
+
 A person who asked on a computer and reads the mail on a phone has two ways. The code signs in the computer. The link
 signs in the phone. A native app uses the code, and its session is bound to its key.
 
@@ -89,6 +98,9 @@ mail if you accept the link only.
 
 - `new_accounts`: the policy must allow `SignupMode::App`. Without the hook `commit_sign_in`, a new account goes to your
   `commit_signup`, with an empty display name.
+- `confirm_by_press`: off, another browser needs the typed address. On, it needs one press after the masked address
+  of `sign-in/email/peek`, and login CSRF by a mailed link is possible. Turn it on when people often open the link in
+  the browser of a mail app or on another device.
 - `with_passkey`: off, an account with a passkey gets a mail that says so. Turn it on only if every identifier of your
   accounts is proved. An invite that names an address must go to that address alone: otherwise its receiver can make an
   account for an address of somebody else, who later signs in to it.

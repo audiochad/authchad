@@ -154,6 +154,60 @@ fn another_browser_needs_the_address_and_a_refusal_uses_nothing() {
     });
 }
 
+async fn peek(w: &World, token: &str) -> Result<String, Error> {
+    sign_in::peek(&w.ctx(), &w.store, token).await
+}
+
+#[test]
+fn with_confirm_by_press_another_browser_signs_in_the_mailed_address_and_links_nothing() {
+    block_on(async {
+        let w = world(EmailLinks { new_accounts: true, confirm_by_press: true, ..EmailLinks::default() });
+        let waiting = Some([7; 32]);
+        let asked = sign_in::start(&w.ctx(), &w.store, &mut w.draws(), CLIENT, " Jane@Example.com ", waiting).await;
+        let (state, asked) = settle(&w.store, asked.unwrap()).await.unwrap();
+        let limits = OpenSignup::default();
+        let job = sign_in::mail(&w.ctx(), &w.store, &mut w.draws(), &Outbox, &limits, CLIENT, &asked, true).await;
+        settle(&w.store, job.unwrap()).await.unwrap();
+        let data = mails(&w).await.pop().unwrap().2;
+        let m = Mailed { state, token: data.split(' ').next().unwrap().into(), code: String::new() };
+        let peek = |token| peek(&w, token);
+        let before = (w.store.count("limits"), w.store.count("codes"));
+        assert_eq!(peek(&m.token).await.unwrap(), "J•••@example.com");
+        assert_eq!(peek(&m.token).await.unwrap(), "J•••@example.com", "a peek uses nothing");
+        assert_eq!((w.store.count("limits"), w.store.count("codes")), before);
+        assert_eq!(code(peek("x").await), Some(Code::Ceremony));
+
+        let other = mailed(&w, "bob@example.com").await;
+        let link = |state, address| Answer::Link { token: &m.token, state, address };
+        for (state, address) in
+            [(None, Some("victim@example.com")), (Some(other.state.as_str()), None), (Some("x.y"), None)]
+        {
+            assert_eq!(code(finish(&w, link(state, address)).await), Some(Code::Unconfirmed), "{state:?} {address:?}");
+        }
+        let jane = signed_in(&w, link(None, None)).await;
+        assert_eq!((jane.address.key.as_str(), jane.created, jane.link), (JANE, true, None), "the waiting login stays");
+        assert_eq!(code(peek(&m.token).await), Some(Code::Ceremony), "used");
+        assert_eq!(code(finish(&w, link(None, None)).await), Some(Code::Ceremony));
+
+        let late = mailed(&w, JANE).await;
+        w.clock.advance(Limits::PROFILE.email_link);
+        assert_eq!(code(peek(&late.token).await), Some(Code::Ceremony), "expired");
+    });
+}
+
+#[test]
+fn without_confirm_by_press_there_is_no_peek() {
+    block_on(async {
+        let w = open();
+        let m = mailed(&w, JANE).await;
+        assert_eq!(code(peek(&w, &m.token).await), Some(Code::NotFound));
+        let alone = Answer::Link { token: &m.token, state: None, address: None };
+        assert_eq!(code(finish(&w, alone).await), Some(Code::Unconfirmed));
+        let w = World::default();
+        assert_eq!(code(peek(&w, &m.token).await), Some(Code::NotFound), "links off");
+    });
+}
+
 #[test]
 fn a_link_and_a_code_expire_and_each_token_has_one_purpose() {
     block_on(async {

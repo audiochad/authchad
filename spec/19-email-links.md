@@ -10,6 +10,7 @@ While it is off, its routes answer `not_found`, and every session that it opened
 | With passkey | off | An account that has a passkey can sign in by email link too |
 | Delete account | off | An [emailed proof](#emailed-proof) is enough to delete an account ([18](18-account.md#deletion)) |
 | Approve access | off | An emailed proof of its details is enough for a new API key and a consent with write scopes ([04](04-sessions.md#approval-without-a-passkey)) |
+| Confirm by press | off | In another client, the page of the link shows the masked address of the mail, and a press signs in without the typed address ([below](#signing-in)) |
 
 ## Asking
 
@@ -55,12 +56,24 @@ The client sends one of these, and the session opens in that client:
 - **The token and the state.** The state shows that this client asked for the link.
 - **The token and the address** that the person typed. Another client needs this. A missing or different address is
   `unconfirmed`, and the link still works. A link of an attacker's account therefore does not sign a victim in to it.
+- **The token alone**, with the setting "confirm by press". The person signs in to the address of the mail. Before the
+  button, the page of the link SHOULD show the masked address of the peek below and a text such as "Only continue if
+  you asked to sign in". A typed address that is different, or a state that is not the one of this mail, is still
+  `unconfirmed`. A login at another provider that waits is never linked this way. A person who presses the button of
+  a link that an attacker mailed is signed in to the attacker's account (login CSRF): the application accepts this
+  when it turns the setting on ([THREATS](../THREATS.md#sign-in-by-email-link)).
 - **The state and the code.** A wrong code is `wrong_code`. It uses the state up and counts as in
   [17](17-email-identity.md#limits). The link still works.
 
 A token or state that is unknown, used, expired or for another purpose is `ceremony_invalid`. The same refusal answers
 when something changed since the mail: the account is disabled, has a passkey and the setting does not allow it, or
 another account has the address. The account is required at its version in the commit.
+
+**Peek.** With "confirm by press", a client can send a token alone to get the address of its mail, masked: the first
+character of the address, `•••`, `@` and the domain. The peek writes nothing, so the link still works. It has the
+limits of the sign-in with the link, for example the calls of one client address in a minute. A token that is unknown, used, expired or
+for another purpose is `ceremony_invalid`. It shows no account: a link exists for every address that got its mail,
+also one without an account. Without the setting, it is `not_found`.
 
 With the setting "link by email" of a provider, the request for the mail and the sign-in can also name a login at that
 provider, which the sign-in then links ([20](20-provider-sign-in.md#linking-with-the-first-email-link)).

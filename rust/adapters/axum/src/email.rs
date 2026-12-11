@@ -36,6 +36,7 @@ pub(crate) fn routes<A: Service>(router: Router<Arc<A>>) -> Router<Arc<A>> {
         .route("/signup/code", post(signup_finish::<A>))
         .route("/sign-in/email", post(sign_in_start::<A>))
         .route("/sign-in/email/finish", post(sign_in_finish::<A>))
+        .route("/sign-in/email/peek", post(sign_in_peek::<A>))
         .route("/confirm/email", post(confirm_start::<A>))
 }
 
@@ -205,7 +206,8 @@ async fn sign_in_start<A: Service>(
     Ok(res)
 }
 
-/// The link: `token`, with the `state` of the client that asked or the typed `address`. The code: `state` and `code`.
+/// The link: `token`, with the `state` of the client that asked or the typed `address`, or alone with
+/// `EmailLinks::confirm_by_press`. The code: `state` and `code`.
 #[derive(Deserialize)]
 struct SignInBody {
     #[serde(default)]
@@ -261,6 +263,28 @@ async fn sign_in_finish<A: Service>(
     });
     p.hooks.commit_sign_in(p.store, &signed_in, &b.app, writes).await?;
     Ok(opened_with(&p, user, next.out, bind, None, link))
+}
+
+#[derive(Deserialize)]
+struct PeekBody {
+    token: String,
+}
+
+#[derive(Serialize)]
+struct Peeked {
+    address: String,
+}
+
+/// The masked address of a link, for its page in another browser (`EmailLinks::confirm_by_press`). It uses nothing up.
+async fn sign_in_peek<A: Service>(
+    State(auth): St<A>,
+    Public(ip): Public,
+    Json(b): Json<PeekBody>,
+) -> Result<Json<Peeked>> {
+    let p = auth.auth();
+    links(&p)?;
+    let ctx = p.ctx(Tenant::ROOT, ip.as_deref());
+    Ok(Json(Peeked { address: sign_in::peek(&ctx, p.store, &b.token).await? }))
 }
 
 #[derive(Deserialize)]

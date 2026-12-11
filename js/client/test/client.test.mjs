@@ -391,6 +391,7 @@ test("email links: the token or the code opens a session bound to the client's k
   const s = server({
     "POST /auth/sign-in/email": () => ({ state: "st", minutes: 10 }),
     "POST /auth/sign-in/email/finish": (r) => (r.body.address === "other@example.com" ? json(400, { error: "unconfirmed" }) : opened("t1")),
+    "POST /auth/sign-in/email/peek": (r) => (r.body.token === "tok" ? { address: "j•••@example.com" } : json(400, { error: "ceremony_invalid" })),
     "GET /auth/session": () => ({ user: USER, tenant: "root", session: "s1", proved_at: null, method: "email_link" }),
   });
   const client = new AuthClient({ baseUrl: ORIGIN, binding: "dpop", fetch: s.fetch, passkeys: passkeys() });
@@ -402,6 +403,11 @@ test("email links: the token or the code opens a session bound to the client's k
   await client.signInWithLink({ token: "tok", state, app: { invite: "i" } });
   assert.deepEqual(s.seen.at(-1).body, { token: "tok", state: "st", app: { invite: "i" } });
   await assert.rejects(client.signInWithLink({ token: "tok", address: "other@example.com" }), { code: "unconfirmed" });
+  assert.equal(await client.peekLink("tok"), "j•••@example.com");
+  assert.deepEqual(s.seen.at(-1).body, { token: "tok" });
+  await assert.rejects(client.peekLink("used"), { code: "ceremony_invalid" });
+  await client.signInWithLink({ token: "tok" });
+  assert.deepEqual(s.seen.at(-1).body, { token: "tok", app: null });
 });
 
 test("a login at another provider waits for a mail, and the sign-in links it only with the person's word", async () => {
