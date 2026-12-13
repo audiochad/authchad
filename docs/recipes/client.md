@@ -67,7 +67,8 @@ no cookies. The token and the key are in memory, so a reload needs a new login.
 | Is there a session? | Ask the server, for example `get("/sessions")` | `token()` |
 | Device requests, native provider sign-in | Not available | Available |
 
-- **Where the API is:** `mounted_at` follows the server's `Auth::mounted_at`; the default is `/auth`.
+- **Where the API is:** `mounted_at` takes a path that starts with `/` and follows the server's `Auth::mounted_at`;
+  the default is `/auth`.
 - **The page on another host:** see [start](start.md): `Config` origins and `with_web_origins`.
 - **Recovery key:** while the server's policy needs one (the default), `signup` makes a recovery key and returns it in
   `Keys::recovery`; show it once. `Keys::secret` is there only with end-to-end encryption.
@@ -78,8 +79,9 @@ no cookies. The token and the key are in memory, so a reload needs a new login.
   a session: bound to the client's key, or in the cookie. `confirm_by_email` asks for the code of a sensitive action; send it with
   `call_with` in the header `email-proof`. With [Apple or Google](provider-sign-in.md#a-native-app), `provider_nonce`,
   `provider_token` and `sign_in_with_provider` do the same with the ID token of the system.
-- **Your own routes:** `call` sends a request with the login to any path; `call_with` adds headers, for example
-  `If-Match`, and takes a body that is already JSON.
+- **Your own routes:** `call` sends a request with the login to any path of the server; `call_with` adds headers, for
+  example `If-Match`, and takes a body that is already JSON. A path starts with `/`: another path could name another
+  host, so the client refuses it with `Error::Malformed` and sends nothing.
 - **Data from the secret in the signup:** make the secret first and pass it in `Signup::secret`, for example to send
   public keys that come from it in `app`.
 - **Errors:** `Error::StepUp` means: call `step_up` and try again. `Error::Refused` carries the status, the server's code and its `message`, if the answer has one. Show the message as plain text.
