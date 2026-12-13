@@ -10,6 +10,8 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.9.0", fea
 
 ## Unreleased
 
+## 0.11.1 (2026-12-13)
+
 - **The Rust client keeps each request on the server's origin**, as the TypeScript client does. A path that does not
   start with `/`, in `call`, `call_with` or `mounted_at`, could name another host (`.evil.com/x` after the origin) and
   send the token and a proof there. The client now refuses it with `Error::Malformed` and sends nothing.
