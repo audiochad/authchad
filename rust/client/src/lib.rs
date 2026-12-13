@@ -402,7 +402,7 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         }
     }
 
-    /// Where the server mounted the account API. The default is `/auth`.
+    /// Where the server mounted the account API, starting with `/`. The default is `/auth`.
     #[must_use]
     pub fn mounted_at(mut self, path: &str) -> Self {
         self.mount = path.trim_end_matches('/').into();
@@ -462,6 +462,7 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         token: Option<&str>,
         body: &Body<'_>,
     ) -> Result<Response, Error> {
+        on_origin(path)?;
         let mut last = None;
         for _ in 0..2 {
             let mut headers = Vec::new();
@@ -561,7 +562,8 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
     }
 
     /// A call with the login. It renews the token when needed, and gives [`Error::StepUp`] when the passkey must be
-    /// used again.
+    /// used again. `path` starts with `/`, so that the request stays on the server's origin; another path is
+    /// [`Error::Malformed`], and nothing is sent.
     pub async fn call(&mut self, method: &'static str, path: &str, body: Option<&Value>) -> Result<Response, Error> {
         let json = body.map(serde_json::to_vec).transpose().map_err(|_| Error::Malformed)?;
         self.call_with(method, path, &[], json.as_deref()).await
@@ -583,6 +585,7 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         {
             return Err(Error::Malformed);
         }
+        on_origin(path)?;
         let body = Body::Raw { headers, json };
         let token = self.current().await?;
         let mut res = self.attempt(method, path, token.as_deref().map(String::as_str), &body).await?;
@@ -1076,6 +1079,12 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
             _ => Err(refused(&res)),
         }
     }
+}
+
+/// A path that keeps the request on the server's origin: `{origin}{path}` with a path that does not start with `/`
+/// names another host, for example `.evil.com/x` or `@evil.com/x`. The token and the proof must not go there.
+fn on_origin(path: &str) -> Result<(), Error> {
+    if path.starts_with('/') { Ok(()) } else { Err(Error::Malformed) }
 }
 
 /// The composite verifier of a recovery key, as the server stores it: the Ed25519 and the ML-DSA-65 public key.

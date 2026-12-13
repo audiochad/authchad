@@ -287,6 +287,25 @@ async fn a_dpop_client_keeps_its_key_and_token() {
 }
 
 #[tokio::test]
+async fn a_path_that_leaves_the_origin_is_refused_and_nothing_is_sent() {
+    let (store, clock) = (MemStore::default(), FakeClock::default());
+    let router = server_with(&store, &clock, false, None);
+    let http = Page { router: Some(router), ..Page::default() };
+    let key = SigningKey::ed25519(&[1; 32]);
+    let mut jane = Client::new(http.clone(), clock.clone(), SeqDraws::default(), ISSUER, NAMESPACE, key);
+    jane.resume("token".into(), auth_chad_core::UnixTime(u64::MAX / 2));
+    for path in [".evil.com/x", "@evil.com/x", ":8443/x", "", "x"] {
+        assert_eq!(jane.call("GET", path, None).await.err(), Some(Error::Malformed), "{path}");
+        assert_eq!(jane.call_with("GET", path, &[], None).await.err(), Some(Error::Malformed), "{path}");
+    }
+    let (_, mut page) = page(&http.router.clone().unwrap(), &clock);
+    assert_eq!(page.call("GET", "@evil.com/x", None).await.err(), Some(Error::Malformed));
+    let mut wrong = client(http.router.as_ref().unwrap(), &clock, 2).mounted_at("auth");
+    assert_eq!(wrong.sign_in_by_email("jane@example.com").await.err(), Some(Error::Malformed), "a mount without /");
+    assert!(http.sent.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn the_client_follows_the_mount_path() {
     let (store, clock) = (MemStore::default(), FakeClock::default());
     let config = Config::new(NAMESPACE, ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap();
