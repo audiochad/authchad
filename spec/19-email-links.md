@@ -9,7 +9,7 @@ While it is off, its routes answer `not_found`, and every session that it opened
 | New accounts | off | A proved address without an account gets one. The policy must allow signups by the application ([05](05-signup.md)) |
 | With passkey | off | An account that has a passkey can sign in by email link too |
 | Delete account | off | An [emailed proof](#emailed-proof) is enough to delete an account ([18](18-account.md#deletion)) |
-| Approve access | off | An emailed proof of its details is enough for a new API key and a consent with write scopes ([04](04-sessions.md#approval-without-a-passkey)) |
+| Approve access | off | An emailed proof of its details, or a sign-in in the last 5 minutes, is enough for a new API key and a consent with write scopes ([04](04-sessions.md#approval-without-a-passkey)) |
 | Confirm by press | off | In another client, the page of the link shows the masked address of the mail, and a press signs in without the typed address ([below](#signing-in)) |
 
 ## Asking

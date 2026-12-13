@@ -947,3 +947,23 @@ fn a_login_that_waits_is_linked_once_also_when_two_tabs_or_a_first_passkey_finis
         assert_eq!(row(&w, ONE, "2").await, None);
     });
 }
+
+/// A sign-in at a provider with `approve_access` approves an API key in the first minutes of its session.
+#[test]
+fn a_recent_sign_in_at_a_provider_approves_a_key() {
+    use auth_chad_api_key::{self as api_key, ApiKeys, Request};
+    use auth_chad_core::Approval;
+    block_on(async {
+        let mut w = world(ProviderSignIn { approve_access: true, ..ALL });
+        let keys = ApiKeys::new("test_", &["write"]).unwrap();
+        let key = Request { name: "deploy", scopes: &["write"], lifetime: 3600 };
+        let make = async |w: &World, who: &Authenticated| {
+            let approval: Approval<'_, 900> = who.into();
+            attempt(w, api_key::create(&w.ctx(), &w.store, &mut w.draws(), &keys, approval, key).await).await
+        };
+        let (_, _, jane) = enter(&w, ONE, "jane").await;
+        make(&w, &jane).await.unwrap();
+        w.config = w.config.with_provider_sign_in(ONE.issuer, ALL);
+        assert_eq!(code(make(&w, &jane).await), Some(Code::StepUp), "the provider does not approve access");
+    });
+}

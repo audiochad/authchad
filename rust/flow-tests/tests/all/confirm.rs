@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use auth_chad_account::{self as account, DELETE_ACTION};
+use auth_chad_core::owner::SIGN_IN_APPROVES_SECS;
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::{
     ApiKey, AuthCode, CodeKind, Grant, Outbox as Entry, RecoveryKey, Session, Token, TokenKind, User,
@@ -486,6 +487,7 @@ fn a_proof_approves_the_key_or_the_consent_that_it_names() {
     block_on(async {
         let mut w = world(EmailLinks { approve_access: true, ..EmailLinks::default() }).await;
         let jane = who(&w, &log_in(&w, JANE).await).await.unwrap();
+        w.clock.advance(SIGN_IN_APPROVES_SECS);
         let keys = ApiKeys::new("test_", &["read", "write"]).unwrap();
         let key = Request { name: " deploy ", scopes: &["write", "read"], lifetime: 3600 };
         let other = Request { scopes: &["write"], ..key };
@@ -564,6 +566,81 @@ fn a_proof_approves_the_key_or_the_consent_that_it_names() {
             first_passkey_finish(&ctx, &w.store, &mut draws, &jane, &options.ceremony, &new, RECOVERY.as_ref(), None);
         done(&w, added.await.unwrap()).await;
         assert_eq!(code(make(&w, &later, other).await), Some(Code::StepUp), "a passkey since the proof");
+    });
+}
+
+/// A person without a passkey makes an API key, and gives an app write scopes, in the first minutes of a session that a
+/// method with `approve_access` opened. Later, in a session of another method, or with a passkey, a proof is needed.
+#[test]
+fn a_recent_sign_in_approves_the_key_and_the_consent() {
+    use auth_chad_api_key::{self as api_key, ApiKeys, Request};
+    use auth_chad_core::Approval;
+    use auth_chad_provider::{self as provider, Choice, Parameters, Provider, Scope};
+    block_on(async {
+        let mut w = world(EmailLinks { approve_access: true, ..EmailLinks::default() }).await;
+        let keys = ApiKeys::new("test_", &["read", "write"]).unwrap();
+        let key = Request { name: "deploy", scopes: &["write"], lifetime: 3600 };
+        let make = async |w: &World, who: &Authenticated| {
+            let approval: Approval<'_, 900> = who.into();
+            api_key::create(&w.ctx(), &w.store, &mut w.draws(), &keys, approval, key).await
+        };
+        let scope = |name: &str, write| Scope { name: name.into(), description: name.into(), connected: true, write };
+        let offers = Provider {
+            scopes: vec![scope("read", false), scope("write", true)],
+            audiences: vec!["https://api.example.com/mcp".into()],
+            ..Provider::default()
+        };
+        let doc = "https://app.example.org/client.json";
+        let text =
+            r#"{"client_id":"https://app.example.org/client.json","redirect_uris":["https://app.example.org/cb"]}"#;
+        w.store.commit(vec![Write::insert(provider::from_document(&w.ctx(), doc, text).unwrap())]).await.unwrap();
+        let ask = Parameters {
+            response_type: "code".into(),
+            client_id: doc.into(),
+            redirect_uri: "https://app.example.org/cb".into(),
+            scope: "read write".into(),
+            code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM".into(),
+            code_challenge_method: "S256".into(),
+            resource: "https://api.example.com/mcp".into(),
+            ..Parameters::default()
+        };
+        let consent = async |w: &World, who: &Authenticated| {
+            let id =
+                done(w, provider::authorize(&w.ctx(), &w.store, &mut w.draws(), &offers, &ask).await.unwrap()).await;
+            let d = provider::decide(&w.ctx(), &w.store, &mut w.draws(), &offers, who, &id, Choice::ALLOW).await;
+            Ok::<_, Error>(settle(&w.store, d?).await?.granted.unwrap().scope)
+        };
+
+        let jane = who(&w, &log_in(&w, JANE).await).await.unwrap();
+        w.clock.advance(SIGN_IN_APPROVES_SECS);
+        done(&w, make(&w, &jane).await.unwrap()).await;
+        assert_eq!(consent(&w, &jane).await.unwrap(), "read write");
+        w.clock.advance(1);
+        assert_eq!(code(make(&w, &jane).await), Some(Code::StepUp), "after the window");
+        assert_eq!(code(consent(&w, &jane).await), Some(Code::StepUp), "after the window");
+
+        let renewed = who(&w, &log_in(&w, JANE).await).await.unwrap();
+        w.config.email_links = Some(EmailLinks::default());
+        assert_eq!(code(make(&w, &renewed).await), Some(Code::StepUp), "the application did not turn it on");
+        assert_eq!(code(consent(&w, &renewed).await), Some(Code::StepUp), "the application did not turn it on");
+        w.config.email_links = Some(EmailLinks { approve_access: true, ..EmailLinks::default() });
+        w.config.limits.fresh = 60;
+        w.clock.advance(61);
+        assert_eq!(code(make(&w, &renewed).await), Some(Code::StepUp), "the fresh limit is shorter");
+        w.config.limits = Limits::PROFILE;
+
+        w.config.email_links = Some(EmailLinks { approve_access: true, with_passkey: true, ..EmailLinks::default() });
+        let there = who(&w, &log_in(&w, JANE).await).await.unwrap();
+        let first = proof(&w, &there, FIRST_PASSKEY).await;
+        let (ctx, mut draws) = (w.ctx(), w.draws());
+        let options = first_passkey_start(&ctx, &w.store, &mut draws, &first, NAMES).await.unwrap();
+        let new = new_credential(&World::passkey(3), &options);
+        let added =
+            first_passkey_finish(&ctx, &w.store, &mut draws, &there, &options.ceremony, &new, RECOVERY.as_ref(), None);
+        done(&w, added.await.unwrap()).await;
+        let after = who(&w, &log_in(&w, JANE).await).await.unwrap();
+        assert_eq!(code(make(&w, &after).await), Some(Code::StepUp), "an account with a passkey");
+        assert_eq!(code(consent(&w, &after).await), Some(Code::StepUp), "an account with a passkey");
     });
 }
 

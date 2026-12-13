@@ -230,7 +230,8 @@ Not committing is a dry run. Your application decides who may call it: authchad 
 
 1. The person sends `POST keys` with a name, scopes and a lifetime. `api_key::check` checks the policy, the name, the
    lifetime and the offered scopes, and `Hooks::may_create_key` decides who may.
-2. The key needs a fresh login, or for a person without a passkey a proof of the key's action digest.
+2. The key needs a fresh login, or for a person without a passkey a proof of the key's action digest or a recent
+   sign-in.
 3. `Hooks::commit_api_key` commits the key, so that the application adds its activity row to the same transaction. The
    secret is in the answer once.
 
@@ -256,6 +257,13 @@ sequenceDiagram
     S->>S: the proof names this action and this session, and the account has no passkey
     S-->>P: the key, or the redirect to the app
 ```
+
+A **recent sign-in** is enough without a proof: `owner::signed_in` accepts a session that an email link or a provider
+with `approve_access` opened at most 5 minutes ago (`SIGN_IN_APPROVES_SECS`, and at most `Limits::fresh`), for an
+account without a passkey. A session in a tenant counts from its root session. `api_key::create` takes it as
+`Approval::SignIn`, a consent uses it when the choice has no proof, and the consent page answers `needs_fresh: false`
+for as long as it counts. So a person who signs in by mail inside an OAuth flow gives the app write scopes without a
+second code.
 
 A new login at a linked provider works in the same way: the client computes the action digest (`apiKeyAction`,
 `consentAction`, `deviceConsentAction`) and uses it as the action of `confirmWithProvider`. The rules of the digest

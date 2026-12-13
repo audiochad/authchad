@@ -404,11 +404,13 @@ pub fn action_for(kind: &str, parts: &[&str]) -> String {
 }
 
 /// How a person approved an API key or an app with write scopes: a recent passkey use, or, without a passkey, a proof of
-/// that action.
+/// that action or a recent sign-in to the session ([`owner::signed_in`](crate::owner::signed_in)).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Approval<'a, const SECS: u64> {
     Passkey(Fresh<SECS>),
     Proof(ActionProof<'a>),
+    /// The flow checks that the session is a recent sign-in. Otherwise `step_up_required`.
+    SignIn(&'a Authenticated),
 }
 
 impl<const SECS: u64> From<Fresh<SECS>> for Approval<'_, SECS> {
@@ -420,6 +422,12 @@ impl<const SECS: u64> From<Fresh<SECS>> for Approval<'_, SECS> {
 impl<'a, const SECS: u64> From<ActionProof<'a>> for Approval<'a, SECS> {
     fn from(proof: ActionProof<'a>) -> Self {
         Self::Proof(proof)
+    }
+}
+
+impl<'a, const SECS: u64> From<&'a Authenticated> for Approval<'a, SECS> {
+    fn from(who: &'a Authenticated) -> Self {
+        Self::SignIn(who)
     }
 }
 
