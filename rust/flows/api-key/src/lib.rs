@@ -120,8 +120,8 @@ pub fn check<'a>(ctx: &Ctx<'_>, keys: &ApiKeys, request: &Request<'a>) -> Result
     Ok(scopes)
 }
 
-/// Makes a key, with a passkey use or, for a person without a passkey, a proof of [`action`]. The application decides
-/// first who may.
+/// Makes a key, with a passkey use or, for a person without a passkey, a proof of [`action`] or a recent sign-in
+/// ([`owner::signed_in`]). The application decides first who may.
 pub async fn create<'p, const S: u64>(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
@@ -135,6 +135,7 @@ pub async fn create<'p, const S: u64>(
     let (user, owner) = match approval.into() {
         Approval::Passkey(fresh) => (fresh.user(), owner::adding(reader, fresh.user(), fresh.session()).await?),
         Approval::Proof(proof) => (proof.user(), owner::approving(ctx, reader, proof, &action(&request)).await?),
+        Approval::SignIn(who) => (who.in_person()?, owner::signed_in(ctx, reader, who).await?),
     };
     let mut secret = String::with_capacity(keys.prefix.len() + SECRET_LEN);
     secret.push_str(&keys.prefix);

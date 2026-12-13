@@ -245,7 +245,8 @@ pub fn needs_fresh(provider: &Provider, scope: &str) -> bool {
 /// tenant, changes one of the rows.
 ///
 /// Write scopes need a recent passkey use or, for a person without a passkey, a proof of [`consent_action`] for `id` (a
-/// request ID, or a user code in its canonical form) and `scope`, in the caller's session.
+/// request ID, or a user code in its canonical form) and `scope`, in the caller's session, or a recent sign-in to that
+/// session ([`owner::signed_in`]).
 pub(crate) async fn consenting(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
@@ -257,13 +258,14 @@ pub(crate) async fn consenting(
     let recent = || who.proved_at().is_some_and(|at| at.age(ctx.now) <= ctx.config.limits.fresh);
     let owner = if !needs_fresh(provider, scope) || recent() {
         owner::acting(reader, who).await?
-    } else {
-        let proof = proof.ok_or(Code::StepUp)?;
+    } else if let Some(proof) = proof {
         if Ok(proof.user()) != who.in_person() || Some(proof.session()) != who.session() {
             return Err(Code::StepUp.into());
         }
         let scopes: Vec<&str> = names(scope).collect();
         owner::approving(ctx, reader, proof, &consent_action(id, &scopes)).await?
+    } else {
+        owner::signed_in(ctx, reader, who).await?
     };
     let member = member::active(ctx, reader, owner.row.id).await?;
     Ok([owner.touch()].into_iter().chain(member.map(|m| m.require())).collect())

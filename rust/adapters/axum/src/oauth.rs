@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use auth_chad_core::encoding::unb64;
 use auth_chad_core::rows::{DeviceKind, DeviceSuite};
-use auth_chad_core::{Code, CommitError, DeviceId, GrantId, Store, Tenant, UnixTime, UserId, Write, shared};
+use auth_chad_core::{
+    Code, CommitError, Ctx, DeviceId, GrantId, Reader, Store, Tenant, UnixTime, UserId, Write, owner, shared,
+};
 use auth_chad_device::{self as device, Poll};
 use auth_chad_jose::KeySet;
 use auth_chad_provider::{
@@ -597,14 +599,21 @@ impl From<provider::Scope> for ScopeBody {
     }
 }
 
+/// Write scopes need no proof in a session of a recent sign-in that approves them ([`owner::signed_in`]).
+async fn needs_proof(ctx: &Ctx<'_>, store: &impl Reader, who: &InPerson, needs_fresh: bool) -> bool {
+    needs_fresh && owner::signed_in(ctx, store, &who.0).await.is_err()
+}
+
 async fn consent<A: Service>(
     seen: Seen,
-    _who: InPerson,
+    who: InPerson,
     State(auth): St<A>,
     Path(id): Path<String>,
 ) -> Result<Json<ConsentBody>> {
     let p = auth.auth();
-    let c = provider::consent(&seen.ctx(&p, Tenant::ROOT), p.store, p.provider, &id).await?;
+    let ctx = seen.ctx(&p, Tenant::ROOT);
+    let c = provider::consent(&ctx, p.store, p.provider, &id).await?;
+    let needs_fresh = needs_proof(&ctx, p.store, &who, c.needs_fresh).await;
     Ok(Json(ConsentBody {
         client_name: c.client.name,
         client_id: c.client.id,
@@ -612,7 +621,7 @@ async fn consent<A: Service>(
         audience: c.audience,
         scopes: c.scopes.into_iter().map(Into::into).collect(),
         first_party: c.first_party,
-        needs_fresh: c.needs_fresh,
+        needs_fresh,
     }))
 }
 
@@ -683,6 +692,7 @@ async fn device_consent<A: Service>(
         let made = provider::device_consent(&ctx, p.store, p.provider, who.user()?, &code).await?;
         let Some(found) = committed(p.store, made).await? else { continue };
         let c = found.map_err(Refused)?;
+        let needs_fresh = needs_proof(&ctx, p.store, &who, c.needs_fresh).await;
         return Ok(Json(DeviceConsentBody {
             client_name: c.client.name,
             client_id: c.client.id,
@@ -690,7 +700,7 @@ async fn device_consent<A: Service>(
             user_code: c.user_code,
             audience: c.audience,
             scopes: c.scopes.into_iter().map(Into::into).collect(),
-            needs_fresh: c.needs_fresh,
+            needs_fresh,
             ip: c.ip,
             created: c.created,
         }));

@@ -991,6 +991,7 @@ async fn without_a_passkey_a_mail_approves_a_key_and_write_scopes() {
     use auth_chad_provider as provider;
     let s = access_site(true, true);
     let cookie = by_mail(&s, "jane@example.com").await;
+    s.clock.advance(auth_chad_core::owner::SIGN_IN_APPROVES_SECS + 1);
 
     let body = json!({ "name": "deploy", "scopes": ["write"], "lifetime": 3600 });
     let refused = s.call("POST", "/auth/keys", &cookie, body.clone()).await;
@@ -1030,6 +1031,35 @@ async fn without_a_passkey_a_mail_approves_a_key_and_write_scopes() {
     assert!(out["redirect"].as_str().unwrap().starts_with("https://app.example.org/cb?code="));
     let log = s.app.activity.lock().unwrap().clone();
     assert_eq!(log, ["api_key deploy write", "consent https://app.example.org/client.json write Some(\"192.0.2.1\")"]);
+}
+
+/// Right after a sign-in by mail, the sign-in approves a key and write scopes: the consent page asks for no code.
+#[tokio::test]
+async fn a_recent_sign_in_by_mail_approves_a_key_and_write_scopes() {
+    let s = access_site(true, true);
+    let cookie = by_mail(&s, "jane@example.com").await;
+    let request = consent_request(&s).await;
+    let path = format!("/auth/consent/{request}");
+    assert_eq!(s.call("GET", &path, &cookie, json!(null)).await.body["needs_fresh"], false);
+    let allowed = s.call("POST", &path, &cookie, json!({ "allow": true })).await;
+    assert_eq!(allowed.status, StatusCode::OK, "{}", allowed.body);
+    let body = json!({ "name": "deploy", "scopes": ["write"], "lifetime": 3600 });
+    let made = s.call("POST", "/auth/keys", &cookie, body.clone()).await;
+    assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
+
+    s.clock.advance(auth_chad_core::owner::SIGN_IN_APPROVES_SECS + 1);
+    let refused = s.call("POST", "/auth/keys", &cookie, body).await;
+    assert_eq!((refused.status, &refused.body["error"]), (StatusCode::UNAUTHORIZED, &json!("step_up_required")));
+    assert_eq!(s.app.activity.lock().unwrap().len(), 2);
+
+    let s = access_site(true, true);
+    let cookie = by_mail(&s, "jane@example.com").await;
+    s.clock.advance(auth_chad_core::owner::SIGN_IN_APPROVES_SECS + 1);
+    let request = consent_request(&s).await;
+    let path = format!("/auth/consent/{request}");
+    assert_eq!(s.call("GET", &path, &cookie, json!(null)).await.body["needs_fresh"], true);
+    let refused = s.call("POST", &path, &cookie, json!({ "allow": true })).await;
+    assert_eq!(refused.body["error"], "step_up_required");
 }
 
 #[tokio::test]

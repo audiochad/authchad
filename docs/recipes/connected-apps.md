@@ -99,6 +99,9 @@ await fetch(`/auth/consent/${requestId}`, {
 });
 ```
 
+In the first 5 minutes after a sign-in by that method, the sign-in approves the consent: the page gets `needs_fresh: false`
+and sends the choice without a proof. If the choice gets `step_up_required`, the window ended: ask for the proof then.
+
 The action names the request and the granted scopes, so the proof approves no other app and no other scopes. Your mailer gets
 `Mail::Confirm` with `about: Some(About::ConnectApp { app, scopes })`: say in the mail which app gets which scopes. The app
 chose its name: never make a link of it, and escape it so that it cannot end its quotes. In a plain text mail,

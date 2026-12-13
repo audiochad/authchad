@@ -36,7 +36,7 @@ async fn create<A: Service>(
 ) -> core::result::Result<(StatusCode, Json<Created>), Refusal> {
     let approval: Approval<'_, SENSITIVE> = match caller.fresh::<SENSITIVE>() {
         Ok(fresh) => fresh.into(),
-        Err(Refused(Code::StepUp)) => caller.action_proof()?.ok_or(Code::StepUp)?.into(),
+        Err(Refused(Code::StepUp)) => caller.action_proof()?.map_or_else(|| (&who.0).into(), Into::into),
         Err(e) => return Err(e.into()),
     };
     let p = auth.auth();

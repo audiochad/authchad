@@ -95,6 +95,18 @@ application turned on `approve_access` for its method, and only for an action th
 - The mail of an emailed proof has the details: the key, or the app and the scopes
   ([19](19-email-links.md#emailed-proof)). The person sees there that the code is for what they started.
 
+A **recent sign-in** approves the same actions without a proof: the person proved the mailbox or the provider account a
+moment ago, and a second code for it adds nothing. It counts only if all of these hold, otherwise the action needs a
+proof:
+
+- The session was opened by an email link or a login at another provider, and the application turned on
+  `approve_access` for that method. A session of an old login (carried over) or of a viewer never counts.
+- The sign-in is at most 5 minutes old, and not older than the limit of a fresh login. A renewal keeps the time of the
+  sign-in. A session in a tenant counts from the sign-in of its root session.
+- The account has no passkey, as for a proof.
+- The consent page answers `needs_fresh: false` for write scopes while the sign-in counts. A page that sends its choice
+  after the window gets `step_up_required`, and asks for a proof then.
+
 ## Media and downloads
 
 Some players and download managers send neither a proof nor a safe cookie. The application can create a **signed

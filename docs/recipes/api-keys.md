@@ -39,8 +39,8 @@ async fn reports(key: ApiKey) -> Result<String, auth_chad::axum::Refused> {
 
 In the browser: `newApiKey({ name, scopes, days })`, `apiKeys()`, `endApiKey(id)`. Show the secret once, and keep it nowhere.
 
-A person without a passkey needs `approve_access` on for the method of the proof, in `EmailLinks` or `ProviderSignIn`, and a
-proof of exactly this key: `confirmApiKey(ask)`, then `newApiKey({ ...ask, proof: { state, code } })`. Your mailer gets
+A person without a passkey needs `approve_access` on for the method of the proof, in `EmailLinks` or `ProviderSignIn`. In
+the first 5 minutes after the sign-in, the sign-in is enough. Later the person needs a proof of exactly this key: `confirmApiKey(ask)`, then `newApiKey({ ...ask, proof: { state, code } })`. Your mailer gets
 `Mail::Confirm` with `about: Some(About::ApiKey { name, scopes, lifetime })`: name the key in the mail, as quoted text that it cannot end:
 `format!("the API key {name:?}")` in plain text, escaped for HTML in an HTML mail. For a
 new login at a provider, `apiKeyAction(ask)` is the action of `confirmWithProvider`.
