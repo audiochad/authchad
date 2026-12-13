@@ -5,10 +5,15 @@ version (0.x) may change the API. The spec has its own draft number and profile 
 a git tag `vX.Y.Z`. Depend on a tag:
 
 ```toml
-auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", features = ["axum", "sqlite"] }
+auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.9.0", features = ["axum", "sqlite"] }
 ```
 
 ## Unreleased
+
+## 0.9.0 (2026-12-12)
+
+- **Sign in with Apple and Google is checked with real accounts**, on the web and on an iPhone (issue 49). This
+  release has the changes of 0.9.0-rc.1 below, and one more:
 
 - **A link can sign in another browser with one press, as an opt-in** (spec 19): with `EmailLinks::confirm_by_press`,
   the page of a link without the `state` of its browser shows the masked address of the mail ("Sign in as
