@@ -2,8 +2,9 @@
 
 For a browser page in TypeScript or JavaScript, use [the TypeScript client](../wiki/js-client.md) instead.
 
-`auth_chad::client::Client` talks to the account API. It proves its own key with `DPoP` on each call, renews its token,
-and with end-to-end encryption seals and opens the identity key. It sends requests through your `Http`, so the same
+`auth_chad::client::Client` talks to the account API. It proves its own key with `DPoP` on each call and renews its
+token, or on a page of the server's own origin it uses the server's cookie session. With end-to-end encryption it seals
+and opens the identity key. It sends requests through your `Http`, so the same
 code runs in a CLI and in a browser.
 
 ```rust
@@ -35,17 +36,36 @@ fn keep(client: &Client<Net, impl Clock, impl Draws + Clone>) -> Option<(String,
 ```
 
 In a browser, add the crate with the `browser` feature and build for `wasm32-unknown-unknown`. It gives `Fetch` (no
-cookies, no redirects), `WebClock`, `WebDraws` and `Passkey` (WebAuthn with the PRF extension). Call passkey methods from
-a click:
+redirects), `WebClock`, `WebDraws`, `Passkey` (WebAuthn with the PRF extension) and `page_origin`. Call passkey methods
+from a click.
+
+A page on the server's own origin uses the server's cookie session: make the client with `Client::with_cookie`. The
+binding is then `Binding::Cookie`. The server sets an `HttpOnly` cookie at signup, login, recovery and sign-in, and
+`Fetch` sends the cookies of the page's origin with each request. The client keeps no token and no proof key, so the
+session survives a reload, and server-rendered pages of the same origin see the same session.
 
 ```rust,ignore
-use auth_chad_client::browser::{Fetch, Passkey, WebClock, WebDraws};
+use auth_chad_client::browser::{Fetch, Passkey, WebClock, WebDraws, page_origin};
 
-let mut client = Client::new(Fetch, WebClock, WebDraws, "https://api.example.com", "myapp/v1", key);
+let origin = page_origin().expect("a page");
+let mut client = Client::with_cookie(Fetch, WebClock, WebDraws, &origin, "myapp/v1");
 let (_session, keys) = client.signup(&Passkey, Signup { display_name: "Jane", ..Signup::default() }, true).await?;
 let keys = keys.expect("a recovery key"); // show keys.recovery.display() once; keep keys.secret in memory only
 let back = client.login(&Passkey, true).await?;   // back.secret: the identity secret, opened with the passkey
 ```
+
+A page on another origin uses `Client::new` with a key, as a CLI does: the binding is `Binding::Dpop`, and `Fetch` sends
+no cookies. The token and the key are in memory, so a reload needs a new login.
+
+| | `Client::with_cookie` (`Binding::Cookie`) | `Client::new` (`Binding::Dpop`) |
+|---|---|---|
+| Where | A page on the server's origin | A page on another origin, a native application, a CLI |
+| Session | The server's `HttpOnly` cookie | A token bound to the client's key |
+| `key()`, `token()` | `None` | The key, and the token after a login |
+| `renew` | Does nothing: the server keeps the cookie | Renews the token |
+| A `401` | `unauthenticated` is `Error::LoggedOut`; `step_up_required` is `Error::StepUp` | One renewal, then `Error::LoggedOut` |
+| Is there a session? | Ask the server, for example `get("/sessions")` | `token()` |
+| Device requests, native provider sign-in | Not available | Available |
 
 - **Where the API is:** `mounted_at` follows the server's `Auth::mounted_at`; the default is `/auth`.
 - **The page on another host:** see [start](start.md): `Config` origins and `with_web_origins`.
@@ -55,7 +75,7 @@ let back = client.login(&Passkey, true).await?;   // back.secret: the identity s
   `add_passkey(.., Some(&secret))` and `new_recovery_key` keep the envelopes. A passkey that gives no PRF output at
   creation is asked once more.
 - **Without a passkey:** with [email links](email-links.md) on the server, `sign_in_by_email` and `sign_in_with_code` open
-  a session that is bound to the client's key. `confirm_by_email` asks for the code of a sensitive action; send it with
+  a session: bound to the client's key, or in the cookie. `confirm_by_email` asks for the code of a sensitive action; send it with
   `call_with` in the header `email-proof`. With [Apple or Google](provider-sign-in.md#a-native-app), `provider_nonce`,
   `provider_token` and `sign_in_with_provider` do the same with the ID token of the system.
 - **Your own routes:** `call` sends a request with the login to any path; `call_with` adds headers, for example

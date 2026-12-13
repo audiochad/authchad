@@ -108,6 +108,7 @@ with a fake clock and fake random bytes.
 | **Master key** | The server's 32-byte secret, outside the database. The ceremony, nonce and link keys are derived from it | `Keys::new` |
 | **Device key** | A key that a CLI, app or machine holds. A user device acts as its user; a machine acts as itself | `Device`, `Subject::Machine` |
 | **Session** | A lasting login: a cookie for page loads, or a key-bound token | `Session` |
+| **Binding** | How a client's session is bound: `cookie`, the server's `HttpOnly` cookie, for a page on the server's origin; or `dpop`, a token and the client's session key, for another origin, a native application or a CLI | `binding` (TypeScript), `Binding` (Rust client) |
 | **DPoP** | Demonstration of Proof of Possession: the client signs each request with the session's key, so a stolen token is useless alone | `dpop` crate |
 | **Fresh login** | A passkey use within the last few minutes. Risky actions require it. A person without a passkey has none: an action that accepts it takes a proof without a passkey instead (`Confirmed<A>`, approval without a passkey) | `FreshLogin<SECS>`, `step_up_required` |
 | **First-party** | Your own clients | `Level::FirstParty`, `FirstParty` |

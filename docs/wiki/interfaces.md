@@ -194,11 +194,12 @@ order of events and of the outbox. Without an own one, a clock gives 0 milliseco
 
 ## The client: Http and Passkeys
 
-`auth-chad-client` calls the account API from a CLI, or from wasm in a browser.
+`auth-chad-client` calls the account API from a CLI, or from wasm in a browser. Its binding is `Binding::Dpop`
+(`Client::new`, with a key) or `Binding::Cookie` (`Client::with_cookie`, for a page on the server's origin).
 
 | Trait | You give | In a browser |
 |---|---|---|
-| `Http` | `send(request) -> response`, with your HTTP library | `browser::Fetch` |
+| `Http` | `send(request) -> response`, with your HTTP library | `browser::Fetch`: cookies of the page's origin for a request without a `dpop` header, else none |
 | `Passkeys` | `create`, `get`, `prf` | `browser::Passkey` |
 
 See the [client recipe](../recipes/client.md).
