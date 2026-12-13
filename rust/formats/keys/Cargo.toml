@@ -10,6 +10,8 @@ publish.workspace = true
 
 [features]
 rs256-sign = ["rsa/encoding"]
+# Reads a PKCS #8 key in PEM, as Apple gives it.
+pem = ["p256/pem"]
 
 [dependencies]
 auth-chad-core.workspace = true

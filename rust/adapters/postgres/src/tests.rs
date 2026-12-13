@@ -81,6 +81,42 @@ fn the_reference_schema_is_current() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn version_9_becomes_version_10_in_one_step() {
+    let Some(url) = url() else { return };
+    let schema = format!("u{}_{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+    let mut first = connect(&url).await;
+    first.batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema}")).await.unwrap();
+    let prefix = Prefix::default();
+    let sql = sql(&schema, &prefix).unwrap();
+    migrate(&mut first, &sql, &[]).await.unwrap();
+    let back = format!(
+        "ALTER TABLE {schema}.auth_sessions DROP COLUMN method; ALTER TABLE {schema}.auth_identities DROP COLUMN revoked;
+         INSERT INTO {schema}.auth_identities VALUES ('https://id.example.org', '1', '\\x01', NULL, 1, 1, 1);
+         INSERT INTO {schema}.auth_clients VALUES ('used', 'registered', '', '[]', NULL, 1, 100, 1), ('unused', 'registered', '', '[]', NULL, 1, 100, 1);
+         INSERT INTO {schema}.auth_grants VALUES ('\\x01', '\\x00', '\\x01', 'used', 'read', 'https://api.example.com', NULL, 1, 1, 1);
+         INSERT INTO {schema}.auth_tokens VALUES ('\\x02', 'refresh', '\\x00', '\\x01', NULL, NULL, '\\x01', NULL, 0, 5000, 1);
+         INSERT INTO {schema}.auth_tokens VALUES ('\\x01', 'refresh', '\\x00', '\\x01', NULL, NULL, NULL, NULL, 0, 9, 1),
+           ('\\x03', 'cookie', '\\x00', '\\x01', NULL, '\\x03', NULL, NULL, 0, 9, 1);
+         UPDATE {schema}.auth_meta SET version = 9;"
+    );
+    first.batch_execute(&back).await.unwrap();
+    migrate(&mut first, &sql, &[]).await.unwrap();
+    let tokens = format!("SELECT string_agg(encode(\"hash\", 'hex'), ',' ORDER BY \"hash\") FROM {schema}.auth_tokens");
+    assert_eq!(
+        first.query_one(&tokens, &[]).await.unwrap().get::<_, String>(0),
+        "01,02",
+        "the token without its session is gone"
+    );
+    let kept = format!("SELECT \"revoked\" IS NULL AND \"linked\" = 1 FROM {schema}.auth_identities");
+    assert!(first.query_one(&kept, &[]).await.unwrap().get::<_, bool>(0));
+    let clients =
+        format!("SELECT string_agg(\"id\" || '=' || \"expires\", ',' ORDER BY \"id\") FROM {schema}.auth_clients");
+    assert_eq!(first.query_one(&clients, &[]).await.unwrap().get::<_, String>(0), "unused=100,used=2597000");
+    assert!(PostgresStore::new(vec![connect(&url).await], &schema, &prefix).await.is_ok());
+    first.batch_execute(&format!("DROP SCHEMA {schema} CASCADE")).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn version_4_gets_the_core_tables_then_a_feature_and_memberships_keep_the_applications_columns() {
     use auth_chad_core::member::{self, Member};
     use auth_chad_core::row::Field as _;
@@ -101,6 +137,11 @@ async fn version_4_gets_the_core_tables_then_a_feature_and_memberships_keep_the_
              ALTER TABLE {schema}.auth_envelopes DROP COLUMN suite;
              ALTER TABLE {schema}.auth_recovery_keys DROP COLUMN mldsa;
              ALTER TABLE {schema}.auth_recovery_keys DROP COLUMN mldsa_added;
+             ALTER TABLE {schema}.auth_sessions DROP COLUMN method;
+             ALTER TABLE {schema}.auth_identities DROP COLUMN revoked;
+             INSERT INTO {schema}.auth_sessions (\"id\", \"user\", \"tenant\", \"kind\", \"credential\", \"created\", \"renewed\",
+               \"proved_at\", \"read_only\", \"expires\", \"version\")
+               VALUES ('\\x01', '\\x01', '\\x00', 'cookie', '\\x07', 1, 1, 1, 0, 9, 1);
              UPDATE {schema}.auth_meta SET version = 4;"
         ))
         .await
@@ -119,6 +160,8 @@ async fn version_4_gets_the_core_tables_then_a_feature_and_memberships_keep_the_
     assert!(has(first.query_one(&column, &[]).await.unwrap()), "the column of version 7");
     let mldsa = column.replace("auth_device_requests", "auth_recovery_keys").replace("'enc_key'", "'mldsa'");
     assert!(has(first.query_one(&mldsa, &[]).await.unwrap()), "the column of version 9");
+    let method = format!("SELECT \"method\" = 'passkey' FROM {schema}.auth_sessions");
+    assert!(has(first.query_one(&method, &[]).await.unwrap()), "version 10: a row from before is a passkey session");
     assert!(!has(first.query_one(&exists("auth_memberships"), &[]).await.unwrap()), "no feature, no tables");
     let store = PostgresStore::new(vec![connect(&url).await], &schema, &prefix).await.unwrap();
     assert_eq!(auth_chad_core::store::missing(&store, &[Feature::Tenants]).await, Ok(Some(Feature::Tenants)));

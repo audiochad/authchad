@@ -15,12 +15,12 @@ use serde::{Deserialize, Serialize};
 use crate::e2ee::Envelope;
 use crate::e2ee::{self, SignupKeys};
 use crate::extract::{
-    Caller, FirstParty, FreshLogin, InPerson, MaybeProof, Public, Seen, add_nonce, authenticate, cookie_name,
-    same_origin, view_cookie_name,
+    Action, Caller, Confirmation, Confirmed, FirstParty, FreshLogin, InPerson, MaybeProof, Public, Seen, add_nonce,
+    authenticate, cookie_name, same_origin, view_cookie_name,
 };
 use crate::place::{PlaceBy, new_place};
 use crate::tenant::{Here, cookie_for, signup_tenant};
-use crate::{Hooks, Parts, Refusal, Refused, Service, ViewMode};
+use crate::{DECISIONS, Hooks, Parts, Refusal, Refused, Service, ViewMode, committed};
 
 type St<A> = State<Arc<A>>;
 type Result<T> = core::result::Result<T, Refused>;
@@ -67,6 +67,7 @@ async fn web_cors<A: Service>(
     next: axum::middleware::Next,
 ) -> Response {
     let p = auth.auth();
+    let links = crate::email::links(&p).is_ok();
     let origin = req.headers().get(header::ORIGIN).cloned();
     let allowed = origin.filter(|o| p.web_origins.iter().any(|w| o.as_bytes() == w.as_bytes()));
     let Some(origin) = allowed else { return next.run(req).await };
@@ -81,7 +82,11 @@ async fn web_cors<A: Service>(
     headers.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE"));
     headers.insert(
         header::ACCESS_CONTROL_ALLOW_HEADERS,
-        HeaderValue::from_static("authorization, content-type, dpop, if-match"),
+        HeaderValue::from_static(if links {
+            "authorization, content-type, dpop, email-proof, if-match"
+        } else {
+            "authorization, content-type, dpop, if-match"
+        }),
     );
     headers.insert(
         header::ACCESS_CONTROL_EXPOSE_HEADERS,
@@ -138,6 +143,9 @@ pub(crate) struct SessionBody {
     /// With end-to-end encryption: the identity key, sealed for the passkey that was used.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) envelope: Option<Envelope>,
+    /// After a sign-in by email link that should link a login at another provider: `linked`, or the code of the refusal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) link: Option<&'static str>,
 }
 
 fn set_cookie(secure: bool, value: &str, max_age: u64) -> Option<HeaderValue> {
@@ -163,6 +171,17 @@ pub(crate) fn opened<A: Service>(
     bind: Bind,
     envelope: Option<Envelope>,
 ) -> Response {
+    opened_with(p, user, opened, bind, envelope, None)
+}
+
+pub(crate) fn opened_with<A: Service>(
+    p: &Parts<'_, A>,
+    user: UserId,
+    opened: Opened,
+    bind: Bind,
+    envelope: Option<Envelope>,
+    link: Option<&'static str>,
+) -> Response {
     let cookie = match bind {
         Bind::Cookie => set_cookie(p.secure, &opened.token, opened.expires_in),
         Bind::Key { .. } => None,
@@ -173,12 +192,19 @@ pub(crate) fn opened<A: Service>(
         access_token: cookie.is_none().then_some(opened.token),
         expires_in: opened.expires_in,
         envelope,
+        link,
     };
     let mut res = Json(body).into_response();
     if let Some(value) = cookie {
         res.headers_mut().insert(header::SET_COOKIE, value);
         // A new login is nobody's view.
         if let Some(value) = named_cookie(view_cookie_name(p.secure), p.secure, "", 0, "Strict") {
+            res.headers_mut().append(header::SET_COOKIE, value);
+        }
+        // Nor does it link a provider login of somebody else. With a passkey, the person who proved the mailbox can still
+        // link it with `external/link` after a step-up.
+        let waits = link == Some(Code::StepUp.as_str());
+        if let Some(value) = crate::external::clear_waiting(p).filter(|_| !waits) {
             res.headers_mut().append(header::SET_COOKIE, value);
         }
     }
@@ -208,7 +234,7 @@ async fn signup_start<A: Service>(
 ) -> Result<Json<SignupOptions>> {
     let p = auth.auth();
     // Creating the user uses the identity up: it can belong to one user only.
-    let who = if body.external { Some(crate::external::checked(&p, &headers, "signup")?.0) } else { None };
+    let who = if body.external { Some(crate::external::checked(&p, &headers, &["signup"])?.0) } else { None };
     let permission = match (&who, body.invite.as_deref()) {
         (Some(_), Some(_)) => return Err(Refused(Code::InvalidRequest)),
         (Some(w), None) => Permission::External { issuer: w.issuer(), subject: w.subject(), email: w.verified_email() },
@@ -334,6 +360,8 @@ struct Me {
     tenant: Tenant,
     session: Option<SessionId>,
     proved_at: Option<UnixTime>,
+    /// How the person opened this session. `null` for a device and a view.
+    method: Option<auth_chad_core::Method>,
     /// Someone views as this user. Show it on every page.
     #[serde(skip_serializing_if = "Option::is_none")]
     view: Option<ViewBody>,
@@ -348,7 +376,14 @@ struct ViewBody {
 async fn me<A: Service>(who: FirstParty, State(_): St<A>) -> Result<Json<Me>> {
     let w = &who.0;
     let view = w.view().map(|v| ViewBody { by: v.by, read_only: v.read_only });
-    Ok(Json(Me { user: w.user()?, tenant: w.tenant(), session: w.session(), proved_at: w.proved_at(), view }))
+    Ok(Json(Me {
+        user: w.user()?,
+        tenant: w.tenant(),
+        session: w.session(),
+        proved_at: w.proved_at(),
+        method: w.method(),
+        view,
+    }))
 }
 
 /// A key-bound token renews in its own tenant, at any path: the proof of its key is the condition.
@@ -374,6 +409,7 @@ async fn renew<A: Service>(State(auth): St<A>, req: axum::extract::Request) -> R
         access_token: Some(opened.token),
         expires_in: opened.expires_in,
         envelope: None,
+        link: None,
     }))
 }
 
@@ -383,6 +419,7 @@ pub(crate) fn forget<A: Service>(p: &Parts<'_, A>, here: &Here) -> Response {
     if let Some(value) = named_cookie(&name, p.secure, "", 0, "Strict") {
         res.headers_mut().append(header::SET_COOKIE, value);
     }
+    crate::external::forget(p, &mut res);
     res
 }
 
@@ -422,6 +459,7 @@ async fn view<A: Service>(
         access_token: cookie.is_none().then_some(done.out.token),
         expires_in: done.out.expires_in,
         envelope: None,
+        link: None,
     };
     let mut res = Json(body).into_response();
     if let Some(value) = cookie {
@@ -460,18 +498,28 @@ async fn logout<A: Service>(seen: Seen, who: InPerson, here: Here, State(auth): 
 async fn end_session<A: Service>(
     seen: Seen,
     who: InPerson,
+    here: Here,
     State(auth): St<A>,
     Path(id): Path<String>,
-) -> Result<axum::http::StatusCode> {
-    end(auth.as_ref(), &seen, &who.0, SessionId::parse(&id).ok_or(Code::NotFound)?).await?;
-    Ok(axum::http::StatusCode::NO_CONTENT)
+) -> Result<Response> {
+    let id = SessionId::parse(&id).ok_or(Code::NotFound)?;
+    end(auth.as_ref(), &seen, &who.0, id).await?;
+    if who.0.session() == Some(id) {
+        return Ok(forget(&auth.auth(), &here));
+    }
+    Ok(axum::http::StatusCode::NO_CONTENT.into_response())
 }
 
 async fn logout_everywhere<A: Service>(seen: Seen, who: InPerson, here: Here, State(auth): St<A>) -> Result<Response> {
     let p = auth.auth();
-    let done = session::logout_everywhere(&seen.ctx(&p, Tenant::ROOT), &mut p.draws(), &who.0)?;
-    p.store.commit(done.writes).await?;
-    Ok(forget(&p, &here))
+    let ctx = seen.ctx(&p, Tenant::ROOT);
+    for _ in 0..DECISIONS {
+        let made = session::logout_everywhere(&ctx, p.store, &mut p.draws(), &who.0).await?;
+        if committed(p.store, made).await?.is_some() {
+            return Ok(forget(&p, &here));
+        }
+    }
+    Err(Refused(Code::Conflict))
 }
 
 #[derive(Serialize)]
@@ -484,29 +532,44 @@ struct SessionRow {
     current: bool,
     /// Someone else views as this user.
     view: bool,
+    /// How the person opened it. `null` for a view.
+    method: Option<auth_chad_core::Method>,
     /// The passkey that opened it, as in the list of passkeys.
     #[serde(skip_serializing_if = "Option::is_none")]
     passkey: Option<String>,
+    /// The provider that signed the person in, as in the list of identities.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider: Option<String>,
+}
+
+fn provider_of<A: Service>(p: &Parts<'_, A>, credential: &[u8]) -> Option<String> {
+    let of = |issuer: &str| auth_chad_core::external_credential(issuer, "").get(..16) == credential.get(..16);
+    p.external.iter().find(|e| of(&e.issuer)).map(|e| e.id.clone())
 }
 
 async fn sessions<A: Service>(who: InPerson, State(auth): St<A>) -> Result<Json<Vec<SessionRow>>> {
     let p = auth.auth();
     let rows = session::list(p.store, who.user()?).await?;
-    let row = |s: auth_chad_core::rows::Session| SessionRow {
-        id: s.id,
-        tenant: s.tenant,
-        kind: s.kind.as_str(),
-        created: s.created,
-        renewed: s.renewed,
-        current: Some(s.id) == who.0.session(),
-        view: s.actor.is_some(),
-        passkey: (s.actor.is_none() && !s.credential.is_empty()).then(|| b64(&s.credential)),
+    let row = |s: auth_chad_core::rows::Session| {
+        let own = |method| s.actor.is_none() && s.method == method;
+        SessionRow {
+            id: s.id,
+            tenant: s.tenant,
+            kind: s.kind.as_str(),
+            created: s.created,
+            renewed: s.renewed,
+            current: Some(s.id) == who.0.session(),
+            view: s.actor.is_some(),
+            method: s.actor.is_none().then_some(s.method),
+            passkey: own(auth_chad_core::Method::Passkey).then(|| b64(&s.credential)),
+            provider: own(auth_chad_core::Method::External).then(|| provider_of(&p, &s.credential)).flatten(),
+        }
     };
     Ok(Json(rows.into_iter().map(|s| row(s.row)).collect()))
 }
 
 #[derive(Deserialize)]
-struct Action {
+struct ActionBody {
     action: String,
 }
 
@@ -514,7 +577,7 @@ async fn step_up_start<A: Service>(
     seen: Seen,
     who: InPerson,
     State(auth): St<A>,
-    Json(body): Json<Action>,
+    Json(body): Json<ActionBody>,
 ) -> Result<Json<RequestOptions>> {
     let p = auth.auth();
     Ok(Json(passkey::step_up_start(&seen.ctx(&p, Tenant::ROOT), &mut p.draws(), &who.0, &body.action)?))
@@ -577,18 +640,38 @@ struct NamesBody {
     display_name: String,
 }
 
+struct FirstPasskey;
+
+impl Action for FirstPasskey {
+    const NAME: &'static str = signup::FIRST_PASSKEY;
+}
+
+/// With a recent passkey use. The first passkey of an account takes an emailed proof, and its answer says if it must come
+/// with a recovery key, as at a signup.
 async fn add_start<A: Service>(
     seen: Seen,
-    fresh: FreshLogin<SENSITIVE>,
+    confirmed: Confirmed<FirstPasskey, SENSITIVE>,
     State(auth): St<A>,
     Json(b): Json<NamesBody>,
-) -> Result<Json<CreationOptions>> {
+) -> Result<Response> {
     let p = auth.auth();
     if !p.hooks.valid_names(Some(&b.user_name), &b.display_name) {
         return Err(Refused(Code::InvalidRequest));
     }
     let names = Names { user_name: &b.user_name, display_name: &b.display_name };
-    Ok(Json(passkey::add_start(&seen.ctx(&p, Tenant::ROOT), p.store, &mut p.draws(), fresh.0, names).await?))
+    let (ctx, mut draws) = (seen.ctx(&p, Tenant::ROOT), p.draws());
+    let user = confirmed.0.user();
+    let options = match confirmed.0 {
+        Confirmation::Passkey(fresh) => {
+            let options = passkey::add_start(&ctx, p.store, &mut draws, fresh, names).await?;
+            return Ok(Json(options).into_response());
+        }
+        Confirmation::Email(proof) => signup::first_passkey_start(&ctx, p.store, &mut draws, &proof, names).await?,
+        Confirmation::Provider(proof) => signup::first_passkey_start(&ctx, p.store, &mut draws, &proof, names).await?,
+    };
+    let recovery_key = signup::needs_recovery_key(&ctx, p.store, user).await?;
+    let namespace = p.config.namespace.as_ref().into();
+    Ok(Json(SignupOptions { options, recovery_key, namespace }).into_response())
 }
 
 #[derive(Deserialize)]
@@ -598,16 +681,53 @@ struct AddFinish {
     /// With end-to-end encryption: the identity key, sealed for the new passkey.
     #[serde(default)]
     envelope: Option<Envelope>,
+    /// For the first passkey: the verifier of a recovery key, as at a signup.
+    #[serde(default, with = "auth_chad_core::encoding::serde_b64::option_array")]
+    recovery_verifier: Option<[u8; 32]>,
+    #[serde(default)]
+    recovery_verifier_mldsa: Option<String>,
+}
+
+/// Can an account be without a passkey?
+fn without_passkey<A: Service>(p: &Parts<'_, A>) -> Result<()> {
+    let providers = !p.config.provider_sign_in.is_empty();
+    if providers || crate::email::links(p).is_ok() { Ok(()) } else { Err(Refused(Code::NotFound)) }
+}
+
+/// The first passkey of an account: the ceremony carries the permission of the proof. The answer is a new session, as after
+/// a signup.
+async fn add_first<A: Service>(p: &Parts<'_, A>, seen: &Seen, who: &Authenticated, b: &AddFinish) -> Result<Response> {
+    without_passkey(p)?;
+    let mldsa = b.recovery_verifier_mldsa.as_deref();
+    let verifier = b.recovery_verifier.map(|ed25519| crate::recover::verifier(ed25519, mldsa)).transpose()?;
+    let user = who.in_person()?;
+    let notify = notice_address(p, user).await?;
+    let (ctx, mut draws) = (seen.ctx(p, Tenant::ROOT), p.draws());
+    let (verifier, notify) = (verifier.as_ref(), notify.as_deref());
+    let done =
+        signup::first_passkey_finish(&ctx, p.store, &mut draws, who, &b.ceremony, &b.credential, verifier, notify)
+            .await?;
+    p.store.commit(done.writes).await?;
+    Ok(opened(p, user, done.out.session, done.out.bind, None))
 }
 
 async fn add_finish<A: Service>(
     seen: Seen,
-    fresh: FreshLogin<SENSITIVE>,
+    who: InPerson,
+    fresh: core::result::Result<FreshLogin<SENSITIVE>, Refused>,
     State(auth): St<A>,
     Json(b): Json<AddFinish>,
-) -> Result<axum::http::StatusCode> {
+) -> Result<Response> {
     let p = auth.auth();
     e2ee::expect(p.e2ee, b.envelope.as_ref())?;
+    let fresh = match fresh {
+        Ok(fresh) => fresh,
+        // Only an account without a passkey comes here with a ceremony that works.
+        Err(Refused(Code::StepUp)) if who.0.proved_at().is_none() && without_passkey(&p).is_ok() => {
+            return add_first(&p, &seen, &who.0, &b).await;
+        }
+        Err(e) => return Err(e),
+    };
     let ctx = seen.ctx(&p, Tenant::ROOT);
     let user = fresh.0.user();
     let notify = notice_address(&p, user).await?;
@@ -618,7 +738,7 @@ async fn add_finish<A: Service>(
         done.writes.push(e2ee::passkey(&ctx, user, &b.credential.id, envelope)?);
     }
     p.store.commit(done.writes).await?;
-    Ok(axum::http::StatusCode::CREATED)
+    Ok(axum::http::StatusCode::CREATED.into_response())
 }
 
 async fn remove<A: Service>(

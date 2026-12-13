@@ -19,6 +19,11 @@ const PROVIDER: ExternalProvider<'static> = ExternalProvider {
     token_endpoint: "https://idp.example.org/token",
     sends_iss: true,
     authoritative_for: &["example.org"],
+    hosted_domains: false,
+    scope: "",
+    form_post: false,
+    confirm_prompt: None,
+    native_client_ids: &[],
 };
 
 fn idp() -> SigningKey {

@@ -8,14 +8,14 @@ use alloc::vec::Vec;
 
 use auth_chad_core::ceremony;
 use auth_chad_core::crypto::hkdf;
-use auth_chad_core::encoding::{b64, labelled};
+use auth_chad_core::encoding::{b64, invisible, labelled};
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::{
     ApiKey, AuthCode, Device, Envelope, ExternalIdentity, Grant, Outbox, Passkey, Recovery, RecoveryKey,
     RecoveryMethod, Session, Token, User,
 };
 use auth_chad_core::{
-    Authenticated, Clock, Code, CommitError, Ctx, Decision, Draws, Error, Fresh, Proved, Reader, Store, Stored,
+    Authenticated, Clock, Code, CommitError, Ctx, Decision, Draws, Error, Fresh, Method, Proved, Reader, Store, Stored,
     UnixTime, UserId, Write, owner, shared, token_hash,
 };
 use auth_chad_keys::{MlDsa65Key, MlDsa65Signer, PublicKey, SigningKey};
@@ -33,7 +33,11 @@ pub const EMAIL_CODE: &str = "email_code";
 pub const EMAIL_KNOWN: &str = "email_known";
 /// A notice to the old address of an account whose address changed: `data` is the new address, shortened.
 pub const EMAIL_CHANGED: &str = "email_changed";
-pub use auth_chad_core::outbox::PASSKEY_CHANGED;
+/// A sign-in link and its code: `data` is `<token> <code> <minutes>`, and a secret.
+pub const EMAIL_SIGN_IN: &str = "email_sign_in";
+/// A code that confirms an action: `data` is `<action> <code> <minutes>`, and a secret.
+pub const EMAIL_CONFIRM: &str = "email_confirm";
+pub use auth_chad_core::outbox::{IDENTITY_CHANGED, PASSKEY_CHANGED};
 
 async fn active(reader: &impl Reader, user: UserId) -> Result<Stored<User>, Error> {
     reader.get::<User>(&[user.store()]).await?.filter(|u| !u.row.disabled).ok_or_else(|| Code::Forbidden.into())
@@ -56,13 +60,22 @@ pub enum Mail<'a> {
     Notice { to: &'a str, ready_at: UnixTime },
     /// A code that proves `to`, for `purpose` (`identifier` or `signup`). `code` is a secret.
     Code { to: &'a str, purpose: &'a str, code: &'a str, minutes: u64 },
-    /// `to` has an account, so the mail for `purpose` has no code: for `signup` it says how to log in, for
-    /// `identifier` that the address belongs to an account.
+    /// Sign-in by email link. Both are secrets. `token` is for a link to a page with a button, after the `#` of its
+    /// address. `code` is for the application that asked, for example on another device.
+    SignIn { to: &'a str, token: &'a str, code: &'a str, minutes: u64 },
+    /// A person without a passkey confirms `action`, a name such as `delete_account`. Say what the action does: a thief
+    /// of the session can ask for this mail. `about` has the details of an API key or a consent: show them, so that the
+    /// person sees that the code is for what they started. `code` is a secret.
+    Confirm { to: &'a str, action: &'a str, about: Option<About<'a>>, code: &'a str, minutes: u64 },
+    /// `to` has an account, so the mail for `purpose` has no code: for `signup` and `sign_in` it says how to log in, for
+    /// `identifier` that the address belongs to an account. `sign_in` is an account that logs in with its passkey.
     Known { to: &'a str, purpose: &'a str },
     /// The account of `to` now has another address, shortened in `new` (for example `j…@example.org`). No link.
     Changed { to: &'a str, new: &'a str },
     /// A passkey was added to the account of `to` (`added`), or removed from it. No link.
     Passkey { to: &'a str, added: bool },
+    /// The provider `issuer` can sign in to the account of `to` from now on (`added`), or not any more. No link.
+    Identity { to: &'a str, issuer: &'a str, added: bool },
     /// An entry that the application queued with [`queue`], of its own kind.
     App { kind: &'a str, to: &'a str, data: &'a str },
 }
@@ -72,17 +85,104 @@ pub trait Mailer: Sync {
     fn send(&self, mail: Mail<'_>) -> impl Future<Output = bool> + Send;
 }
 
+/// What the code of [`Mail::Confirm`] approves. `name`, `scopes` and `app` are untrusted text, chosen by the person or by
+/// an app: escape them, and show them as quoted text, never as a link. They have no control or invisible characters.
+/// `name` and `app` have at most [`MAX_SHOWN`] characters. `scopes` are never cut: a mail must show every scope that its
+/// code approves, so a list that does not [`fit`](About::fits) gets no mail.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum About<'a> {
+    /// A new API key: its name, its scopes with a space between them, and its lifetime in seconds.
+    ApiKey { name: &'a str, scopes: &'a str, lifetime: u64 },
+    /// A consent to the app with the name `app`, which the app chose, for these scopes with a space between them.
+    ConnectApp { app: &'a str, scopes: &'a str },
+}
+
+/// The most characters of a name in [`About`]. A longer one ends with `…`.
+pub const MAX_SHOWN: usize = 100;
+/// The most characters of the scopes in [`About`].
+pub const MAX_SCOPES: usize = 1000;
+
+impl<'a> About<'a> {
+    /// The kind of the action, the start of its name: `api_key` or `connect_app`.
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::ApiKey { .. } => "api_key",
+            Self::ConnectApp { .. } => "connect_app",
+        }
+    }
+
+    /// Can a mail show these details? The scopes fit in [`MAX_SCOPES`] characters, without control or invisible ones.
+    pub fn fits(&self) -> bool {
+        let (Self::ApiKey { scopes, .. } | Self::ConnectApp { scopes, .. }) = self;
+        scopes.chars().count() <= MAX_SCOPES && !scopes.chars().any(|c| c.is_control() || invisible(c))
+    }
+
+    /// The lines of an outbox entry after its first one. The texts come last, one on each line: names cleaned and cut,
+    /// scopes as they are (check [`fits`](About::fits) first).
+    pub fn lines(&self) -> String {
+        match self {
+            Self::ApiKey { name, scopes, lifetime } => {
+                format!("api_key\n{lifetime}\n{scopes}\n{}", shown(name))
+            }
+            Self::ConnectApp { app, scopes } => format!("connect_app\n{scopes}\n{}", shown(app)),
+        }
+    }
+
+    fn read(lines: &'a str) -> Option<Self> {
+        let mut parts = lines.split('\n');
+        let about = match parts.next()? {
+            "api_key" => {
+                let lifetime = parts.next()?.parse().ok()?;
+                Self::ApiKey { lifetime, scopes: parts.next()?, name: parts.next()? }
+            }
+            "connect_app" => Self::ConnectApp { scopes: parts.next()?, app: parts.next()? },
+            _ => return None,
+        };
+        parts.next().is_none().then_some(about)
+    }
+}
+
+/// A text for a mail: without control and invisible characters, and at most [`MAX_SHOWN`] characters.
+fn shown(text: &str) -> String {
+    let mut seen = text.trim().chars().filter(|c| !c.is_control() && !invisible(*c));
+    let mut out: String = seen.by_ref().take(MAX_SHOWN).collect();
+    if seen.next().is_some() {
+        out.pop();
+        out.push('…');
+    }
+    out
+}
+
+/// The data of a mail with a code: two words and the minutes.
+fn three(data: &str) -> Option<(&str, &str, u64)> {
+    let mut parts = data.splitn(3, ' ');
+    Some((parts.next()?, parts.next()?, parts.next()?.parse().ok()?))
+}
+
 fn read(row: &Outbox) -> Option<Mail<'_>> {
     match row.kind.as_str() {
         RECOVERY_LINK => Some(Mail::Link { to: &row.to, token: &row.data }),
         RECOVERY_NOTICE => Some(Mail::Notice { to: &row.to, ready_at: UnixTime(row.data.parse().ok()?) }),
         EMAIL_CODE => {
-            let mut parts = row.data.splitn(3, ' ');
-            let (purpose, code, minutes) = (parts.next()?, parts.next()?, parts.next()?.parse().ok()?);
-            Some(Mail::Code { to: &row.to, purpose, code, minutes })
+            three(&row.data).map(|(purpose, code, minutes)| Mail::Code { to: &row.to, purpose, code, minutes })
+        }
+        EMAIL_SIGN_IN => {
+            three(&row.data).map(|(token, code, minutes)| Mail::SignIn { to: &row.to, token, code, minutes })
+        }
+        EMAIL_CONFIRM => {
+            let (first, rest) = row.data.split_once('\n').map_or((row.data.as_str(), None), |(f, r)| (f, Some(r)));
+            let about = match rest {
+                Some(lines) => Some(About::read(lines)?),
+                None => None,
+            };
+            three(first).map(|(action, code, minutes)| Mail::Confirm { to: &row.to, action, about, code, minutes })
         }
         EMAIL_KNOWN => Some(Mail::Known { to: &row.to, purpose: &row.data }),
         EMAIL_CHANGED => Some(Mail::Changed { to: &row.to, new: &row.data }),
+        IDENTITY_CHANGED => {
+            let (change, issuer) = row.data.split_once(' ')?;
+            Some(Mail::Identity { to: &row.to, issuer, added: change == "added" })
+        }
         PASSKEY_CHANGED => Some(Mail::Passkey { to: &row.to, added: row.data == "added" }),
         kind => Some(Mail::App { kind, to: &row.to, data: &row.data }),
     }
@@ -92,11 +192,47 @@ fn read(row: &Outbox) -> Option<Mail<'_>> {
 /// it can have a secret. Any number of senders can run at once: each entry has a lease of a minute from the time it is
 /// claimed, so the clock is read for each entry. A send that takes longer can happen twice.
 pub async fn deliver<S: Store>(store: &S, mailer: &impl Mailer, clock: &impl Clock) -> Result<u32, Error> {
-    let mut sent = 0;
+    deliver_pass(store, mailer, clock, |_| true, Pass::default()).await
+}
+
+/// When a pass of [`deliver_pass`] stops. What is left waits for the next one. The default has no limit.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Pass {
+    /// The most entries that it tries.
+    pub limit: u32,
+    /// It starts no entry after this time. One that runs then goes on.
+    pub secs: u64,
+    /// After a failure, skip the other entries with the same `to`, and go on with the rest.
+    pub skip_failed: bool,
+}
+
+impl Default for Pass {
+    fn default() -> Self {
+        Self { limit: u32::MAX, secs: u64::MAX, skip_failed: false }
+    }
+}
+
+/// [`deliver`] for the kinds that `wanted` accepts, so that slow work does not delay the mails.
+pub async fn deliver_pass<S: Store>(
+    store: &S,
+    mailer: &impl Mailer,
+    clock: &impl Clock,
+    wanted: impl Fn(&str) -> bool + Send,
+    pass: Pass,
+) -> Result<u32, Error> {
+    let (mut sent, mut tried, started) = (0, 0, clock.now());
+    let mut failed = Vec::<String>::new();
     for attempts in (0..MAX_ATTEMPTS).rev() {
-        for entry in store.find_by::<Outbox>("attempts", attempts.store()).await? {
-            let Some(mail) = read(&entry.row) else { continue };
+        let waiting = store.find_by::<Outbox>("attempts", attempts.store()).await?;
+        for entry in waiting.into_iter().filter(|e| wanted(&e.row.kind)) {
             let now = clock.now();
+            if tried >= pass.limit || started.age(now) >= pass.secs {
+                return Ok(sent);
+            }
+            if failed.contains(&entry.row.to) {
+                continue;
+            }
+            let Some(mail) = read(&entry.row) else { continue };
             let name = format!("outbox.{}", b64(&entry.row.id));
             let Some(lease) = shared::lease(store, &name, now, now.plus(MAIL_LEASE_SECS)).await? else { continue };
             let claimed = Outbox { attempts: attempts + 1, ..entry.row.clone() };
@@ -105,6 +241,7 @@ pub async fn deliver<S: Store>(store: &S, mailer: &impl Mailer, clock: &impl Clo
                 Err(CommitError::Stale(_) | CommitError::Duplicate(_)) => continue,
                 Err(e) => return Err(e.into()),
             }
+            tried += 1;
             let done = mailer.send(mail).await;
             if done || attempts + 1 == MAX_ATTEMPTS {
                 let last = Stored { row: claimed, version: entry.version + 1 };
@@ -114,6 +251,9 @@ pub async fn deliver<S: Store>(store: &S, mailer: &impl Mailer, clock: &impl Clo
                 }
             }
             sent += u32::from(done);
+            if !done && pass.skip_failed {
+                failed.push(entry.row.to);
+            }
         }
     }
     Ok(sent)
@@ -293,13 +433,14 @@ pub async fn complete(
     };
     let mut writes = Vec::from([owner.replace(held)]);
     writes.extend(end_everything(user));
+    writes.extend(auth_chad_core::carry::close(ctx, reader, auth_chad_core::Tenant::ROOT, user).await?);
     writes.push(Write::insert(passkey));
     writes.push(Write::insert(ctx.event(draws, Some(user), RECOVERED)));
     Ok(Decision { out: proved, writes })
 }
 
 /// Undoes a recovery, with a passkey that is older than it. The answer lists the devices that it revoked. Everything that was added since then goes: passkeys and their
-/// sessions, devices, connected apps, API keys, external identities, a recovery key and the envelopes of the identity
+/// sessions, sessions that were opened without a passkey, devices, connected apps, API keys, external identities, a recovery key and the envelopes of the identity
 /// key that were sealed since.
 pub async fn undo(
     ctx: &Ctx<'_>,
@@ -314,18 +455,26 @@ pub async fn undo(
     let held = owner.row.hold_until.is_some_and(|until| ctx.now < until);
     let at = owner.row.recovered_at.filter(|_| held).ok_or(Code::NotFound)?;
     let all = auth_chad_passkey::list(reader, user).await?;
-    let mine = all.iter().find(|p| p.row.id == session.row.credential).ok_or(Code::Forbidden)?;
+    let by_passkey = session.row.method == Method::Passkey;
+    let mine = all.iter().find(|p| by_passkey && p.row.id == session.row.credential).ok_or(Code::Forbidden)?;
     if mine.row.created >= at {
         return Err(Code::Forbidden.into());
     }
     let mut writes =
         Vec::from([owner.replace(User { hold_until: None, recovered_at: None, ..owner.row.clone() }), mine.require()]);
     for passkey in all.iter().filter(|p: &&Stored<Passkey>| p.row.created >= at) {
-        for s in reader.find_by::<Session>("credential", passkey.row.id.clone().store()).await? {
+        let opened = reader.find_by::<Session>("credential", passkey.row.id.clone().store()).await?;
+        for s in opened.into_iter().filter(|s| s.row.method == Method::Passkey) {
             writes.push(Write::delete_where::<Token>("session", s.row.id.store()));
             writes.push(s.delete());
         }
         writes.push(passkey.delete());
+    }
+    for s in reader.find_by::<Session>("user", user.store()).await? {
+        if s.row.method != Method::Passkey && s.row.created >= at {
+            writes.push(Write::delete_where::<Token>("session", s.row.id.store()));
+            writes.push(s.delete());
+        }
     }
     let devices = reader.find_by::<Device>("user", user.store()).await?;
     let mut revoked = Vec::new();
@@ -564,4 +713,33 @@ pub async fn upgrade_finish<const S: u64>(
     };
     let event = ctx.event(draws, Some(user), "recovery_key_upgrade");
     Ok(Decision { out: (), writes: [state.used, owner.touch(), stored.replace(row), Write::insert(event)].into() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_details_of_a_mail_are_plain_text_on_their_own_lines() {
+        let long = "n".repeat(MAX_SHOWN + 1);
+        let about = About::ConnectApp { app: "Notes\n\u{202e}Bank\u{7}", scopes: "read write" };
+        let row = |about: About<'_>| Outbox {
+            kind: EMAIL_CONFIRM.into(),
+            to: "jane@example.com".into(),
+            data: format!("connect_app_x 123 10\n{}", about.lines()),
+            id: [0; 16],
+            created: UnixTime(0),
+            attempts: 0,
+        };
+        let row_one = row(about);
+        let Some(Mail::Confirm { about: Some(About::ConnectApp { app, scopes }), .. }) = read(&row_one) else {
+            panic!("unread")
+        };
+        assert_eq!((app, scopes), ("NotesBank", "read write"));
+        let row_two = row(About::ApiKey { name: &long, scopes: "read", lifetime: 60 });
+        let Some(Mail::Confirm { about: Some(About::ApiKey { name, .. }), .. }) = read(&row_two) else {
+            panic!("unread")
+        };
+        assert_eq!((name.chars().count(), name.ends_with('…')), (MAX_SHOWN, true));
+    }
 }

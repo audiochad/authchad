@@ -30,8 +30,16 @@ pub struct Column {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Index {
-    pub column: &'static str,
+    /// One column, or more in the order of the index.
+    pub columns: &'static [&'static str],
     pub unique: bool,
+}
+
+impl Index {
+    /// The part of its name after the table: the columns, joined by `_`.
+    pub fn suffix(&self) -> String {
+        self.columns.join("_")
+    }
 }
 
 #[derive(PartialEq, Eq, Debug)]
@@ -226,10 +234,18 @@ pub trait Row: Sized + Clone {
     fn key(&self) -> Vec<Value>;
 }
 
+/// The columns of one index in [`table!`]: `name`, or `(first, second)`.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! index_columns {
+    (($($c:ident),+)) => { &[$(stringify!($c)),+] };
+    ($c:ident) => { &[stringify!($c)] };
+}
+
 /// Declares a table and its row.
 #[macro_export]
 macro_rules! table {
-    ($(#[$m:meta])* $row:ident = $table:literal, unique($($u:ident),*), index($($i:ident),*) {
+    ($(#[$m:meta])* $row:ident = $table:literal, unique($($u:ident),*), index($($i:tt),*) {
         key { $($(#[$km:meta])* $k:ident: $kt:ty),+ $(,)? }
         $($(#[$cm:meta])* $c:ident: $ct:ty,)*
     }) => {
@@ -257,8 +273,8 @@ macro_rules! table {
                 ],
                 key: [$(stringify!($k)),+].len(),
                 indexes: &[
-                    $($crate::row::Index { column: stringify!($u), unique: true },)*
-                    $($crate::row::Index { column: stringify!($i), unique: false },)*
+                    $($crate::row::Index { columns: &[stringify!($u)], unique: true },)*
+                    $($crate::row::Index { columns: $crate::index_columns!($i), unique: false },)*
                 ],
             };
 

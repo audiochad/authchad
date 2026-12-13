@@ -1,6 +1,8 @@
 # 07 Devices
 
-CLIs and machines use RFC 8628, with a key from the first request.
+CLIs and machines of the application use RFC 8628, with a key from the first request. The connected apps of others have a
+flow without a key, as an option ([08](08-provider.md#apps-without-a-browser)). The metadata (RFC 8414) names the endpoint
+only for them: the application's own devices know its path.
 
 ## Keys
 

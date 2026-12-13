@@ -10,8 +10,8 @@ use auth_chad_core::outbox::{PASSKEY_CHANGED, queue};
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::{Event, Passkey, Session, Token, User};
 use auth_chad_core::{
-    Authenticated, Code, CommitError, Ctx, Decision, Draws, Error, Fresh, Proved, Reader, SessionId, Store, Stored,
-    UserId, Write, owner,
+    Authenticated, Code, CommitError, Ctx, Decision, Draws, Error, Fresh, Method, Proved, Reader, SessionId, Store,
+    Stored, UnixTime, UserId, Write, owner,
 };
 use auth_chad_webauthn::{AssertionInput, RelyingParty, WebauthnError, verify_assertion, verify_registration};
 use serde::{Deserialize, Serialize};
@@ -346,9 +346,19 @@ pub async fn remove<const S: u64>(
     }
     let mut writes = Vec::from([owner.touch(), passkey.delete()]);
     for session in reader.find_by::<Session>("credential", id.to_vec().store()).await? {
-        if Some(session.row.id) != fresh.session() {
+        // Another method can have the same bytes here: the client chooses the ID of a passkey.
+        if session.row.method == Method::Passkey && Some(session.row.id) != fresh.session() {
             writes.push(Write::delete_where::<Token>("session", session.row.id.store()));
             writes.push(session.delete());
+        }
+    }
+    // A session without a passkey does not say which passkey made it fresh, so it loses that.
+    for session in reader.find_by::<Session>("user", user.store()).await? {
+        if session.row.method != Method::Passkey
+            && session.row.proved_at.0 > 0
+            && Some(session.row.id) != fresh.session()
+        {
+            writes.push(session.replace(Session { proved_at: UnixTime(0), ..session.row.clone() }));
         }
     }
     writes.push(Write::insert(ctx.event(draws, Some(user), "passkey_remove")));

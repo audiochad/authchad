@@ -1,5 +1,5 @@
 CREATE TABLE "public"."auth_meta" ("version" BIGINT NOT NULL);
-INSERT INTO "public"."auth_meta" VALUES (9);
+INSERT INTO "public"."auth_meta" VALUES (10);
 
 CREATE TABLE "public"."auth_users" (
     "id" BYTEA NOT NULL,
@@ -33,6 +33,7 @@ CREATE TABLE "public"."auth_sessions" (
     "tenant" BYTEA NOT NULL,
     "kind" TEXT NOT NULL,
     "jkt" BYTEA,
+    "method" TEXT NOT NULL,
     "credential" BYTEA NOT NULL,
     "created" BIGINT NOT NULL,
     "renewed" BIGINT NOT NULL,
@@ -65,9 +66,8 @@ CREATE TABLE "public"."auth_tokens" (
 );
 CREATE INDEX "auth_tokens_user" ON "public"."auth_tokens" ("user");
 CREATE INDEX "auth_tokens_device" ON "public"."auth_tokens" ("device");
-CREATE INDEX "auth_tokens_session" ON "public"."auth_tokens" ("session");
+CREATE INDEX "auth_tokens_session_expires" ON "public"."auth_tokens" ("session", "expires");
 CREATE INDEX "auth_tokens_grant" ON "public"."auth_tokens" ("grant");
-CREATE INDEX "auth_tokens_expires" ON "public"."auth_tokens" ("expires");
 
 CREATE TABLE "public"."auth_invites" (
     "hash" BYTEA NOT NULL,
@@ -157,6 +157,7 @@ CREATE TABLE "public"."auth_identities" (
     "email" TEXT,
     "linked" BIGINT NOT NULL,
     "checked" BIGINT NOT NULL,
+    "revoked" BIGINT,
     "version" BIGINT NOT NULL,
     PRIMARY KEY ("issuer", "subject")
 );

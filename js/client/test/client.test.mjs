@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { AuthClient, AuthError, b64, browserPasskeys, memoryStore, parseRecoveryKey, unb64 } from "../dist/index.js";
+import { AuthClient, AuthError, b64, browserPasskeys, linkWarning, memoryStore, parseRecoveryKey, proofHeaders, unb64 } from "../dist/index.js";
 import { recoveryMessage, recoveryVerifier, recoveryVerifierMldsa, upgradeMessage } from "../dist/recovery.js";
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import * as e2ee from "../dist/e2ee/index.js";
@@ -145,7 +145,7 @@ test("dpop: a session in a store survives a new client", async () => {
   const first = new AuthClient({ baseUrl: ORIGIN, fetch: s.fetch, passkeys: passkeys(), store });
   await first.login();
   const second = new AuthClient({ baseUrl: ORIGIN, fetch: s.fetch, passkeys: passkeys(), store });
-  assert.deepEqual(await second.session(), { user: USER, tenant: "root", session: "s1", provedAt: 5 });
+  assert.deepEqual(await second.session(), { user: USER, tenant: "root", session: "s1", provedAt: 5, method: null });
   assert.equal(s.seen.at(-1).headers.get("authorization"), "DPoP t1");
   const proofs = await Promise.all(s.seen.slice(-2).map((r) => claims(r.headers.get("dpop"))));
   assert.equal(proofs[0].jkt, proofs[1].jkt, "the same key after a reload");
@@ -385,4 +385,458 @@ test("a signed-in person makes the recovery key's verifier composite", async () 
   const ed = await crypto.subtle.importKey("raw", unb64(await recoveryVerifier(NAMESPACE, key)), "Ed25519", false, ["verify"]);
   assert.ok(await crypto.subtle.verify("Ed25519", ed, unb64(finish.signature), message));
   await assert.rejects(client.upgradeRecoveryKey("nope"), { code: "recovery_key_invalid" });
+});
+
+test("email links: the token or the code opens a session bound to the client's key", async () => {
+  const s = server({
+    "POST /auth/sign-in/email": () => ({ state: "st", minutes: 10 }),
+    "POST /auth/sign-in/email/finish": (r) => (r.body.address === "other@example.com" ? json(400, { error: "unconfirmed" }) : opened("t1")),
+    "POST /auth/sign-in/email/peek": (r) => (r.body.token === "tok" ? { address: "j•••@example.com" } : json(400, { error: "ceremony_invalid" })),
+    "GET /auth/session": () => ({ user: USER, tenant: "root", session: "s1", proved_at: null, method: "email_link" }),
+  });
+  const client = new AuthClient({ baseUrl: ORIGIN, binding: "dpop", fetch: s.fetch, passkeys: passkeys() });
+  const { state } = await client.signInByEmail("jane@example.com");
+  assert.equal((await client.signInWithCode({ state, code: "ABCD-EFGH" })).user, USER);
+  assert.deepEqual(s.seen.at(-1).body, { state: "st", code: "ABCD-EFGH", app: null });
+  assert.ok(s.seen.at(-1).headers.has("dpop"));
+  assert.equal((await client.session()).method, "email_link");
+  await client.signInWithLink({ token: "tok", state, app: { invite: "i" } });
+  assert.deepEqual(s.seen.at(-1).body, { token: "tok", state: "st", app: { invite: "i" } });
+  await assert.rejects(client.signInWithLink({ token: "tok", address: "other@example.com" }), { code: "unconfirmed" });
+  assert.equal(await client.peekLink("tok"), "j•••@example.com");
+  assert.deepEqual(s.seen.at(-1).body, { token: "tok" });
+  await assert.rejects(client.peekLink("used"), { code: "ceremony_invalid" });
+  await client.signInWithLink({ token: "tok" });
+  assert.deepEqual(s.seen.at(-1).body, { token: "tok", app: null });
+});
+
+test("a login at another provider waits for a mail, and the sign-in links it only with the person's word", async () => {
+  const s = server({
+    "GET /auth/external/waiting": () => ({ provider: "apple", email: "j@privaterelay.appleid.com", private_relay: true, link: "n1" }),
+    "POST /auth/sign-in/email": () => ({ state: "st", minutes: 10 }),
+    "POST /auth/sign-in/email/finish": (r) => ({ ...(r.body.link ? { link: "linked" } : {}), user: USER, session: "s1", expires_in: 60 }),
+  });
+  const client = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: s.fetch, passkeys: passkeys() });
+  const waiting = await client.waitingLogin();
+  assert.deepEqual(waiting, { provider: "apple", email: "j@privaterelay.appleid.com", privateRelay: true, link: "n1" });
+  const { state } = await client.signInByEmail("jane@example.com", { link: waiting.link });
+  assert.deepEqual(s.seen.at(-1).body, { address: "jane@example.com", link: "n1" });
+  assert.equal((await client.signInWithLink({ token: "tok", state, link: waiting.link })).link, "linked");
+  assert.equal((await client.signInWithCode({ state, code: "ABCDEFGH" })).link, undefined, "the person said no");
+  assert.equal(linkWarning(waiting, "jane@example.com"), "private_relay");
+  const google = { provider: "google", email: "Jane@example.com", privateRelay: false, link: "n2" };
+  assert.deepEqual([linkWarning(google, " jane@example.com"), linkWarning(google, "bob@example.com")], [null, "other_address"]);
+  assert.equal(linkWarning({ ...google, email: null }, "jane@example.com"), "no_address");
+});
+
+test("an emailed proof goes in its header, for the first passkey and a deletion", async () => {
+  let added;
+  const s = server({
+    "POST /auth/confirm/email": () => ({ state: "a.b", minutes: 10 }),
+    "POST /auth/passkeys/start": () => ({ ...creation, recovery_key: true, namespace: NAMESPACE }),
+    "POST /auth/passkeys": (r) => ((added = r.body), opened()),
+    "POST /auth/me/delete": () => new Response(null, { status: 204 }),
+  });
+  const client = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: s.fetch, passkeys: passkeys() });
+  const { state } = await client.confirmByEmail("add_passkey");
+  assert.deepEqual(s.seen.at(-1).body, { action: "add_passkey" });
+  const proof = { state, code: " abcd-efgh " };
+  const { recoveryKey } = await client.addPasskey({ userName: "jane", displayName: "Jane Doe", proof });
+  assert.equal(s.seen[1].headers.get("email-proof"), "a.b:abcdefgh");
+  assert.equal(s.seen[2].headers.has("email-proof"), false, "the ceremony carries the permission");
+  assert.equal(added.recovery_verifier, await recoveryVerifier(NAMESPACE, await parseRecoveryKey(recoveryKey)));
+  await client.deleteAccount("jane@example.com", undefined, proof);
+  assert.equal(s.seen.at(-1).headers.get("email-proof"), "a.b:abcdefgh");
+  assert.deepEqual(proofHeaders(), {});
+});
+
+test("a mail for a key or a consent sends its details, and the key its proof", async () => {
+  const s = server({
+    "POST /auth/confirm/email": () => ({ state: "a.b", minutes: 10 }),
+    "POST /auth/keys": () => ({ id: "k", secret: "test_x" }),
+  });
+  const client = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: s.fetch, passkeys: passkeys() });
+  const ask = { name: "deploy", scopes: ["write"], days: 1 };
+  const { state } = await client.confirmApiKey(ask);
+  assert.deepEqual(s.seen.at(-1).body, { api_key: { name: "deploy", scopes: ["write"], lifetime: 86400 } });
+  await client.newApiKey(ask, { state, code: "abcd-efgh" });
+  assert.equal(s.seen.at(-1).headers.get("email-proof"), "a.b:abcdefgh");
+  await client.confirmConsent({ userCode: "BCDF-GHJK", scopes: ["write"] });
+  assert.deepEqual(s.seen.at(-1).body, { connect_app: { user_code: "BCDF-GHJK", scopes: ["write"] } });
+});
+
+test("the first passkey replaces the key-bound session, and another one does not", async () => {
+  let first = true;
+  const s = server({
+    "POST /auth/sign-in/email/finish": () => opened("t1"),
+    "POST /auth/passkeys/start": () => creation,
+    "POST /auth/passkeys": () => (first ? ((first = false), opened("t2")) : new Response(null, { status: 201 })),
+    "GET /auth/sessions": () => [{ id: "s1", tenant: "root", kind: "browser", created: 1, renewed: 2, current: true, view: false }],
+  });
+  const client = new AuthClient({ baseUrl: ORIGIN, binding: "dpop", fetch: s.fetch, passkeys: passkeys() });
+  await client.signInWithCode({ state: "st", code: "ABCDEFGH" });
+  const names = { userName: "jane", displayName: "Jane Doe" };
+  for (let n = 0; n < 2; n++) {
+    await client.addPasskey({ ...names, proof: { state: "a.b", code: "ABCDEFGH" } });
+    assert.equal((await client.sessions())[0].method, null, "a server from before the field");
+    assert.equal(s.seen.at(-1).headers.get("authorization"), "DPoP t2");
+  }
+});
+
+test("another provider signs in with the cookie, and its login is a proof of an action", async () => {
+  const s = server({
+    "POST /auth/external/apple/start": (r) => ({ redirect: "https://idp.example/go", ...(r.body.purpose === "confirm" ? { proves: true } : {}) }),
+    "POST /auth/sign-in/external": () => opened(),
+    "POST /auth/external/link": () => new Response(null, { status: 204 }),
+    "POST /auth/external/unlink": () => json(409, { error: "last_sign_in" }),
+    "GET /auth/external": () => [{ provider: "apple", issuer: "https://idp.example", subject: "a1", email: null, linked: 1 }],
+    "GET /auth/sessions": () => [{ id: "s1", tenant: "root", kind: "browser", created: 1, renewed: 2, current: true, view: false, method: "external", provider: "apple" }],
+  });
+  const client = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: s.fetch, passkeys: passkeys() });
+  assert.equal((await client.externalStart("apple", "sign_in")).redirect, "https://idp.example/go");
+  assert.equal((await client.signInWithProvider({ app: { invite: "i" } })).user, USER);
+  assert.deepEqual(s.seen.at(-1).body, { app: { invite: "i" } });
+  assert.equal((await client.confirmWithProvider("apple", "link_identity")).proves, true);
+  assert.deepEqual(s.seen.at(-1).body, { purpose: "confirm", action: "link_identity" });
+  await client.linkExternal({ proof: { external: true } });
+  assert.equal(s.seen.at(-1).headers.get("external-proof"), "cookie");
+  assert.equal(s.seen.at(-1).headers.has("email-proof"), false);
+  await assert.rejects(client.unlinkExternal("https://idp.example", "a1", { external: true }), { code: "last_sign_in" });
+  const [row] = await client.sessions();
+  assert.deepEqual([row.method, row.provider, row.passkey], ["external", "apple", undefined]);
+  assert.equal((await client.externals())[0].signsIn, false, "a missing value is no sign-in");
+  assert.deepEqual(proofHeaders({ state: "a.b", code: "ab-cd", external: "i.d" }), { "email-proof": "a.b:abcd", "external-proof": "i.d" });
+});
+
+test("a native app signs in with an ID token and its key", async () => {
+  const s = server({
+    "POST /auth/external/apple/nonce": () => ({ state: "st", nonce: "n" }),
+    "POST /auth/external/apple/token": () => ({ identity: "i.d" }),
+    "POST /auth/sign-in/external": () => opened("t1"),
+  });
+  const client = new AuthClient({ baseUrl: ORIGIN, binding: "dpop", fetch: s.fetch, passkeys: passkeys() });
+  const { state } = await client.providerNonce("apple", "sign_in");
+  const identity = await client.providerToken("apple", { state, idToken: "a.b.c", name: "Jane Doe" });
+  assert.deepEqual(s.seen.at(-1).body, { state: "st", id_token: "a.b.c", name: "Jane Doe" });
+  assert.equal((await client.signInWithProvider({ identity })).user, USER);
+  assert.ok(s.seen.every((r) => r.headers.has("dpop")));
+  await client.providerNonce("apple", "confirm", "delete_account");
+  assert.equal(s.seen.at(-1).headers.get("authorization"), "DPoP t1", "the session that confirms");
+  await client.providerNonce("apple", "link");
+  assert.equal(s.seen.at(-1).headers.get("authorization"), "DPoP t1", "the session that links");
+  await assert.rejects(client.externalStart("apple", "sign_in"), { code: "unsupported" });
+});
+
+/** A server that renews as spec 04 says, with its own clock in seconds (`advance`). A login opens a new session. A
+ * renewal keeps the token that asked, deletes the other tokens of the session that expired or that are not among the
+ * 50 that end last, and gives a token that lives `lifetime()` seconds. A login's token lives `login` seconds. Other
+ * requests refuse an expired token. */
+function renewing({ user = USER, login = 20, lifetime = () => 900, renewal } = {}) {
+  let [n, sessions, clock] = [0, 0, 0];
+  const tokens = new Map();
+  const issue = (session, owner, life) => {
+    const token = `t${++n}`;
+    tokens.set(token, { session, user: owner, expires: clock + life });
+    return token;
+  };
+  const opens = (session, owner, token, life) => ({ user: owner, session, access_token: token, expires_in: life });
+  const bearer = (r) => r.headers.get("authorization")?.slice("DPoP ".length);
+  const working = (r) => {
+    const t = tokens.get(bearer(r));
+    return t && t.expires > clock ? t : undefined;
+  };
+  const end = (keep) => {
+    for (const [token, t] of tokens) if (!keep(t)) tokens.delete(token);
+  };
+  const s = server({
+    "POST /auth/login/start": () => request,
+    "POST /auth/login/finish": () => {
+      const [session, owner] = [`s${++sessions}`, typeof user === "function" ? user() : user];
+      return opens(session, owner, issue(session, owner, login), login);
+    },
+    "POST /auth/session": async (r) => {
+      const asked = bearer(r);
+      const early = renewal && (await renewal(asked));
+      if (early) return early;
+      const t = tokens.get(asked);
+      if (!t) return json(401, { error: "unauthenticated" });
+      const others = [...tokens].filter(([k, o]) => k !== asked && o.session === t.session).sort((a, b) => b[1].expires - a[1].expires);
+      others.forEach(([k, o], i) => (i >= 50 || o.expires <= clock) && tokens.delete(k));
+      const life = lifetime();
+      return opens(t.session, t.user, issue(t.session, t.user, life), life);
+    },
+    "GET /app": (r) => (working(r) ? { ok: true } : json(401, { error: "unauthenticated" })),
+    "DELETE /auth/session": (r) => {
+      const t = working(r);
+      if (!t) return json(401, { error: "unauthenticated" });
+      end((o) => o.session !== t.session);
+      return new Response(null, { status: 204 });
+    },
+    "DELETE /auth/sessions": (r) => {
+      const t = working(r);
+      if (!t) return json(401, { error: "unauthenticated" });
+      end((o) => o.user !== t.user);
+      return new Response(null, { status: 204 });
+    },
+    "POST /auth/me/delete": (r) => {
+      const t = working(r);
+      if (!t) return json(401, { error: "unauthenticated" });
+      end((o) => o.user !== t.user);
+      return new Response(null, { status: 204 });
+    },
+  });
+  const renewals = () => s.seen.filter((r) => r.method === "POST" && r.path === "/auth/session");
+  const advance = (seconds) => void (clock += seconds);
+  return { ...s, renewals, advance, issue, bearer };
+}
+
+const OTHER = b64(new Uint8Array(16).fill(2));
+const tab = (s, store) => new AuthClient({ baseUrl: ORIGIN, fetch: s.fetch, passkeys: passkeys(), store });
+const storedUser = async (store) => (await store.get(`auth-chad/session/${ORIGIN}/auth`))?.user;
+
+test("two requests at once renew once", async () => {
+  const s = renewing();
+  const client = tab(s);
+  await client.login();
+  const answers = await Promise.all([client.fetch("/app"), client.fetch("/app")]);
+  assert.deepEqual(answers.map((r) => r.status), [200, 200]);
+  assert.equal(s.renewals().length, 1, "the second request waits for the first renewal");
+  assert.deepEqual(s.seen.filter((r) => r.path === "/app").map((r) => r.headers.get("authorization")), ["DPoP t2", "DPoP t2"]);
+});
+
+test("a 401 after a renewal that ended renews nothing more", async () => {
+  const s = renewing({ login: 900, lifetime: () => 900 });
+  let first;
+  const gated = async (url, init) => {
+    const res = await s.fetch(url, init);
+    const headers = new Headers(init.headers);
+    if (new URL(url).pathname !== "/app" || s.bearer({ headers }) !== "t1") return res;
+    // Both requests with t1 are refused; the second answer comes after the first request renewed and ended.
+    if (headers.get("x-request") === "second") await first;
+    return json(401, { error: "unauthenticated" });
+  };
+  const client = new AuthClient({ baseUrl: ORIGIN, fetch: gated, passkeys: passkeys() });
+  await client.login();
+  first = client.fetch("/app", { headers: { "x-request": "first" } });
+  const second = client.fetch("/app", { headers: { "x-request": "second" } });
+  assert.deepEqual([(await first).status, (await second).status], [200, 200]);
+  assert.equal(s.renewals().length, 1, "the second request uses the token of the first renewal");
+});
+
+test("a tab with an old token takes the newer session from the shared store, and keeps it", async () => {
+  const lifetimes = [20, 900];
+  const s = renewing({ lifetime: () => lifetimes.shift() ?? 900 });
+  const store = memoryStore();
+  const a = tab(s, store);
+  await a.login();
+  const b = tab(s, store);
+  assert.equal(await b.hasSession(), true, "tab B holds t1");
+  await a.fetch("/app");
+  s.advance(21);
+  await a.fetch("/app");
+  assert.equal(s.renewals().length, 2, "tab A renewed twice: the expired t1 is gone");
+  assert.equal((await b.fetch("/app")).status, 200);
+  assert.equal(s.seen.at(-1).headers.get("authorization"), "DPoP t3", "tab B uses the token of tab A");
+  assert.equal(s.renewals().length, 2, "tab B did not renew");
+  assert.equal((await tab(s, store).fetch("/app")).status, 200, "the stored session lives after a reload");
+});
+
+test("a refused renewal does not forget a newer session that another tab saved", async () => {
+  const lifetimes = [20, 900];
+  let racing = false;
+  let a;
+  const s = renewing({
+    lifetime: () => lifetimes.shift() ?? 900,
+    // While the renewal of tab B with t1 is on its way, tab A renews twice: t1 is gone, and tab B gets 401.
+    renewal: async () => {
+      if (racing) return undefined;
+      racing = true;
+      await a.fetch("/app");
+      s.advance(21);
+      await a.fetch("/app");
+    },
+  });
+  const store = memoryStore();
+  a = tab(s, store);
+  await a.login();
+  const b = tab(s, store);
+  assert.equal((await b.fetch("/app")).status, 200);
+  assert.equal(s.seen.at(-1).headers.get("authorization"), "DPoP t3", "tab B took the token of tab A");
+  assert.notEqual(await store.get(a.storageKey("session")), undefined, "the stored session stays");
+  assert.equal((await a.fetch("/app")).status, 200, "tab A still has its session");
+});
+
+test("a renewal keeps its own newer token, before an older one of the same session in the store", async () => {
+  const lifetimes = [10];
+  const s = renewing({ lifetime: () => lifetimes.shift() ?? 900 });
+  const store = memoryStore();
+  const a = tab(s, store);
+  await a.login();
+  const b = tab(s, store);
+  await b.fetch("/app");
+  assert.equal(s.renewals().at(-1).headers.get("authorization"), "DPoP t1");
+  // The store holds t2, which ends before t1 of tab A.
+  await a.fetch("/app");
+  assert.equal(s.renewals().at(-1).headers.get("authorization"), "DPoP t1", "tab A renews its own token");
+});
+
+test("a renewal that gives up after two switches is unauthenticated", async () => {
+  let inner = false;
+  let a;
+  const s = renewing({
+    lifetime: () => 20,
+    // Each renewal of tab B meets two renewals of tab A, which delete the token of tab B.
+    renewal: async () => {
+      if (inner) return undefined;
+      inner = true;
+      await a.fetch("/app");
+      s.advance(21);
+      await a.fetch("/app");
+      inner = false;
+    },
+  });
+  const store = memoryStore();
+  a = tab(s, store);
+  await a.login();
+  const b = tab(s, store);
+  await assert.rejects(b.fetch("/app"), { code: "unauthenticated", status: 401 });
+  assert.notEqual(await store.get(a.storageKey("session")), undefined, "the session of tab A stays");
+});
+
+test("a tab does not switch to a session of another account in the shared store", async () => {
+  let user = USER;
+  const s = renewing({ user: () => user });
+  const store = memoryStore();
+  const a = tab(s, store);
+  await a.login();
+  const b = tab(s, store);
+  await b.hasSession();
+  user = OTHER;
+  await a.login();
+  await assert.rejects(b.fetch("/app"), { code: "unauthenticated" });
+  assert.equal(await b.hasSession(), false, "tab B has no session now");
+  assert.equal(s.renewals().length, 0, "tab B sent nothing");
+  const reloaded = tab(s, store);
+  assert.equal((await reloaded.fetch("/app")).status, 200, "the other account's session stays in the store");
+  assert.equal(s.seen.at(-1).headers.get("authorization"), "DPoP t3");
+});
+
+test("a renewal on its way does not save over a login of another account", async () => {
+  let user = USER;
+  let b;
+  const s = renewing({
+    user: () => user,
+    renewal: async () => {
+      user = OTHER;
+      await b.login();
+    },
+  });
+  const store = memoryStore();
+  const a = tab(s, store);
+  await a.login();
+  b = tab(s, store);
+  await assert.rejects(a.fetch("/app"), { code: "unauthenticated" });
+  assert.equal(await a.hasSession(), false, "tab A ends its session");
+  assert.equal(await storedUser(store), OTHER, "the login of tab B stays");
+});
+
+test("a logout, a logout everywhere and a deletion keep another session in the store", async () => {
+  for (const [end, other] of [["logout", USER], ["logoutEverywhere", USER], ["logout", OTHER], ["logoutEverywhere", OTHER], ["deleteAccount", OTHER]]) {
+    let user = USER;
+    const s = renewing({ user: () => user, login: 900 });
+    const store = memoryStore();
+    const a = tab(s, store);
+    await a.login();
+    const b = tab(s, store);
+    await b.hasSession();
+    user = other;
+    await a.login();
+    await (end === "deleteAccount" ? b.deleteAccount("delete") : b[end]());
+    assert.ok(s.seen.some((r) => r.method !== "GET" && r.headers.get("authorization") === "DPoP t1"), `${end}: tab B ended its own session`);
+    assert.equal(await storedUser(store), other, `${end}: the session of tab A stays`);
+    assert.equal((await store.get(a.storageKey("session"))).session, "s2", end);
+  }
+});
+
+test("a logout does not delete a login that another tab saves at the same moment", async () => {
+  let user = USER;
+  const s = renewing({ user: () => user, login: 900 });
+  const base = memoryStore();
+  let onGet;
+  const store = { ...base, get: async (key) => {
+    const value = await base.get(key);
+    const run = onGet;
+    onGet = undefined;
+    await run?.();
+    return value;
+  } };
+  const a = tab(s, store);
+  await a.login();
+  await a.hasSession();
+  const b = tab(s, store);
+  await b.hasSession();
+  onGet = async () => {
+    user = OTHER;
+    await b.login();
+  };
+  await a.logout();
+  assert.equal(await storedUser(store), OTHER, "the login of tab B stays");
+});
+
+test("a logout in a tab that loaded a value from before user and session ends its own session", async () => {
+  const s = renewing();
+  const store = memoryStore();
+  const token = s.issue("s9", USER, 20);
+  const keys = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
+  const wrap = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const sealed = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, wrap, new TextEncoder().encode(token));
+  await store.set(`auth-chad/session/${ORIGIN}/auth`, { keys, wrap, iv, token: sealed, expires: Math.floor(Date.now() / 1000) + 20 });
+  const a = tab(s, store);
+  const b = tab(s, store);
+  await b.hasSession();
+  assert.equal((await a.fetch("/app")).status, 200);
+  assert.equal(await storedUser(store), USER, "tab A saved the new value");
+  await b.logout();
+  assert.equal(s.seen.at(-1).method, "DELETE", "tab B ended the session at the server");
+  await assert.rejects(a.fetch("/app"), { code: "unauthenticated" }, "the session ended");
+});
+
+test("conflict on a renewal: the client asks once more, and only once", async () => {
+  let conflicts = 1;
+  const s = renewing({ renewal: () => (conflicts-- > 0 ? json(409, { error: "conflict" }) : undefined) });
+  const client = tab(s);
+  await client.login();
+  assert.equal((await client.fetch("/app")).status, 200);
+  assert.equal(s.renewals().length, 2, "one more renewal after conflict");
+  assert.deepEqual(s.renewals().map((r) => r.headers.get("authorization")), ["DPoP t1", "DPoP t1"], "with the same token");
+
+  const again = renewing({ renewal: () => json(409, { error: "conflict" }) });
+  const stuck = tab(again);
+  await stuck.login();
+  await assert.rejects(stuck.fetch("/app"), { code: "conflict", status: 409 });
+  assert.equal(again.renewals().length, 2, "one retry, no more");
+  assert.equal(await stuck.hasSession(), true, "conflict keeps the session");
+});
+
+test("conflict on a renewal: a token that another tab saved meanwhile ends the renewal", async () => {
+  let b;
+  let raced = false;
+  const s = renewing({
+    lifetime: () => 900,
+    renewal: async () => {
+      if (raced) return undefined;
+      raced = true;
+      await b.fetch("/app");
+      return json(409, { error: "conflict" });
+    },
+  });
+  const store = memoryStore();
+  const a = tab(s, store);
+  await a.login();
+  b = tab(s, store);
+  await b.hasSession();
+  assert.equal((await a.fetch("/app")).status, 200);
+  assert.equal(s.renewals().length, 2, "tab A asked once, and took the token of tab B");
+  assert.equal(s.seen.at(-1).headers.get("authorization"), "DPoP t2");
 });

@@ -11,11 +11,11 @@ export class AuthError extends Error {
   }
 }
 
-export async function call(method, path, body) {
+export async function call(method, path, body, headers = {}) {
   const res = await fetch(BASE + path, {
     method,
     credentials: "same-origin",
-    headers: body === undefined ? {} : { "content-type": "application/json" },
+    headers: body === undefined ? headers : { ...headers, "content-type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (res.status === 204 || res.status === 201 || res.status === 202) return null;
@@ -64,15 +64,19 @@ async function get(o) {
 // text, which the server never sees. Show it once.
 export async function signup({ displayName, identifier, invite, external }) {
   const options = await call("POST", "signup/start", { display_name: displayName, identifier, invite, external });
-  if (!options.recovery_key) return call("POST", "signup/finish", await create(options));
+  return finishNew("signup/finish", options);
+}
+
+async function finishNew(path, options) {
+  if (!options.recovery_key) return call("POST", path, await create(options));
   // The verifier comes before the passkey: a failure here leaves no passkey without an account.
   const key = crypto.getRandomValues(new Uint8Array(32));
   try {
     const { verifier, verifier_mldsa } = await verifiers(options.namespace, key);
     const text = await keyText(key);
     const body = await create(options);
-    const session = await call("POST", "signup/finish", { ...body, recovery_verifier: verifier, recovery_verifier_mldsa: verifier_mldsa });
-    return { ...session, recovery_key: text };
+    const answer = await call("POST", path, { ...body, recovery_verifier: verifier, recovery_verifier_mldsa: verifier_mldsa });
+    return { ...answer, recovery_key: text };
   } finally {
     key.fill(0);
   }
@@ -89,10 +93,104 @@ export async function stepUp(action) {
   return call("POST", "step-up/finish", { action, ...answer });
 }
 
-export async function addPasskey({ userName, displayName }) {
-  const options = await call("POST", "passkeys/start", { user_name: userName, display_name: displayName });
-  return call("POST", "passkeys", await create(options));
+// Adds a passkey. Needs a recent passkey. The first one of an account takes `proof`, the `{ state, code }` of
+// `confirmByEmail("add_passkey")`, or `{ external: true }` after `confirmWithProvider`. A new session then replaces this
+// one, and the answer can have a `recovery_key` to show once, as at a signup.
+export async function addPasskey({ userName, displayName, proof }) {
+  const options = await call("POST", "passkeys/start", { user_name: userName, display_name: displayName }, proofHeaders(proof));
+  return finishNew("passkeys", options);
 }
+
+// Sign-in by email link, if the application has it. The answer has a `state`, the same for every address: keep it for the
+// next step, for example in `localStorage`. `link` is the name of the login at another provider that waits in this browser
+// (`waitingLogin()`), if the person wants to link it. Without it, the login that waits ends.
+export const signInByEmail = (address, { link } = {}) => call("POST", "sign-in/email", { address, link });
+
+// The masked address of a link, `{ address: "j•••@example.com" }`, while the server has `EmailLinks::confirm_by_press`. It
+// uses nothing up, so the page of the link may call it when it opens. An unknown, used or expired link is
+// `ceremony_invalid`; without the setting, `not_found`.
+export const peekLink = (token) => call("POST", "sign-in/email/peek", { token });
+
+// Uses the link of the mail. Call it from a click, not when the page opens: mail scanners open links. Without the `state`
+// of this browser, and after `unconfirmed`, let the person type the `address`. Never take it from the link. With
+// `confirm_by_press`, another browser shows the address of `peekLink` with a button, and sends the token alone. `link`:
+// the person agreed to link the login that the page showed. The answer then has `link`: `linked`, or why not.
+export const signInWithLink = ({ token, state, address, app, link }) => call("POST", "sign-in/email/finish", { token, state, address, app, link });
+
+// Uses the code of the mail, where the person asked for it. A wrong code uses the state up.
+export const signInWithCode = ({ state, code, app, link }) => call("POST", "sign-in/email/finish", { state, code, app, link });
+
+// The login at another provider that waits in this browser for a sign-in by email link, or null: `{ provider, email,
+// private_relay, link }`. Show it, and send `link` only if the person agrees.
+export const waitingLogin = () => call("GET", "external/waiting");
+
+// Why the page must warn before the person agrees to link the login that waits, or null. A session at the provider in this
+// browser can be of somebody else, and linking it gives them the account. "private_relay": Apple hides the address, so the
+// person cannot see whose account it is. "no_address": the provider verified no address. "other_address": `address`, of
+// the account that the mail opens, is not the provider's. Show the provider's address, the warning, and a way to say no.
+export const linkWarning = (waiting, address) => {
+  if (waiting.private_relay) return "private_relay";
+  if (!waiting.email) return "no_address";
+  const same = (a) => a.trim().toLowerCase();
+  return same(waiting.email) === same(address) ? null : "other_address";
+};
+
+// Mails a code that confirms one action, for a person without a passkey. The answer has a `state`.
+export const confirmByEmail = (action) => call("POST", "confirm/email", { action });
+
+// Mails a code for a new API key, for a person without a passkey: the mail names the key and its scopes. Send the code
+// with `newApiKey({ name, scopes, days, proof: { state, code } })`.
+export const confirmApiKey = ({ name, scopes, days }) =>
+  call("POST", "confirm/email", { api_key: { name, scopes, lifetime: days * 86400 } });
+
+// Mails a code for a consent with write scopes, for a person without a passkey: the mail names the app and the scopes.
+// `request` is the ID of the consent page, or `userCode` the code of the device page. `scopes` are the granted ones.
+export const confirmConsent = ({ request, userCode, scopes }) =>
+  call("POST", "confirm/email", { connect_app: { request, user_code: userCode, scopes } });
+
+// The name of an action with its details, for `confirmByEmail` and `confirmWithProvider`: the proof then confirms only
+// these details. `kind`, `_`, and 32 hexadecimal digits of SHA-256 of `kind` and the parts, each after a line feed.
+export async function actionFor(kind, parts) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode([kind, ...parts].join("\n")));
+  return `${kind}_${[...new Uint8Array(digest).slice(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+}
+
+// ASCII whitespace (spec 04): space, tab, line feed, form feed and carriage return. Other whitespace is a character.
+const ASCII_EDGES = /^[\t\n\f\r ]+|[\t\n\f\r ]+$/g;
+// The order of UTF-8 bytes, as Rust sorts: the UTF-16 order of `sort()` differs above U+FFFF.
+function utf8Order(a, b) {
+  const [x, y] = [new TextEncoder().encode(a), new TextEncoder().encode(b)];
+  for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i] - y[i];
+  return x.length - y.length;
+}
+
+const sorted = (scopes) => [...new Set(scopes)].sort(utf8Order).join(" ");
+
+// The action that a person without a passkey confirms for a new API key.
+export const apiKeyAction = ({ name, scopes, days }) => actionFor("api_key", [name.replace(ASCII_EDGES, ""), sorted(scopes), String(days * 86400)]);
+
+// The action that a person without a passkey confirms for a consent with write scopes: `request` is the ID of the consent
+// page. `scopes` are the ones that the person grants.
+export const consentAction = (request, scopes) => actionFor("connect_app", [request, sorted(scopes)]);
+
+// `consentAction` for a device code, in any spelling: without `-` and ASCII whitespace, in capital letters. A text that is
+// then no user code fails with `malformed`.
+export async function deviceConsentAction(userCode, scopes) {
+  const code = userCode.replace(/[-\t\n\f\r ]/g, "").replace(/[a-z]/g, (c) => c.toUpperCase());
+  if (!/^[BCDFGHJKLMNPQRSTVWXZ]{8}$/.test(code)) throw new AuthError("malformed");
+  return consentAction(code, scopes);
+}
+
+// The headers that carry a proof to the route of its action, for `fetch`. It works once. `proof` has the `state` and `code`
+// of a mail, or `external: true` after `confirmWithProvider`, or all of them.
+export const proofHeaders = (proof) => ({
+  ...(proof?.code === undefined ? {} : { "email-proof": `${proof.state}:${proof.code.replace(/[^0-9A-Za-z]/g, "")}` }),
+  ...(proof?.external ? { "external-proof": "cookie" } : {}),
+});
+
+// Deletes the account, if the application has it. `confirm` is the identifier as the person typed it. Needs a recent
+// passkey, or the `proof` of `confirmByEmail("delete_account")` or `confirmWithProvider` if the application accepts it.
+export const deleteAccount = ({ confirm, app, proof }) => call("POST", "me/delete", { confirm, app }, proofHeaders(proof));
 
 // The logged-in user, or null.
 export async function session() {
@@ -275,16 +373,38 @@ export async function recoverWithKey({ identifier, displayName, key }) {
   }
 }
 
-// Goes to another provider. `purpose` is "signup", "link" or "refresh". The browser comes back to the page of
+// Goes to another provider. `purpose` is "signup", "link", "refresh" or "sign_in". The browser comes back to the page of
 // `with_external`, with `?purpose=` or `?error=`.
 export async function external(provider, purpose) {
   const { redirect } = await call("POST", `external/${provider}/start`, { purpose });
   location.assign(redirect);
 }
 
-export const linkExternal = () => call("POST", "external/link");
+// Sign-in with another provider, if the application has it: the browser comes back with `?purpose=sign_in`.
+export const signInWithProvider = (provider) => external(provider, "sign_in");
+
+// Opens the session after `?purpose=sign_in`. The page can do it when it opens. An application that knows the person can
+// refuse: after a proof of the account, `linkExternal` links the same login to it.
+export const finishSignIn = (app) => call("POST", "sign-in/external", { app });
+
+// A new login at a provider that confirms one action, for a person without a passkey and without an address. The browser comes back
+// with `?purpose=confirm`; then call the route of the action with the proof `{ external: true }`. It is also how a deletion
+// revokes the permission at the provider. The answer is `false`, and the browser stays, if the login would not be the
+// proof: the account has a passkey or an address for that. `anyway` goes there too, for the revocation.
+export async function confirmWithProvider(provider, action, { anyway = false } = {}) {
+  const { redirect, proves } = await call("POST", `external/${provider}/start`, { purpose: "confirm", action });
+  if (!proves && !anyway) return false;
+  location.assign(redirect);
+  return true;
+}
+
+// Links the login of `?purpose=link`, or of a sign-in that the application refused. Needs a recent passkey, or a `proof` of
+// "link_identity". `link` names a login that waited for a mail, as `waitingLogin()` showed it.
+export const linkExternal = (proof, link) => call("POST", "external/link", link === undefined ? undefined : { link }, proofHeaders(proof));
 export const externals = () => call("GET", "external");
-export const unlinkExternal = (issuer, subject) => call("POST", "external/unlink", { issuer, subject });
+// Needs a recent passkey, or a `proof` of "unlink_identity". `last_sign_in`: it is the only way into the account.
+export const unlinkExternal = (issuer, subject, proof) =>
+  call("POST", "external/unlink", { issuer, subject }, proofHeaders(proof));
 
 // Sees the application as another user, for support. Needs a recent passkey. `session()` then has `view`: show it.
 export const viewAs = (user) => call("POST", "view", { user });
@@ -294,5 +414,7 @@ export const endView = () => call("DELETE", "view");
 
 // API keys, if the application has them. `secret` is in the answer once: show it, and keep it nowhere.
 export const apiKeys = () => call("GET", "keys");
-export const newApiKey = ({ name, scopes, days }) => call("POST", "keys", { name, scopes, lifetime: days * 86400 });
+// Needs a recent passkey, or the `proof` of `apiKeyAction` with the same details, if the application accepts it.
+export const newApiKey = ({ name, scopes, days, proof }) =>
+  call("POST", "keys", { name, scopes, lifetime: days * 86400 }, proofHeaders(proof));
 export const endApiKey = (id) => call("DELETE", `keys/${id}`);

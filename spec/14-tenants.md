@@ -76,7 +76,8 @@ in its own tenant, at any path.
 | End | The same, and the membership row |
 | Remove the tenant | The same for each member, the invites of the tenant, and the tenant row |
 
-Resuming a membership opens nothing: the user enters again.
+Resuming a membership opens nothing: the user enters again. While the carry-over of an old login is on, Suspend and End also
+close the account in the tenant for old logins ([21](21-carry-over.md#marks)).
 
 ## Invites
 

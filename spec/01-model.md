@@ -39,7 +39,7 @@ stores no roles: the application adds its own columns to the memberships table.
 | Device key | A CLI, native app or machine | The device, and the user that approved it |
 | Session key (DPoP) | A browser or app | The session |
 | API key ([13](13-api-keys.md)) | Whoever has it | The scopes that its user gave it |
-| External identity | A person at another provider | A claim, never a login |
+| External identity | A person at another provider | A claim. A login only where the application turns it on ([20](20-provider-sign-in.md)) |
 | Recovery method | A person | Permission to create a passkey |
 
 ## Proof

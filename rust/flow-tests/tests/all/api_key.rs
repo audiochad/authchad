@@ -39,7 +39,7 @@ fn a_key_is_never_first_party() {
         assert_eq!(code(who.in_person()), refused);
         assert_eq!(code(who.fresh::<900>(w.ctx().now)), refused);
         assert_eq!(code(session::sign_link(&w.ctx(), &who, "GET", "/a")), refused);
-        assert_eq!(code(session::logout_everywhere(&w.ctx(), &mut w.draws(), &who)), refused);
+        assert_eq!(code(session::logout_everywhere(&w.ctx(), &w.store, &mut w.draws(), &who).await), refused);
         assert_eq!(code(api_key::list(&w.store, &who).await), refused);
         assert_eq!(code(api_key::revoke(&w.ctx(), &w.store, &mut w.draws(), &who, made.id).await), refused);
         let proof = proof(&w, &jane.key, Some(&made.secret));
@@ -209,7 +209,7 @@ fn keys_end_with_the_account_and_with_everything() {
 
         let joe = Person::join(&w, 2, "joe").await;
         let made = make(&w, &joe, READ).await.unwrap();
-        let out = session::logout_everywhere(&w.ctx(), &mut w.draws(), &joe.who(&w).await.unwrap());
+        let out = session::logout_everywhere(&w.ctx(), &w.store, &mut w.draws(), &joe.who(&w).await.unwrap()).await;
         attempt(&w, out).await.unwrap();
         assert_eq!(code(enter(&w, &w.ctx(), &made.secret).await), Some(Code::Unauthenticated));
     });

@@ -9,6 +9,7 @@
 
 mod account;
 mod api_key;
+mod carry;
 mod e2ee;
 mod email;
 mod error;
@@ -30,21 +31,41 @@ use auth_chad_core::member::Columns;
 use auth_chad_core::rows::{Device, DeviceKind, DeviceRequest, User};
 use auth_chad_core::schema::Feature;
 use auth_chad_core::{
-    Authenticated, Clock, CommitError, Config, Ctx, Draws, Error, Keys, Store, Tenant, UnixTime, UserId, Writes,
+    Authenticated, Clock, Code, CommitError, Config, Ctx, Decision, Draws, Error, Keys, Store, Tenant, UnixTime,
+    UserId, Writes,
 };
 use auth_chad_jose::KeySet;
-use auth_chad_provider::Provider;
-use auth_chad_recovery::Mailer;
+use auth_chad_provider::{Granted, Provider};
+use auth_chad_recovery::{Mailer, Pass, deliver_pass};
 use auth_chad_signup::Created;
 
 pub use auth_chad_email::OpenSignup;
+pub use auth_chad_email::sign_in::SignedIn;
+pub use auth_chad_oidc::events::{EventKind, ProviderEvent};
+pub use auth_chad_oidc::sign_in::SignedIn as ExternalSignedIn;
+pub use auth_chad_oidc::{Revocation, Tokens};
 pub use auth_chad_place::Done;
-pub use auth_chad_recovery::Mail;
+pub use auth_chad_recovery::{About, Mail};
+pub use carry::carry_over_session;
 pub use error::{Refusal, Refused, RefusedApp, status};
-pub use external::External;
-pub use extract::{ApiKey, Caller, ConnectedApp, FirstParty, FreshLogin, InPerson, authenticate, header_ip};
+pub use external::{External, ExternalEvents};
+pub use extract::{
+    Action, ApiKey, Caller, Confirmation, Confirmed, ConnectedApp, FirstParty, FreshLogin, InPerson, authenticate,
+    header_ip,
+};
 pub use place::{At, NoPlaces, PlaceBy, Placement, run_places};
 pub use tenant::{Here, Member, Tenancy};
+
+/// A new API key, for [`Hooks::commit_api_key`]. The secret is not here.
+#[derive(Clone, Copy, Debug)]
+pub struct NewKey<'a> {
+    pub id: auth_chad_core::KeyId,
+    /// Without the spaces around it.
+    pub name: &'a str,
+    /// Sorted, without repeats.
+    pub scopes: &'a [&'a str],
+    pub expires: UnixTime,
+}
 
 /// Who does an action that a hook commits, and the address of the request (none with
 /// [`Auth::without_addresses`]).
@@ -160,6 +181,29 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
         std::future::ready(false)
     }
 
+    /// Commits a consent to a connected app, on the consent page or for a device code. An application with its own log
+    /// of activity adds its row to the same transaction. A conflict is decided again.
+    fn commit_consent(
+        &self,
+        store: &S,
+        _by: By<'_>,
+        _granted: &Granted,
+        writes: Writes,
+    ) -> impl Future<Output = Result<(), Refusal>> + Send {
+        async move { Ok(store.commit(writes).await?) }
+    }
+
+    /// Commits a new API key. An application with its own log of activity adds its row to the same transaction.
+    fn commit_api_key(
+        &self,
+        store: &S,
+        _by: By<'_>,
+        _key: &NewKey<'_>,
+        writes: Writes,
+    ) -> impl Future<Output = Result<(), Refusal>> + Send {
+        async move { Ok(store.commit(writes).await?) }
+    }
+
     /// May this user see, approve and deny a device request with this scope and data?
     fn may_approve(&self, _who: &Authenticated, _scope: &str, _data: &str) -> impl Future<Output = bool> + Send {
         std::future::ready(true)
@@ -170,7 +214,9 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
         std::future::ready(true)
     }
 
-    /// The user with this verified address, for a recovery by email. Never a user that only typed it.
+    /// The user with this verified address, for a recovery by email. Never a user that only typed it. With email identity,
+    /// another spelling of the user's identifier sends the mail to the identifier as stored. A second address that you
+    /// verified gets the mail itself.
     fn verified_address(&self, _store: &S, _address: &str) -> impl Future<Output = Option<UserId>> + Send {
         std::future::ready(None)
     }
@@ -251,6 +297,35 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
         String::new()
     }
 
+    /// May this address, which has no account, get one by email link (`EmailLinks::new_accounts`)? Asked before the mail,
+    /// after the answer, also for an address that has an account. `false` sends no mail, and the answer does not show
+    /// it. A condition that the person brings, for example an invite, belongs in [`Hooks::commit_sign_in`].
+    fn may_join(&self, _store: &S, _address: &auth_chad_core::email::Address) -> impl Future<Output = bool> + Send {
+        std::future::ready(true)
+    }
+
+    /// Commits a sign-in by email link. The address in `signed_in` is proved now. `created` says that the account is new:
+    /// add your own row, or connect a row that you had for this address, in the same transaction, or refuse. Connect only a
+    /// row that has no user yet, and never replace a user ID: that row belongs to another account. `app` is the
+    /// request's own `app` field, `null` without one. A refusal commits nothing, so the link still works. The default
+    /// gives a new account to [`Hooks::commit_signup`], without a display name and an invite.
+    fn commit_sign_in(
+        &self,
+        store: &S,
+        signed_in: &SignedIn,
+        app: &serde_json::Value,
+        writes: Writes,
+    ) -> impl Future<Output = Result<(), Refusal>> + Send {
+        async move {
+            if !signed_in.created {
+                return Ok(store.commit(writes).await?);
+            }
+            let (user, proved) = (signed_in.user.clone(), signed_in.proved.clone());
+            let created = Created { user, display_name: String::new(), proved, invite: None };
+            self.commit_signup(store, &created, app, writes).await
+        }
+    }
+
     /// Commits a recovery. Add a notice to every address of the user.
     fn commit_recovery(
         &self,
@@ -276,7 +351,73 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
         std::future::ready(None)
     }
 
-    /// The keys of an external provider. Fetch them, and keep them for some minutes.
+    /// [`Hooks::exchange`] with the other tokens of the answer ([`Tokens::from_json`]). Only a revocation needs them. The default
+    /// has the ID token alone, so a deletion revokes nothing at the provider.
+    fn tokens(
+        &self,
+        provider: &External,
+        form: &[(&'static str, String)],
+    ) -> impl Future<Output = Option<Tokens>> + Send {
+        async move {
+            let id_token = self.exchange(provider, form).await?;
+            Some(Tokens { id_token: Some(id_token), revocable: None })
+        }
+    }
+
+    /// Posts `form` to the revocation endpoint of an external provider, with the client's secret. `false` tries again later.
+    /// The default cannot, and the token is dropped after some tries.
+    fn revoke_token(
+        &self,
+        _provider: &External,
+        _form: &[(&'static str, zeroize::Zeroizing<String>)],
+    ) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
+
+    /// Commits a sign-in with another provider (`Config::with_provider_sign_in`). `created` says that the account is new: add
+    /// your own row in the same transaction, or refuse. `signed_in.identity` has what the provider said. Its address is no
+    /// key of an account: connect a row that you had for an address only if [`Identity::verified_email`] has it and the row
+    /// has no user yet, and never replace a user ID. For a person who has an account already, refuse with your own code. A
+    /// refusal commits nothing, so the same login can then be linked to that account, after a proof of it. `app` is the request's own
+    /// `app` field, `null` without one. The default gives a new account to [`Hooks::commit_signup`], with the name that
+    /// came with the login, which nobody checked, or with an empty one if [`Hooks::valid_names`] refuses it.
+    ///
+    /// [`Identity::verified_email`]: auth_chad_oidc::Identity::verified_email
+    fn commit_external_sign_in(
+        &self,
+        store: &S,
+        signed_in: &ExternalSignedIn,
+        app: &serde_json::Value,
+        writes: Writes,
+    ) -> impl Future<Output = Result<(), Refusal>> + Send {
+        async move {
+            if !signed_in.created {
+                return Ok(store.commit(writes).await?);
+            }
+            let (user, proved) = (signed_in.user.clone(), signed_in.proved.clone());
+            let name = signed_in.identity.untrusted_name().filter(|name| self.valid_names(None, name));
+            let display_name = name.unwrap_or_default().into();
+            let created = Created { user, display_name, proved, invite: None };
+            self.commit_signup(store, &created, app, writes).await
+        }
+    }
+
+    /// Commits a notification of a provider about the identity of `user` ([`ExternalEvents`]). The writes end the sessions
+    /// of the identity if the person took the permission back or deleted the account at the provider. Add your own, for example
+    /// work that deletes the data that you got from the provider. Called again after a conflict, so do nothing outside the
+    /// commit before it succeeds. An error makes the provider send it again.
+    fn commit_external_event(
+        &self,
+        store: &S,
+        _user: UserId,
+        _event: &ProviderEvent,
+        writes: Writes,
+    ) -> impl Future<Output = Result<(), Refusal>> + Send {
+        async move { Ok(store.commit(writes).await?) }
+    }
+
+    /// Fetches the keys of an external provider from its `jwks_uri`, with a timeout, no redirects, and a limit for the size. The library
+    /// keeps them for an hour, and asks at most once in a minute.
     fn provider_keys(&self, _provider: &External) -> impl Future<Output = Option<KeySet>> + Send {
         std::future::ready(None)
     }
@@ -330,7 +471,12 @@ pub struct SystemClock;
 
 impl Clock for SystemClock {
     fn now(&self) -> UnixTime {
-        UnixTime(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()))
+        self.now_millis().0
+    }
+
+    fn now_millis(&self) -> (UnixTime, u16) {
+        let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        (UnixTime(since.as_secs()), u16::try_from(since.subsec_millis()).unwrap_or(0))
     }
 }
 
@@ -357,6 +503,8 @@ pub struct Paths {
     pub consent: Box<str>,
     /// The page that approves devices. It gets `?user_code=<code>`.
     pub device: Box<str>,
+    /// The page that connects an app with a code, for `Provider::device_flow`. It gets `?user_code=<code>`.
+    pub app_device: Box<str>,
     /// The page that continues after another provider. It gets `?purpose=<purpose>`, or `?error=<code>`.
     pub external: Box<str>,
     /// The audience of bearer tokens that [`ConnectedApp`] accepts.
@@ -374,6 +522,7 @@ pub struct Auth<S, H = NoHooks, C = SystemClock, D = OsDraws, M = (), P = NoPlac
     pub(crate) draws: D,
     pub(crate) provider: Provider,
     pub(crate) external: Vec<External>,
+    pub(crate) external_keys: Vec<external::KeySlot>,
     pub(crate) api_keys: Option<ApiKeys>,
     pub(crate) paths: Paths,
     pub(crate) limit: Option<u32>,
@@ -407,6 +556,7 @@ impl<S: Store> Auth<S> {
             mount: "/auth".into(),
             consent: "/consent".into(),
             device: "/device".into(),
+            app_device: "/connect".into(),
             external: "/".into(),
             audience: config.issuer.as_ref().into(),
             login: "/".into(),
@@ -420,6 +570,7 @@ impl<S: Store> Auth<S> {
             draws: OsDraws,
             provider: Provider::default(),
             external: Vec::new(),
+            external_keys: Vec::new(),
             api_keys: None,
             paths,
             limit: Some(120),
@@ -450,6 +601,7 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             draws: self.draws,
             provider: self.provider,
             external: self.external,
+            external_keys: self.external_keys,
             api_keys: self.api_keys,
             paths: self.paths,
             limit: self.limit,
@@ -479,6 +631,7 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             draws,
             provider: self.provider,
             external: self.external,
+            external_keys: self.external_keys,
             api_keys: self.api_keys,
             paths: self.paths,
             limit: self.limit,
@@ -508,6 +661,7 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             draws: self.draws,
             provider: self.provider,
             external: self.external,
+            external_keys: self.external_keys,
             api_keys: self.api_keys,
             paths: self.paths,
             limit: self.limit,
@@ -538,6 +692,7 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             draws: self.draws,
             provider: self.provider,
             external: self.external,
+            external_keys: self.external_keys,
             api_keys: self.api_keys,
             paths: self.paths,
             limit: self.limit,
@@ -594,9 +749,19 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
         self
     }
 
-    /// Other providers that prove a claim. `page` continues after them.
+    /// The page that connects an app with a code, for `Provider::device_flow`: `/connect` by default. It is another page than
+    /// the one that approves the application's own devices.
+    #[must_use]
+    pub fn with_app_device_page(mut self, page: &str) -> Self {
+        self.paths.app_device = page.into();
+        self
+    }
+
+    /// Other providers that prove a claim. `page` continues after them. `Config::with_provider_sign_in` lets one of them sign
+    /// people in.
     #[must_use]
     pub fn with_external(mut self, providers: Vec<External>, page: &str) -> Self {
+        self.external_keys = providers.iter().map(|_| external::KeySlot::default()).collect();
         self.external = providers;
         self.paths.external = page.into();
         self
@@ -617,20 +782,26 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
     }
 
     /// End-to-end encryption: signup, passkeys, the recovery key and approved user devices carry the envelopes of the
-    /// identity key, and recovery by email or by owners is refused, because it cannot restore the key. See spec 12.
+    /// identity key, and recovery by email or by owners is refused, because it cannot restore the key. Sign-in by email
+    /// link and with another provider are off too. See spec 12.
     /// Needs the `e2ee` feature.
     #[cfg(feature = "e2ee")]
     #[must_use]
-    pub const fn with_e2ee(mut self) -> Self {
+    pub fn with_e2ee(mut self) -> Self {
         self.e2ee = true;
+        self.config.email_links = None;
+        self.config.carry_over = false;
+        self.config.provider_sign_in.clear();
         self
     }
 
     /// Email identity: the identifier of an account is an email address. A person changes it with a mailed code
-    /// (`me/identifier/start`, then `me/identifier`). The mails are queued as `Mail::Code` and `Mail::Known`.
+    /// (`me/identifier/start`, then `me/identifier`). The mails are queued as `Mail::Code` and `Mail::Known`. An invite for an
+    /// address, and the account that it makes, have the lookup key of the address ([`Config::identifier`]).
     #[must_use]
     pub fn with_email_identity(mut self) -> Self {
         self.email = Some(EmailIdentity::default());
+        self.config.email_identity = true;
         self
     }
 
@@ -642,6 +813,7 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             return Err(Error(auth_chad_core::Code::InvalidRequest));
         }
         self.email = Some(EmailIdentity { signup: Some(settings) });
+        self.config.email_identity = true;
         Ok(self)
     }
 
@@ -763,6 +935,7 @@ pub struct Parts<'a, T: Service + ?Sized> {
     pub millis: u16,
     pub tenancy: &'a Tenancy,
     pub placement: &'a T::Placement,
+    pub(crate) external_keys: &'a [external::KeySlot],
     pub(crate) limit: Option<u32>,
     pub(crate) proxies: u8,
     pub(crate) ip_header: Option<&'a axum::http::HeaderName>,
@@ -803,7 +976,7 @@ where
     type Placement = P;
 
     fn auth(&self) -> Parts<'_, Self> {
-        let millis = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.subsec_millis());
+        let (now, millis) = self.clock.now_millis();
         Parts {
             config: &self.config,
             keys: &self.keys,
@@ -811,10 +984,11 @@ where
             hooks: &self.hooks,
             provider: &self.provider,
             external: &self.external,
+            external_keys: &self.external_keys,
             api_keys: self.api_keys.as_ref(),
             paths: &self.paths,
-            now: self.clock.now(),
-            millis: u16::try_from(millis).unwrap_or(0),
+            now,
+            millis,
             tenancy: &self.tenancy,
             placement: &self.placement,
             limit: self.limit,
@@ -832,18 +1006,44 @@ where
     }
 }
 
-struct Sender<'a, A: Service>(&'a A::Hooks);
+struct Sender<'a, A: Service>(&'a A);
 
 impl<A: Service> Mailer for Sender<'_, A> {
-    fn send(&self, mail: Mail<'_>) -> impl Future<Output = bool> + Send {
-        self.0.send(mail)
+    async fn send(&self, mail: Mail<'_>) -> bool {
+        match mail {
+            Mail::App { kind: auth_chad_oidc::EXTERNAL_REVOKE, to, data } => external::revoke(self.0, to, data).await,
+            mail => self.0.auth().hooks.send(mail).await,
+        }
     }
 }
 
-/// Sends the mails that wait. [`work`] calls it.
+/// Most mails in one call of [`deliver`], and most revocations in one call of [`work`]. The next call continues.
+const MAILS: Pass = Pass { limit: 200, secs: u64::MAX, skip_failed: false };
+/// A provider that does not answer takes some seconds for each token, so after a failure its other tokens wait for the
+/// next call. With the 10 seconds of the last hook, the pass takes about 30 seconds at most.
+const REVOCATIONS: Pass = Pass { limit: 20, secs: 20, skip_failed: true };
+
+/// Sends the mails that wait. [`work`] calls it, and revokes the tokens of other providers after it.
 pub async fn deliver<A: Service>(auth: &A) -> Result<u32, Error> {
-    let p = auth.auth();
-    auth_chad_recovery::deliver(p.store, &Sender::<A>(p.hooks), &Now(auth)).await
+    let mails = |kind: &str| kind != auth_chad_oidc::EXTERNAL_REVOKE;
+    deliver_pass(auth.auth().store, &Sender(auth), &Now(auth), mails, MAILS).await
+}
+
+async fn revoke<A: Service>(auth: &A) -> Result<u32, Error> {
+    let tokens = |kind: &str| kind == auth_chad_oidc::EXTERNAL_REVOKE;
+    deliver_pass(auth.auth().store, &Sender(auth), &Now(auth), tokens, REVOCATIONS).await
+}
+
+/// How often a handler decides again when [`committed`] gives `None`. Each time, another commit succeeded.
+pub(crate) const DECISIONS: usize = 32;
+
+/// Commits a decision. `None` after a conflict: decide again, from what is in the store then.
+pub(crate) async fn committed<T>(store: &impl Store, made: Decision<T>) -> Result<Option<T>, Error> {
+    match store.commit(made.writes).await {
+        Ok(()) => Ok(Some(made.out)),
+        Err(CommitError::Backend) => Err(Code::Backend.into()),
+        Err(CommitError::Duplicate(_) | CommitError::Stale(_)) => Ok(None),
+    }
 }
 
 /// The clock of a running [`Auth`], read again for each use.
@@ -866,8 +1066,9 @@ pub struct Worked {
     pub places: Done,
 }
 
-/// The background work of auth: removes expired rows, sends mails that wait, and runs the work of places. Call it
-/// every few seconds from a worker, or from a task in the web process. Any number of processes can call it at once.
+/// The background work of auth: removes expired rows, sends mails that wait, runs the work of places, and revokes the
+/// tokens of other providers that wait. Call it every few seconds from a worker, or from a task in the web process. Any
+/// number of processes can call it at once.
 pub async fn work<A: Service>(auth: &A) -> Result<Worked, Error> {
     let p = auth.auth();
     let mut pruned = 0;
@@ -879,7 +1080,9 @@ pub async fn work<A: Service>(auth: &A) -> Result<Worked, Error> {
         }
     }
     let mailed = deliver(auth).await?;
-    let places = run_places(auth).await?;
+    let places = run_places(auth).await;
+    revoke(auth).await?;
+    let places = places?;
     Ok(Worked { pruned, mailed, places })
 }
 

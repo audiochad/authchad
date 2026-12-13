@@ -577,3 +577,45 @@ fn suites_counts_without_rows() {
         task(&ctx, "auth_chad:suites", &[]).await.unwrap();
     });
 }
+
+#[test]
+fn an_email_link_connects_the_row_from_before() {
+    with_app(|s, ctx| async move {
+        let old = users::ActiveModel {
+            name: Set("Old".into()),
+            email: Set(Some("old@example.com".into())),
+            password_hash: Set(Some("unused".into())),
+            ..Default::default()
+        };
+        let old = old.insert(&ctx.db).await.unwrap();
+        let mut states = Vec::new();
+        for address in ["nobody@example.com", "Old@Example.com"] {
+            let asked = s.call("POST", "/auth/sign-in/email", "", json!({ "address": address })).await;
+            assert_eq!((asked.status, &asked.body["minutes"]), (StatusCode::OK, &json!(10)));
+            states.push(asked.body["state"].clone());
+        }
+        let mut tasks = loco_rs::task::Tasks::default();
+        <App as loco_rs::app::Hooks>::register_tasks(&mut tasks);
+        let mut messages = Vec::new();
+        for _ in 0..200 {
+            tasks.run(&ctx, "auth_work", &loco_rs::task::Vars::default()).await.unwrap();
+            messages = ctx.mailer.as_ref().unwrap().deliveries().messages;
+            if !messages.is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(messages.len(), 1, "only a person with a row gets a mail");
+        let (_, after) = messages[0].split_once("Or type ").unwrap();
+        let body = json!({ "state": states[1], "code": after.get(..8).unwrap() });
+        let signed_in = s.call("POST", "/auth/sign-in/email/finish", "", body).await;
+        assert_eq!(signed_in.status, StatusCode::OK, "{}", signed_in.body);
+        let cookie = signed_in.cookie.unwrap();
+        assert_eq!(s.call("GET", "/secret", &cookie, Value::Null).await.body, "hello Old");
+        let row = users::Entity::find_by_id(old.id).one(&ctx.db).await.unwrap().unwrap();
+        assert!(row.pid.is_some() && row.password_hash.is_none());
+        assert_eq!((users::Entity::find().count(&ctx.db).await.unwrap(), auth_users(&ctx).await), (1, 1));
+        let strict = s.call("POST", "/danger", &cookie, Value::Null).await;
+        assert_eq!(strict.body["error"], "step_up_required");
+    });
+}

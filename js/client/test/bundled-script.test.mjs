@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
-import { b64, parseRecoveryKey, unb64 } from "../dist/index.js";
+import { b64, linkWarning, parseRecoveryKey, unb64 } from "../dist/index.js";
 import { recoveryMessage, recoveryVerifier, recoveryVerifierMldsa, upgradeMessage } from "../dist/recovery.js";
 
 const script = await import("../../../rust/adapters/axum/js/auth-chad.js");
@@ -100,5 +100,34 @@ test("the proof and the verifier come before the passkey prompt", async () => {
     assert.ok(seen["POST signup/finish"].recovery_verifier_mldsa);
   } finally {
     navigator.credentials.create = create;
+  }
+});
+
+test("a proof goes in the header of its kind, and a login that proves nothing keeps the browser here", async () => {
+  assert.deepEqual(script.proofHeaders(), {});
+  assert.deepEqual(script.proofHeaders({ state: "s", code: "ab cd" }), { "email-proof": "s:abcd" });
+  assert.deepEqual(script.proofHeaders({ external: true }), { "external-proof": "cookie" });
+  assert.deepEqual(script.proofHeaders({ state: "s", code: "x", external: true }), { "email-proof": "s:x", "external-proof": "cookie" });
+  const went = [];
+  globalThis.location = { assign: (to) => went.push(to) };
+  serve({ "POST external/apple/start": { redirect: "https://idp.example/go", proves: false } });
+  assert.equal(await script.confirmWithProvider("apple", "delete_account"), false);
+  assert.deepEqual(went, []);
+  assert.equal(await script.confirmWithProvider("apple", "delete_account", { anyway: true }), true);
+  assert.deepEqual(went, ["https://idp.example/go"]);
+});
+
+test("the script mails the details of a key or a consent", async () => {
+  const seen = serve({ "POST confirm/email": { state: "a.b", minutes: 10 } });
+  await script.confirmApiKey({ name: "deploy", scopes: ["write"], days: 1 });
+  assert.deepEqual(seen["POST confirm/email"], { api_key: { name: "deploy", scopes: ["write"], lifetime: 86400 } });
+  await script.confirmConsent({ request: "r1", scopes: ["write"] });
+  assert.deepEqual(seen["POST confirm/email"], { connect_app: { request: "r1", scopes: ["write"] } });
+});
+
+test("the script warns before a link as the client does", () => {
+  for (const [email, relay, address] of [["a@example.com", false, "A@example.com "], ["a@example.com", false, "b@example.com"], [null, false, "a@example.com"], ["x@privaterelay.appleid.com", true, "a@example.com"]]) {
+    const ours = linkWarning({ provider: "apple", email, privateRelay: relay, link: "n" }, address);
+    assert.equal(script.linkWarning({ provider: "apple", email, private_relay: relay, link: "n" }, address), ours);
   }
 });

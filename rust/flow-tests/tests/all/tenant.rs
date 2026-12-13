@@ -424,3 +424,24 @@ async fn renewed_root(w: &World, p: &Person) -> String {
     let proof = proof(w, &p.key, None);
     attempt(w, session::renew(&w.ctx(), &w.store, &mut w.draws(), &p.opened.token, &proof).await).await.unwrap().token
 }
+
+#[test]
+fn with_email_identity_an_invite_into_a_tenant_has_the_lookup_key() {
+    block_on(async {
+        let mut w = World::default();
+        let jane = Person::join(&w, 1, "jane@example.com").await;
+        let owner = Person::join(&w, 2, "owner@example.com").await;
+        let t = acme(&w, &owner).await;
+        let invite =
+            |w: &World| signup::create_invite(&w.ctx_in(t), &mut w.draws(), None, Some("Jane@Example.com"), "");
+        let before = done(&w, invite(&w)).await;
+        let who = jane.who(&w).await.unwrap();
+        let accept = async |w: &World, token: &str| {
+            tenant::accept(&w.ctx_in(t), &w.store, &mut w.draws(), &who, token).await.map(|_| ())
+        };
+        assert_eq!(code(accept(&w, &before.token).await), Some(Code::Forbidden), "without it, text is text");
+        w.config.email_identity = true;
+        let made = done(&w, invite(&w)).await;
+        assert!(accept(&w, &before.token).await.is_ok() && accept(&w, &made.token).await.is_ok());
+    });
+}

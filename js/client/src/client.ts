@@ -4,7 +4,7 @@ import { AuthError, refusal } from "./errors.js";
 import { type DeviceSuite, deviceFingerprint } from "./fingerprint.js";
 import { browserPasskeys, type CreationOptions, type Passkeys, type RequestOptions } from "./passkeys.js";
 import { compositeProof, newRecoveryKeyBytes, parseRecoveryKey, recoveryKeyText, recoveryMessage, recoveryVerifier, recoveryVerifierMldsa, upgradeMessage } from "./recovery.js";
-import { type KeyValueStore, memoryStore } from "./store.js";
+import { type KeyValueStore, memoryStore, update } from "./store.js";
 
 /** How the browser proves its session (spec 04). */
 export type Binding = "cookie" | "dpop";
@@ -35,6 +35,9 @@ export interface Session {
   session: string;
   /** Seconds until the access token (`dpop`) or the cookie ends. */
   expiresIn: number;
+  /** After a sign-in by email link that should link a login at another provider: `linked`, or the code of the refusal
+   * (`taken`, `step_up_required`, `ceremony_invalid`). */
+  link?: string;
 }
 
 /** The logged-in user, as `GET /session` answers. */
@@ -44,6 +47,8 @@ export interface Me {
   session: string | null;
   /** When the user last used a passkey in this session. */
   provedAt: number | null;
+  /** How the session was opened; `null` for a device, a view, and a server from before this field. */
+  method: SessionMethod | null;
   /** Someone views as this user: show it on every page. */
   view?: { by: string; readOnly: boolean };
 }
@@ -84,7 +89,11 @@ export interface SessionRow {
   renewed: number;
   current: boolean;
   view: boolean;
+  /** `null` for a view, and from a server from before this field. */
+  method: SessionMethod | null;
   passkey?: string;
+  /** The provider that signed the person in, with the method `external`. */
+  provider?: string;
 }
 
 /** A device request, as the approving person sees it. `fingerprint` comes from the device's keys, computed here. */
@@ -121,7 +130,119 @@ export interface DeviceRow {
 export interface CodeSent {
   state: string;
   minutes: number;
+  /** In a native app: the login at another provider that now waits for this mail. It replaces the one that it had. */
+  identity?: string;
 }
+
+/** A login at another provider that waits in this browser for a sign-in by email link. */
+export interface WaitingLogin {
+  provider: string | null;
+  /** The address, if the provider calls it verified. Show it, and fill the address field with it unless the person types
+   * another one. */
+  email: string | null;
+  privateRelay: boolean;
+  /** Its name: send it if the person agrees to link it. */
+  link: string;
+}
+
+/** Why the page must warn before the person agrees to link a login that waits. */
+export type LinkWarning = "private_relay" | "no_address" | "other_address";
+
+/** The warning for the question "link this account?", or `null`. A session at the provider in this browser can be of
+ * somebody else, and linking it gives them the account. `private_relay`: Apple hides the address, so the person cannot see
+ * whose account it is. `no_address`: the provider verified no address. `other_address`: the address of the account that
+ * the mail opens is not the provider's. Show the provider's address, the warning, and a way to sign in without the link. */
+export function linkWarning(waiting: WaitingLogin, address: string): LinkWarning | null {
+  if (waiting.privateRelay) return "private_relay";
+  if (!waiting.email) return "no_address";
+  const same = (a: string) => a.trim().toLowerCase();
+  return same(waiting.email) === same(address) ? null : "other_address";
+}
+
+/** The login to link in a sign-in by email link: `link` of {@link WaitingLogin} in a browser, the `identity` of
+ * {@link AuthClient.providerToken} in a native app. Send it only after the person agreed. */
+export interface LinkLogin {
+  link?: string;
+  identity?: string;
+}
+
+/** The code of a mail that {@link AuthClient.confirmByEmail} sent, with its state. It confirms one action, once. */
+export interface EmailProof {
+  state: string;
+  code: string;
+}
+
+/** A new login at another provider that confirms one action, once. `true` after {@link AuthClient.confirmWithProvider}: the
+ * browser has it in a cookie. In a native app: the identity of {@link AuthClient.providerToken}. It can go with an
+ * emailed proof, so that the action also revokes the permission at the provider. */
+export interface ProviderProof extends Partial<EmailProof> {
+  external: true | string;
+}
+
+/** The name of an action with its details, for {@link AuthClient.confirmByEmail} and {@link AuthClient.confirmWithProvider}:
+ * the proof then confirms only these details. `kind`, `_`, and 32 hexadecimal digits of SHA-256 of `kind` and the parts,
+ * each after a line feed. */
+export async function actionFor(kind: string, parts: string[]): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode([kind, ...parts].join("\n")));
+  return `${kind}_${[...new Uint8Array(digest).slice(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+}
+
+/** ASCII whitespace (spec 04): space, tab, line feed, form feed and carriage return. Other whitespace is a character. */
+const ASCII_EDGES = /^[\t\n\f\r ]+|[\t\n\f\r ]+$/g;
+const utf8 = new TextEncoder();
+
+/** The order of UTF-8 bytes, as Rust sorts: the UTF-16 order of `sort()` differs above U+FFFF. */
+function utf8Order(a: string, b: string): number {
+  const [x, y] = [utf8.encode(a), utf8.encode(b)];
+  for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i]! - y[i]!;
+  return x.length - y.length;
+}
+
+const sortedScopes = (scopes: string[]) => [...new Set(scopes)].sort(utf8Order).join(" ");
+
+/** The action that a person without a passkey confirms for a new API key. */
+export function apiKeyAction(ask: { name: string; scopes: string[]; days: number }): Promise<string> {
+  return actionFor("api_key", [ask.name.replace(ASCII_EDGES, ""), sortedScopes(ask.scopes), String(ask.days * 86400)]);
+}
+
+/** The action that a person without a passkey confirms for a consent with write scopes: `request` is the ID of the consent
+ * page. `scopes` are the ones that the person grants. */
+export function consentAction(request: string, scopes: string[]): Promise<string> {
+  return actionFor("connect_app", [request, sortedScopes(scopes)]);
+}
+
+/** {@link consentAction} for a device code, in any spelling: without `-` and ASCII whitespace, in capital letters. A text
+ * that is then no user code fails with `malformed`. */
+export async function deviceConsentAction(userCode: string, scopes: string[]): Promise<string> {
+  const code = userCode.replace(/[-\t\n\f\r ]/g, "").replace(/[a-z]/g, (c) => c.toUpperCase());
+  if (!/^[BCDFGHJKLMNPQRSTVWXZ]{8}$/.test(code)) throw new AuthError("malformed");
+  return consentAction(code, scopes);
+}
+
+/** The headers that carry a proof, for {@link AuthClient.fetch} to the application's own route. */
+export function proofHeaders(proof?: EmailProof | ProviderProof): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (proof?.state !== undefined && proof.code !== undefined) headers["email-proof"] = `${proof.state}:${proof.code.replace(/[^0-9A-Za-z]/g, "")}`;
+  if (proof && "external" in proof) headers["external-proof"] = proof.external === true ? "cookie" : proof.external;
+  return headers;
+}
+
+/** What a login at another provider is for. `confirm` needs the action. */
+export type ProviderPurpose = "signup" | "link" | "refresh" | "sign_in" | "confirm";
+
+/** An identity at another provider that is linked to the account. */
+export interface ExternalRow {
+  /** The provider's word in the configuration, or `null` if it is not there any more. */
+  provider: string | null;
+  issuer: string;
+  subject: string;
+  email: string | null;
+  linked: number;
+  signsIn: boolean;
+}
+
+/** How a person opened a session. */
+export type SessionMethod = "passkey" | "email_link" | "external" | "carried_over";
 
 export type Json = Record<string, unknown>;
 
@@ -132,10 +253,15 @@ export interface SessionBody {
   access_token?: string;
   expires_in: number;
   envelope?: Json;
+  link?: string;
 }
 
 /** A token is renewed when it ends within this many seconds. */
 const RENEW_MARGIN = 30;
+
+/** A token is renewed at most this many times for one call: once more after `conflict`, or with a token that another
+ * part of the application saved. */
+const RENEW_TRIES = 2;
 
 interface Saved {
   keys: CryptoKeyPair;
@@ -143,7 +269,24 @@ interface Saved {
   iv: Bytes;
   token: ArrayBuffer;
   expires: number;
+  /** The account and the session of the token. A value from before these fields has neither. */
+  user?: string;
+  session?: string;
 }
+
+/** A session that the store holds, with its token in clear. */
+interface Stored {
+  keys: CryptoKeyPair;
+  token: string;
+  expires: number;
+  user: string | undefined;
+  session: string | undefined;
+  /** The IV of the stored value: each save draws a new one, so the same IV means that nobody saved since. */
+  iv: Bytes;
+}
+
+const sameBytes = (a: unknown, b: unknown) =>
+  a instanceof Uint8Array && b instanceof Uint8Array && a.length === b.length && a.every((x, i) => x === b[i]);
 
 type Body = BodyInit | null | undefined;
 
@@ -152,7 +295,9 @@ const pageOrigin = () => (typeof location === "undefined" ? undefined : location
 
 function session(b: SessionBody): Session {
   if (typeof b?.user !== "string" || typeof b.session !== "string") throw new AuthError("malformed");
-  return { user: b.user, session: b.session, expiresIn: b.expires_in };
+  const out: Session = { user: b.user, session: b.session, expiresIn: b.expires_in };
+  if (typeof b.link === "string") out.link = b.link;
+  return out;
 }
 
 /** One person's connection to one authchad server, from a browser. */
@@ -168,8 +313,14 @@ export class AuthClient {
   readonly #fetch: typeof fetch;
   #keys: CryptoKeyPair | undefined;
   #token: { value: string; expires: number } | undefined;
+  /** The account and the session of `#token`. */
+  #owner: { user: string | undefined; session: string | undefined } | undefined;
   #nonce: string | undefined;
   #loaded: Promise<void> | undefined;
+  /** The renewal that runs now: other callers wait for it. */
+  #renewing: Promise<void> | undefined;
+  /** The IV of the stored value that this client read or saved last. */
+  #iv: Bytes | undefined;
 
   constructor(config: ClientConfig = {}) {
     const origin = config.baseUrl ?? pageOrigin();
@@ -195,35 +346,92 @@ export class AuthClient {
   async #load(): Promise<void> {
     if (this.binding !== "dpop") return;
     this.#loaded ??= (async () => {
-      const saved = (await this.store.get(this.storageKey("session")).catch(() => undefined)) as Saved | undefined;
-      if (saved?.keys && saved.wrap) {
-        try {
-          const token = await crypto.subtle.decrypt({ name: "AES-GCM", iv: saved.iv }, saved.wrap, saved.token);
-          this.#keys = saved.keys;
-          this.#token = { value: new TextDecoder().decode(token), expires: saved.expires };
-        } catch {
-          await this.store.delete(this.storageKey("session")).catch(() => undefined);
-        }
-      }
+      const stored = await this.#stored();
+      if (stored === null) await this.store.delete(this.storageKey("session")).catch(() => undefined);
+      if (stored) this.#use(stored);
     })();
     return this.#loaded;
   }
 
-  async #save(): Promise<void> {
-    if (!this.#keys || !this.#token) return;
+  /** The session in the store: `undefined` if there is none, `null` if its token does not open. */
+  async #stored(): Promise<Stored | null | undefined> {
+    return this.#open(await this.store.get(this.storageKey("session")).catch(() => undefined));
+  }
+
+  async #open(value: unknown): Promise<Stored | null | undefined> {
+    const saved = value as Saved | undefined;
+    if (!saved?.keys || !saved.wrap) return undefined;
+    try {
+      const token = await crypto.subtle.decrypt({ name: "AES-GCM", iv: saved.iv }, saved.wrap, saved.token);
+      return { keys: saved.keys, token: new TextDecoder().decode(token), expires: saved.expires, user: saved.user, session: saved.session, iv: saved.iv };
+    } catch {
+      return null;
+    }
+  }
+
+  #use(stored: Stored): void {
+    this.#keys = stored.keys;
+    this.#token = { value: stored.token, expires: stored.expires };
+    this.#owner = { user: stored.user, session: stored.session };
+    this.#iv = stored.iv;
+  }
+
+  /** Saves the session. `guarded`, for a renewal: the save happens in one step with a read of the store, and only if
+   * the store holds no session of another account or another session (spec 04). The answer is `false` if it did not
+   * save. */
+  async #save(guarded = false): Promise<boolean> {
+    if (!this.#keys || !this.#token) return false;
     const wrap = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
     const iv = random(12);
     const token = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, wrap, new TextEncoder().encode(this.#token.value));
-    const saved: Saved = { keys: this.#keys, wrap, iv, token, expires: this.#token.expires };
-    await this.store.set(this.storageKey("session"), saved).catch(() => undefined);
+    const owner = this.#owner;
+    const saved: Saved = { keys: this.#keys, wrap, iv, token, expires: this.#token.expires, user: owner?.user, session: owner?.session };
+    const [seen, key] = [this.#iv, this.storageKey("session")];
+    const mine = (current: unknown) => {
+      const c = current as Partial<Saved> | undefined;
+      if (!c?.keys || !c.wrap || sameBytes(c.iv, seen)) return true;
+      return c.user !== undefined && c.user === owner?.user && c.session === owner?.session;
+    };
+    const wrote = await update(this.store, key, (current) => (!guarded || mine(current) ? saved : undefined)).catch(() => !guarded);
+    if (wrote) this.#iv = iv;
+    return wrote;
   }
 
-  /** Forgets the session, and an identity that the e2ee entry point saved in the same store. */
-  async #forget(): Promise<void> {
+  /** Reads the store again before a renewal or a forget, because other parts of the application share it (spec 04).
+   * A newer token of this account replaces this client's token: the answer is then `true`. A session of another account
+   * ends this client's session without a change to the store, with `unauthenticated`. */
+  async #reread(): Promise<boolean> {
+    const [mine, owner] = [this.#token, this.#owner];
+    if (this.binding !== "dpop" || !mine || !owner) return false;
+    const stored = await this.#stored();
+    if (!stored || stored.token === mine.value) return false;
+    if (stored.user === undefined || stored.user !== owner.user) {
+      this.#drop();
+      throw new AuthError("unauthenticated", 401);
+    }
+    if (stored.session === owner.session && stored.expires < mine.expires) return false;
+    this.#use(stored);
+    return true;
+  }
+
+  #drop(): void {
     this.#token = undefined;
     this.#keys = undefined;
-    await this.store.delete(this.storageKey("session")).catch(() => undefined);
-    await this.store.delete(this.storageKey("identity")).catch(() => undefined);
+    this.#owner = undefined;
+  }
+
+  /** Forgets the session, and an identity that the e2ee entry point saved in the same store. Another session in the
+   * store, which another part of the application saved, stays. */
+  async #forget(): Promise<void> {
+    const [token, session] = [this.#token?.value, this.#owner?.session];
+    this.#drop();
+    const key = this.storageKey("session");
+    const value = (await this.store.get(key).catch(() => undefined)) as Saved | undefined;
+    const stored = await this.#open(value);
+    if (stored && stored.token !== token && (stored.session === undefined || stored.session !== session)) return;
+    const unchanged = (current: unknown) => current === undefined || sameBytes((current as Partial<Saved>).iv, value?.iv);
+    const deleted = await update(this.store, key, (current) => (unchanged(current) ? null : undefined)).catch(() => false);
+    if (deleted) await this.store.delete(this.storageKey("identity")).catch(() => undefined);
   }
 
   /** The URL of a path or URL on the server's origin. Another origin is refused, so that no token or cookie goes
@@ -266,22 +474,57 @@ export class AuthClient {
     }
   }
 
-  async #renew(): Promise<void> {
+  /** Replaces the token `stale`: the token that ends soon, or the one that the server refused. One renewal runs at a
+   * time; a caller that comes during one waits for it. */
+  #renew(stale: string | undefined): Promise<void> {
+    this.#renewing ??= this.#renewal(stale).finally(() => (this.#renewing = undefined));
+    return this.#renewing;
+  }
+
+  /** `shared`: the renewal reads the store and saves its token there. Without it, for the end of this client's own
+   * session, the new token stays in this client. */
+  async #renewal(stale: string | undefined, shared = true): Promise<void> {
+    await this.#load();
+    if (shared) await this.#reread();
+    for (let tries = 0; ; tries++) {
+      const token = this.#token?.value;
+      if (!token) throw new AuthError("unauthenticated", 401);
+      if (token !== stale && this.#token!.expires > now() + RENEW_MARGIN) return;
+      if (tries === RENEW_TRIES) throw new AuthError("unauthenticated", 401);
+      const res = await this.#send("POST", this.mount + "/session", { token });
+      if (res.ok) {
+        const body = (await res.json().catch(() => null)) as SessionBody;
+        const renewed = session(body);
+        if (typeof body.access_token !== "string") throw new AuthError("malformed");
+        this.#token = { value: body.access_token, expires: now() + body.expires_in };
+        this.#owner = { user: renewed.user, session: renewed.session };
+        if (shared && !(await this.#save(true))) await this.#reread();
+        return;
+      }
+      if (res.status === 401 || res.status === 403) {
+        if (shared && (await this.#reread())) continue;
+        if (shared) await this.#forget();
+        throw new AuthError("unauthenticated", res.status);
+      }
+      if (res.status !== 409 || (await code(res)) !== "conflict" || tries + 1 === RENEW_TRIES) throw await refusal(res);
+      if (shared) await this.#reread();
+    }
+  }
+
+  /** Ends this client's own session at the server with `DELETE` on `path`, with the token that this client holds. It
+   * neither reads nor writes the store: another part of the application may have saved another session there. */
+  async #end(path: string): Promise<void> {
+    if (this.binding === "cookie") return void (await this.call("DELETE", path));
     await this.#load();
     const token = this.#token?.value;
     if (!token) throw new AuthError("unauthenticated", 401);
-    const res = await this.#send("POST", this.mount + "/session", { token });
-    if (res.status === 401 || res.status === 403) {
-      await this.#forget();
-      throw new AuthError("unauthenticated", res.status);
-    }
-    if (!res.ok) throw await refusal(res);
-    await this.adopt((await res.json().catch(() => null)) as SessionBody);
+    if (this.#token!.expires <= now() + RENEW_MARGIN) await this.#renewal(token, false).catch(() => undefined);
+    await answer(await this.#send("DELETE", this.mount + path, { token: this.#token?.value ?? token }));
   }
 
   async #current(): Promise<string> {
     await this.#load();
-    if (!this.#token || this.#token.expires <= now() + RENEW_MARGIN) await this.#renew();
+    if (!this.#token || this.#token.expires <= now() + RENEW_MARGIN) await this.#renew(this.#token?.value);
     if (!this.#token) throw new AuthError("unauthenticated", 401);
     return this.#token.value;
   }
@@ -292,6 +535,7 @@ export class AuthClient {
     if (this.binding === "dpop") {
       if (typeof body.access_token !== "string") throw new AuthError("malformed");
       this.#token = { value: body.access_token, expires: now() + body.expires_in };
+      this.#owner = { user: opened.user, session: opened.session };
       await this.#save();
     }
     return opened;
@@ -314,19 +558,20 @@ export class AuthClient {
     if (this.binding === "cookie") {
       return this.#transport(this.#url(path).href, { ...init, method, credentials: init.credentials ?? "same-origin" });
     }
-    const send = async () => this.#send(method, path, { headers: init.headers ?? {}, body: init.body, token: await this.#current() });
-    const res = await send();
+    const send = (token: string) => this.#send(method, path, { headers: init.headers ?? {}, body: init.body, token });
+    const token = await this.#current();
+    const res = await send(token);
     if (res.status !== 401 || (await code(res)) === "step_up_required") return res;
-    await this.#renew();
-    return send();
+    await this.#renew(token);
+    return send(await this.#current());
   }
 
   /** An authorized call to the account API: `path` is below the mount, for example `/sessions`. The answer is its JSON,
    * or `null` for an empty answer. A refusal throws an {@link AuthError}. */
-  async call<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
-    const init: RequestInit = { method };
+  async call<T = unknown>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<T> {
+    const init: RequestInit = { method, headers };
     if (body !== undefined) {
-      init.headers = { "content-type": "application/json" };
+      init.headers = { ...headers, "content-type": "application/json" };
       init.body = JSON.stringify(body);
     }
     return answer<T>(await this.fetch(this.mount + path, init));
@@ -348,17 +593,19 @@ export class AuthClient {
     const options = await this.publicCall<CreationOptions & { recovery_key?: boolean; namespace?: string }>("POST", "/signup/start", start);
     const made = await this.passkeys.create(options);
     const body: Json = { ceremony: options.ceremony, credential: made.credential, app: ask.app ?? null, tenant: ask.tenant };
-    let recoveryKey: string | undefined;
-    if (options.recovery_key) {
-      const namespace = options.namespace ?? this.namespace;
-      if (!namespace) throw new AuthError("malformed");
-      const key = newRecoveryKeyBytes();
-      body.recovery_verifier = await recoveryVerifier(namespace, key);
-      body.recovery_verifier_mldsa = await recoveryVerifierMldsa(namespace, key);
-      recoveryKey = await recoveryKeyText(key);
-    }
+    const recoveryKey = options.recovery_key ? await this.#addRecoveryKey(body, options.namespace) : undefined;
     const opened = await this.adopt(await this.publicCall<SessionBody>("POST", "/signup/finish", body));
     return recoveryKey === undefined ? { session: opened } : { session: opened, recoveryKey };
+  }
+
+  /** Puts the verifiers of a new recovery key into `body`, and returns the key's text. */
+  async #addRecoveryKey(body: Json, named?: string): Promise<string> {
+    const namespace = named ?? this.namespace;
+    if (!namespace) throw new AuthError("malformed");
+    const key = newRecoveryKeyBytes();
+    body.recovery_verifier = await recoveryVerifier(namespace, key);
+    body.recovery_verifier_mldsa = await recoveryVerifierMldsa(namespace, key);
+    return recoveryKeyText(key);
   }
 
   /** Logs in with a passkey. Call it from a click. The login page asks for no name: the passkey knows the account. */
@@ -392,8 +639,8 @@ export class AuthClient {
   async session(): Promise<Me | null> {
     if (!(await this.hasSession())) return null;
     try {
-      const me = await this.call<{ user: string; tenant: string; session: string | null; proved_at: number | null; view?: { by: string; read_only: boolean } }>("GET", "/session");
-      const out: Me = { user: me.user, tenant: me.tenant, session: me.session, provedAt: me.proved_at };
+      const me = await this.call<{ user: string; tenant: string; session: string | null; proved_at: number | null; method?: SessionMethod | null; view?: { by: string; read_only: boolean } }>("GET", "/session");
+      const out: Me = { user: me.user, tenant: me.tenant, session: me.session, provedAt: me.proved_at, method: me.method ?? null };
       if (me.view) out.view = { by: me.view.by, readOnly: me.view.read_only };
       return out;
     } catch (e) {
@@ -405,7 +652,7 @@ export class AuthClient {
   /** Ends this session. */
   async logout(): Promise<void> {
     try {
-      await this.call("DELETE", "/session");
+      await this.#end("/session");
     } finally {
       await this.#forget();
     }
@@ -414,7 +661,7 @@ export class AuthClient {
   /** Ends every session, token, connected-app grant and API key of the user. */
   async logoutEverywhere(): Promise<void> {
     try {
-      await this.call("DELETE", "/sessions");
+      await this.#end("/sessions");
     } finally {
       await this.#forget();
     }
@@ -423,8 +670,9 @@ export class AuthClient {
   async sessions(): Promise<SessionRow[]> {
     const rows = await this.call<Array<SessionRow & Json>>("GET", "/sessions");
     return rows.map((r) => {
-      const row: SessionRow = { id: r.id, tenant: r.tenant, kind: r.kind, created: r.created, renewed: r.renewed, current: r.current, view: r.view };
+      const row: SessionRow = { id: r.id, tenant: r.tenant, kind: r.kind, created: r.created, renewed: r.renewed, current: r.current, view: r.view, method: r.method ?? null };
       if (r.passkey) row.passkey = r.passkey;
+      if (r.provider) row.provider = r.provider;
       return row;
     });
   }
@@ -439,11 +687,17 @@ export class AuthClient {
   }
 
   /** Adds a passkey. Call it from a click. Needs a fresh login: call {@link stepUp} from an earlier click, because a
-   * browser may refuse a second prompt from one click. */
-  async addPasskey(names: { userName: string; displayName: string }): Promise<void> {
-    const options = await this.call<CreationOptions>("POST", "/passkeys/start", { user_name: names.userName, display_name: names.displayName });
+   * browser may refuse a second prompt from one click. The first passkey of an account takes the `proof` of
+   * {@link confirmByEmail} or {@link confirmWithProvider} with the action `add_passkey` instead, and a new session replaces
+   * this one. Its answer has `recoveryKey` when the server's policy needs one: show it once. */
+  async addPasskey(names: { userName: string; displayName: string; proof?: EmailProof | ProviderProof }): Promise<{ recoveryKey?: string }> {
+    const options = await this.call<CreationOptions & { recovery_key?: boolean; namespace?: string }>("POST", "/passkeys/start", { user_name: names.userName, display_name: names.displayName }, proofHeaders(names.proof));
     const made = await this.passkeys.create(options);
-    await this.call("POST", "/passkeys", { ceremony: options.ceremony, credential: made.credential });
+    const body: Json = { ceremony: options.ceremony, credential: made.credential };
+    const recoveryKey = options.recovery_key ? await this.#addRecoveryKey(body, options.namespace) : undefined;
+    const opened = await this.call<SessionBody | null>("POST", "/passkeys", body);
+    if (opened) await this.adopt(opened);
+    return recoveryKey === undefined ? {} : { recoveryKey };
   }
 
   /** Removes a passkey by its ID from {@link passkeyList}. Needs a fresh login. */
@@ -572,6 +826,120 @@ export class AuthClient {
     return this.publicCall("POST", "/signup/code", { state, code });
   }
 
+  // ---- email links ----
+
+  /** Asks for a mail with a link and a code that sign in without a passkey, if the server has this. The answer is the
+   * same for every address. Keep the `state`, for example in `localStorage`. `login` names a login at another provider
+   * that waits here, if the person wants to link it; without it, a login that waits in the browser ends. In a native app,
+   * keep the `identity` of the answer for the sign-in. */
+  signInByEmail(address: string, login: LinkLogin = {}): Promise<CodeSent> {
+    return this.publicCall("POST", "/sign-in/email", { address, ...login });
+  }
+
+  /** The masked address that a link was mailed to, for example `j•••@example.com`, while the server has
+   * `EmailLinks::confirm_by_press`. It uses nothing up, so the page of the link may call it when it opens. An unknown,
+   * used or expired link is `ceremony_invalid`; without the setting, `not_found`. */
+  async peekLink(token: string): Promise<string> {
+    return (await this.publicCall<{ address: string }>("POST", "/sign-in/email/peek", { token })).address;
+  }
+
+  /** Uses the link's token. Call it from a click, not when the page opens: mail scanners open links. `state` shows that
+   * this browser asked. Without it, and after `unconfirmed`, let the person type the `address`; never take it from the
+   * link, because the typed address is what stops a link of somebody else's account. With `confirm_by_press`, another
+   * browser shows the address of {@link peekLink} with a button and sends the token alone: say "Only continue if you
+   * asked to sign in". `link` or `identity`: the person agreed to link that login. The session's `link` says if it
+   * worked. */
+  async signInWithLink(ask: { token: string; state?: string; address?: string; app?: unknown } & LinkLogin): Promise<Session> {
+    return this.adopt(await this.publicCall<SessionBody>("POST", "/sign-in/email/finish", { ...ask, app: ask.app ?? null }));
+  }
+
+  /** Uses the code of the mail, in the client that asked for it. A wrong code uses the state up. */
+  async signInWithCode(ask: { state: string; code: string; app?: unknown } & LinkLogin): Promise<Session> {
+    return this.adopt(await this.publicCall<SessionBody>("POST", "/sign-in/email/finish", { ...ask, app: ask.app ?? null }));
+  }
+
+  /** The login at another provider that waits in this browser for a sign-in by email link, or `null`. For the binding
+   * `cookie`: a native app has the identity itself. */
+  async waitingLogin(): Promise<WaitingLogin | null> {
+    const w = await this.publicCall<{ provider: string | null; email: string | null; private_relay?: boolean; link: string } | null>("GET", "/external/waiting");
+    return w && { provider: w.provider, email: w.email, privateRelay: w.private_relay === true, link: w.link };
+  }
+
+  /** Mails a code that confirms one named action of this session, for a person without a passkey. An account with a
+   * passkey is refused with `step_up_required`: use {@link stepUp}. Send the code with {@link proofHeaders}. */
+  confirmByEmail(action: string): Promise<CodeSent> {
+    return this.call("POST", "/confirm/email", { action });
+  }
+
+  /** {@link confirmByEmail} for a new API key: the mail names the key and its scopes. Send the code to {@link newApiKey}. */
+  confirmApiKey(ask: { name: string; scopes: string[]; days: number }): Promise<CodeSent> {
+    return this.call("POST", "/confirm/email", { api_key: { name: ask.name, scopes: ask.scopes, lifetime: ask.days * 86400 } });
+  }
+
+  /** {@link confirmByEmail} for a consent with write scopes: the mail names the app and the granted `scopes`. Give the
+   * `request` of the consent page, or the `userCode` of the device page. */
+  confirmConsent(ask: { request?: string; userCode?: string; scopes: string[] }): Promise<CodeSent> {
+    return this.call("POST", "/confirm/email", { connect_app: { request: ask.request, user_code: ask.userCode, scopes: ask.scopes } });
+  }
+
+  // ---- other providers ----
+
+  /** Where the browser must go for a login at another provider: `location.assign(redirect)`. It comes back to the server's
+   * page with `?purpose=` or `?error=`. For the binding `cookie` only: the checked login is in a cookie. */
+  async externalStart(provider: string, purpose: ProviderPurpose, action?: string): Promise<{ redirect: string; proves?: boolean }> {
+    if (this.binding !== "cookie") throw new AuthError("unsupported");
+    return this.call("POST", `/external/${encodeURIComponent(provider)}/start`, { purpose, action });
+  }
+
+  /** Opens the session after `?purpose=sign_in`, or in a native app with the `identity` of {@link providerToken}. An
+   * application that knows the person can refuse: after a proof of the account, {@link linkExternal} links the same
+   * login to it. */
+  async signInWithProvider(ask: { identity?: string; app?: unknown } = {}): Promise<Session> {
+    return this.adopt(await this.publicCall<SessionBody>("POST", "/sign-in/external", { identity: ask.identity, app: ask.app ?? null }));
+  }
+
+  /** A new login at a provider that confirms one action of this session, for a person without a passkey and without an
+   * address. Go to `redirect`; after `?purpose=confirm`, send the proof `{ external: true }`. `proves` is `false` if the
+   * account has a passkey or an address for that: then the login only lets the action revoke the permission. */
+  async confirmWithProvider(provider: string, action: string): Promise<{ redirect: string; proves: boolean }> {
+    const started = await this.externalStart(provider, "confirm", action);
+    return { redirect: started.redirect, proves: started.proves === true };
+  }
+
+  /** Native apps, with the binding `dpop`: the nonce for the system's login. Give it to the system as it is, and keep the
+   * `state`. `link` and `confirm` need the session. */
+  async providerNonce(provider: string, purpose: "sign_in" | "link" | "confirm", action?: string): Promise<{ state: string; nonce: string; proves?: boolean }> {
+    const [path, body] = [`/external/${encodeURIComponent(provider)}/nonce`, { purpose, action }];
+    return purpose === "sign_in" ? this.publicCall("POST", path, body) : this.call("POST", path, body);
+  }
+
+  /** Native apps: the server checks the ID token of the system. The `identity` works once, for five minutes, with this
+   * client's key. `name` is the one that the system gave. Send the authorization `code` only to confirm a deletion or
+   * an unlink, so that the server can revoke the permission. */
+  async providerToken(provider: string, ask: { state: string; idToken: string; name?: string; code?: string }): Promise<string> {
+    const body = { state: ask.state, id_token: ask.idToken, name: ask.name, code: ask.code };
+    const checked = await this.publicCall<{ identity: string }>("POST", `/external/${encodeURIComponent(provider)}/token`, body);
+    return checked.identity;
+  }
+
+  async externals(): Promise<ExternalRow[]> {
+    const rows = await this.call<Array<Omit<ExternalRow, "signsIn"> & { signs_in?: boolean }>>("GET", "/external");
+    return rows.map((r) => ({ provider: r.provider, issuer: r.issuer, subject: r.subject, email: r.email, linked: r.linked, signsIn: r.signs_in === true }));
+  }
+
+  /** Links the login of `?purpose=link`, of a sign-in that the application refused, or the `identity` of a native app.
+   * Needs a fresh login, or a `proof` of the action `link_identity`. `link` names a login that waited for a mail, as
+   * {@link waitingLogin} showed it. */
+  async linkExternal(ask: { identity?: string; proof?: EmailProof | ProviderProof; link?: string } = {}): Promise<void> {
+    await this.call("POST", "/external/link", { identity: ask.identity, link: ask.link }, proofHeaders(ask.proof));
+  }
+
+  /** Needs a fresh login, or a `proof` of the action `unlink_identity`. `last_sign_in`: it is the only way into the
+   * account. The sessions that it opened end. */
+  async unlinkExternal(issuer: string, subject: string, proof?: EmailProof | ProviderProof): Promise<void> {
+    await this.call("POST", "/external/unlink", { issuer, subject }, proofHeaders(proof));
+  }
+
   // ---- invites ----
 
   invites(): Promise<Array<{ id: string; identifier: string | null; data: string; expires: number }>> {
@@ -601,9 +969,10 @@ export class AuthClient {
   // ---- the account ----
 
   /** Deletes the account. `confirm` is the identifier as the person typed it, or `delete` for an account without one.
-   * Needs a fresh login. */
-  async deleteAccount(confirm: string, app?: unknown): Promise<void> {
-    await this.call("POST", "/me/delete", { confirm, app: app ?? null });
+   * Needs a fresh login, or the `proof` of {@link confirmByEmail} or {@link confirmWithProvider} with the action
+   * `delete_account` if the server accepts it. A login at the provider also lets the server revoke its permission there. */
+  async deleteAccount(confirm: string, app?: unknown, proof?: EmailProof | ProviderProof): Promise<void> {
+    await this.call("POST", "/me/delete", { confirm, app: app ?? null }, proofHeaders(proof));
     await this.#forget();
   }
 
@@ -629,9 +998,10 @@ export class AuthClient {
     return this.call("GET", "/keys");
   }
 
-  /** Creates an API key. Its secret is in the answer once: show it, and keep it nowhere. */
-  newApiKey(ask: { name: string; scopes: string[]; days: number }): Promise<Json> {
-    return this.call("POST", "/keys", { name: ask.name, scopes: ask.scopes, lifetime: ask.days * 86400 });
+  /** Creates an API key. Its secret is in the answer once: show it, and keep it nowhere. Needs a fresh login, or the
+   * `proof` of {@link apiKeyAction} with the same details, if the application accepts it. */
+  newApiKey(ask: { name: string; scopes: string[]; days: number }, proof?: EmailProof | ProviderProof): Promise<Json> {
+    return this.call("POST", "/keys", { name: ask.name, scopes: ask.scopes, lifetime: ask.days * 86400 }, proofHeaders(proof));
   }
 
   async endApiKey(id: string): Promise<void> {

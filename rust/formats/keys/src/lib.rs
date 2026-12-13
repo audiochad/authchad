@@ -221,6 +221,13 @@ impl SigningKey {
         p256::ecdsa::SigningKey::from_slice(seed).map(|k| Self(Secret::Es256(k))).map_err(|_| KeyError::Key)
     }
 
+    /// An ES256 key in the PEM of PKCS #8, as Apple gives it (`.p8`).
+    #[cfg(feature = "pem")]
+    pub fn es256_pem(text: &str) -> Result<Self, KeyError> {
+        use p256::pkcs8::DecodePrivateKey;
+        p256::ecdsa::SigningKey::from_pkcs8_pem(text).map(|k| Self(Secret::Es256(k))).map_err(|_| KeyError::Key)
+    }
+
     pub fn ed25519(seed: &[u8; 32]) -> Self {
         Self(Secret::Ed25519(ed25519_dalek::SigningKey::from_bytes(seed)))
     }

@@ -2,6 +2,8 @@
 
 extern crate alloc;
 
+mod carry;
+
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -12,20 +14,24 @@ use auth_chad_core::member;
 use auth_chad_core::proof::Claims;
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::{
-    ApiKey, AuthCode, CodeKind, Device, DeviceKind, Envelope, ExternalIdentity, Grant, Session, SessionKind, Token,
-    TokenKind, User,
+    ApiKey, AuthCode, CodeKind, Device, DeviceKind, Envelope, ExternalIdentity, Grant, Passkey, Session, SessionKind,
+    Token, TokenKind, User,
 };
 use auth_chad_core::{
-    Authenticated, Binding, Code, Ctx, Decision, Draws, Error, Fresh, Level, Proved, Reader, SessionId, Stored,
-    Subject, Tenant, UnixTime, UserId, View, Write, token_hash,
+    Authenticated, Binding, Code, Ctx, Decision, Draws, Error, Fresh, Level, Method, Proved, Reader, SessionId, Stored,
+    Subject, Tenant, UnixTime, UserId, View, Write, carried_end, token_hash,
 };
 use auth_chad_dpop::Proof;
 use serde::{Deserialize, Serialize};
+
+pub use carry::{CheckedOldSession, carry_over};
 
 /// How long a code to enter a tenant on its own host works.
 const ENTER_CODE_SECS: u64 = 60;
 /// A cookie session is renewed at most this often, so that reads stay reads.
 const TOUCH_SECS: u64 = 300;
+/// Most tokens of one session that stay beside the one that renews it and the new one.
+const OTHER_TOKENS: usize = 50;
 /// How old a company login may be, if a policy requires one.
 pub const EXTERNAL_MAX_AGE_SECS: u64 = 24 * 60 * 60;
 
@@ -52,17 +58,65 @@ pub struct Opened {
     pub expires_in: u64,
 }
 
-fn limits(ctx: &Ctx<'_>, kind: SessionKind) -> (u64, u64) {
+/// The longest time without use, and the longest life. A session without a passkey has its own limits, and a web session
+/// with one can have the same ([`auth_chad_core::Config::with_long_passkey_sessions`]). While the policy
+/// needs a login at another provider, a session without a passkey also has those of a browser session: they decide how
+/// often that login is asked.
+fn limits(ctx: &Ctx<'_>, s: &Session) -> (u64, u64) {
     let l = &ctx.config.limits;
-    match kind {
-        SessionKind::Browser | SessionKind::Cookie => (l.browser_idle, l.browser_absolute),
-        SessionKind::Native => (l.native_idle, u64::MAX),
+    let browser = (l.browser_idle, l.browser_absolute);
+    let (idle, absolute) = match (s.method, s.kind) {
+        (Method::Passkey, SessionKind::Browser | SessionKind::Cookie) if !ctx.config.passkey_sessions_are_long() => {
+            return browser;
+        }
+        (Method::Passkey, SessionKind::Native) => return (l.native_idle, u64::MAX),
+        (_, SessionKind::Native) => (l.native_idle.min(l.without_passkey_idle), l.without_passkey_absolute),
+        (_, _) => (l.without_passkey_idle, l.without_passkey_absolute),
+    };
+    let absolute = if s.method == Method::CarriedOver {
+        let end = carried_end(&s.credential).map_or(0, |end| end.0);
+        absolute.min(end.saturating_sub(s.created.0))
+    } else {
+        absolute
+    };
+    if ctx.config.policy.external.is_empty() {
+        (idle, absolute)
+    } else {
+        (idle.min(browser.0), absolute.min(browser.1))
     }
+}
+
+/// Does the configuration still accept how this session was opened?
+fn accepted(ctx: &Ctx<'_>, s: &Session) -> bool {
+    match s.method {
+        Method::Passkey => true,
+        Method::EmailLink => ctx.config.email_links.is_some() && !ctx.config.policy.device_bound_passkeys,
+        // The session of a viewer has the viewer's method, and the viewer's own session is checked too.
+        Method::External => ctx.config.signed_in_by(&s.credential).is_some(),
+        Method::CarriedOver => ctx.config.carry_over && !ctx.config.policy.device_bound_passkeys,
+    }
+}
+
+/// Unless `with_passkey` of its method is on, a session without a passkey ends when its account has one. Checked when a
+/// session is renewed or opens another one, so that a request does not need one more read.
+async fn still_without_passkey(ctx: &Ctx<'_>, reader: &impl Reader, s: &Session) -> Result<(), Error> {
+    let both = match s.method {
+        Method::Passkey => true,
+        Method::EmailLink => ctx.config.email_links.is_some_and(|l| l.with_passkey),
+        Method::External => ctx.config.signed_in_by(&s.credential).is_some_and(|p| p.with_passkey),
+        Method::CarriedOver => !ctx.config.first_passkey_replaces(),
+    };
+    // The method of a view is the viewer's, whose own session is checked.
+    if s.actor.is_some() || both {
+        return Ok(());
+    }
+    let passkeys = reader.find_by::<Passkey>("user", s.user.store()).await?;
+    if passkeys.is_empty() { Ok(()) } else { Err(Code::Unauthenticated.into()) }
 }
 
 /// The last moment of a session that is not renewed again.
 fn end(ctx: &Ctx<'_>, s: &Session) -> UnixTime {
-    let (idle, absolute) = limits(ctx, s.kind);
+    let (idle, absolute) = limits(ctx, s);
     let end = s.renewed.plus(idle).0.min(s.created.0.saturating_add(absolute));
     UnixTime(if s.actor.is_some() { end.min(s.created.plus(ctx.config.limits.view).0) } else { end })
 }
@@ -74,16 +128,21 @@ fn renewed(ctx: &Ctx<'_>, s: &Session) -> Session {
 }
 
 fn alive(ctx: &Ctx<'_>, s: &Session) -> bool {
-    let (idle, absolute) = limits(ctx, s.kind);
+    let (idle, absolute) = limits(ctx, s);
     let proof_ok = s.proved_at.age(ctx.now) <= ctx.config.policy.max_proof_age;
     let key_ok = s.kind != SessionKind::Cookie || !ctx.config.policy.key_bound;
     let view_ok = s.actor.is_none() || s.created.age(ctx.now) < ctx.config.limits.view;
-    s.renewed.age(ctx.now) < idle && s.created.age(ctx.now) < absolute && proof_ok && key_ok && view_ok
+    s.renewed.age(ctx.now) < idle
+        && s.created.age(ctx.now) < absolute
+        && proof_ok
+        && key_ok
+        && view_ok
+        && accepted(ctx, s)
 }
 
 fn token_row(ctx: &Ctx<'_>, token: &str, s: &Session) -> Token {
     let (kind, lifetime) = match s.kind {
-        SessionKind::Cookie => (TokenKind::Cookie, ctx.config.limits.browser_absolute),
+        SessionKind::Cookie => (TokenKind::Cookie, limits(ctx, s).1),
         _ => (TokenKind::Access, ctx.config.limits.access_token),
     };
     Token {
@@ -102,22 +161,21 @@ fn token_row(ctx: &Ctx<'_>, token: &str, s: &Session) -> Token {
 
 fn opened(ctx: &Ctx<'_>, session: &Session, token: String) -> Opened {
     let expires_in = match session.kind {
-        SessionKind::Cookie => ctx.config.limits.browser_absolute,
+        SessionKind::Cookie => limits(ctx, session).1,
         _ => ctx.config.limits.access_token,
     };
     Opened { session: session.id, token, expires_in }
 }
 
-/// Opens a session for a proved user.
-pub async fn open(
+/// The logins at other providers that the policy needs are recent. `proved` is an issuer whose login is in this commit.
+pub async fn recent_external(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
-    draws: &mut impl Draws,
-    proved: &Proved,
-    bind: Bind,
-) -> Result<Decision<Opened>, Error> {
-    for issuer in ctx.config.policy.external.iter().filter(|i| proved.external() != Some(i.as_ref())) {
-        let found = reader.find_by::<ExternalIdentity>("user", proved.user().store()).await?;
+    user: UserId,
+    proved: Option<&str>,
+) -> Result<(), Error> {
+    for issuer in ctx.config.policy.external.iter().filter(|i| proved != Some(i.as_ref())) {
+        let found = reader.find_by::<ExternalIdentity>("user", user.store()).await?;
         let recent = |i: &Stored<ExternalIdentity>| {
             i.row.issuer.as_str() == issuer.as_ref() && i.row.checked.age(ctx.now) <= EXTERNAL_MAX_AGE_SECS
         };
@@ -125,6 +183,18 @@ pub async fn open(
             return Err(Code::External.into());
         }
     }
+    Ok(())
+}
+
+/// Opens a session for a proved user. Refused when the policy does not accept how the user was proved.
+pub async fn open(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    proved: &Proved,
+    bind: Bind,
+) -> Result<Decision<Opened>, Error> {
+    recent_external(ctx, reader, proved.user(), proved.external()).await?;
     let member = match proved.joined() {
         Some(t) if t == ctx.tenant => None,
         _ => member::active(ctx, reader, proved.user()).await?,
@@ -136,6 +206,7 @@ pub async fn open(
         tenant: ctx.tenant,
         kind,
         jkt,
+        method: proved.method(),
         credential: proved.credential().to_vec(),
         created: ctx.now,
         renewed: ctx.now,
@@ -145,6 +216,9 @@ pub async fn open(
         read_only: false,
         expires: ctx.now,
     };
+    if !alive(ctx, &session) {
+        return Err(Code::Forbidden.into());
+    }
     session.expires = end(ctx, &session);
     let token = draws.token("token");
     let mut writes = Vec::from([Write::insert(token_row(ctx, &token, &session)), Write::insert(session.clone())]);
@@ -200,6 +274,7 @@ async fn enter_from(
     bind: Bind,
 ) -> Result<Decision<Opened>, Error> {
     let parent = root_session(ctx, reader, user, id).await?;
+    still_without_passkey(ctx, reader, &parent.row).await?;
     let member = member::active(ctx, reader, user).await?.ok_or(Code::NotFound)?;
     let (kind, jkt) = kind_of(ctx, bind)?;
     let mut session = Session {
@@ -281,7 +356,8 @@ pub async fn enter_with_code(
 }
 
 /// Ends the access of a user to one tenant: sessions, tokens, devices of the user and their envelopes of the identity
-/// key, connected-app grants and API keys. Machines that the user approved stay: they act as themselves.
+/// key, connected-app grants and API keys. Machines that the user approved stay: they act as themselves. Commit
+/// [`auth_chad_core::carry::close`] for the tenant with it: otherwise an old login can still be carried over there.
 pub async fn end_in_tenant(reader: &impl Reader, tenant: Tenant, user: UserId) -> Result<Vec<Write>, Error> {
     let mut writes = Vec::new();
     for s in reader.find_by::<Session>("user", user.store()).await?.into_iter().filter(|s| s.row.tenant == tenant) {
@@ -297,8 +373,8 @@ pub async fn end_in_tenant(reader: &impl Reader, tenant: Tenant, user: UserId) -
         writes.push(d.replace(Device { revoked: true, ..d.row.clone() }));
     }
     for g in reader.find_by::<Grant>("user", user.store()).await?.into_iter().filter(|g| g.row.tenant == tenant) {
-        writes.push(Write::delete_where::<Token>("grant", g.row.id.store()));
         writes.push(g.delete());
+        writes.push(Write::delete_where::<Token>("grant", g.row.id.store()));
     }
     for c in reader.find_by::<AuthCode>("user", user.store()).await?.into_iter().filter(|c| c.row.tenant == tenant) {
         writes.push(c.delete());
@@ -351,8 +427,9 @@ fn first_party(s: &Session, binding: Binding) -> Authenticated {
         binding,
         session: Some(s.id),
         device: None,
-        // A viewer did not prove to be this user.
-        proved_at: s.actor.is_none().then_some(s.proved_at),
+        // A viewer did not prove to be this user. Time 0 is no passkey use yet.
+        proved_at: (s.actor.is_none() && s.proved_at.0 > 0).then_some(s.proved_at),
+        method: s.actor.is_none().then_some(s.method),
         scopes: Vec::new(),
         view: s.actor.zip(s.parent).map(|(by, parent)| View { by, parent, read_only: s.read_only }),
     })
@@ -370,6 +447,7 @@ async fn connected(ctx: &Ctx<'_>, reader: &impl Reader, t: &Token, binding: Bind
         session: None,
         device: None,
         proved_at: None,
+        method: None,
         view: None,
         scopes: grant.scope.split(' ').filter(|s| !s.is_empty()).map(Into::into).collect(),
     }))
@@ -407,6 +485,7 @@ pub async fn authenticate_key(
                 session: None,
                 device: Some(device),
                 proved_at: None,
+                method: None,
                 scopes: Vec::new(),
                 view: None,
             }))
@@ -445,13 +524,15 @@ pub async fn authenticate_cookie(
     still_member(ctx, reader, session.row.user).await?;
     let mut writes = Vec::new();
     if session.row.renewed.age(ctx.now) >= TOUCH_SECS {
+        still_without_passkey(ctx, reader, &session.row).await?;
         writes.push(session.replace(renewed(ctx, &session.row)));
         writes.extend(renew_root(ctx, reader, &session.row).await?);
     }
     Ok(Decision { out: first_party(&session.row, Binding::Cookie), writes })
 }
 
-/// A new access token for a key-bound session. The old token may be expired.
+/// A new access token for a key-bound session. The old token may be expired: the store keeps it while the session lives
+/// ([`auth_chad_core::Store::prune`]). It stays, so that a client that did not get the answer can ask again.
 pub async fn renew(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
@@ -463,11 +544,23 @@ pub async fn renew(
     let id = t.session.filter(|_| t.jkt == Some(proof.jkt)).ok_or(Code::Unauthenticated)?;
     let session = load_session(ctx, reader, id).await?;
     still_member(ctx, reader, session.row.user).await?;
+    still_without_passkey(ctx, reader, &session.row).await?;
     let next = draws.token("token");
-    let mut writes =
-        Vec::from([session.replace(renewed(ctx, &session.row)), Write::insert(token_row(ctx, &next, &session.row))]);
+    let mut writes = superseded(ctx, reader, id, &t).await?;
+    writes.push(session.replace(renewed(ctx, &session.row)));
+    writes.push(Write::insert(token_row(ctx, &next, &session.row)));
     writes.extend(renew_root(ctx, reader, &session.row).await?);
     Ok(Decision { out: opened(ctx, &session.row, next), writes })
+}
+
+/// Deletes the expired tokens of a session, except the one that renews it now, and the oldest ones above a limit. Others
+/// that still work stay: parts of one application can renew at the same time.
+async fn superseded(ctx: &Ctx<'_>, reader: &impl Reader, id: SessionId, by: &Token) -> Result<Vec<Write>, Error> {
+    let mut others = reader.find_by::<Token>("session", Some(id).store()).await?;
+    others.retain(|t| t.row.hash != by.hash);
+    others.sort_by_key(|t| core::cmp::Reverse(t.row.expires));
+    let old = others.iter().enumerate().filter(|(i, t)| *i >= OTHER_TOKENS || t.row.expires <= ctx.now);
+    Ok(old.map(|(_, t)| t.delete()).collect())
 }
 
 /// Work in a tenant keeps the root session alive too: a person can stay on a tenant's host for days.
@@ -477,7 +570,8 @@ async fn renew_root(ctx: &Ctx<'_>, reader: &impl Reader, s: &Session) -> Result<
     Ok((root.row.renewed.age(ctx.now) >= TOUCH_SECS).then(|| root.replace(renewed(ctx, &root.row))))
 }
 
-/// Records a new assertion in the session. A cookie gets a new value.
+/// Records a new assertion in the session. A cookie gets a new value. A session that was opened without a passkey keeps its
+/// method and its limits.
 pub async fn step_up(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
@@ -489,7 +583,9 @@ pub async fn step_up(
     let session = load_session(ctx, reader, id).await?;
     let mut next = session.row.clone();
     next.proved_at = proved.at();
-    next.credential = proved.credential().to_vec();
+    if next.method == Method::Passkey {
+        next.credential = proved.credential().to_vec();
+    }
     let mut writes = Vec::from([session.replace(next)]);
     let out = (session.row.kind == SessionKind::Cookie).then(|| {
         let token = draws.token("token");
@@ -525,7 +621,9 @@ pub async fn logout(
     Ok(Decision { out: (), writes })
 }
 
-/// Ends every session, token, connected-app grant and API key of a user. Device keys stay.
+/// Ends every session, token, connected-app grant and API key of a user. Device keys stay. Commit a change or
+/// [`Stored::touch`] of the user with it: otherwise a consent at the same moment survives. Commit
+/// [`auth_chad_core::carry::close`] with it too: otherwise an old login can still be carried over.
 pub fn end_everything(user: UserId) -> [Write; 5] {
     [
         Write::delete_where::<Token>("user", user.store()),
@@ -536,10 +634,19 @@ pub fn end_everything(user: UserId) -> [Write; 5] {
     ]
 }
 
-/// Ends every session, token, connected-app grant and API key of the caller.
-pub fn logout_everywhere(ctx: &Ctx<'_>, draws: &mut impl Draws, who: &Authenticated) -> Result<Decision<()>, Error> {
+/// Ends every session, token, connected-app grant and API key of the caller. A consent or a new API key at the same moment
+/// depends on the user's version, so it does not survive. Decide again after a conflict.
+pub async fn logout_everywhere(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    who: &Authenticated,
+) -> Result<Decision<()>, Error> {
     let user = who.in_person()?;
-    let mut writes = Vec::from(end_everything(user));
+    let owner = reader.get::<User>(&[user.store()]).await?.ok_or(Code::NotFound)?;
+    let mut writes = Vec::from([owner.touch()]);
+    writes.extend(end_everything(user));
+    writes.extend(auth_chad_core::carry::close(ctx, reader, Tenant::ROOT, user).await?);
     writes.push(Write::insert(ctx.event(draws, Some(user), "logout_everywhere")));
     Ok(Decision { out: (), writes })
 }
@@ -616,6 +723,7 @@ pub async fn set_disabled(
     let mut writes = Vec::from([found.replace(User { disabled, ..found.row.clone() })]);
     if disabled {
         writes.extend(end_everything(user));
+        writes.extend(auth_chad_core::carry::close(ctx, reader, Tenant::ROOT, user).await?);
     }
     writes.push(Write::insert(ctx.event(draws, Some(user), if disabled { "disable" } else { "enable" })));
     Ok(Decision { out: (), writes })

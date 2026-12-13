@@ -1,11 +1,16 @@
+use std::marker::PhantomData;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use auth_chad_api_key::{self as api_key, ApiKeys};
 use auth_chad_core::{
-    Authenticated, Code, Ctx, Draws, Error, Fresh, Level, Once, Store, Subject, Tenant, UnixTime, UserId, shared,
+    ActionProof, Authenticated, Code, Ctx, Draws, EmailProof, Error, Fresh, Level, Once, ProviderProof, Store, Subject,
+    Tenant, UnixTime, UserId, shared,
 };
 use auth_chad_dpop::{Proof, Target};
+use auth_chad_email::Checked;
+use auth_chad_oidc::Revocation;
+use auth_chad_oidc::sign_in::Confirmed as Login;
 use auth_chad_session as session;
 use axum::extract::{ConnectInfo, FromRequestParts, OptionalFromRequestParts, Request, State};
 use axum::http::request::Parts;
@@ -19,6 +24,9 @@ use crate::{Refused, RefusedApp, Service};
 pub const COOKIE: &str = "__Host-session";
 /// Browsers refuse `__Host-` cookies without TLS, so local development has another name.
 pub const LOCAL_COOKIE: &str = "session";
+
+/// `<state>:<code>` of an emailed proof.
+const EMAIL_PROOF: &str = "email-proof";
 
 /// A view as another user has its own cookie, beside the person's own.
 const VIEW_COOKIE: &str = "__Host-view";
@@ -160,6 +168,8 @@ pub struct Caller {
     now: UnixTime,
     audience: Arc<str>,
     proof: Option<Proof>,
+    emailed: Option<Result<EmailProof, Refused>>,
+    login: Option<Result<Login, Refused>>,
     ip: Option<String>,
 }
 
@@ -195,6 +205,47 @@ impl Caller {
 
     pub fn fresh<const SECS: u64>(&self) -> Result<Fresh<SECS>, Refused> {
         Ok(self.first_party()?.fresh::<SECS>(self.now)?)
+    }
+
+    /// A passkey use in the last `SECS` seconds, or a proof of `action` by email or by another provider. [`Confirmed`] is the
+    /// extractor.
+    pub fn confirmed<const SECS: u64>(&self, action: &str) -> Result<Confirmation<SECS>, Refused> {
+        // Also with a passkey: the action would leave the token that the client wants to revoke.
+        if let Some(Err(e)) = &self.login {
+            return Err(*e);
+        }
+        let by_login = self.login.as_ref().and_then(|l| l.as_ref().ok()?.proof.as_ref());
+        match (self.fresh::<SECS>(), &self.emailed) {
+            (Ok(fresh), _) => Ok(Confirmation::Passkey(fresh)),
+            (Err(Refused(Code::StepUp)), Some(Ok(proof))) if proof.action() == action => {
+                Ok(Confirmation::Email(proof.clone()))
+            }
+            (Err(Refused(Code::StepUp)), Some(Err(e))) => Err(*e),
+            (Err(Refused(Code::StepUp)), _) => match by_login.filter(|proof| proof.action() == action) {
+                Some(proof) => Ok(Confirmation::Provider(proof.clone())),
+                None => Err(Refused(Code::StepUp)),
+            },
+            (Err(e), _) => Err(e),
+        }
+    }
+
+    /// A proof without a passkey in the request, of any action: the flow that takes it checks the action. A proof that
+    /// did not check is an error.
+    pub fn action_proof(&self) -> Result<Option<ActionProof<'_>>, Refused> {
+        if let Some(Err(e)) = &self.login {
+            return Err(*e);
+        }
+        match &self.emailed {
+            Some(Err(e)) => Err(*e),
+            Some(Ok(proof)) => Ok(Some(proof.into())),
+            None => Ok(self.login.as_ref().and_then(|l| l.as_ref().ok()?.proof.as_ref()).map(Into::into)),
+        }
+    }
+
+    /// The token of another provider that the request wants to revoke with its action. Add
+    /// [`Revocation::queue`] to the commit of the action.
+    pub fn revocation(&self) -> Option<&Revocation> {
+        self.login.as_ref()?.as_ref().ok()?.revocation.as_ref()
     }
 
     pub fn connected(&self) -> Result<&Authenticated, Refused> {
@@ -248,6 +299,8 @@ async fn caller<A: Service>(auth: &A, parts: &Parts, here: Result<&Here, Refused
         now: p.now,
         audience: Arc::clone(&p.paths.audience),
         proof: None,
+        emailed: None,
+        login: None,
         ip: ip.clone(),
     };
     let here = match here {
@@ -302,6 +355,14 @@ async fn caller<A: Service>(auth: &A, parts: &Parts, here: Result<&Here, Refused
             }
         }
     }
+    found.emailed = match &found.who {
+        Ok(who) => emailed(&p, &ctx, parts, who).await,
+        Err(_) => None,
+    };
+    found.login = match &found.who {
+        Ok(who) => crate::external::login_of(&p, &ctx, parts, who, found.proof.as_ref().map(|p| p.jkt)).await,
+        Err(_) => None,
+    };
     if let Ok(who) = &found.who
         && let Some(view) = who.view()
     {
@@ -311,6 +372,39 @@ async fn caller<A: Service>(auth: &A, parts: &Parts, here: Result<&Here, Refused
         }
     }
     found
+}
+
+/// The emailed proof of a request, if it has one. Its single-use mark is committed here, before any handler runs.
+async fn emailed<A: Service>(
+    p: &crate::Parts<'_, A>,
+    ctx: &Ctx<'_>,
+    parts: &Parts,
+    who: &Authenticated,
+) -> Option<Result<EmailProof, Refused>> {
+    crate::email::links(p).ok()?;
+    let text = match single(&parts.headers, EMAIL_PROOF) {
+        Ok(text) => text?,
+        Err(e) => return Some(Err(e)),
+    };
+    Some(match text.rsplit_once(':') {
+        Some((state, code)) => use_emailed(p.store, ctx, who, state, code).await,
+        None => Err(Refused(Code::InvalidRequest)),
+    })
+}
+
+async fn use_emailed(
+    store: &impl Store,
+    ctx: &Ctx<'_>,
+    who: &Authenticated,
+    state: &str,
+    code: &str,
+) -> Result<EmailProof, Refused> {
+    let checked = auth_chad_email::confirm::check(ctx, store, who, state, code).await?;
+    store.commit(checked.writes).await?;
+    match checked.out {
+        Checked::Right(proof) => Ok(proof),
+        Checked::Wrong => Err(Refused(Code::WrongCode)),
+    }
 }
 
 async fn by_cookie(store: &impl Store, ctx: &Ctx<'_>, value: &str) -> Result<Authenticated, Refused> {
@@ -419,6 +513,14 @@ impl<S: Sync> OptionalFromRequestParts<S> for FirstParty {
     }
 }
 
+impl<S: Sync> FromRequestParts<S> for Caller {
+    type Rejection = Refused;
+
+    fn from_request_parts(parts: &mut Parts, _: &S) -> impl Future<Output = Result<Self, Refused>> + Send {
+        std::future::ready(Self::of(parts).cloned())
+    }
+}
+
 /// The user in person: not a machine, and not someone who views as the user.
 #[derive(Clone, Debug)]
 pub struct InPerson(pub Authenticated);
@@ -446,6 +548,50 @@ impl<S: Sync, const SECS: u64> FromRequestParts<S> for FreshLogin<SECS> {
 
     fn from_request_parts(parts: &mut Parts, _: &S) -> impl Future<Output = Result<Self, Refused>> + Send {
         std::future::ready(Caller::of(parts).and_then(Caller::fresh::<SECS>).map(Self))
+    }
+}
+
+/// An action that a proof without a passkey can confirm, for [`Confirmed`]. `NAME` has 1 to 64 lower-case letters, digits and `_`.
+pub trait Action: Send + Sync + 'static {
+    const NAME: &'static str;
+}
+
+/// How a person confirmed an action.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Confirmation<const SECS: u64> {
+    Passkey(Fresh<SECS>),
+    /// A person without a passkey typed the code of a mail for this action. Single use.
+    Email(EmailProof),
+    /// A person without a passkey and without an address logged in again at a linked provider for this action. Single use.
+    Provider(ProviderProof),
+}
+
+impl<const SECS: u64> Confirmation<SECS> {
+    pub const fn user(&self) -> UserId {
+        match self {
+            Self::Passkey(fresh) => fresh.user(),
+            Self::Email(proof) => proof.user(),
+            Self::Provider(proof) => proof.user(),
+        }
+    }
+}
+
+/// A passkey use in the last `SECS` seconds, or, for a person without a passkey, an emailed proof of the action `A` in the
+/// header `email-proof`, or a new login at a provider that signs in, in the header `external-proof`. Otherwise the answer is `step_up_required`. It is weaker than [`FreshLogin`]: name it only for an
+/// action that the mailbox and the provider may confirm.
+///
+/// The proof is checked before the handler runs. The account can get its first passkey between the check and the handler's
+/// commit. If they must not decide the action then, read the passkeys again and require the user's version in that
+/// commit, as `auth_chad_account::delete_confirmed` does.
+#[derive(Clone, Debug)]
+pub struct Confirmed<A, const SECS: u64 = 900>(pub Confirmation<SECS>, PhantomData<fn() -> A>);
+
+impl<S: Sync, A: Action, const SECS: u64> FromRequestParts<S> for Confirmed<A, SECS> {
+    type Rejection = Refused;
+
+    fn from_request_parts(parts: &mut Parts, _: &S) -> impl Future<Output = Result<Self, Refused>> + Send {
+        let found = Caller::of(parts).and_then(|c| c.confirmed::<SECS>(A::NAME));
+        std::future::ready(found.map(|c| Self(c, PhantomData)))
     }
 }
 

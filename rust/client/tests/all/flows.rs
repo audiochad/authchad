@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 
 use auth_chad_axum::Auth;
 use auth_chad_client::{
-    Algorithm, Assertion, Client, Created, CreationOptions, Error, Http, NewCredential, Passkeys, Poll, Prf, Request,
-    RequestOptions, Response, Signup, Used,
+    Algorithm, Assertion, Binding, Client, Created, CreationOptions, Error, Http, NewCredential, Passkeys, Poll, Prf,
+    Request, RequestOptions, Response, Signup, Used,
 };
 use auth_chad_core::Config;
 use auth_chad_core::crypto::sha256;
@@ -36,6 +36,51 @@ impl Http for Local {
         let body = res.into_body().collect().await.unwrap().to_bytes().to_vec();
         Ok(Response { status, dpop_nonce, body })
     }
+}
+
+/// A page on the server's origin: the browser adds `origin` and `sec-fetch-site`, and keeps the cookies that the server
+/// sets. It records every request, to check that none has a proof or a token.
+#[derive(Clone, Default)]
+struct Page {
+    router: Option<Router>,
+    jar: Arc<Mutex<Vec<(String, String)>>>,
+    sent: Arc<Mutex<Vec<Request>>>,
+}
+
+impl Http for Page {
+    async fn send(&self, r: Request) -> Result<Response, Error> {
+        self.sent.lock().unwrap().push(r.clone());
+        let path = r.url.strip_prefix(ISSUER).unwrap().to_owned();
+        let mut req = axum::http::Request::builder().method(r.method).uri(path);
+        for (k, v) in &r.headers {
+            req = req.header(*k, v);
+        }
+        req = req.header("origin", ORIGIN).header("sec-fetch-site", "same-origin");
+        let jar = self.jar.lock().unwrap().iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; ");
+        if !jar.is_empty() {
+            req = req.header("cookie", jar);
+        }
+        let router = self.router.clone().unwrap();
+        let res = router.oneshot(req.body(Body::from(r.body)).unwrap()).await.map_err(|_| Error::Network)?;
+        for set in res.headers().get_all("set-cookie") {
+            let text = set.to_str().unwrap();
+            let (pair, attributes) = text.split_once(';').unwrap_or((text, ""));
+            let (name, value) = pair.split_once('=').unwrap();
+            let mut jar = self.jar.lock().unwrap();
+            jar.retain(|(k, _)| k != name);
+            if !attributes.contains("Max-Age=0") {
+                jar.push((name.to_owned(), value.to_owned()));
+            }
+        }
+        let status = res.status().as_u16();
+        let body = res.into_body().collect().await.unwrap().to_bytes().to_vec();
+        Ok(Response { status, dpop_nonce: None, body })
+    }
+}
+
+fn page(router: &Router, clock: &FakeClock) -> (Page, Client<Page, FakeClock, SeqDraws>) {
+    let http = Page { router: Some(router.clone()), ..Page::default() };
+    (http.clone(), Client::with_cookie(http, clock.clone(), SeqDraws::default(), ISSUER, NAMESPACE))
 }
 
 /// Software passkeys. The PRF output is a hash of the credential and the input, as an authenticator's secret would be.
@@ -194,6 +239,72 @@ async fn a_signup_seals_the_secret_it_is_given_and_a_call_sends_more_headers() {
     assert!(serde_json::from_slice::<RequestOptions>(&started.body).is_ok(), "the JSON body arrived");
 }
 
+#[cfg(feature = "e2ee")]
+#[tokio::test]
+async fn a_page_on_the_servers_origin_uses_the_cookie_session_and_keeps_no_key() {
+    let (store, clock) = (MemStore::default(), FakeClock::default());
+    let router = server(&store, &clock);
+    let keys = Soft::default();
+    let (http, mut jane) = page(&router, &clock);
+    assert_eq!(jane.binding(), Binding::Cookie);
+    assert!(jane.key().is_none());
+    let ask = Signup { identifier: Some("jane"), display_name: "Jane", ..Signup::default() };
+    let (session, made) = jane.signup(&keys, ask, true).await.unwrap();
+    let made = made.unwrap();
+    let secret = made.secret.clone().unwrap();
+    assert!(jane.token().is_none(), "the session is in the cookie");
+    assert_eq!(http.jar.lock().unwrap().len(), 1);
+    let sessions: serde_json::Value = jane.get("/sessions").await.unwrap();
+    assert_eq!(sessions.as_array().unwrap().len(), 1);
+
+    jane.add_passkey(&keys, "jane", "Jane", Some(&secret)).await.unwrap();
+    jane.new_recovery_key(Some((session.user, &secret))).await.unwrap();
+    jane.step_up(&keys, "x").await.unwrap();
+
+    *keys.use_seed.lock().unwrap() = Some(2);
+    let (_, mut reload) = page(&router, &clock);
+    let back = reload.login(&keys, true).await.unwrap();
+    assert_eq!(back.session.user, session.user);
+    assert_eq!(*back.secret.unwrap(), *secret, "login with the added passkey opens its envelope");
+
+    jane.logout().await.unwrap();
+    assert!(http.jar.lock().unwrap().is_empty(), "the server deleted the cookie");
+    assert_eq!(jane.get::<serde_json::Value>("/sessions").await.err(), Some(Error::LoggedOut));
+    assert_eq!(jane.renew().await, Ok(()), "the server keeps the cookie");
+
+    let sent = http.sent.lock().unwrap();
+    assert!(sent.len() > 5);
+    assert!(sent.iter().all(|r| r.headers.iter().all(|(k, _)| *k != "dpop" && *k != "authorization")));
+}
+
+#[tokio::test]
+async fn a_dpop_client_keeps_its_key_and_token() {
+    let (store, clock) = (MemStore::default(), FakeClock::default());
+    let router = server_with(&store, &clock, false, None);
+    let jane = client(&router, &clock, 1);
+    assert_eq!(jane.binding(), Binding::Dpop);
+    assert!(jane.key().is_some());
+}
+
+#[tokio::test]
+async fn a_path_that_leaves_the_origin_is_refused_and_nothing_is_sent() {
+    let (store, clock) = (MemStore::default(), FakeClock::default());
+    let router = server_with(&store, &clock, false, None);
+    let http = Page { router: Some(router), ..Page::default() };
+    let key = SigningKey::ed25519(&[1; 32]);
+    let mut jane = Client::new(http.clone(), clock.clone(), SeqDraws::default(), ISSUER, NAMESPACE, key);
+    jane.resume("token".into(), auth_chad_core::UnixTime(u64::MAX / 2));
+    for path in [".evil.com/x", "@evil.com/x", ":8443/x", "", "x"] {
+        assert_eq!(jane.call("GET", path, None).await.err(), Some(Error::Malformed), "{path}");
+        assert_eq!(jane.call_with("GET", path, &[], None).await.err(), Some(Error::Malformed), "{path}");
+    }
+    let (_, mut page) = page(&http.router.clone().unwrap(), &clock);
+    assert_eq!(page.call("GET", "@evil.com/x", None).await.err(), Some(Error::Malformed));
+    let mut wrong = client(http.router.as_ref().unwrap(), &clock, 2).mounted_at("auth");
+    assert_eq!(wrong.sign_in_by_email("jane@example.com").await.err(), Some(Error::Malformed), "a mount without /");
+    assert!(http.sent.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn the_client_follows_the_mount_path() {
     let (store, clock) = (MemStore::default(), FakeClock::default());
@@ -228,7 +339,7 @@ async fn a_device_is_approved_with_the_fingerprint_of_its_keys() {
     let waiting = laptop.request_device("laptop", "user", "").await.unwrap();
     let seen = jane.waiting_device(&waiting.user_code).await.unwrap();
     assert_eq!((seen.device, seen.enc_key), (waiting.device_id, None));
-    assert_eq!(seen.fingerprint, auth_chad_device::fingerprint(&laptop.key().public()), "from the keys");
+    assert_eq!(seen.fingerprint, auth_chad_device::fingerprint(&laptop.key().unwrap().public()), "from the keys");
     jane.approve_device(&waiting.user_code, false, &serde_json::Value::Null).await.unwrap();
     clock.advance(6);
     assert_eq!(laptop.poll(&waiting).await.unwrap(), Poll::Approved);
@@ -249,7 +360,7 @@ async fn an_ml_dsa_44_device_key_works_for_a_device_only() {
     let mut ci = Client::new(Local(router.clone()), clock.clone(), draws.clone(), ISSUER, NAMESPACE, key);
     let waiting = ci.request_device("ci", "user", "").await.unwrap();
     let seen = jane.waiting_device(&waiting.user_code).await.unwrap();
-    assert_eq!(seen.fingerprint, auth_chad_device::fingerprint(&ci.key().public()), "from the keys");
+    assert_eq!(seen.fingerprint, auth_chad_device::fingerprint(&ci.key().unwrap().public()), "from the keys");
     assert!(seen.public_key.starts_with(r#"{"alg":"ML-DSA-44","kty":"AKP""#));
     jane.approve_device(&waiting.user_code, false, &serde_json::Value::Null).await.unwrap();
     clock.advance(6);
@@ -302,7 +413,7 @@ async fn an_approved_user_device_opens_the_identity_key_after_each_token() {
     let waiting = laptop.request_device_sealed("laptop", "user", "", &enc).await.unwrap();
     let seen = jane.waiting_device(&waiting.user_code).await.unwrap();
     assert_eq!((seen.enc_key.clone(), seen.enc_suite), (Some(enc.public().unwrap()), Some(DeviceSuite::XWing)));
-    let both = auth_chad_device::fingerprint_of(&laptop.key().public(), Some(&enc.public().unwrap()));
+    let both = auth_chad_device::fingerprint_of(&laptop.key().unwrap().public(), Some(&enc.public().unwrap()));
     assert_eq!(seen.fingerprint, both, "the person compares both keys");
     let plain = jane.approve_device(&waiting.user_code, false, &serde_json::Value::Null).await;
     assert_eq!(plain.err().and_then(|e| e.code().map(str::to_owned)).as_deref(), Some("invalid_request"));
@@ -358,11 +469,213 @@ async fn an_x25519_device_is_approved_again_and_moves_to_xwing() {
     assert_eq!(again.device_id, waiting.device_id, "the same device");
     let seen = jane.waiting_device(&again.user_code).await.unwrap();
     assert_eq!((seen.enc_suite, seen.again), (Some(DeviceSuite::XWing), true));
-    let both = auth_chad_device::fingerprint_of(&laptop.key().public(), Some(&new.public().unwrap()));
+    let both = auth_chad_device::fingerprint_of(&laptop.key().unwrap().public(), Some(&new.public().unwrap()));
     assert_eq!(seen.fingerprint, both);
     jane.approve_user_device(&again.user_code, &seen, session.user, &secret, &serde_json::Value::Null).await.unwrap();
     clock.advance(6);
     assert_eq!(laptop.poll(&again).await.unwrap(), Poll::Approved);
     assert_eq!(*laptop.device_secret(&new).await.unwrap().unwrap(), *secret, "the new key opens it");
     assert_eq!(laptop.device_secret(&old).await.err(), Some(Error::Key), "the old envelope is gone");
+}
+
+/// Keeps the mailed codes.
+#[derive(Clone, Default)]
+struct Mails(Arc<Mutex<Vec<String>>>);
+
+impl auth_chad_axum::Hooks<MemStore> for Mails {
+    async fn send(&self, mail: auth_chad_axum::Mail<'_>) -> bool {
+        use auth_chad_axum::Mail;
+        if let Mail::SignIn { code, .. } | Mail::Confirm { code, .. } = mail {
+            self.0.lock().unwrap().push(code.to_owned());
+        }
+        true
+    }
+}
+
+#[tokio::test]
+async fn a_native_client_signs_in_with_a_mailed_code_and_confirms_an_action() {
+    let links = auth_chad_core::EmailLinks { new_accounts: true, delete_account: true, ..Default::default() };
+    let mut config = Config::new(NAMESPACE, ISSUER, RP_ID, "Test", &[ORIGIN]).unwrap().with_email_links(links);
+    config.policy.signup = vec![auth_chad_core::config::SignupMode::App];
+    let (clock, mails) = (FakeClock::default(), Mails::default());
+    let auth = Auth::new(config, &[1; 32], MemStore::default()).unwrap().with_hooks(mails.clone());
+    let auth = auth.with_email_identity().with_account_deletion().with_sources(clock.clone(), SeqDraws::default());
+    let auth = Arc::new(auth);
+    let key = SigningKey::ed25519(&[7; 32]);
+    let mut client = Client::new(Local(auth.router()), clock, SeqDraws::default(), ISSUER, NAMESPACE, key);
+    let sent = client.sign_in_by_email("jane@example.com").await.unwrap();
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    auth_chad_axum::work(auth.as_ref()).await.unwrap();
+    let code = mails.0.lock().unwrap().pop().unwrap();
+    client.sign_in_with_code(&sent.state, &code, serde_json::Value::Null).await.unwrap();
+    assert!(client.token().is_some(), "bound to the key of the client");
+    let body = br#"{"confirm":"jane@example.com"}"#;
+    let refused = client.call_with("POST", "/auth/me/delete", &[], Some(body)).await;
+    assert!(matches!(refused, Err(Error::StepUp)));
+    let sent = client.confirm_by_email("delete_account").await.unwrap();
+    auth_chad_axum::work(auth.as_ref()).await.unwrap();
+    let code = mails.0.lock().unwrap().pop().unwrap();
+    let proof = [("email-proof", format!("{}:{code}", sent.state))];
+    assert_eq!(client.call_with("POST", "/auth/me/delete", &proof, Some(body)).await.unwrap().status, 204);
+}
+
+/// A provider that is a key in this file.
+struct Idp;
+
+fn idp() -> SigningKey {
+    SigningKey::es256(&[3; 32]).unwrap()
+}
+
+impl auth_chad_axum::Hooks<MemStore> for Idp {
+    async fn provider_keys(&self, _: &auth_chad_axum::External) -> Option<auth_chad_jose::KeySet> {
+        Some(auth_chad_jose::KeySet { keys: vec![idp().public().jwk().named("k")] })
+    }
+}
+
+#[tokio::test]
+async fn a_native_client_signs_in_with_another_provider_and_confirms_an_action() {
+    use auth_chad_client::ProviderToken;
+    const IDP: &str = "https://idp.example";
+    let on = auth_chad_core::ProviderSignIn { new_accounts: true, delete_account: true, ..Default::default() };
+    let config = Config::new(NAMESPACE, ISSUER, RP_ID, "Test", &[ORIGIN]).unwrap().with_provider_sign_in(IDP, on);
+    let provider = auth_chad_axum::External {
+        id: "idp".into(),
+        issuer: IDP.into(),
+        native_client_ids: vec!["com.example.app".into()],
+        ..Default::default()
+    };
+    let clock = FakeClock::default();
+    let auth = Auth::new(config, &[1; 32], MemStore::default()).unwrap().with_hooks(Idp).with_account_deletion();
+    let auth = auth.with_external(vec![provider], "/").with_sources(clock.clone(), SeqDraws::default());
+    let key = SigningKey::ed25519(&[7; 32]);
+    let router = Arc::new(auth).router();
+    let mut client = Client::new(Local(router), clock.clone(), SeqDraws::default(), ISSUER, NAMESPACE, key);
+    let token = |nonce: &str| {
+        let now = auth_chad_core::Clock::now(&clock).0;
+        let claims = serde_json::json!({ "iss": IDP, "sub": "1", "aud": "com.example.app", "iat": now, "exp": now + 60,
+            "nonce": nonce });
+        auth_chad_jose::sign(&idp(), &auth_chad_jose::Header::new(&idp(), "JWT").with_kid("k"), &claims).unwrap()
+    };
+    assert!(client.provider_nonce("idp", "link", None).await.is_err(), "a link belongs to a session");
+    let login = client.provider_nonce("idp", "sign_in", None).await.unwrap();
+    let id_token = token(&login.nonce);
+    let given = ProviderToken { id_token: &id_token, name: Some("Jane Doe"), code: None };
+    let identity = client.provider_token("idp", &login.state, given).await.unwrap();
+    client.sign_in_with_provider(&identity, serde_json::Value::Null).await.unwrap();
+    assert!(client.token().is_some(), "bound to the key of the client");
+    let login = client.provider_nonce("idp", "confirm", Some("delete_account")).await.unwrap();
+    assert!(login.proves);
+    let id_token = token(&login.nonce);
+    let given = ProviderToken { id_token: &id_token, ..Default::default() };
+    let proof = [("external-proof", client.provider_token("idp", &login.state, given).await.unwrap())];
+    let body = br#"{"confirm":"delete"}"#;
+    assert_eq!(client.call_with("POST", "/auth/me/delete", &proof, Some(body)).await.unwrap().status, 204);
+}
+
+/// Mails and a provider.
+#[derive(Clone, Default)]
+struct Both(Mails);
+
+impl auth_chad_axum::Hooks<MemStore> for Both {
+    async fn send(&self, mail: auth_chad_axum::Mail<'_>) -> bool {
+        self.0.send(mail).await
+    }
+
+    async fn provider_keys(&self, p: &auth_chad_axum::External) -> Option<auth_chad_jose::KeySet> {
+        Idp.provider_keys(p).await
+    }
+}
+
+const IDP: &str = "https://idp.example";
+
+/// The checked identity of a sign-in at the provider of this file, for the key of the client.
+async fn native_login(client: &mut Client<Local, FakeClock, SeqDraws>, clock: &FakeClock) -> String {
+    let login = client.provider_nonce("idp", "sign_in", None).await.unwrap();
+    let now = auth_chad_core::Clock::now(clock).0;
+    let claims = serde_json::json!({ "iss": IDP, "sub": "1", "aud": "com.example.app", "iat": now, "exp": now + 60,
+        "nonce": login.nonce });
+    let id_token = auth_chad_jose::sign(&idp(), &auth_chad_jose::Header::new(&idp(), "JWT").with_kid("k"), &claims);
+    let given = auth_chad_client::ProviderToken { id_token: &id_token.unwrap(), ..Default::default() };
+    client.provider_token("idp", &login.state, given).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_native_client_links_a_provider_login_with_the_code_of_one_mail() {
+    let on = auth_chad_core::ProviderSignIn { link_by_email: true, ..Default::default() };
+    let links = auth_chad_core::EmailLinks { new_accounts: true, ..Default::default() };
+    let mut config = Config::new(NAMESPACE, ISSUER, RP_ID, "Test", &[ORIGIN]).unwrap();
+    config = config.with_email_links(links).with_provider_sign_in(IDP, on);
+    config.policy.signup = vec![auth_chad_core::config::SignupMode::App];
+    let provider = auth_chad_axum::External {
+        id: "idp".into(),
+        issuer: IDP.into(),
+        native_client_ids: vec!["com.example.app".into()],
+        ..Default::default()
+    };
+    let (clock, hooks) = (FakeClock::default(), Both::default());
+    let auth =
+        Auth::new(config, &[1; 32], MemStore::default()).unwrap().with_hooks(hooks.clone()).with_email_identity();
+    let auth = Arc::new(auth.with_external(vec![provider], "/").with_sources(clock.clone(), SeqDraws::default()));
+    let key = SigningKey::ed25519(&[7; 32]);
+    let mut client = Client::new(Local(auth.router()), clock.clone(), SeqDraws::default(), ISSUER, NAMESPACE, key);
+    let first = native_login(&mut client, &clock).await;
+    let refused = client.sign_in_with_provider(&first, serde_json::Value::Null).await;
+    assert_eq!(refused.err().unwrap().code(), Some("signup_closed"));
+    let sent = client.sign_in_by_email_to_link("jane@example.com", &first).await.unwrap();
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    auth_chad_axum::work(auth.as_ref()).await.unwrap();
+    let code = hooks.0.0.lock().unwrap().pop().unwrap();
+    let waits = sent.identity.as_deref();
+    let session = client.sign_in_with_code_and_link(&sent.state, &code, waits, serde_json::Value::Null).await.unwrap();
+    assert_eq!(session.link.as_deref(), Some("linked"));
+    let second = native_login(&mut client, &clock).await;
+    let again = client.sign_in_with_provider(&second, serde_json::Value::Null).await.unwrap();
+    assert_eq!(again.user, session.user, "no mail the next time");
+}
+
+/// A server that answers each renewal with the next answer of its list, and keeps the tokens that asked.
+#[derive(Clone, Default)]
+struct Renewals {
+    answers: Arc<Mutex<Vec<Response>>>,
+    asked: Arc<Mutex<Vec<String>>>,
+}
+
+impl Http for Renewals {
+    async fn send(&self, r: Request) -> Result<Response, Error> {
+        assert_eq!((r.method, r.url.as_str()), ("POST", format!("{ISSUER}/auth/session").as_str()));
+        let token = r.headers.iter().find(|(k, _)| *k == "authorization").unwrap().1.clone();
+        self.asked.lock().unwrap().push(token);
+        Ok(self.answers.lock().unwrap().remove(0))
+    }
+}
+
+fn answer(status: u16, body: &str) -> Response {
+    Response { status, dpop_nonce: None, body: body.as_bytes().to_vec() }
+}
+
+#[tokio::test]
+async fn a_renewal_asks_once_more_after_conflict_and_only_once() {
+    let conflict = || answer(409, r#"{"error":"conflict"}"#);
+    let renewed = answer(
+        200,
+        r#"{"user":"AQEBAQEBAQEBAQEBAQEBAQ","session":"AgICAgICAgICAgICAgICAg","access_token":"t2","expires_in":900}"#,
+    );
+    let server = Renewals::default();
+    *server.answers.lock().unwrap() = vec![conflict(), renewed, conflict(), conflict()];
+    let key = SigningKey::ed25519(&[7; 32]);
+    let mut client = Client::new(server.clone(), FakeClock::default(), SeqDraws::default(), ISSUER, NAMESPACE, key);
+    client.resume("t1".into(), auth_chad_core::UnixTime(0));
+    client.renew().await.unwrap();
+    assert_eq!(client.token().unwrap().0, "t2");
+    assert_eq!(*server.asked.lock().unwrap(), ["DPoP t1", "DPoP t1"], "the same token again");
+
+    server.asked.lock().unwrap().clear();
+    let refused = client.renew().await.unwrap_err();
+    assert_eq!(refused.code(), Some("conflict"));
+    assert_eq!(*server.asked.lock().unwrap(), ["DPoP t2", "DPoP t2"], "one retry, no more");
+    assert_eq!(client.token().unwrap().0, "t2", "conflict keeps the token");
 }

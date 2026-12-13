@@ -5,9 +5,11 @@ extern crate alloc;
 #[cfg(any(test, feature = "std"))]
 extern crate std;
 
+pub mod carry;
 pub mod ceremony;
 pub mod config;
 pub mod crypto;
+pub mod device_code;
 pub mod email;
 pub mod encoding;
 mod error;
@@ -17,6 +19,7 @@ pub mod __private {
     pub use alloc::vec::Vec;
 }
 pub mod member;
+mod method;
 pub mod outbox;
 pub mod owner;
 pub mod policy;
@@ -29,11 +32,14 @@ pub mod sql;
 pub mod store;
 pub mod time;
 
-pub use config::{Config, Limits, SignupMode};
+pub use config::{Config, EmailLinks, Limits, ProviderSignIn, SignupMode};
 pub use crypto::{Keys, token_hash};
 pub use error::{Code, Error};
 pub use id::{DeviceId, GrantId, KeyId, SessionId, Tenant, UserId};
-pub use proof::{Authenticated, Binding, Fresh, Level, Proved, Subject, View};
+pub use method::{Method, WithoutPasskey, carried_end, external_credential};
+pub use proof::{
+    ActionProof, Approval, Authenticated, Binding, EmailProof, Fresh, Level, Proved, ProviderProof, Subject, View,
+};
 pub use row::{Row, Value};
 pub use schema::Prefix;
 pub use shared::Once;
@@ -42,17 +48,32 @@ pub use time::UnixTime;
 
 pub trait Clock {
     fn now(&self) -> UnixTime;
+
+    /// The time and the milliseconds of its second, for the order of events and of the outbox. Both come from one reading:
+    /// with two, the second can end between them, and the result is almost a second wrong. A clock without milliseconds
+    /// gives 0.
+    fn now_millis(&self) -> (UnixTime, u16) {
+        (self.now(), 0)
+    }
 }
 
 impl<C: Clock + ?Sized> Clock for &C {
     fn now(&self) -> UnixTime {
         (**self).now()
     }
+
+    fn now_millis(&self) -> (UnixTime, u16) {
+        (**self).now_millis()
+    }
 }
 
 impl<C: Clock + ?Sized> Clock for alloc::sync::Arc<C> {
     fn now(&self) -> UnixTime {
         (**self).now()
+    }
+
+    fn now_millis(&self) -> (UnixTime, u16) {
+        (**self).now_millis()
     }
 }
 

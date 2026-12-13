@@ -1,5 +1,5 @@
 CREATE TABLE "auth_meta" ("version" INTEGER NOT NULL);
-INSERT INTO "auth_meta" VALUES (9);
+INSERT INTO "auth_meta" VALUES (10);
 
 CREATE TABLE "auth_users" (
     "id" BLOB NOT NULL,
@@ -33,6 +33,7 @@ CREATE TABLE "auth_sessions" (
     "tenant" BLOB NOT NULL,
     "kind" TEXT NOT NULL,
     "jkt" BLOB,
+    "method" TEXT NOT NULL,
     "credential" BLOB NOT NULL,
     "created" INTEGER NOT NULL,
     "renewed" INTEGER NOT NULL,
@@ -65,9 +66,8 @@ CREATE TABLE "auth_tokens" (
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX "auth_tokens_user" ON "auth_tokens" ("user");
 CREATE INDEX "auth_tokens_device" ON "auth_tokens" ("device");
-CREATE INDEX "auth_tokens_session" ON "auth_tokens" ("session");
+CREATE INDEX "auth_tokens_session_expires" ON "auth_tokens" ("session", "expires");
 CREATE INDEX "auth_tokens_grant" ON "auth_tokens" ("grant");
-CREATE INDEX "auth_tokens_expires" ON "auth_tokens" ("expires");
 
 CREATE TABLE "auth_invites" (
     "hash" BLOB NOT NULL,
@@ -157,6 +157,7 @@ CREATE TABLE "auth_identities" (
     "email" TEXT,
     "linked" INTEGER NOT NULL,
     "checked" INTEGER NOT NULL,
+    "revoked" INTEGER,
     "version" INTEGER NOT NULL,
     PRIMARY KEY ("issuer", "subject")
 ) STRICT, WITHOUT ROWID;

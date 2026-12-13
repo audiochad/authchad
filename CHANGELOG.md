@@ -5,8 +5,238 @@ version (0.x) may change the API. The spec has its own draft number and profile 
 a git tag `vX.Y.Z`. Depend on a tag:
 
 ```toml
-auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.8.2", features = ["axum", "sqlite"] }
+auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.9.0", features = ["axum", "sqlite"] }
 ```
+
+## Unreleased
+
+## 0.11.1 (2026-12-13)
+
+- **The Rust client keeps each request on the server's origin**, as the TypeScript client does. A path that does not
+  start with `/`, in `call`, `call_with` or `mounted_at`, could name another host (`.evil.com/x` after the origin) and
+  send the token and a proof there. The client now refuses it with `Error::Malformed` and sends nothing.
+
+## 0.11.0 (2026-12-13)
+
+- **The Rust client uses the cookie session on a page of the server's own origin**, as the TypeScript client does
+  with the binding `cookie`. `Client::with_cookie` makes a client without a key: signup, login, recovery, sign-in by
+  code, step-up and every call use the server's `HttpOnly` cookie, and the client keeps no token and no proof key. The
+  session survives a reload, and server-rendered pages of the origin share it. `browser::Fetch` sends the cookies of the
+  page's origin for a request without a `DPoP` proof, and none for a request with one. End-to-end encryption works as
+  before. `Client::new` keeps `DPoP` for another origin, a native application and a CLI. **API additions:**
+  `Binding`, `Client::with_cookie`, `Client::binding`, `browser::page_origin`. **Breaking (minor version):**
+  `Client::key` returns `Option<&SigningKey>`.
+
+## 0.10.0 (2026-12-13)
+
+- **A recent sign-in approves a key and write scopes** (spec 04, issue 73). With `approve_access` on, a person without a
+  passkey who signed in by email link or at a provider in the last 5 minutes makes an API key, or gives an app write
+  scopes, without a second code. The consent pages answer `needs_fresh: false` in that window. Later sessions still need
+  the proof. **API additions:** `owner::signed_in`, `owner::SIGN_IN_APPROVES_SECS`. **Breaking (minor version):**
+  `Approval` has the variant `SignIn`.
+
+## 0.9.0 (2026-12-12)
+
+- **Sign in with Apple and Google is checked with real accounts**, on the web and on an iPhone (issue 49). This
+  release has the changes of 0.9.0-rc.1 below, and one more:
+
+- **A link can sign in another browser with one press, as an opt-in** (spec 19): with `EmailLinks::confirm_by_press`,
+  the page of a link without the `state` of its browser shows the masked address of the mail ("Sign in as
+  j•••@example.com?") and a button, and `sign-in/email/finish` takes the token alone. `POST sign-in/email/peek` gives
+  that address while the link is valid and uses nothing; an unknown, used or expired link is `ceremony_invalid`. A login
+  at another provider that waits is never linked by such a press. The cost is login CSRF by a mailed link, which the
+  typed address stops: see THREATS. **API additions:** `email::sign_in::peek` and `masked`, `peekLink` in both
+  JavaScript clients. **Breaking (minor version):** a literal of `EmailLinks` needs `confirm_by_press`.
+
+## 0.9.0-rc.1 (2026-12-10)
+
+- **The clients renew a shared key-bound session safely** (spec 04, issue 54). The TypeScript client renews one token at
+  a time, so two requests after a time without use no longer get `conflict`. Before a renewal, and before it deletes the
+  session, it reads the store again: a tab with an old token takes the newer token that another tab saved, and a refused
+  renewal no longer deletes the shared session of the other tabs. A stored session of another account ends the session
+  in that tab with `unauthenticated`, and the tab does not switch to it. After `conflict`, the TypeScript client and the
+  Rust client (`Client::renew`) ask again once. A renewal saves its token in one step with a read of the store, and does
+  not save over a login of another account or another session that a second tab saved meanwhile; a deletion checks the
+  same way. `logout()` and `logoutEverywhere()` end the tab's own session at the server with its own token. The stored
+  session now names its user and session; a value from before that has neither, so a tab that loaded one ends its session
+  after another tab renews it. **API addition:** `KeyValueStore.update`, optional: a read and a write in one step.
+- **A person without a passkey can make an API key and give an app write scopes, as an opt-in** (spec 04, 08, 13, 19, 20):
+  with `EmailLinks::approve_access` or `ProviderSignIn::approve_access`, an emailed proof or a new login at the provider
+  approves exactly one key or one consent. The action names its details: `api_key::action`, `provider::consent_action`,
+  `provider::device_consent_action` (every spelling of a user code gives one action), and `apiKeyAction`, `consentAction`,
+  `deviceConsentAction` and `actionFor` in both JavaScript clients, and `proof::scope_list`, `proof::api_key_action`,
+  `proof::consent_action` and `proof::device_consent_action` in the core. One rule for all of them (spec 04): ASCII
+  whitespace only, scopes in UTF-8 byte order; shared vectors in `client.json` (`actions`). A typed user code now ignores
+  only ASCII whitespace, and an API key's name loses only ASCII whitespace at its ends. Someone with a passkey still uses it.
+  **API additions:** `Approval`, `proof::action_for`, `owner::approving`, `ActionProof::approves_access`,
+  `Caller::action_proof`, `Caller` as an extractor. **Breaking (minor version):** `api_key::create` takes
+  `impl Into<Approval>` (a `Fresh` still works), and a literal of `EmailLinks` or `ProviderSignIn` needs `approve_access`.
+- **The mail of a key or a consent says what its code approves:** `POST /auth/confirm/email` takes `api_key` or
+  `connect_app` details and computes the action; the server reads the app's name from its row. `Mail::Confirm` has
+  `about: Option<About>` (the key, or the app and its scopes; names cleaned of control and invisible characters and cut
+  at 100 characters; scopes never cut: a list that does not fit is `invalid_request`).
+  `confirmApiKey` and `confirmConsent` in both JavaScript clients. **Breaking (minor version):** a match on
+  `Mail::Confirm` or `Mailing::Confirm` needs `about`, `confirm::start` takes it, and an action `api_key_<digest>` or
+  `connect_app_<digest>` without details is `invalid_request`. Details need `approve_access`, and the checks of the action
+  (`api_key::check`, shared with `create`, and `provider::needs_fresh`), so a session thief cannot mail the owner text that
+  no action accepts.
+- **A person can grant some of the scopes that an app asked for**, on the consent page and for a device code: `"scopes"` in
+  the body. Never more, and never none. The token answer names the granted scopes. **Breaking (minor version):**
+  `provider::Choice` has the fields `scopes` and `proof` (`Choice::ALLOW` grants everything), `provider::decide` answers
+  `Decided`, and `device_decide` answers the `Granted` scopes.
+- **Hooks for an activity log:** `Hooks::commit_consent` commits each consent and `Hooks::commit_api_key` each new key, so
+  that the application adds its own row to the same transaction. **API additions:** `NewKey`, `provider::Granted`.
+- **A cleanup pass with nothing to delete reads a fixed number of rows** (spec 10, issue 53). It read every expired token
+  of a living session in each pass: about 2.5 seconds with 500,000 sessions, with SQLite's write lock held. Now a session that
+  expires goes with all its tokens, and the pass finds the expired tokens without a session by a new index. An expired token
+  whose session is gone (for example after a race or an older server) goes when a batch reaches it, from a random point.
+  Schema version 10 replaces the indexes of `tokens` on `session` and on `expires` with one index on both, and the migration
+  deletes the tokens whose session is gone once, so that old ones do not wait for the random point. Writes wait while it
+  runs: on PostgreSQL, about 1 s for a million tokens. **A database that ran an unreleased version 10** gets the index with
+  `DROP INDEX auth_tokens_session; DROP INDEX auth_tokens_expires; CREATE INDEX auth_tokens_session_expires ON auth_tokens (session, expires);`
+  and `DELETE FROM auth_tokens AS t WHERE t.session IS NOT NULL AND NOT EXISTS (SELECT 1 FROM auth_sessions s WHERE s.id = t.session);`,
+  with your prefix (and schema). Without it, everything works, and the pass stays slow. **Breaking (minor version):**
+  `Sql::prune` takes no table and gives every statement of a pass; `row::Index` has `columns` in place of `column`.
+  PostgreSQL needs version 13 or newer (`gen_random_uuid`).
+- **A registered client lives at least as long as its refresh tokens** (spec 08). A client of `POST oauth/register` could
+  expire 45 days before its refresh token, and the app was then `invalid_client`. Each exchange of a code or a refresh token
+  now keeps the client. One that never got a token is removed after 7 days, and not after 90.
+- **A provider login that finds no account can be linked by the first email link, as an opt-in** (spec 20, decision 011,
+  recipe `provider-sign-in`). With `ProviderSignIn::link_by_email`, the login waits in its browser or with the key of
+  its native app. `POST sign-in/email` and `POST sign-in/email/finish` take `link` (its name from the new `GET
+  external/waiting`) or `identity`, and the sign-in links it if the request for the mail, the client and the consent
+  name the same login. Only the mailbox decides which account opens. The answer of the sign-in has `link`: `linked`,
+  `taken`, `step_up_required` or `ceremony_invalid`. A request for a mail without it, a logout and every new session in
+  the browser take a waiting login back. The sign-in at such a provider asks for the account chooser (`confirm_prompt`).
+  No schema change. **API additions:** `ProviderSignIn::link_by_email`, `Config::links_by_email`,
+  `auth_chad_oidc::by_email`, `Identity::waiting_name`, `SignedIn::link`, `ceremony::{start_until, is_used}`, the field
+  `link` of `POST external/link`, `waitingLogin`, `linkWarning` and `link` in the script and the TypeScript client,
+  `sign_in_by_email_to_link`, `sign_in_with_code_and_link`, `Session::link` and `CodeSent::identity` in the Rust client.
+  **Breaking (minor version):** `email::sign_in::start` takes the name of a login, and a literal of `ProviderSignIn` or
+  `SignedIn` needs the new field.
+- **The device flow (RFC 8628) for connected apps without a key, as an opt-in** (spec 08, decision 009, recipe
+  `connected-apps`): `Provider::device_flow` lets a registered public client, for example an agent without a browser, get the
+  same grant as with the authorization code flow. Off by default. New routes: `GET` and `POST consent/device/{code}`. The page is
+  `/connect`, or the one of `Auth::with_app_device_page`. No change of the schema: the codes are two new kinds in `codes`. The flow
+  of the application's own devices does not change. **API additions:** `Provider::device_flow`, `device_start`,
+  `device_consent`, `device_decide`, `is_device_code`, `DeviceAsk`, `DeviceStart`, `DeviceConsent`, `TokenRequest::Device`,
+  `Paths::app_device`, `auth_chad_core::device_code`, `auth_chad_core::encoding::invisible`, `CodeKind::{DeviceCode, UserCode}`.
+  A client that registers only for this flow needs no `redirect_uris`.
+  **Breaking (minor version):** a literal of `Provider` needs `device_flow`, or `..Provider::default()`.
+  `provider::register` takes the `Provider`.
+- **The server metadata names the device flow only while `Provider::device_flow` is on.** It always had
+  `device_authorization_endpoint` and the grant type, but a connected app could not use them. The endpoint
+  for the application's own devices stays at `/oauth/device_authorization`. A device that reads the path from the metadata must
+  use the fixed path.
+- **The name of a connected app is stored without hidden characters** (format and separator characters), as the name of a
+  device is checked.
+- **No consent survives a logout everywhere at the same moment.** A consent or a new API key of a session that was read just before
+  it could commit just after it. The same for a consent in a tenant while the membership ends. **Breaking (minor
+  version):** `session::logout_everywhere` is async and takes the reader. Decide again after a conflict. An
+  application that commits `session::end_everything` itself changes or touches the user in the same commit.
+- **The end of a grant wins over a refresh at the same moment.** Reuse of an authorization code or of a refresh token answered
+  `invalid_grant`, but a refresh at that moment kept the grant. A revocation failed with a conflict.
+- **The consent page gets `openid` as a scope**, when an app asks for it and `Provider::id_token_keys` has a key. It was granted
+  and not shown. The shape of the answer is the same. For your own text, add a `Scope` with the name `openid`.
+- **A key-bound session renews after time without use** (spec 04 and 10). The cleanup deleted the expired access token, and
+  the renewal needs it: an application that was idle for more than 15 minutes had to sign in again, although a native
+  session lives for 90 days. An expired token now stays until its session ends, and only renews it. A renewal deletes the
+  older ones. No schema change. **Your own `Store` must keep these rows in `prune`:** the new conformance test
+  `pruning_keeps_what_renews_a_session` checks it.
+- **Long passkey sessions, as an opt-in** (spec 04): `Config::with_long_passkey_sessions` gives web sessions with a passkey
+  the limits of sessions without one (30 days without use, one year in all, and not 1 day and 7 days). It is refused unless
+  every method without a passkey that is on has `with_passkey`. Off by default; fresh logins do not change. **API
+  additions:** `Config::{long_passkey_sessions, passkey_sessions_are_long}`. **Breaking (minor version):** `ConfigError` has
+  the variant `LongPasskeySessions`.
+- **Carrying over an old login** (spec 21, decision 010, recipe `carry-over`), for an application that moves to authchad:
+  `Config::with_carry_over` and `carry_over_session` open a session in exchange for a session that the application
+  checked. It is never fresh, and ends when the old one would have. `provider::carry_over` takes over the grant of a connected app by the hash of its tokens,
+  and `provider::carry_over_client` its registered client. **API additions:** `Method::CarriedOver`, `WithoutPasskey::CarriedOver`,
+  `carried_end`, `core::carry`, `session::{carry_over, CheckedOldSession}`, `provider::{OldGrant, OldToken, Carried}`. `SessionMethod` of
+  the TypeScript client has `carried_over`. While the setting is on, disabling, recovery, "log out everywhere" and a first
+  passkey that replaces the other logins close the account for old logins, suspending and ending a membership close it in
+  that tenant, and the marks of old rows never expire. `carry::close` takes the tenant.
+- **A registered client from a release before schema version 10 lives as long as its refresh tokens.** The migration to
+  version 10 sets its end to that of the last refresh token of its grants, and 30 days more. **A database that ran an
+  unreleased version 10** runs this once, with your prefix (and schema):
+  `UPDATE auth_clients SET expires = (SELECT MAX(t.expires) FROM auth_tokens t JOIN auth_grants g ON g.id = t."grant" WHERE g.client = auth_clients.id AND t.kind = 'refresh') + 2592000 WHERE kind = 'registered' AND expires < (SELECT MAX(t.expires) FROM auth_tokens t JOIN auth_grants g ON g.id = t."grant" WHERE g.client = auth_clients.id AND t.kind = 'refresh') + 2592000;`
+- **The time of a request is one reading of the clock.** The seconds and the milliseconds came from two readings, so at the end of a
+  second an event or an entry of the outbox could sort almost a second too late. A clock of `with_sources` now
+  gives the milliseconds too, where the system clock did before. **API addition:** `Clock::now_millis`, with a default of 0
+  milliseconds.
+- **Sign-in with another provider, as an opt-in** (spec 20, decision 008, recipe `provider-sign-in`): `Config::with_provider_sign_in`
+  turns it on for one issuer, for example Apple or Google. The account is found by issuer and subject, never by an address.
+  The session has the method `external`, the limits of a session without a passkey, and is never fresh. Off by default,
+  never with end-to-end encryption. New routes: `POST sign-in/external`, `POST external/{id}/nonce` and
+  `POST external/{id}/token` for native apps, `POST external/{id}/callback` for a provider with a form post, and
+  `POST external/{id}/events` for notifications of Apple. `external/{id}/start` has the purposes `sign_in` and `confirm`.
+  **API additions:** `ProviderSignIn`, `Config::{signs_in, signed_in_by, first_passkey_replaces}`, `Method::External`,
+  `WithoutPasskey::External`, `External::{google, apple}`, `ExternalEvents`, `ExternalSignedIn`, `ProviderEvent`, `Tokens`, `Hooks::{tokens,
+  revoke_token, commit_external_sign_in, commit_external_event}`, `auth_chad_oidc::{sign_in, events, keys, apple}`, the codes
+  `last_sign_in` and `passkey_required`.
+- **A new login at a provider as the proof of one action**, for a person without a passkey and without an address: the header
+  `external-proof`. `Confirmed<A>` accepts it. It adds the first passkey, links, unlinks, and deletes the account if
+  `ProviderSignIn::delete_account` is on. The deletion then also revokes the permission at the provider. **API additions:** `ProviderProof`, `ActionProof`,
+  `Caller::revocation`.
+- **`deliver_pass` and `Pass` of `auth-chad-recovery`** send a part of the outbox, with limits. `auth_chad_axum::deliver` sends at most
+  200 mails in one call, and `work` revokes at most 20 tokens of providers after them, in about 30 seconds. After a
+  failure, it goes on with the next provider.
+- **`DELETE sessions/{id}` clears the cookies** if the ID is the one of the caller's own session, as `DELETE session` does.
+- **The end of a session clears the logins at other providers** that wait in the browser, and an identity for a link works only in the
+  session that started it, if there was one. A link changes the version of the account.
+- **The crate `auth-chad-oidc-http`** (feature `oidc-http`): the requests to other providers with limits, and Apple's client
+  secret. `SigningKey::es256_pem` (feature `pem` of `auth-chad-keys`) reads Apple's key.
+- **The library keeps the keys of other providers** for an hour, and calls `Hooks::provider_keys` at most once in a minute for each
+  provider. A cache in that hook is not needed any more. The fetch runs in its own task, for at most 10 seconds, so a runtime that you build
+  yourself needs Tokio's timer (`enable_all`).
+- **Unlinking an identity ends the sessions that it opened**, and a link or unlink of a provider that signs people in
+  queues `Mail::Identity`.
+- **Provider sign-in in the clients:** the script has `signInWithProvider`, `finishSignIn` and `confirmWithProvider`, and a `proof` for
+  `linkExternal` and `unlinkExternal`. The TypeScript client has the same and the native calls, and `SessionMethod` has `external`.
+  The Rust client has `provider_nonce`, `provider_token` and `sign_in_with_provider`. The minimal example has two fake
+  providers (`MINIMAL_PROVIDERS=<port>`).
+- **Breaking (minor version), for other providers:** `External` and `ExternalProvider` have new fields, so end a literal with
+  `..Default::default()`. `Mail`, `Confirmation` and `WithoutPasskey` have new variants. `oidc::carried` takes a `Carrier`
+  and a list of purposes. `rows::ExternalIdentity` has `revoked`.
+- **A database that ran an unreleased version 10** of the main branch has no column `identities.revoked`: add it by hand
+  (a nullable integer, as in `schema/`), or restore a copy of version 9 and upgrade it. The releases are not affected.
+- **Schema version 10, for every application:** the required column `sessions.method` (spec 10 and 19), and the optional
+  column `identities.revoked` (spec 20). Existing sessions get `passkey`. Run the migration step before the new version starts; a server of an older release then refuses to
+  start. Recipe `start`, section "Upgrading to schema version 10". With SeaORM or Loco, add a migration that calls
+  `upgrade`. **Breaking (minor version):** a literal of `rows::Session` needs `method`, and one of `Config` needs
+  `email_identity`.
+- **With email identity, an invite for an address has the lookup key** (spec 05): an invite for
+  `Jane@Example.com` makes the account `jane@example.com`, in the realm and in a tenant. Recovery with the key finds an
+  address as typed. A signup is `taken` if an account from before has the address as written. Every application with
+  email identity must check its stored identifiers once: recipe `email-identity`, "Identifiers from before". **API addition:**
+  `Config::{email_identity, identifier}`.
+- **Mails to an account go to its stored address** with email identity, and not to the spelling of the request: recovery by
+  email (a second address that the application verified still gets its own mail), and the mails that say that an address has an account.
+- **The limits of emailed codes hold for requests at the same moment** (spec 17): for one account and for one address. One
+  of two such requests can be `conflict`. **API addition:** `auth_chad_core::shared::place`.
+- **Email links in the clients:** the script `auth-chad.js` and the TypeScript client have `signInByEmail`,
+  `signInWithLink`, `signInWithCode`, `confirmByEmail` and `proofHeaders`, and a `proof` for `addPasskey` and
+  `deleteAccount` (new in the script). The Rust client has `sign_in_by_email`, `sign_in_with_code` and
+  `confirm_by_email`. In TypeScript, `addPasskey` answers `{ recoveryKey? }`, and `Me` and `SessionRow` have `method` (`null`
+  for a device, a view and a server from before). The
+  minimal example has a page for it (`MINIMAL_LINKS=1`), and the Loco example connects rows from before.
+- **A fresh proof by email, for people without a passkey** (spec 19): `POST confirm/email` mails a code for one named
+  action of one session, and the request for the action carries it in the header `email-proof`. The extractor
+  `Confirmed<A>` accepts it or a recent passkey use; `FreshLogin` never does. It adds the first passkey of an account
+  through `passkeys/start` and `passkeys`, and deletes an account if `EmailLinks::delete_account` is on. The first
+  passkey opens a new session with it. Unless `EmailLinks::with_passkey` is on, it also stops the email link for the
+  account, and ends its other sessions, connected apps, API keys and waiting recoveries. **API additions:** `Action`,
+  `Confirmed`, `Confirmation`, `Caller::confirmed`, `EmailProof`, `auth_chad_email::confirm`,
+  `auth_chad_account::delete_confirmed`, `auth_chad_signup::{first_passkey_start, first_passkey_finish}`.
+- **Sign-in by email link, as an opt-in** (spec 19, decision 007, recipe `email-links`): `Config::with_email_links` with
+  email identity turns on `POST sign-in/email` and `POST sign-in/email/finish`. The mail has a link and a code, for 10
+  minutes and one use. `EmailLinks::new_accounts` creates accounts, and `EmailLinks::with_passkey` lets an account with a
+  passkey use it too. `per_hour` and `per_domain_per_hour` (500 each) limit mails to addresses without an account. The session has the method `email_link`, 30 days without use, one year in all, and is never fresh.
+  Off by default, never with end-to-end encryption. **API additions:** `EmailLinks`, `Method`, `WithoutPasskey`,
+  `Authenticated::method`, `Proved::without_passkey`, `Limits::{email_link, without_passkey_idle,
+  without_passkey_absolute}`, `Hooks::{may_join, commit_sign_in}`, `SignedIn`, `auth_chad_email::sign_in`,
+  `CodeKind::SignIn`. `GET session` and `GET sessions` have the field `method`. **Breaking (minor version):** `Mail` has
+  the variants `SignIn` and `Confirm`, and `Mailing`, `Purpose` and `Claims` have new members: a full `match` or literal needs them.
 
 ## 0.8.2 (2026-12-10)
 

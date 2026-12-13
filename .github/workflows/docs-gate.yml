@@ -1,0 +1,29 @@
+name: docs-gate
+
+# The docs gate: a pull request updates the docs that its code affects, or gives a reason in a commit message or its
+# body (`Docs-skip: <doc or rule>: <reason>`). Editing the body runs it again. See scripts/docs_gate.py.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The body and the commits come from the author of the pull request: they reach the script only as data.
+      - env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/docs_gate.py "$BASE" "$HEAD"

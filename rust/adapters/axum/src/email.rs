@@ -1,16 +1,29 @@
 use std::sync::Arc;
 
+use auth_chad_api_key as api_key;
 use auth_chad_core::Tenant;
-use auth_chad_core::{Code, Store as _};
-use auth_chad_email::{self as email, CODE_MINUTES, Checked, Outbox, SIGNUP_INVITE_MINUTES};
+use auth_chad_core::{Code, CommitError, EmailLinks, Store as _};
+use auth_chad_email::About;
+use auth_chad_email::confirm;
+use auth_chad_email::sign_in::{self, Answer, Asked};
+use auth_chad_email::{
+    self as email, CODE_MINUTES, CODES_PER_MINUTE, Checked, OpenSignup, Outbox, SIGNUP_INVITE_MINUTES,
+};
+use auth_chad_provider as provider;
+use auth_chad_session as session;
 use axum::extract::State;
+use axum::http::{HeaderMap, header};
+use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
-use crate::extract::{FreshLogin, InPerson, Public, Seen};
-use crate::routes::SENSITIVE;
-use crate::{Hooks, Refusal, Refused, Service};
+use crate::external::{self, Login};
+use crate::extract::{FreshLogin, InPerson, MaybeProof, Public, Seen};
+use crate::oauth::per_user;
+use crate::place::{PlaceBy, new_place};
+use crate::routes::{SENSITIVE, opened_with, page};
+use crate::{DECISIONS, Hooks, Parts, Refusal, Refused, Service, committed, deliver};
 
 type St<A> = State<Arc<A>>;
 type Result<T> = core::result::Result<T, Refused>;
@@ -21,6 +34,10 @@ pub(crate) fn routes<A: Service>(router: Router<Arc<A>>) -> Router<Arc<A>> {
         .route("/me/identifier", post(finish::<A>))
         .route("/signup/code/start", post(signup_start::<A>))
         .route("/signup/code", post(signup_finish::<A>))
+        .route("/sign-in/email", post(sign_in_start::<A>))
+        .route("/sign-in/email/finish", post(sign_in_finish::<A>))
+        .route("/sign-in/email/peek", post(sign_in_peek::<A>))
+        .route("/confirm/email", post(confirm_start::<A>))
 }
 
 #[derive(Deserialize)]
@@ -32,6 +49,17 @@ struct StartBody {
 struct Started {
     state: String,
     minutes: u64,
+    /// Of a native app: the login at another provider that now waits for this mail.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    identity: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SignInStart {
+    address: String,
+    /// The login to link, if the person wants that.
+    #[serde(flatten)]
+    login: Login,
 }
 
 async fn start<A: Service>(
@@ -48,7 +76,7 @@ async fn start<A: Service>(
     let ctx = seen.ctx(&p, who.0.tenant());
     let made = email::change_start(&ctx, p.store, &mut p.draws(), &Outbox, fresh.0, seen.ip(), &b.address).await?;
     p.store.commit(made.writes).await?;
-    Ok(Json(Started { state: made.out, minutes: CODE_MINUTES }))
+    Ok(Json(Started { state: made.out, minutes: CODE_MINUTES, identity: None }))
 }
 
 #[derive(Deserialize)]
@@ -96,7 +124,7 @@ async fn signup_start<A: Service>(ip: Public, State(auth): St<A>, Json(b): Json<
     let made =
         email::signup_start(&ctx, p.store, &mut p.draws(), &Outbox, settings, ip.0.as_deref(), &b.address).await?;
     p.store.commit(made.writes).await?;
-    Ok(Json(Started { state: made.out, minutes: CODE_MINUTES }))
+    Ok(Json(Started { state: made.out, minutes: CODE_MINUTES, identity: None }))
 }
 
 #[derive(Serialize)]
@@ -116,4 +144,288 @@ async fn signup_finish<A: Service>(ip: Public, State(auth): St<A>, Json(b): Json
         Checked::Wrong => Err(Refused(Code::WrongCode)),
         Checked::Right(invite) => Ok(Json(Invited { invite, minutes: SIGNUP_INVITE_MINUTES })),
     }
+}
+
+/// Sign-in by email link needs the setting and email identity, so that every identifier is a proved address.
+pub(crate) fn links<A: Service>(p: &Parts<'_, A>) -> Result<EmailLinks> {
+    p.config.email_links.filter(|_| p.email.is_some()).ok_or(Refused(Code::NotFound))
+}
+
+async fn mail_link<A: Service>(auth: &A, ip: Option<&str>, asked: &Asked) -> Result<()> {
+    let p = auth.auth();
+    let may_join = p.hooks.may_join(p.store, asked.address()).await;
+    let defaults = OpenSignup::default();
+    let lists = p.email.and_then(|e| e.signup.as_ref()).unwrap_or(&defaults);
+    let ctx = p.ctx(Tenant::ROOT, ip);
+    // Each conflict is another code to this address that took its place in the limit, so the limit ends this.
+    for _ in 0..=CODES_PER_MINUTE {
+        let made = sign_in::mail(&ctx, p.store, &mut p.draws(), &Outbox, lists, ip, asked, may_join).await?;
+        match p.store.commit(made.writes).await {
+            Ok(()) => {
+                deliver(auth).await?;
+                return Ok(());
+            }
+            Err(CommitError::Backend) => return Err(Refused(Code::Backend)),
+            Err(CommitError::Duplicate(_) | CommitError::Stale(_)) => {}
+        }
+    }
+    Err(Refused(Code::Conflict))
+}
+
+/// Answers before the work that depends on the address, so that neither the answer nor its time shows if there is an
+/// account.
+async fn sign_in_start<A: Service>(
+    State(auth): St<A>,
+    Public(ip): Public,
+    proof: Result<MaybeProof>,
+    headers: HeaderMap,
+    Json(b): Json<SignInStart>,
+) -> Result<Response> {
+    let p = auth.auth();
+    links(&p)?;
+    let ctx = p.ctx(Tenant::ROOT, ip.as_deref());
+    let waits = external::wait(&p, &ctx, &headers, proof, &b.login).await?;
+    let name = waits.as_ref().map(|w| w.name);
+    let mut made = sign_in::start(&ctx, p.store, &mut p.draws(), ip.as_deref(), &b.address, name).await?;
+    let (identity, cookie) = match waits {
+        Some(w) => {
+            made.writes.extend(w.writes);
+            (w.identity, w.cookie)
+        }
+        // The person signs in without the login that waits here, so nobody can link it later.
+        None => (None, external::drop_waiting(&p, &headers)),
+    };
+    p.store.commit(made.writes).await?;
+    let (state, asked) = made.out;
+    let mut res = Json(Started { state, minutes: sign_in::minutes(&ctx), identity }).into_response();
+    if let Some(value) = cookie {
+        res.headers_mut().append(header::SET_COOKIE, value);
+    }
+    let worker = Arc::clone(&auth);
+    tokio::spawn(async move { mail_link(worker.as_ref(), ip.as_deref(), &asked).await.ok() });
+    Ok(res)
+}
+
+/// The link: `token`, with the `state` of the client that asked or the typed `address`, or alone with
+/// `EmailLinks::confirm_by_press`. The code: `state` and `code`.
+#[derive(Deserialize)]
+struct SignInBody {
+    #[serde(default)]
+    token: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    address: Option<String>,
+    #[serde(default)]
+    code: Option<String>,
+    /// The login that the person agreed to link. Without it, the sign-in links nothing.
+    #[serde(flatten)]
+    login: Login,
+    /// The application's own data, for [`Hooks::commit_sign_in`].
+    #[serde(default)]
+    app: serde_json::Value,
+}
+
+async fn sign_in_finish<A: Service>(
+    State(auth): St<A>,
+    Public(ip): Public,
+    proof: MaybeProof,
+    headers: HeaderMap,
+    Json(b): Json<SignInBody>,
+) -> core::result::Result<Response, Refusal> {
+    let p = auth.auth();
+    links(&p)?;
+    let answer = match (&b.token, &b.code, &b.state) {
+        (Some(token), None, state) => Answer::Link { token, state: state.as_deref(), address: b.address.as_deref() },
+        (None, Some(code), Some(state)) => Answer::Code { state, code },
+        _ => return Err(Code::InvalidRequest.into()),
+    };
+    let bind = page(&p, &headers, &proof)?;
+    let ctx = p.ctx(Tenant::ROOT, ip.as_deref());
+    let mut draws = p.draws();
+    let done = sign_in::finish(&ctx, p.store, &mut draws, ip.as_deref(), answer).await?;
+    let mut writes = done.writes;
+    let Checked::Right(signed_in) = done.out else {
+        p.store.commit(writes).await?;
+        return Err(Code::WrongCode.into());
+    };
+    let user = signed_in.user.id;
+    let next = session::open(&ctx, p.store, &mut draws, &signed_in.proved, bind).await?;
+    writes.extend(next.writes);
+    if signed_in.created {
+        writes.extend(new_place(&p, &ctx, PlaceBy::User, user.0).await?);
+    }
+    // The mail is the harder part for the person, so a login that cannot be linked does not stop the sign-in.
+    let linked = external::link_waiting(&p, &ctx, &headers, &proof, &b.login, &signed_in).await?;
+    let link = linked.map(|(outcome, more)| {
+        writes.extend(more);
+        outcome
+    });
+    p.hooks.commit_sign_in(p.store, &signed_in, &b.app, writes).await?;
+    Ok(opened_with(&p, user, next.out, bind, None, link))
+}
+
+#[derive(Deserialize)]
+struct PeekBody {
+    token: String,
+}
+
+#[derive(Serialize)]
+struct Peeked {
+    address: String,
+}
+
+/// The masked address of a link, for its page in another browser (`EmailLinks::confirm_by_press`). It uses nothing up.
+async fn sign_in_peek<A: Service>(
+    State(auth): St<A>,
+    Public(ip): Public,
+    Json(b): Json<PeekBody>,
+) -> Result<Json<Peeked>> {
+    let p = auth.auth();
+    links(&p)?;
+    let ctx = p.ctx(Tenant::ROOT, ip.as_deref());
+    Ok(Json(Peeked { address: sign_in::peek(&ctx, p.store, &b.token).await? }))
+}
+
+#[derive(Deserialize)]
+struct ConfirmBody {
+    /// Without details: the name of the action. With them, it is optional, and it must be theirs.
+    #[serde(default)]
+    action: Option<String>,
+    #[serde(default)]
+    api_key: Option<KeyAsk>,
+    #[serde(default)]
+    connect_app: Option<AppAsk>,
+}
+
+/// The details of a new API key, as `POST /keys` gets them.
+#[derive(Deserialize)]
+struct KeyAsk {
+    name: String,
+    scopes: Vec<String>,
+    lifetime: u64,
+}
+
+/// The details of a consent: the request of the consent page or a user code, and the scopes that the person grants.
+#[derive(Deserialize)]
+struct AppAsk {
+    #[serde(default)]
+    request: Option<String>,
+    #[serde(default)]
+    user_code: Option<String>,
+    scopes: Vec<String>,
+}
+
+/// What a confirmed action approves, as the mail shows it.
+enum Details {
+    Key { name: String, scopes: String, lifetime: u64 },
+    App { app: String, scopes: String },
+}
+
+impl Details {
+    fn about(&self) -> About<'_> {
+        match self {
+            Self::Key { name, scopes, lifetime } => About::ApiKey { name, scopes, lifetime: *lifetime },
+            Self::App { app, scopes } => About::ConnectApp { app, scopes },
+        }
+    }
+}
+
+fn sorted(scopes: &[String]) -> Vec<&str> {
+    let mut out: Vec<&str> = scopes.iter().map(String::as_str).collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// The action of the details in the body and what the mail shows, from the server's own rows: the name of an app is
+/// the one that it registered.
+async fn details<A: Service>(
+    p: &Parts<'_, A>,
+    seen: &Seen,
+    who: &InPerson,
+    b: &ConfirmBody,
+) -> Result<(String, Option<Details>)> {
+    let ctx = seen.ctx(p, Tenant::ROOT);
+    let detailed = b.api_key.is_some() || b.connect_app.is_some();
+    if detailed && !ctx.config.email_links.is_some_and(|l| l.approve_access) {
+        return Err(Refused(Code::Forbidden));
+    }
+    let (action, details) = match (&b.api_key, &b.connect_app) {
+        (None, None) => return b.action.clone().map(|a| (a, None)).ok_or(Refused(Code::InvalidRequest)),
+        (Some(k), None) => {
+            let keys = p.api_keys.ok_or(Code::NotFound)?;
+            let asked: Vec<&str> = k.scopes.iter().map(String::as_str).collect();
+            let request = api_key::Request { name: &k.name, scopes: &asked, lifetime: k.lifetime };
+            let scopes = api_key::check(&seen.ctx(p, who.0.tenant()), keys, &request)?;
+            if !p.hooks.may_create_key(&who.0, &scopes).await {
+                return Err(Refused(Code::Forbidden));
+            }
+            let action = api_key::action(&request);
+            let name = k.name.trim_ascii().into();
+            (action, Details::Key { name, scopes: scopes.join(" "), lifetime: k.lifetime })
+        }
+        (None, Some(a)) => {
+            let scopes = sorted(&a.scopes);
+            let (action, app, asked) = match (&a.request, &a.user_code) {
+                (Some(id), None) => {
+                    let c = provider::consent(&ctx, p.store, p.provider, id).await?;
+                    (provider::consent_action(id, &scopes), c.client.name, c.scopes)
+                }
+                (None, Some(code)) => {
+                    per_user(p, who).await?;
+                    let c = device_shown(p, &ctx, who, code).await?;
+                    let action = provider::device_consent_action(code, &scopes).ok_or(Code::NotFound)?;
+                    (action, c.client.name, c.scopes)
+                }
+                _ => return Err(Refused(Code::InvalidRequest)),
+            };
+            if scopes.is_empty() || !scopes.iter().all(|s| asked.iter().any(|a| a.name == *s)) {
+                return Err(Refused(Code::InvalidScope));
+            }
+            // Scopes without a write scope need no proof, so they get no mail.
+            if !provider::needs_fresh(p.provider, &scopes.join(" ")) {
+                return Err(Refused(Code::InvalidRequest));
+            }
+            (action, Details::App { app, scopes: scopes.join(" ") })
+        }
+        (Some(_), Some(_)) => return Err(Refused(Code::InvalidRequest)),
+    };
+    match &b.action {
+        Some(named) if *named != action => Err(Refused(Code::InvalidRequest)),
+        _ => Ok((action, Some(details))),
+    }
+}
+
+/// The request of a user code, as its consent page shows it. It counts wrong codes.
+async fn device_shown<A: Service>(
+    p: &Parts<'_, A>,
+    ctx: &auth_chad_core::Ctx<'_>,
+    who: &InPerson,
+    code: &str,
+) -> Result<provider::DeviceConsent> {
+    for _ in 0..DECISIONS {
+        let made = provider::device_consent(ctx, p.store, p.provider, who.user()?, code).await?;
+        if let Some(found) = committed(p.store, made).await? {
+            return found.map_err(Refused);
+        }
+    }
+    Err(Refused(Code::Conflict))
+}
+
+/// Mails a code that confirms an action. The client sends `<state>:<code>` in the header `email-proof` of that action.
+async fn confirm_start<A: Service>(
+    seen: Seen,
+    who: InPerson,
+    State(auth): St<A>,
+    Json(b): Json<ConfirmBody>,
+) -> Result<Json<Started>> {
+    let p = auth.auth();
+    links(&p)?;
+    let (action, details) = details(&p, &seen, &who, &b).await?;
+    let ctx = seen.ctx(&p, who.0.tenant());
+    let about = details.as_ref().map(Details::about);
+    let made = confirm::start(&ctx, p.store, &mut p.draws(), &Outbox, &who.0, &action, about).await?;
+    p.store.commit(made.writes).await?;
+    Ok(Json(Started { state: made.out, minutes: sign_in::minutes(&ctx), identity: None }))
 }

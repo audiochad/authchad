@@ -31,15 +31,15 @@ erDiagram
 | `users` | A user | ID (16 bytes), optional handle or address, `disabled`, recovery hold. Names and profiles belong in your tables |
 | `passkeys` | A passkey | Public key (COSE), sign counter, last use |
 | `recovery_keys` | A recovery key | Only the public verifier derived from the key: the Ed25519 key, and the ML-DSA-65 key (`mldsa`, with `mldsa_added` when a recovery or an upgrade added it) |
-| `identities` | An account at another provider | Proof of identity; it cannot log in |
+| `identities` | An account at another provider | Issuer and subject, the user, the last check, the last revocation by the provider. It is a proof of identity; it logs in only with `with_provider_sign_in` |
 | `envelopes` | An encrypted copy of the e2ee secret | One per passkey (PRF), one for the recovery key, one per approved user device (HPKE, key ID `device:<id>`, with its `suite`: `xwing` or `x25519`) |
 
 ### Lasting logins
 
 | Table | One row is | Notes |
 |---|---|---|
-| `sessions` | A login | Tenant, kind (`browser`, `cookie`, `native`), key thumbprint, last passkey use, expiry |
-| `tokens` | An access, cookie, refresh or connected-app token | Stored as a hash. A used refresh token stays, so reuse is detected |
+| `sessions` | A login | Tenant, kind (`browser`, `cookie`, `native`), key thumbprint, `method` (`passkey`, `email_link`, `external` or `carried_over`), the ID of the passkey, the hash of the external identity or the end of the old session (empty for an email link), last passkey use (0: none), expiry |
+| `tokens` | An access, cookie, refresh or connected-app token | Stored as a hash. A used refresh token stays, so reuse is detected. An expired access token stays while its session lives: it only renews the session. Indexed by session and expiry, so the cleanup finds the tokens without a session at once |
 | `devices` | An approved CLI, app or machine | Public key, kind (`user` or `machine`), scope, your `data` |
 | `device_requests` | A device waiting for approval, or an approved device that asks to be approved again | User code (hash), address, state, with e2ee the device's encryption key (`enc_key`) and its suite (`enc_suite`: `xwing` or `x25519`) |
 | `api_keys` | An API key | Hash, scopes, expiry (at most 90 days) |
@@ -50,7 +50,7 @@ erDiagram
 |---|---|---|
 | `clients` | A connected app | Redirect URIs, keys |
 | `grants` | A user's consent to an app | Scope, audience, the key it is bound to |
-| `codes` | An authorization code, a pushed request, or a code to enter a tenant | Hash, single use |
+| `codes` | An authorization code, a pushed request, a code to enter a tenant, an emailed sign-in link, or the device code and the user code of a connected app | Hash, single use |
 
 ### Account recovery
 
@@ -88,7 +88,8 @@ Run `auth-chad schema sqlite --with tenants` to print the SQL.
 | `Stored<T>` | A row and its version | The store, on a read |
 | `Write` | A change with its condition | A flow, or your code |
 | `Decision<T>` | `out` and `writes` | A flow |
-| `Authenticated` | Who, tenant, level, binding, session, device, last passkey use, scopes | The library only |
+| `Authenticated` | Who, tenant, level, binding, session, its method, device, last passkey use, scopes | The library only |
+| `EmailProof` | User, session, action | The library only |
 | `Refused` | A refusal code, sent as `{"error": "<code>"}` | Extractors and routes |
 
 ```rust

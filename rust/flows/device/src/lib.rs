@@ -2,12 +2,13 @@
 
 extern crate alloc;
 
-use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::fmt::Write as _;
 
 use auth_chad_core::crypto::sha256;
+use auth_chad_core::device_code::{shown, user_code};
+use auth_chad_core::encoding::invisible;
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::{
     Device, DeviceKind, DeviceRequest, DeviceSuite, Envelope, RequestState, Token, TokenKind, User,
@@ -19,13 +20,11 @@ use auth_chad_dpop::{Proof, assertion_subject, verify_assertion};
 use auth_chad_keys::{PublicKey, canonical, from_canonical};
 use serde::{Deserialize, Serialize};
 
-pub const DEVICE_CODE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
+pub use auth_chad_core::device_code::{DEVICE_CODE_GRANT, POLL_INTERVAL_SECS, normalize};
+
 pub const JWT_BEARER_GRANT: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
-pub const POLL_INTERVAL_SECS: u64 = 5;
 const MAX_NAME: usize = 64;
 const MAX_TEXT: usize = 2048;
-const ALPHABET: &[u8; 20] = b"BCDFGHJKLMNPQRSTVWXZ";
-const CODE_LEN: usize = 8;
 
 /// What a device asks for. `scope` and `data` mean what the application wants.
 #[derive(Clone, Copy, Debug)]
@@ -93,66 +92,12 @@ pub fn fingerprint_of(key: &PublicKey, enc_key: Option<&[u8]>) -> String {
     out
 }
 
-/// The canonical form of a typed code: without dashes and spaces, upper case.
-pub fn normalize(code: &str) -> Option<String> {
-    let text: String = code
-        .chars()
-        .filter(|c| *c != '-' && !c.is_whitespace())
-        .map(|c| c.to_ascii_uppercase())
-        .take(CODE_LEN + 1)
-        .collect();
-    let ok = text.len() == CODE_LEN && text.bytes().all(|b| ALPHABET.contains(&b));
-    ok.then_some(text)
-}
-
-fn user_code(draws: &mut impl Draws) -> String {
-    let mut out = String::with_capacity(CODE_LEN);
-    while out.len() < CODE_LEN {
-        for b in draws.bytes::<16>("user_code") {
-            if b < 240 && out.len() < CODE_LEN {
-                out.extend(ALPHABET.get(usize::from(b % 20)).map(|c| char::from(*c)));
-            }
-        }
-    }
-    out
-}
-
 fn code_hash(ctx: &Ctx<'_>, code: &str) -> [u8; 32] {
     ctx.keys.link_mac(&[b"user-code", &ctx.tenant.0, code.as_bytes()]).unwrap_or_default()
 }
 
 fn plain(text: &str, max: usize) -> bool {
     text.chars().count() <= max && !text.chars().any(|c| c.is_control() || invisible(c))
-}
-
-/// A device name is shown to a person who compares it, so it refuses the characters that change how text around them
-/// shows without showing themselves: the format characters (Unicode category Cf: bidirectional controls, zero-width
-/// characters, tags) and the line and paragraph separators (Zl, Zp). The table is Cf of Unicode 16.0.
-const fn invisible(c: char) -> bool {
-    matches!(
-        c,
-        '\u{AD}'
-            | '\u{600}'..='\u{605}'
-            | '\u{61C}'
-            | '\u{6DD}'
-            | '\u{70F}'
-            | '\u{890}'..='\u{891}'
-            | '\u{8E2}'
-            | '\u{180E}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{2028}'..='\u{202E}'
-            | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{206F}'
-            | '\u{FEFF}'
-            | '\u{FFF9}'..='\u{FFFB}'
-            | '\u{110BD}'
-            | '\u{110CD}'
-            | '\u{13430}'..='\u{1343F}'
-            | '\u{1BCA0}'..='\u{1BCA3}'
-            | '\u{1D173}'..='\u{1D17A}'
-            | '\u{E0001}'
-            | '\u{E0020}'..='\u{E007F}'
-    )
 }
 
 /// The encryption key fits its suite, and an `x25519` key comes before the policy's end date.
@@ -244,10 +189,9 @@ fn new_request(
         enc_key: request.enc_key.map(|k| k.key.into()),
         enc_suite: request.enc_key.map(|k| k.suite),
     };
-    let (head, tail) = code.split_at(CODE_LEN / 2);
     let out = Requested {
         device_code,
-        user_code: format!("{head}-{tail}"),
+        user_code: shown(&code),
         expires_in: ctx.config.limits.device_code,
         interval: POLL_INTERVAL_SECS,
         device: row.device,

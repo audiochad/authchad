@@ -6,7 +6,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use auth_chad_core::row::{Kind, Table};
-use auth_chad_core::rows::TABLES;
 use auth_chad_core::schema::{Dialect, Feature, VERSION};
 use auth_chad_core::sql::{Sql, parameters};
 use auth_chad_core::store::{Query, RawRow};
@@ -144,8 +143,8 @@ fn version(conn: &Connection, sql: &Sql) -> Result<Option<i64>, OpenError> {
 pub fn prune(conn: &Connection, sql: &Sql, now: UnixTime) -> Result<u64, StoreError> {
     let now = i64::try_from(now.0).map_err(|_| StoreError)?;
     let mut removed = 0;
-    for text in TABLES.iter().filter_map(|t| sql.prune(t)) {
-        removed += conn.execute(&text, [now]).map_err(|_| StoreError)? as u64;
+    for text in sql.prune() {
+        removed += conn.execute(text, [now]).map_err(|_| StoreError)? as u64;
     }
     Ok(removed)
 }

@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use auth_chad_core::encoding::{serde_b64, unb64, unb64_array};
-use auth_chad_core::{Code, Decision, Proved, Store, Tenant, UserId};
+use auth_chad_core::row::Field as _;
+use auth_chad_core::rows::User;
+use auth_chad_core::{Code, Decision, Proved, Reader as _, Store, Tenant, UserId};
 use auth_chad_passkey::{CreationOptions, Names, NewCredential};
 use auth_chad_recovery::{self as recovery, Account, Challenge, MlDsaProof, Status};
 use auth_chad_session as session;
@@ -63,6 +65,20 @@ struct Address {
 async fn start_email<A: Service>(auth: &A, ip: Option<&str>, address: &str) -> Result<()> {
     let p = auth.auth();
     let user = p.hooks.verified_address(p.store, address).await;
+    let stored = match user {
+        Some(user) if p.config.email_identity => {
+            let found = p.store.get::<User>(&[user.store()]).await?;
+            found.and_then(|u| u.row.identifier).and_then(|i| auth_chad_core::email::parse(&i))
+        }
+        _ => None,
+    };
+    // Another verified address of the person gets the mail itself: the mailbox of the identifier can be the one they lost.
+    // Text that is no simple address never does, because a loose comparison can take it for the address of another person.
+    let second = auth_chad_core::email::key(address).filter(|key| stored.as_ref().is_some_and(|s| s.key != *key));
+    let address = match (&stored, second) {
+        (Some(stored), None) => stored.display.as_str(),
+        _ => address,
+    };
     let account = user.map(|user| Account { user, address });
     let ctx = p.ctx(Tenant::ROOT, ip);
     let decided = recovery::email_start(&ctx, p.store, &mut p.draws(), account).await?;
@@ -198,7 +214,13 @@ async fn key_start<A: Service>(
     if !p.hooks.valid_names(Some(&b.identifier), &b.display_name) {
         return Err(Refused(Code::InvalidRequest));
     }
-    let user = p.hooks.find_account(p.store, &b.identifier).await;
+    let mut user = p.hooks.find_account(p.store, &b.identifier).await;
+    // With email identity, an account has the lookup key of its address. One from before can have it as written.
+    let key = p.config.identifier(&b.identifier);
+    if key != b.identifier {
+        let by_key = p.hooks.find_account(p.store, &key).await;
+        user = user.or(by_key);
+    }
     let names = Names { user_name: &b.identifier, display_name: &b.display_name };
     let ctx = p.ctx(Tenant::ROOT, ip.as_deref());
     let options = recovery::key_start(&ctx, p.store, &mut p.draws(), user, names).await?;

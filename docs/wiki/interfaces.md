@@ -82,17 +82,20 @@ impl Hooks<SqliteStore> for Rules {
 |---|---|---|
 | Signup | `commit_signup`, `valid_names`, `invite_data`, `may_invite` | Who may join, your first rows |
 | Devices | `may_request_device`, `may_approve`, `device_kind`, `commit_approve`, `commit_revoke`, `commit_rename` | Which devices, who approves, your rows |
-| Email identity | `commit_identifier`, `open_invite_data` |
-| Account | `commit_delete`, `export_data` | Your rows of a deleted account, refusals (last admin, only owner), your part of an export | Your rows for a new address |
+| Email identity | `commit_identifier`, `open_invite_data` | Your rows for a new address |
+| Email links | `may_join`, `commit_sign_in` | Which new addresses get a mail, your row of a person who signed in |
+| Account | `commit_delete`, `export_data` | Your rows of a deleted account, refusals (last admin, only owner), your part of an export |
 | Recovery | `commit_recovery`, `commit_undo`, `may_recover`, `verified_address`, `find_account` | Notices, your clean-up |
 | Notices | `notice_address` | The address of a user for notices such as a passkey change, or none. The default is the identifier with email identity |
 | Tenants | `may_create_tenant`, `may_manage` | Who runs a tenant |
+| Connected apps, API keys | `commit_consent`, `commit_api_key` | Your activity log, in the same commit |
 | Others | `may_view`, `may_create_key`, `send`, `exchange`, `provider_keys` | Support access, API keys, mail, external login |
+| Sign-in with another provider | `tokens`, `revoke_token`, `commit_external_sign_in`, `commit_external_event` | The requests to the provider, your row of a person who signed in, notifications of the provider |
 
 - A commit hook receives the writes of the decision and must commit them, together with any writes of your own.
 - A commit hook refuses with a `Refusal`: a library code (`Code::Forbidden.into()`) or your own status and code
   (`Refusal::App(StatusCode::CONFLICT, "name_taken")`).
-- `commit_approve`, `commit_revoke`, `commit_rename` and `commit_undo` receive `By { who, ip }`: the caller and their
+- `commit_approve`, `commit_revoke`, `commit_rename`, `commit_undo`, `commit_consent` and `commit_api_key` receive `By { who, ip }`: the caller and their
   address (`None` with `without_addresses`).
 - `commit_approve` also receives an approval again: `request.device` names an approved device. It is no new device.
 
@@ -103,12 +106,13 @@ impl Hooks<SqliteStore> for Rules {
 | `FirstParty` | A session of your own client, or a user device | `unauthenticated` |
 | `InPerson` | The user in person: not a machine, not someone who views as the user | `forbidden` |
 | `FreshLogin<SECS>` | A passkey use in the last `SECS` seconds | `step_up_required` |
+| `Confirmed<A, SECS>` | The same, or the code of a mail or a new login at a provider for the action `A`, from a person without a passkey. `A` implements `Action`, which has the action's `NAME` | `step_up_required`, `wrong_code` |
 | `ConnectedApp` | A token of an app that the user allowed, for this API. Check its scopes | `unauthenticated`, `forbidden` |
 | `ApiKey` | An API key (only if turned on) | `unauthenticated` |
 | `Here` | The tenant of the request (the root tenant outside one) | — |
 | `Member<C>` | A membership in the request's tenant, with your columns | `not_found` |
 | `At<P>` | The place of the request's tenant or user | `503` `not_ready` or `moving` |
-| `Caller` | The result of the layer's check, for your own extractors and middleware | — |
+| `Caller` | The result of the layer's check, for your own extractors and middleware. Also an extractor. `action_proof()` gives a proof without a passkey of the request, for a flow that checks its action | — |
 
 ```rust
 use auth_chad::axum::{Caller, Refused};
@@ -146,7 +150,7 @@ async fn has_two_passkeys<R: Reader>(db: &R, user: UserId) -> bool {
 | `Reader::get::<T>(key)` | One row and its version |
 | `Reader::find_by::<T>(column, value)` | Rows by an indexed column |
 | `Store::commit(writes)` | All or nothing, in order |
-| `Store::prune(now)` | Removes expired rows (the worker calls it) |
+| `Store::prune(now)` | Removes expired rows (the worker calls it). A session goes with its tokens. An expired token whose session has not expired stays. With nothing to delete, its time does not grow with the number of rows |
 | `commit_with(writes, f)` (SQLite, PostgreSQL) | Your SQL in the same transaction |
 
 ## Clock and Draws
@@ -175,7 +179,8 @@ impl Draws for Counting {
 }
 ```
 
-`Auth::new(...).with_sources(clock, draws)` puts them in.
+`Auth::new(...).with_sources(clock, draws)` puts them in. `Clock::now_millis` gives the time with its milliseconds, for the
+order of events and of the outbox. Without an own one, a clock gives 0 milliseconds. `FakeClock` counts its readings there.
 
 ## Placement, Mailer, Columns, Transport
 
@@ -184,16 +189,17 @@ impl Draws for Counting {
 | `Placement` | `choose` a place for a new tenant or user; `provision` and `remove` its data (safe to repeat) | [directory](../recipes/directory.md) |
 | `Mailer` | `send(mail) -> bool`; `false` tries again later. `Mail::App` is an entry that the application queued (`queue`) | [recovery](../recipes/recovery.md) |
 | `Columns` | Your columns of the memberships table, declared with `member_columns!` | [tenants](../recipes/tenants.md) |
-| `Mails` | `queue(ctx, draws, purpose, to, mail)`: the outbox entry of a code mail (`Mailing::Code` or `Mailing::Known`) | [email-identity](../recipes/email-identity.md) |
+| `Mails` | `queue(ctx, draws, purpose, to, mail)`: the outbox entry of a code mail (`Mailing::Code`, `Mailing::Link`, `Mailing::Confirm` or `Mailing::Known`) | [email-identity](../recipes/email-identity.md) |
 | `Transport` | `send(message)` of a rendered `Message` with its extra header fields (`Message::headers`); `smtp::Smtp` sends over SMTP, `smtp::Bounded` ends a send before the outbox lease | [mail](../recipes/mail.md) |
 
 ## The client: Http and Passkeys
 
-`auth-chad-client` calls the account API from a CLI, or from wasm in a browser.
+`auth-chad-client` calls the account API from a CLI, or from wasm in a browser. Its binding is `Binding::Dpop`
+(`Client::new`, with a key) or `Binding::Cookie` (`Client::with_cookie`, for a page on the server's origin).
 
 | Trait | You give | In a browser |
 |---|---|---|
-| `Http` | `send(request) -> response`, with your HTTP library | `browser::Fetch` |
+| `Http` | `send(request) -> response`, with your HTTP library | `browser::Fetch`: cookies of the page's origin for a request without a `dpop` header, else none |
 | `Passkeys` | `create`, `get`, `prf` | `browser::Passkey` |
 
 See the [client recipe](../recipes/client.md).

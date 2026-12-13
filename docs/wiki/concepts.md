@@ -1,7 +1,7 @@
 # Concepts
 
 > **Summary:** the model behind authchad in seven ideas, and the vocabulary that the code and the spec use.\
-> **Key terms:** flow, decision, write, commit, Authenticated, tenant, realm, policy, DPoP, ceremony, envelope, X-Wing, ML-DSA, suite, composite verifier.\
+> **Key terms:** flow, decision, write, commit, Authenticated, tenant, realm, policy, DPoP, ceremony, envelope, X-Wing, ML-DSA, suite, composite verifier, approval without a passkey, action digest.\
 > **Related:** [Data](data.md) · [Flows](flows.md) · [Interfaces](interfaces.md) · [spec 01](../../spec/01-model.md)
 
 In these pages, **the library** means an implementation of the spec inside your application; the Rust crates are the
@@ -17,6 +17,8 @@ setting that weakens them.
 
 A person proves a **passkey**. A program proves a **device key**. A browser session or an app signs every request with
 its **session key** (DPoP). A copied database row, log line or token cannot log anyone in.
+An application can opt in to sign-in by email link or with another provider, with sessions that are never fresh
+([decision 007](../decisions/007-email-links.md), [decision 008](../decisions/008-provider-sign-in.md)).
 
 [How passkeys work](passkeys.md) explains passkeys for every reader. [Keys](keys.md) lists every key and secret, who
 holds it and what the server stores.
@@ -106,8 +108,9 @@ with a fake clock and fake random bytes.
 | **Master key** | The server's 32-byte secret, outside the database. The ceremony, nonce and link keys are derived from it | `Keys::new` |
 | **Device key** | A key that a CLI, app or machine holds. A user device acts as its user; a machine acts as itself | `Device`, `Subject::Machine` |
 | **Session** | A lasting login: a cookie for page loads, or a key-bound token | `Session` |
+| **Binding** | How a client's session is bound: `cookie`, the server's `HttpOnly` cookie, for a page on the server's origin; or `dpop`, a token and the client's session key, for another origin, a native application or a CLI | `binding` (TypeScript), `Binding` (Rust client) |
 | **DPoP** | Demonstration of Proof of Possession: the client signs each request with the session's key, so a stolen token is useless alone | `dpop` crate |
-| **Fresh login** | A passkey use within the last few minutes. Risky actions require it | `FreshLogin<SECS>`, `step_up_required` |
+| **Fresh login** | A passkey use within the last few minutes. Risky actions require it. A person without a passkey has none: an action that accepts it takes a proof without a passkey instead (`Confirmed<A>`, approval without a passkey) | `FreshLogin<SECS>`, `step_up_required` |
 | **First-party** | Your own clients | `Level::FirstParty`, `FirstParty` |
 | **Connected app** | Another company's app that a user allowed | `Level::Connected`, `ConnectedApp` |
 | **API key** | A secret for a program that can only send a header. Off by default and discouraged | `ApiKey` |
@@ -139,6 +142,22 @@ with a fake clock and fake random bytes.
 | **Composite verifier** | A verifier of two algorithms, ML-DSA-65 and Ed25519. A proof needs both signatures over the same message | `recovery::Verifier`, `MlDsaProof` |
 | **Email identity** | An optional mode where the identifier is an email address, with an ASCII lower-case lookup key | `with_email_identity`, `core::email` |
 | **Emailed code** | Six digits that prove an address once, for 10 minutes; a wrong code uses its state up | `email` flow, `wrong_code` |
+| **Email link** | A mail with a link and a code that signs a person in without a passkey, once, for 10 minutes. Off by default | `EmailLinks`, `email::sign_in` |
+| **Session method** | How a person opened a session, in the column `method`: with a passkey, an email link or another provider, or in exchange for a session of an old login. A session without a passkey has its own limits and is never fresh until a passkey is used in it | `Method`, `Authenticated::method` |
+| **Carry-over** | A session or a connected app of the login that the application had before, for which the application vouches. It works once for each old one, and the session ends when the old one would have | `with_carry_over`, `CheckedOldSession`, `OldGrant` |
+| **Emailed proof** | The code of a second mail, with which a person without a passkey confirms one named action of one session, once. Weaker than a fresh login | `EmailProof`, `Confirmed<A>` |
+| **Approval without a passkey** | An emailed proof or a provider proof that approves one new API key or one consent with write scopes, for a person without a passkey, or a recent sign-in by the same methods. Off by default, for each method. An account with a passkey uses it | `approve_access`, `Approval`, `owner::approving` |
+| **Recent sign-in** | A session that an email link or a provider with `approve_access` opened at most 5 minutes ago. It approves a new API key and write scopes as a proof does, for an account without a passkey | `owner::signed_in`, `Approval::SignIn`, `SIGN_IN_APPROVES_SECS` |
+| **Action digest** | The name of an action with details: the kind (`api_key` or `connect_app`), `_`, and 32 hexadecimal digits of SHA-256 over the kind and the details. A proof of it approves these details only | `proof::action_for`, `api_key_action`, `consent_action`, `device_consent_action` |
+| **Details of a mail** | What the code of a confirm mail approves: the key with its scopes, or the app's name and the scopes. The names are untrusted text, and the scopes are never cut | `About`, `Mail::Confirm` |
+| **Granted scopes** | The scopes that a person allows a connected app: all that it asked for, or some of them, at least one. The token answer names them | `Choice::Allow`, `Granted` |
+| **Provider sign-in** | A login at Apple, Google or another OpenID provider that opens an account without a passkey. Off by default, for each issuer | `ProviderSignIn`, `oidc::sign_in` |
+| **Login that waits** | A checked provider login that found no account and waits in its browser or native app for one sign-in by email link, which links it if the person agrees. Named by a hash of issuer and subject. Off by default, for each issuer | `ProviderSignIn::link_by_email`, `oidc::by_email` |
+| **External identity** | A person at another provider, named by issuer and subject, never by an address. It is linked to one account | `ExternalIdentity`, `external_credential` |
+| **Provider proof** | A new login at a linked provider, with which a person without a passkey and without an address confirms one named action of one session, once | `ProviderProof`, `external-proof` |
+| **Private relay address** | An address of Apple that forwards mail to the person, and that the person can turn off | `ClaimedEmail::private_relay` |
+| **Login CSRF** | An attack that signs a person in to the attacker's account, so that the person leaves data there | `unconfirmed` |
+| **Confirm by press** | An opt-in for email links: the page of a link in another browser shows the masked address of the mail, and one press signs in to it, without the typed address. It accepts login CSRF by a mailed link | `EmailLinks::confirm_by_press`, `email::sign_in::peek` |
 | **Account deletion** | One commit that removes the library's rows of an account and the application's rows, after a fresh login and the typed identifier | `account::delete`, `commit_delete` |
 | **Hold** | A period after a recovery when old passkeys cannot be removed, so the owner can undo a theft | `hold_until` |
 | **Profile** | The fixed set of algorithms and limits of a release | `AC1` in the spec |

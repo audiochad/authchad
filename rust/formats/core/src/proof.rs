@@ -1,7 +1,9 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::{Code, DeviceId, Error, GrantId, KeyId, SessionId, Tenant, UnixTime, UserId};
+use crate::config::Config;
+use crate::crypto::sha256;
+use crate::{Code, DeviceId, Error, GrantId, KeyId, Method, SessionId, Tenant, UnixTime, UserId, WithoutPasskey};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Subject {
@@ -48,6 +50,7 @@ pub struct Authenticated {
     session: Option<SessionId>,
     device: Option<DeviceId>,
     proved_at: Option<UnixTime>,
+    method: Option<Method>,
     scopes: Vec<String>,
     view: Option<View>,
 }
@@ -61,6 +64,7 @@ pub struct Claims {
     pub session: Option<SessionId>,
     pub device: Option<DeviceId>,
     pub proved_at: Option<UnixTime>,
+    pub method: Option<Method>,
     pub scopes: Vec<String>,
     pub view: Option<View>,
 }
@@ -77,6 +81,7 @@ impl Authenticated {
             session: c.session,
             device: c.device,
             proved_at: c.proved_at,
+            method: c.method,
             scopes: c.scopes,
             view: c.view,
         }
@@ -106,8 +111,14 @@ impl Authenticated {
         self.device
     }
 
+    /// The last passkey use in this session. `None` while it had none.
     pub const fn proved_at(&self) -> Option<UnixTime> {
         self.proved_at
+    }
+
+    /// How the person opened this session. `None` without a session, and for someone who views as the user.
+    pub const fn method(&self) -> Option<Method> {
+        self.method
     }
 
     pub fn has_scope(&self, scope: &str) -> bool {
@@ -154,10 +165,12 @@ impl Authenticated {
     }
 }
 
-/// A passkey assertion that was checked a moment ago. Only passkey code makes one.
+/// A user who was proved a moment ago, by a passkey assertion or by another [`Method`]. Only authentication code makes
+/// one, and it opens a session.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Proved {
     user: UserId,
+    method: Method,
     credential: Vec<u8>,
     at: UnixTime,
     external: Option<String>,
@@ -168,7 +181,13 @@ impl Proved {
     /// For passkey code and tests. An application never calls this.
     #[doc(hidden)]
     pub const fn assert(user: UserId, credential: Vec<u8>, at: UnixTime) -> Self {
-        Self { user, credential, at, external: None, joined: None }
+        Self { user, method: Method::Passkey, credential, at, external: None, joined: None }
+    }
+
+    /// For sign-in code without a passkey. The session that it opens has no passkey use, so it is never fresh.
+    #[doc(hidden)]
+    pub fn without_passkey(user: UserId, method: WithoutPasskey<'_>) -> Self {
+        Self { method: method.into(), ..Self::assert(user, method.credential(), UnixTime(0)) }
     }
 
     /// For signup code: the issuer that gave the permission. Its row is in the same commit, so a reader cannot see it.
@@ -199,6 +218,11 @@ impl Proved {
         self.user
     }
 
+    pub const fn method(&self) -> Method {
+        self.method
+    }
+
+    /// The ID of the passkey, or [`external_credential`](crate::external_credential). Empty for an email link.
     pub fn credential(&self) -> &[u8] {
         &self.credential
     }
@@ -225,9 +249,215 @@ impl<const SECS: u64> Fresh<SECS> {
     }
 }
 
+/// A person without a passkey confirmed one action of one session with a mailed code. It is no [`Fresh`]: a function that
+/// accepts it takes it as an argument and checks [`EmailProof::action`]. Only email code makes one, and it works once.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct EmailProof {
+    user: UserId,
+    session: SessionId,
+    action: String,
+}
+
+impl EmailProof {
+    /// For authentication code and tests. An application never calls this.
+    #[doc(hidden)]
+    pub fn assert(user: UserId, session: SessionId, action: &str) -> Self {
+        Self { user, session, action: action.into() }
+    }
+
+    pub const fn user(&self) -> UserId {
+        self.user
+    }
+
+    pub const fn session(&self) -> SessionId {
+        self.session
+    }
+
+    pub fn action(&self) -> &str {
+        &self.action
+    }
+}
+
+/// A person without a passkey confirmed one action of one session with a new login at another provider. It is no [`Fresh`],
+/// as an [`EmailProof`]. Only the code for other providers makes one, and it works once.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ProviderProof {
+    user: UserId,
+    session: SessionId,
+    action: String,
+    issuer: String,
+    credential: Vec<u8>,
+}
+
+impl ProviderProof {
+    /// For authentication code and tests. An application never calls this.
+    #[doc(hidden)]
+    pub fn assert(user: UserId, session: SessionId, action: &str, issuer: &str, subject: &str) -> Self {
+        let credential = crate::external_credential(issuer, subject);
+        Self { user, session, action: action.into(), issuer: issuer.into(), credential }
+    }
+
+    pub const fn user(&self) -> UserId {
+        self.user
+    }
+
+    pub const fn session(&self) -> SessionId {
+        self.session
+    }
+
+    pub fn action(&self) -> &str {
+        &self.action
+    }
+
+    pub fn issuer(&self) -> &str {
+        &self.issuer
+    }
+
+    /// The identity that proved it, as in the `credential` of a session ([`external_credential`](crate::external_credential)).
+    pub fn credential(&self) -> &[u8] {
+        &self.credential
+    }
+}
+
+/// Either proof of one action by a person without a passkey. A function that accepts both takes `impl Into<ActionProof>`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ActionProof<'a> {
+    Email(&'a EmailProof),
+    Provider(&'a ProviderProof),
+}
+
+impl ActionProof<'_> {
+    pub const fn user(&self) -> UserId {
+        match self {
+            Self::Email(p) => p.user(),
+            Self::Provider(p) => p.user(),
+        }
+    }
+
+    pub const fn session(&self) -> SessionId {
+        match self {
+            Self::Email(p) => p.session(),
+            Self::Provider(p) => p.session(),
+        }
+    }
+
+    pub fn action(&self) -> &str {
+        match self {
+            Self::Email(p) => p.action(),
+            Self::Provider(p) => p.action(),
+        }
+    }
+}
+
+impl ActionProof<'_> {
+    /// Does the application let this method approve an API key, or an app with write scopes?
+    pub fn approves_access(&self, config: &Config) -> bool {
+        match self {
+            Self::Email(_) => config.email_links.is_some_and(|l| l.approve_access),
+            Self::Provider(p) => config.signs_in(p.issuer()).is_some_and(|s| s.approve_access),
+        }
+    }
+}
+
+/// The scopes of an action with details (spec 04): sorted by their UTF-8 bytes, without repeats, with one space between them.
+pub fn scope_list(scopes: &[&str]) -> String {
+    let mut sorted = scopes.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    sorted.join(" ")
+}
+
+/// The action of a new API key (spec 04): its name without ASCII whitespace at both ends, its [`scope_list`] and its
+/// lifetime in seconds.
+pub fn api_key_action(name: &str, scopes: &[&str], lifetime: u64) -> String {
+    action_for("api_key", &[name.trim_ascii(), &scope_list(scopes), &alloc::format!("{lifetime}")])
+}
+
+/// The action of a consent on the consent page (spec 04): its request ID and the [`scope_list`] of the granted scopes.
+pub fn consent_action(request: &str, scopes: &[&str]) -> String {
+    action_for("connect_app", &[request, &scope_list(scopes)])
+}
+
+/// The action of a consent to a device code (spec 04): [`consent_action`] of the code in its canonical form
+/// ([`normalize`](crate::device_code::normalize)), so that every spelling of one code gives one action. `None` for a text
+/// that is no user code.
+pub fn device_consent_action(user_code: &str, scopes: &[&str]) -> Option<String> {
+    crate::device_code::normalize(user_code).map(|code| consent_action(&code, scopes))
+}
+
+/// The name of an action with its details: `kind`, `_`, and the first 32 hexadecimal digits of SHA-256 of `kind` and the
+/// `parts`, each after a line feed. A proof of it confirms these details only. A part has no line feed.
+pub fn action_for(kind: &str, parts: &[&str]) -> String {
+    let mut text = String::from(kind);
+    for part in parts {
+        text.push('\n');
+        text.push_str(part);
+    }
+    let mut out = String::from(kind);
+    out.push('_');
+    for b in sha256(text.as_bytes()).iter().take(16) {
+        for n in [b >> 4, b & 15] {
+            out.push(char::from_digit(u32::from(n), 16).unwrap_or('0'));
+        }
+    }
+    out
+}
+
+/// How a person approved an API key or an app with write scopes: a recent passkey use, or, without a passkey, a proof of
+/// that action or a recent sign-in to the session ([`owner::signed_in`](crate::owner::signed_in)).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Approval<'a, const SECS: u64> {
+    Passkey(Fresh<SECS>),
+    Proof(ActionProof<'a>),
+    /// The flow checks that the session is a recent sign-in. Otherwise `step_up_required`.
+    SignIn(&'a Authenticated),
+}
+
+impl<const SECS: u64> From<Fresh<SECS>> for Approval<'_, SECS> {
+    fn from(fresh: Fresh<SECS>) -> Self {
+        Self::Passkey(fresh)
+    }
+}
+
+impl<'a, const SECS: u64> From<ActionProof<'a>> for Approval<'a, SECS> {
+    fn from(proof: ActionProof<'a>) -> Self {
+        Self::Proof(proof)
+    }
+}
+
+impl<'a, const SECS: u64> From<&'a Authenticated> for Approval<'a, SECS> {
+    fn from(who: &'a Authenticated) -> Self {
+        Self::SignIn(who)
+    }
+}
+
+impl<'a> From<&'a EmailProof> for ActionProof<'a> {
+    fn from(proof: &'a EmailProof) -> Self {
+        Self::Email(proof)
+    }
+}
+
+impl<'a> From<&'a ProviderProof> for ActionProof<'a> {
+    fn from(proof: &'a ProviderProof) -> Self {
+        Self::Provider(proof)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn actions_with_details_match_the_clients() {
+        assert_eq!(
+            action_for("api_key", &["deploy", "read write", "3600"]),
+            "api_key_4e48399cd31ba82bd59be530669f9d23"
+        );
+        assert_eq!(
+            action_for("connect_app", &["BCDFGHJK", "read write"]),
+            "connect_app_c8820d189e4d2a8961166481f5b75ce6"
+        );
+    }
 
     fn who(level: Level, proved_at: Option<u64>) -> Authenticated {
         Authenticated::assert(Claims {
@@ -238,6 +468,7 @@ mod tests {
             session: None,
             device: None,
             proved_at: proved_at.map(UnixTime),
+            method: None,
             scopes: Vec::new(),
             view: None,
         })

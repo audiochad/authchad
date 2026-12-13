@@ -64,7 +64,13 @@ impl Draws for WebDraws {
     }
 }
 
-/// `fetch`, without cookies and without redirects: the token and its proof are in the headers.
+/// The origin of this page, for example `https://example.com`: the `origin` of [`crate::Client::with_cookie`].
+pub fn page_origin() -> Option<String> {
+    web_sys::window()?.location().origin().ok()
+}
+
+/// `fetch` without redirects. A request with a `DPoP` proof goes without cookies: the token and its proof are in the
+/// headers. A request without one ([`crate::Binding::Cookie`]) sends the cookies of the page's own origin only.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Fetch;
 
@@ -73,11 +79,12 @@ async fn fetch(r: &Request) -> Option<Response> {
     for (k, v) in &r.headers {
         headers.set(k, v).ok()?;
     }
+    let proven = r.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("dpop"));
     let init = RequestInit::new();
     init.set_method(r.method);
     init.set_headers(&headers);
     init.set_mode(RequestMode::Cors);
-    init.set_credentials(RequestCredentials::Omit);
+    init.set_credentials(if proven { RequestCredentials::Omit } else { RequestCredentials::SameOrigin });
     init.set_redirect(RequestRedirect::Error);
     if !r.body.is_empty() {
         init.set_body(&buffer(&r.body));

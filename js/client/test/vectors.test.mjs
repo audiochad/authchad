@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { b64, deviceFingerprint, parseRecoveryKey, recoveryKeyText, unb64 } from "../dist/index.js";
+import { apiKeyAction, b64, consentAction, deviceConsentAction, deviceFingerprint, parseRecoveryKey, recoveryKeyText, unb64 } from "../dist/index.js";
 import { ed25519Signature, mldsaSignature, recoveryMessage, recoverySignature, recoveryVerifier, recoveryVerifierMldsa, upgradeMessage } from "../dist/recovery.js";
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import * as e2ee from "../dist/e2ee/index.js";
@@ -14,6 +14,20 @@ const unhex = (t) => Uint8Array.from(t.match(/../g) ?? [], (h) => parseInt(h, 16
 const hex = (b) => Buffer.from(b).toString("hex");
 
 e2ee.loadE2eeSync(readFileSync(new URL("../wasm/auth_chad_wasm_bg.wasm", import.meta.url)));
+
+test("the actions of keys and consents match the Rust side, in both clients", async () => {
+  const v = read("client/tests/vectors/client.json").actions;
+  const script = await import("../../../rust/adapters/axum/js/auth-chad.js");
+  for (const c of [{ apiKeyAction, consentAction, deviceConsentAction }, script]) {
+    for (const k of v.api_key) assert.equal(await c.apiKeyAction({ ...k, days: k.lifetime / 86400 }), k.action, JSON.stringify(k.name));
+    for (const k of v.consent) assert.equal(await c.consentAction(k.request, k.scopes), k.action);
+    for (const k of v.device_consent) {
+      const got = c.deviceConsentAction(k.user_code, k.scopes);
+      if (k.action === null) await assert.rejects(got, { code: "malformed" }, JSON.stringify(k.user_code));
+      else assert.equal(await got, k.action, JSON.stringify(k.user_code));
+    }
+  }
+});
 
 test("base64url is strict", () => {
   assert.equal(b64(Uint8Array.from([251, 255])), "-_8");

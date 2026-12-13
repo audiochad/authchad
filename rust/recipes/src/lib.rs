@@ -1,6 +1,8 @@
 #![allow(clippy::doc_markdown)]
 #[doc = include_str!("../../../docs/recipes/api-keys.md")]
 pub mod api_keys {}
+#[doc = include_str!("../../../docs/recipes/carry-over.md")]
+pub mod carry_over {}
 #[doc = include_str!("../../../docs/recipes/client.md")]
 pub mod client {}
 #[doc = include_str!("../../../docs/recipes/connected-apps.md")]
@@ -15,6 +17,8 @@ pub mod directory {}
 pub mod e2ee {}
 #[doc = include_str!("../../../docs/recipes/email-identity.md")]
 pub mod email_identity {}
+#[doc = include_str!("../../../docs/recipes/email-links.md")]
+pub mod email_links {}
 #[doc = include_str!("../../../docs/recipes/external-login.md")]
 pub mod external_login {}
 #[doc = include_str!("../../../docs/recipes/invites.md")]
@@ -29,6 +33,8 @@ pub mod mail {}
 pub mod own_tables {}
 #[doc = include_str!("../../../docs/recipes/protect-a-route.md")]
 pub mod protect_a_route {}
+#[doc = include_str!("../../../docs/recipes/provider-sign-in.md")]
+pub mod provider_sign_in {}
 #[doc = include_str!("../../../docs/recipes/recovery.md")]
 pub mod recovery {}
 #[doc = include_str!("../../../docs/recipes/sensitive-action.md")]

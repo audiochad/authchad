@@ -16,7 +16,7 @@ use auth_chad_core::rows::{
 use auth_chad_core::schema::Feature;
 use auth_chad_core::store::{Query, missing};
 use auth_chad_core::{
-    Code, Ctx, Decision, DeviceId, Draws, Error, Fresh, Reader, Stored, Tenant, UnixTime, UserId, Write,
+    ActionProof, Code, Ctx, Decision, DeviceId, Draws, Error, Fresh, Reader, Stored, Tenant, UnixTime, UserId, Write,
 };
 use serde::Serialize;
 
@@ -27,6 +27,9 @@ pub const EXPORT_EVENTS: usize = 10_000;
 const PAGE: u32 = 500;
 /// What a person without an identifier types to confirm a deletion.
 pub const CONFIRM_WITHOUT_IDENTIFIER: &str = "delete";
+
+/// The action that a proof without a passkey must name to delete an account ([`delete_confirmed`]).
+pub const DELETE_ACTION: &str = "delete_account";
 
 /// What a deletion removes that the application may hold data for.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -62,7 +65,40 @@ pub async fn delete<const S: u64>(
     confirm: &str,
 ) -> Result<Decision<Deleted>, Error> {
     const { assert!(S <= DELETE_FRESH) };
-    let id = fresh.user();
+    remove(ctx, reader, draws, fresh.user(), confirm).await
+}
+
+/// [`delete`] for a person without a passkey, with a proof of [`DELETE_ACTION`] by email or by another provider. Refused
+/// unless `delete_account` is on for that method, and if the account has a passkey by now.
+pub async fn delete_confirmed<'p>(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    proof: impl Into<ActionProof<'p>>,
+    confirm: &str,
+) -> Result<Decision<Deleted>, Error> {
+    let proof = proof.into();
+    let on = match proof {
+        ActionProof::Email(_) => ctx.config.email_links.is_some_and(|l| l.delete_account),
+        ActionProof::Provider(p) => ctx.config.signs_in(p.issuer()).is_some_and(|s| s.delete_account),
+    };
+    if !on || proof.action() != DELETE_ACTION {
+        return Err(Code::StepUp.into());
+    }
+    // The account can have a passkey since the proof. The deletion depends on the user's version, which the first one changes.
+    if !reader.find_by::<Passkey>("user", proof.user().store()).await?.is_empty() {
+        return Err(Code::StepUp.into());
+    }
+    remove(ctx, reader, draws, proof.user(), confirm).await
+}
+
+async fn remove(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    id: UserId,
+    confirm: &str,
+) -> Result<Decision<Deleted>, Error> {
     let user = reader.get::<User>(&[id.store()]).await?.ok_or(Code::NotFound)?;
     if !confirmed(user.row.identifier.as_deref(), confirm) {
         return Err(Code::Unconfirmed.into());

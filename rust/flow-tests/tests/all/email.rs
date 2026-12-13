@@ -92,7 +92,7 @@ fn an_address_of_another_account_gets_the_same_answer_and_no_code() {
         let fresh = start(&w, &bob.who(&w).await.unwrap(), CLIENT, "carol@example.com").await.unwrap();
         assert_eq!(taken.len(), fresh.len() + "ALICE".len() - "carol".len(), "the same state, for another address");
         let all = mails(&w).await;
-        assert!(all.contains(&(EMAIL_KNOWN.into(), "ALICE@example.com".into(), "identifier".into())));
+        assert!(all.contains(&(EMAIL_KNOWN.into(), "alice@example.com".into(), "identifier".into())));
         assert_eq!(finish(&w, &bob, &taken, "123456").await, Ok(Checked::Wrong), "no code is right");
         assert_eq!(identifier(&w, alice.id).await.as_deref(), Some("alice@example.com"));
     });
@@ -285,7 +285,7 @@ mod signup {
             let marks = w.store.count("limits") - limits_before;
             assert_eq!(
                 mails(&w).await.pop().unwrap(),
-                (EMAIL_KNOWN.into(), "ALICE@example.com".into(), "signup".into())
+                (EMAIL_KNOWN.into(), "alice@example.com".into(), "signup".into())
             );
             let fresh = start(&w, &s, None, "jane@example.com").await.unwrap();
             assert_eq!(w.store.count("limits") - limits_before, 2 * marks, "the same marks");

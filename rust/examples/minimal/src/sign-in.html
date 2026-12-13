@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Sign in by email</title>
+<form id="ask"><label>Email <input id="address" type="email" autocomplete="email" required></label> <button>Send me a link</button></form>
+<form id="link" hidden><button>Sign in here</button></form>
+<form id="code" hidden><label>Code of the mail <input id="typed" autocomplete="one-time-code" required></label> <button>Continue</button></form>
+<p id="in" hidden><button id="add">Add a passkey</button> <button id="delete">Delete the account</button> <button id="logout">Log out</button></p>
+<button id="login">Log in with a passkey</button>
+<pre id="out"></pre>
+<script type="module">
+  import { addPasskey, confirmByEmail, deleteAccount, login, logout, session, signInByEmail, signInWithCode, signInWithLink } from "/auth/auth-chad.js";
+  const $ = (id) => document.querySelector(id);
+  const out = (t) => ($("#out").textContent = t);
+  const STATE = "sign-in-state";
+  // What the typed code is for. A reload keeps the state of a sign-in, so that the link and the code still work.
+  let useCode = null;
+  const signIn = (code) => signInWithCode({ state: localStorage.getItem(STATE), code });
+  // The token leaves the address bar, and nothing is sent before the button: mail scanners open links.
+  let token = new URLSearchParams(location.hash.slice(1)).get("token");
+  if (token) history.replaceState(null, "", location.pathname);
+
+  async function show(text) {
+    const me = await session();
+    if (me) token = null;
+    $("#ask").hidden = !!me;
+    $("#login").hidden = !!me;
+    $("#in").hidden = !me;
+    $("#link").hidden = !token;
+    $("#code").hidden = !useCode;
+    out(text ?? (me ? `${await (await fetch("/secret")).text()} by ${me.method}` : "logged out"));
+  }
+  const on = (id, event, f) =>
+    $(id).addEventListener(event, (e) => {
+      e.preventDefault();
+      f().then((t) => show(typeof t === "string" ? t : undefined), (e) => show(e.code ?? String(e)));
+    });
+  const codeFor = (use) => {
+    useCode = use;
+    $("#typed").value = "";
+  };
+  const signedIn = () => {
+    localStorage.removeItem(STATE);
+    useCode = null;
+  };
+
+  on("#ask", "submit", async () => {
+    const { state, minutes } = await signInByEmail($("#address").value);
+    localStorage.setItem(STATE, state);
+    codeFor(async (code) => { await signIn(code); signedIn(); });
+    return `If this address can sign in, a mail is on its way. It works for ${minutes} minutes.`;
+  });
+  on("#link", "submit", async () => {
+    try {
+      // Another browser asked: the typed address shows that the link is for this person.
+      await signInWithLink({ token, state: localStorage.getItem(STATE) ?? undefined, address: $("#address").value || undefined });
+    } catch (e) {
+      if (e.code === "unconfirmed") return "Type your email address, then sign in here.";
+      throw e;
+    }
+    signedIn();
+  });
+  on("#code", "submit", async () => {
+    const use = useCode;
+    useCode = null; // a code has one try
+    return use($("#typed").value);
+  });
+  on("#add", "click", async () => {
+    const { state } = await confirmByEmail("add_passkey");
+    codeFor(async (code) => {
+      const made = await addPasskey({ userName: "Minimal", displayName: "Minimal", proof: { state, code } });
+      return made?.recovery_key ? `passkey added, your recovery key: ${made.recovery_key}` : "passkey added";
+    });
+    return "Type the code of the mail to add a passkey.";
+  });
+  on("#delete", "click", async () => {
+    const confirm = prompt("Type your email address to delete the account");
+    const { state } = await confirmByEmail("delete_account");
+    codeFor((code) => deleteAccount({ confirm, proof: { state, code } }));
+    return "Type the code of the mail to delete the account.";
+  });
+  on("#login", "click", login);
+  on("#logout", "click", logout);
+  if (!token && localStorage.getItem(STATE)) codeFor(async (code) => { await signIn(code); signedIn(); });
+  show();
+</script>

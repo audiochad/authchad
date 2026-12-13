@@ -28,7 +28,8 @@ An application without authchad: follow the [setup skill](../auth-chad-setup/SKI
 | Claude, ChatGPT or other apps as clients (MCP) | `connected-apps.md` | `axum` |
 | An API key for a program that can send only a header (not recommended; offer a device first) | `api-keys.md` | `axum` |
 | A way back into an account | `recovery.md` | `axum` |
-| "Sign in with…", company login | `external-login.md` | `axum` |
+| Sign in with Apple or Google, without a passkey | `provider-sign-in.md` | `axum`, `oidc-http` |
+| A company login in addition to a passkey | `external-login.md` | `axum` |
 | Organizations or customers with members (tenants) | `tenants.md` | `axum` |
 | Data of each tenant or user in its own database (a separate directory) | `directory.md` | `axum`, `postgres` |
 | Many processes, a load balancer, the worker | `load-balancer.md` | `axum` |

@@ -15,16 +15,16 @@ module.
 The package is not on npm yet. Each release has the built tarball as an asset (`auth-chad-client-<version>.tgz`):
 
 ```sh
-npm install https://github.com/audiochad/authchad/releases/download/v0.8.2/auth-chad-client-0.8.2.tgz
+npm install https://github.com/audiochad/authchad/releases/download/v0.11.1/auth-chad-client-0.11.1.tgz
 ```
 
 To build it from a release tag instead:
 
 ```sh
-git clone --depth 1 --branch v0.8.2 https://github.com/audiochad/authchad
+git clone --depth 1 --branch v0.11.1 https://github.com/audiochad/authchad
 cd auth-chad/js/client
-npm ci && npm run build && npm pack        # writes auth-chad-client-0.8.2.tgz
-cd /path/to/app && npm install /path/to/auth-chad-client-0.8.2.tgz
+npm ci && npm run build && npm pack        # writes auth-chad-client-0.11.1.tgz
+cd /path/to/app && npm install /path/to/auth-chad-client-0.11.1.tgz
 ```
 
 The build needs Node 22 or later, the Rust toolchain of `rust/rust-toolchain.toml` with the `wasm32-unknown-unknown`
@@ -89,6 +89,28 @@ pair and the token survive a page load: the token is encrypted with a non-extrac
 Store keys name the server's origin and mount, so clients of two servers can share one store. The
 first request gets the server's nonce and sends the proof again, as the Rust client does.
 
+### Renewal in several tabs
+
+The tabs of one origin share one `indexedDbStore()` session: one key pair and the last token. Each client renews one
+token at a time, and requests that need a renewal wait for the one that runs. Before a renewal, and before it deletes the
+session, a client reads the store again (spec 04):
+
+| The store holds | The client |
+|---|---|
+| Its own token | Renews it |
+| A newer token of the same account | Uses that token, without a renewal |
+| A session of another account | Ends its session in this tab with `unauthenticated`, and leaves the store as it is |
+
+After `conflict` (409), another renewal of the same session at the same moment, the client reads the store and asks
+again once. A refused renewal (401) deletes the stored session only if the store holds no newer token of that session.
+
+A renewal saves its token only if the store still holds the same session, or the value that the client read last. A
+login of another account in a second tab while the renewal runs stays, and the first tab ends its session. The client
+deletes a stored session only if the value did not change since it checked it. `indexedDbStore()` and `memoryStore()`
+do the read and the write in one step with `update`; a `KeyValueStore` without `update` gets a read, then a write.
+`logout()` and `logoutEverywhere()` end the tab's own session at the server with its own token, also when the store
+holds another session.
+
 ## Flows
 
 Call every flow that opens a passkey prompt from a click. A browser can refuse a prompt without a user gesture, and the
@@ -106,10 +128,10 @@ await auth.logout();
 |---|---|
 | Sign up, with an invite or by open signup | `signup({ displayName, identifier?, invite?, external?, tenant?, app? })` |
 | Log in, log out | `login()`, `logout()`, `logoutEverywhere()` |
-| The current user | `session()`: `{ user, tenant, session, provedAt, view? }` or `null` |
+| The current user | `session()`: `{ user, tenant, session, provedAt, method, view? }` or `null` |
 | Sessions | `sessions()`, `endSession(id)` |
 | A fresh login for one action | `stepUp(action)`, `withStepUp(action, f)` |
-| Passkeys | `passkeyList()`, `addPasskey({ userName, displayName })`, `removePasskey(id)` |
+| Passkeys | `passkeyList()`, `addPasskey({ userName, displayName, proof? })` (with a `proof`, the client also takes over the new session), `removePasskey(id)` |
 | A new recovery key | `newRecoveryKey()`: the text to show once |
 | Make an older recovery key's verifier composite | `upgradeRecoveryKey(text)`: the person types the key once; ask when `recovery()` has `has_key` and not `key_composite`. Needs a fresh login |
 | Recovery with the key | `recoverWithKey({ identifier, displayName, key })` |
@@ -117,11 +139,19 @@ await auth.logout();
 | Approve a device | `waitingDevice(userCode)`, then `approveDevice(userCode, { machine?, app? })` or `denyDevice(userCode)` |
 | Devices | `devices(kind?)`, `revokeDevice(id)`, `renameDevice(id, name)` |
 | Email identity | `changeIdentifierStart(address)`, `changeIdentifier(state, code)`, `signupCodeStart(address)`, `signupCode(state, code)` |
+| Sign-in by email link | `signInByEmail(address, { link?, identity? })`, then `signInWithCode({ state, code, app?, link?, identity? })` or `signInWithLink({ token, state?, address?, app?, link?, identity? })`. With `confirm_by_press`: `peekLink(token)`, the masked address for the page of the link in another browser |
+| A provider login that waits for an email link | `waitingLogin()`: show it with the warning of `linkWarning(waiting, address)`, then `link` above only after the person agrees. The session's `link` says if it worked |
+| Sign-in with another provider (cookie) | `externalStart(provider, "sign_in")`, go to `redirect`, then `signInWithProvider({ app? })` |
+| Sign-in with another provider (native app, DPoP) | `providerNonce(provider, purpose, action?)`, `providerToken(provider, { state, idToken, name?, code? })`, then `signInWithProvider({ identity, app? })` |
+| Identities at other providers | `externals()`, `linkExternal({ identity?, proof?, link? })`, `unlinkExternal(issuer, subject, proof?)` |
+| Confirm an action with another provider | `confirmWithProvider(provider, action)`, go to `redirect`, then the proof `{ external: true }` |
+| Confirm an action without a passkey | `confirmByEmail(action)`, then `proofHeaders({ state, code })` in `fetch`, or `proof` in `addPasskey` and `deleteAccount` |
+| Approve a key or a consent without a passkey | `confirmApiKey(ask)`, then `newApiKey(ask, proof)`; `confirmConsent({ request or userCode, scopes })`, then the proof in the consent's `fetch`. With a provider: `apiKeyAction(ask)`, `consentAction(request, scopes)` or `deviceConsentAction(userCode, scopes)` as the action of `confirmWithProvider` |
 | Invites | `invites()`, `createInvite({ identifier?, data? })`, `checkInvite(token)`, `cancelInvite(id)` |
-| The account | `deleteAccount(confirm, app?)`, `exportAccount()`, `events()` |
-| Connected apps, API keys | `apps()`, `endApp(id)`, `apiKeys()`, `newApiKey({ name, scopes, days })`, `endApiKey(id)` |
+| The account | `deleteAccount(confirm, app?, proof?)`, `exportAccount()`, `events()` |
+| Connected apps, API keys | `apps()`, `endApp(id)`, `apiKeys()`, `newApiKey({ name, scopes, days }, proof?)`, `endApiKey(id)` |
 | View as a user (cookie) | `viewAs(user)`, `endView()` |
-| Any other account route | `call(method, path, body?)`, `publicCall(method, path, body?)` |
+| Any other account route | `call(method, path, body?, headers?)`, `publicCall(method, path, body?)` |
 
 ### Your own routes and a fresh login
 

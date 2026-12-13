@@ -1,13 +1,17 @@
 mod account;
 mod api_key;
+mod carry;
+mod confirm;
 mod device;
 mod email;
 mod oidc;
 mod passkey;
 mod place;
 mod provider;
+mod provider_sign_in;
 mod recovery;
 mod session;
 mod shared;
+mod sign_in;
 mod tenant;
 mod view;

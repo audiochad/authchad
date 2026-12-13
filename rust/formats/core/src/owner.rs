@@ -1,8 +1,11 @@
 //! The owner of a new credential.
 
 use crate::row::Field;
-use crate::rows::{Device, Session, User};
-use crate::{Authenticated, Code, Error, Reader, SessionId, Stored, UserId};
+use crate::rows::{Device, Passkey, Session, User};
+use crate::{ActionProof, Authenticated, Code, Ctx, Error, Method, Reader, SessionId, Stored, UserId};
+
+/// How long a sign-in without a passkey approves what [`approving`] approves, in the session that it opened.
+pub const SIGN_IN_APPROVES_SECS: u64 = 300;
 
 /// The user who adds a credential in `session`. Commit [`Stored::touch`] of it with the new credential.
 ///
@@ -27,4 +30,57 @@ pub async fn acting(reader: &impl Reader, who: &Authenticated) -> Result<Stored<
     let owner = reader.get::<User>(&[user.store()]).await?.filter(|u| !u.row.disabled).ok_or(Code::Forbidden)?;
     reader.get::<Device>(&[device.store()]).await?.filter(|d| !d.row.revoked).ok_or(Code::Unauthenticated)?;
     Ok(owner)
+}
+
+/// As [`adding`], for a person without a passkey who proved `action` ([`crate::proof::action_for`]) by a method that
+/// [`ActionProof::approves_access`]. Otherwise `step_up_required`. The first passkey changes the user's version, so a commit
+/// with [`Stored::touch`] of the answer fails if one came after the read.
+pub async fn approving(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    proof: ActionProof<'_>,
+    action: &str,
+) -> Result<Stored<User>, Error> {
+    if proof.action() != action || !proof.approves_access(ctx.config) {
+        return Err(Code::StepUp.into());
+    }
+    let owner = adding(reader, proof.user(), Some(proof.session())).await?;
+    without_passkey(reader, owner).await
+}
+
+/// As [`approving`], without a proof of the action: the person signed in to this session at most
+/// [`SIGN_IN_APPROVES_SECS`] ago, and no longer than the fresh limit, by a method that
+/// [`ActionProof::approves_access`]. A session in a tenant counts from the sign-in of its root session. Otherwise
+/// `step_up_required`.
+pub async fn signed_in(ctx: &Ctx<'_>, reader: &impl Reader, who: &Authenticated) -> Result<Stored<User>, Error> {
+    let user = who.in_person()?;
+    let owner = reader.get::<User>(&[user.store()]).await?.filter(|u| !u.row.disabled).ok_or(Code::Forbidden)?;
+    let mut next = who.session().ok_or(Code::StepUp)?;
+    let root = loop {
+        let session = reader.get::<Session>(&[next.store()]).await?.ok_or(Code::Unauthenticated)?.row;
+        match session.parent {
+            Some(parent) => next = parent,
+            None => break session,
+        }
+    };
+    let window = SIGN_IN_APPROVES_SECS.min(ctx.config.limits.fresh);
+    let recent = root.created <= ctx.now && root.created.age(ctx.now) <= window;
+    let approves = match root.method {
+        Method::EmailLink => ctx.config.email_links.is_some_and(|l| l.approve_access),
+        Method::External => ctx.config.signed_in_by(&root.credential).is_some_and(|s| s.approve_access),
+        Method::Passkey | Method::CarriedOver => false,
+    };
+    if !recent || !approves || root.user != user || root.actor.is_some() {
+        return Err(Code::StepUp.into());
+    }
+    without_passkey(reader, owner).await
+}
+
+/// The owner, if the account has no passkey. Otherwise `step_up_required`. The caller commits [`Stored::touch`] of it.
+async fn without_passkey(reader: &impl Reader, owner: Stored<User>) -> Result<Stored<User>, Error> {
+    if reader.find_by::<Passkey>("user", owner.row.id.store()).await?.is_empty() {
+        Ok(owner)
+    } else {
+        Err(Code::StepUp.into())
+    }
 }

@@ -2,7 +2,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::row::{Row, Table};
-use crate::{DeviceId, GrantId, KeyId, SessionId, Tenant, UnixTime, UserId, table, text_enum};
+use crate::{DeviceId, GrantId, KeyId, Method, SessionId, Tenant, UnixTime, UserId, table, text_enum};
 
 table! {
     /// Names and profile data belong to the application.
@@ -42,9 +42,14 @@ table! {
         kind: SessionKind,
         /// Thumbprint of the session's key.
         jkt: Option<[u8; 32]>,
+        /// How the person opened it.
+        method: Method,
+        /// The ID of the passkey, for [`Method::Passkey`]. Empty for an email link. [`crate::external_credential`] and
+        /// [`crate::carried_end`] say what it holds for the other methods.
         credential: Vec<u8>,
         created: UnixTime,
         renewed: UnixTime,
+        /// The last passkey use. 0: none yet.
         proved_at: UnixTime,
         /// The session of the person who views as this user. This session ends with it.
         parent: Option<SessionId>,
@@ -59,8 +64,9 @@ table! {
 text_enum! { TokenKind { Access => "access", Cookie => "cookie", Connected => "connected", Refresh => "refresh" } }
 
 table! {
-    /// A token is stored as its hash.
-    Token = "tokens", unique(), index(user, device, session, grant, expires) {
+    /// A token is stored as its hash. The index of `session` and `expires` finds the expired tokens without a session at
+    /// once, however many tokens of living sessions there are.
+    Token = "tokens", unique(), index(user, device, (session, expires), grant) {
         key { hash: [u8; 32] }
         kind: TokenKind,
         tenant: Tenant,
@@ -215,6 +221,8 @@ table! {
         email: Option<String>,
         linked: UnixTime,
         checked: UnixTime,
+        // The provider said that the person took the permission back, or that the account there is gone.
+        revoked: Option<UnixTime>,
     }
 }
 
@@ -276,17 +284,27 @@ table! {
     }
 }
 
-text_enum! { CodeKind { Request => "request", Code => "code", Enter => "enter" } }
+text_enum! {
+    CodeKind {
+        Request => "request",
+        Code => "code",
+        Enter => "enter",
+        SignIn => "sign_in",
+        DeviceCode => "device_code",
+        UserCode => "user_code",
+    }
+}
 
 table! {
-    /// Pushed authorization requests, authorization codes, and codes that enter a tenant on its own host.
+    /// Pushed authorization requests, authorization codes, codes that enter a tenant on its own host, emailed sign-in
+    /// links, and the device flow of connected apps.
     AuthCode = "codes", unique(), index(user, expires) {
         key { hash: [u8; 32] }
         kind: CodeKind,
         tenant: Tenant,
         user: Option<UserId>,
         client: String,
-        /// The request, as JSON.
+        /// The request, as JSON. For a sign-in link, the address. For a device code, its user code and the last poll.
         data: String,
         /// Set when the code was used, so that reuse revokes the grant.
         grant: Option<GrantId>,

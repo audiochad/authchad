@@ -8,7 +8,7 @@ Signup has two parts: **permission**, then **a passkey**. Permission alone creat
 |---|---|
 | `open` | Anyone, with rate limits. With email identity, a proved address gets an invite for itself ([17](17-email-identity.md#open-signup-with-a-code)) |
 | `invite` | A single-use invite |
-| `external` | A verified claim from an external identity provider ([09](09-external-identity.md)), that matches an invite or a tenant's rule |
+| `external` | A verified claim from an external identity provider ([09](09-external-identity.md)), that matches an invite or a tenant's rule. Where the application turns it on, the claim alone makes an account without a passkey ([20](20-provider-sign-in.md)) |
 | `app` | The application says so, for example after it checked an old password |
 
 A tenant's policy gives the allowed set. The instance can allow fewer. The application chooses who may create invites.
@@ -34,8 +34,12 @@ that creates the user checks the policy itself, so no route or adapter can skip 
 - An invite can fix the identifier of the new user. A signup with that invite gets this identifier: it MAY leave the
   identifier out, and a different identifier is refused (`forbidden`). The passkey's user name is then the identifier.
   The application's name check at signup sees the invite's identifier, so it can refuse an invite without one.
+- With email identity ([17](17-email-identity.md)), an invite for an address means its lookup key, also for an invite
+  into a tenant. The row keeps the address as written. The start and the last step of a signup refuse (`taken`) if an
+  account has the lookup key, or has the address as written from before email identity.
 
 ## Verifying an email address
 
 A link with a single-use token. Opening the link shows a page with a button; only the button's request uses the token,
-because mail scanners open links. A verified address is a claim, not a login.
+because mail scanners open links. A verified address is a claim. It is a login only with
+sign-in by email link ([19](19-email-links.md)), which can also create the account.

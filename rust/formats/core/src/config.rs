@@ -3,6 +3,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::UnixTime;
+use crate::method::{ISSUER_BYTES, issuer_hash};
 use crate::policy::Policy;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, serde::Serialize, serde::Deserialize)]
@@ -30,6 +31,12 @@ pub struct Limits {
     pub device_code: u64,
     pub fresh: u64,
     pub link: u64,
+    /// How long an emailed sign-in link and its code work ([`EmailLinks`]).
+    pub email_link: u64,
+    /// How long a session that was opened without a passkey lives without use.
+    pub without_passkey_idle: u64,
+    /// The longest life of a session that was opened without a passkey.
+    pub without_passkey_absolute: u64,
     /// How long a person can view as another user.
     pub view: u64,
     /// Waiting time before an email recovery works. A lower limit, not an upper one.
@@ -56,6 +63,9 @@ impl Limits {
         device_code: 15 * MINUTE,
         fresh: 15 * MINUTE,
         link: 10 * MINUTE,
+        email_link: 10 * MINUTE,
+        without_passkey_idle: 30 * DAY,
+        without_passkey_absolute: 365 * DAY,
         view: HOUR,
         recovery_wait: DAY,
         recovery_hold: 3 * DAY,
@@ -78,6 +88,9 @@ impl Limits {
             device_code: self.device_code.min(other.device_code),
             fresh: self.fresh.min(other.fresh),
             link: self.link.min(other.link),
+            email_link: self.email_link.min(other.email_link),
+            without_passkey_idle: self.without_passkey_idle.min(other.without_passkey_idle),
+            without_passkey_absolute: self.without_passkey_absolute.min(other.without_passkey_absolute),
             view: self.view.min(other.view),
             recovery_wait: self.recovery_wait.max(other.recovery_wait),
             recovery_hold: self.recovery_hold.max(other.recovery_hold),
@@ -85,9 +98,71 @@ impl Limits {
     }
 }
 
+/// Sign-in by email link ([`Config::with_email_links`], spec 19). Every switch is off by default.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[allow(clippy::struct_excessive_bools, reason = "independent switches, one for each row of the table of spec 19")]
+pub struct EmailLinks {
+    /// A proved address without an account gets one. The policy must allow [`SignupMode::App`].
+    pub new_accounts: bool,
+    /// An account that has a passkey can sign in by email link too. Then its mailbox alone opens it. Turned off
+    /// later, the sessions by email link of such accounts end at their next renewal; their connected apps stay.
+    pub with_passkey: bool,
+    /// A person without a passkey can delete the account with an emailed proof. Needs account deletion to be on.
+    pub delete_account: bool,
+    /// A person without a passkey can make an API key, and give an app write scopes, with an emailed proof of that key or
+    /// that consent.
+    pub approve_access: bool,
+    /// The page of a link in another client shows the masked address of the mail, and its button signs the person in to
+    /// that address without the typed address. A person who presses it can be signed in to an account of somebody who
+    /// mailed them the link (login CSRF): the page must show the address and say to continue only after a request of
+    /// one's own. A login at another provider that waits is never linked this way.
+    pub confirm_by_press: bool,
+    /// Requests for a link to the whole server in an hour, of people with and without an account. After them, an address
+    /// without an account gets no mail until the hour is over. People with an account still get theirs. 500 by default, at
+    /// most 10 000. Used with `new_accounts` only.
+    pub per_hour: u32,
+    /// The same for the addresses of one domain. 500 by default.
+    pub per_domain_per_hour: u32,
+}
+
+impl Default for EmailLinks {
+    fn default() -> Self {
+        Self {
+            new_accounts: false,
+            with_passkey: false,
+            delete_account: false,
+            approve_access: false,
+            confirm_by_press: false,
+            per_hour: 500,
+            per_domain_per_hour: 500,
+        }
+    }
+}
+
+/// Sign-in with one other provider ([`Config::with_provider_sign_in`], spec 20). Every switch is off by default.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[allow(clippy::struct_excessive_bools, reason = "independent switches, one for each row of the table of spec 20")]
+pub struct ProviderSignIn {
+    /// An identity that is not linked gets an account. The policy must allow [`SignupMode::External`].
+    pub new_accounts: bool,
+    /// An account that has a passkey can sign in with this provider too. It has an effect only if every provider that signs people in,
+    /// and [`EmailLinks`] if they are on, have it on: a person can link this provider with a proof of each of them.
+    pub with_passkey: bool,
+    /// A person without a passkey can delete the account after a new login at this provider. Needs account deletion to be
+    /// on.
+    pub delete_account: bool,
+    /// A person without a passkey can make an API key, and give an app write scopes, after a new login at this provider for
+    /// that key or that consent.
+    pub approve_access: bool,
+    /// A login at this provider that matches no account can wait in its client for a sign-in by email link, which links it
+    /// to the account of the mailbox if the person agrees. Needs [`EmailLinks`].
+    pub link_by_email: bool,
+}
+
 /// One realm. Build it with [`Config::new`], which applies the profile's limits.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
+#[allow(clippy::struct_excessive_bools)] // Independent settings.
 pub struct Config {
     /// Prefix of every label, for example `example/v1`. Never change it for stored data.
     pub namespace: Box<str>,
@@ -102,6 +177,19 @@ pub struct Config {
     pub policy: Policy,
     /// Recovery by email is off unless the application turns it on.
     pub email_recovery: bool,
+    /// The identifier of an account is an email address. `Auth::with_email_identity` sets it. Then an identifier that is
+    /// an address is always its lookup key: see [`Config::identifier`].
+    pub email_identity: bool,
+    /// Sign-in by email link is off unless the application turns it on. Off also ends the sessions that it opened.
+    pub email_links: Option<EmailLinks>,
+    /// Sessions of an old login can be carried over ([`Config::with_carry_over`]). Off also ends those that were.
+    pub carry_over: bool,
+    /// Issuers that can sign people in. Empty unless the application turns one on. Read it with
+    /// [`Config::signs_in`], which also looks at the policy.
+    pub provider_sign_in: Vec<(Box<str>, ProviderSignIn)>,
+    /// Web sessions with a passkey have the limits of sessions without one. [`Config::with_long_passkey_sessions`] sets it.
+    /// Read it with [`Config::passkey_sessions_are_long`], which also looks at the other settings.
+    pub long_passkey_sessions: bool,
     /// From then on, a recovery key verifier of Ed25519 only is refused: a new one, and a stored one in a recovery.
     /// `None`: no end date yet.
     pub ed25519_verifier_until: Option<UnixTime>,
@@ -117,6 +205,10 @@ pub enum ConfigError {
     RpId(String),
     #[error("at least one origin is needed")]
     NoOrigin,
+    #[error(
+        "long passkey sessions need email links or a provider that signs in, each with with_passkey, and a policy that accepts them without limits of its own"
+    )]
+    LongPasskeySessions,
 }
 
 fn host(origin: &str) -> Option<&str> {
@@ -164,8 +256,19 @@ impl Config {
             limits: Limits::PROFILE,
             policy: Policy::default(),
             email_recovery: false,
+            email_identity: false,
+            email_links: None,
+            carry_over: false,
+            provider_sign_in: Vec::new(),
+            long_passkey_sessions: false,
             ed25519_verifier_until: None,
         })
+    }
+
+    /// The form of an identifier that a row keeps and a lookup uses. With email identity, an address becomes its lookup key,
+    /// so that `Jane@Example.com` and `jane@example.com` are one account. Other text stays as written.
+    pub fn identifier(&self, text: &str) -> String {
+        self.email_identity.then(|| crate::email::key(text)).flatten().unwrap_or_else(|| text.into())
     }
 
     /// Shorter lifetimes. Longer ones have no effect.
@@ -185,6 +288,93 @@ impl Config {
     pub const fn with_email_recovery(mut self) -> Self {
         self.email_recovery = true;
         self
+    }
+
+    /// For an application that had another login before: it can carry over the sessions of that login (spec 21). They are
+    /// sessions without a passkey, and each ends when the old one would have. Never with end-to-end encryption. Remove this
+    /// when the last of them is over: it ends them all.
+    #[must_use]
+    pub const fn with_carry_over(mut self) -> Self {
+        self.carry_over = true;
+        self
+    }
+
+    /// Sign-in by email link, for a realm whose identifiers are proved email addresses. Never with end-to-end
+    /// encryption: a mailbox cannot open the identity key.
+    #[must_use]
+    pub const fn with_email_links(mut self, links: EmailLinks) -> Self {
+        self.email_links = Some(links);
+        self
+    }
+
+    /// Sign-in with the provider `issuer`, exactly as its ID tokens write it. Call it once for each provider. Never with
+    /// end-to-end encryption: a provider cannot open the identity key.
+    #[must_use]
+    pub fn with_provider_sign_in(mut self, issuer: &str, settings: ProviderSignIn) -> Self {
+        self.provider_sign_in.retain(|(i, _)| i.as_ref() != issuer);
+        self.provider_sign_in.push((issuer.into(), settings));
+        self
+    }
+
+    /// The settings of a provider that signs people in now. `None` while it is off, while the policy needs device-bound
+    /// passkeys, and for an issuer in [`Policy::external`]: its login is needed in addition to the sign-in, so it cannot be
+    /// the sign-in too.
+    pub fn signs_in(&self, issuer: &str) -> Option<ProviderSignIn> {
+        let (_, found) = self.provider_sign_in.iter().find(|(i, _)| i.as_ref() == issuer)?;
+        let company = self.policy.external.iter().any(|i| i.as_ref() == issuer);
+        let usable = !company && !self.policy.device_bound_passkeys;
+        usable.then(|| ProviderSignIn { with_passkey: self.providers_with_passkey(), ..*found })
+    }
+
+    /// Can a login at some provider wait for a sign-in by email link ([`ProviderSignIn::link_by_email`])?
+    pub fn links_by_email(&self) -> bool {
+        let on = |issuer: &str| self.signs_in(issuer).is_some_and(|s| s.link_by_email);
+        self.email_links.is_some() && self.provider_sign_in.iter().any(|(issuer, _)| on(issuer))
+    }
+
+    /// [`Config::signs_in`] for the `credential` of a session with [`crate::Method::External`].
+    pub fn signed_in_by(&self, credential: &[u8]) -> Option<ProviderSignIn> {
+        let of = |issuer: &str| credential.get(..ISSUER_BYTES) == issuer_hash(issuer).get(..ISSUER_BYTES);
+        let (issuer, _) = self.provider_sign_in.iter().find(|(i, _)| of(i))?;
+        self.signs_in(issuer)
+    }
+
+    fn providers_with_passkey(&self) -> bool {
+        self.email_links.is_none_or(|l| l.with_passkey) && self.provider_sign_in.iter().all(|(_, s)| s.with_passkey)
+    }
+
+    /// Does the first passkey of an account end what the methods without a passkey opened? Not if each of them can still
+    /// sign in to the account.
+    pub fn first_passkey_replaces(&self) -> bool {
+        let none = self.email_links.is_none() && self.provider_sign_in.is_empty();
+        none || !self.providers_with_passkey()
+    }
+
+    /// Web sessions that a passkey opened live as long as those without one: [`Limits::without_passkey_idle`] and
+    /// [`Limits::without_passkey_absolute`], and not [`Limits::browser_idle`] and [`Limits::browser_absolute`]. For an
+    /// application where the other methods open an account with a passkey too, for longer. A stolen cookie then also works
+    /// for longer. Fresh logins and native sessions do not change.
+    ///
+    /// Call it after the methods and the policy. It is refused unless a method without a passkey is on, every such method
+    /// has `with_passkey`, and the policy has no `device_bound_passkeys`, `external` or `max_proof_age`. If a later change
+    /// breaks this, the shorter limits apply again.
+    pub fn with_long_passkey_sessions(mut self) -> Result<Self, ConfigError> {
+        self.long_passkey_sessions = true;
+        if self.opens_without_passkey(true) { Ok(self) } else { Err(ConfigError::LongPasskeySessions) }
+    }
+
+    /// [`Config::with_long_passkey_sessions`] is on, and its conditions hold.
+    pub fn passkey_sessions_are_long(&self) -> bool {
+        self.long_passkey_sessions && self.opens_without_passkey(self.email_identity)
+    }
+
+    /// Can each method without a passkey open an account that has one, with a session that has the full limits? Email links
+    /// need email identity, which is set after the configuration.
+    fn opens_without_passkey(&self, email_identity: bool) -> bool {
+        let p = &self.policy;
+        let full = !p.device_bound_passkeys && p.external.is_empty() && p.max_proof_age == u64::MAX;
+        let some = (email_identity && self.email_links.is_some()) || !self.provider_sign_in.is_empty();
+        full && some && self.providers_with_passkey()
     }
 
     /// The end date of recovery key verifiers of Ed25519 only ([`Config::ed25519_verifier_until`]).
@@ -229,6 +419,57 @@ mod tests {
         assert!(Config::new("app/v1", "http://localhost:8080", "localhost", "L", &["http://localhost:3000"]).is_ok());
         assert_eq!(Config::new("App", "https://a.b", "a.b", "A", &["https://a.b"]).err(), Some(ConfigError::Namespace));
         assert_eq!(Config::new("a", "https://a.b", "a.b", "A", &[]).err(), Some(ConfigError::NoOrigin));
+    }
+
+    #[test]
+    fn a_provider_signs_in_only_if_it_is_on_and_the_policy_accepts_it() {
+        let (a, b) = ("https://a.example", "https://b.example");
+        let on = ProviderSignIn { with_passkey: true, ..ProviderSignIn::default() };
+        let c = config("https://example.com").unwrap();
+        assert_eq!((c.signs_in(a), c.first_passkey_replaces()), (None, true));
+        let c = c.with_provider_sign_in(a, on);
+        assert_eq!((c.signs_in(a), c.signs_in(b), c.first_passkey_replaces()), (Some(on), None, false));
+        let credential = crate::external_credential(a, "1");
+        assert_eq!(c.signed_in_by(&credential), Some(on));
+        assert_eq!((c.signed_in_by(&crate::external_credential(b, "1")), c.signed_in_by(&[])), (None, None));
+        let company = Policy { external: [a.into()].into(), ..Policy::default() };
+        let bound = Policy { device_bound_passkeys: true, ..Policy::default() };
+        for policy in [company, bound] {
+            let c = c.clone().with_policy(policy);
+            assert_eq!((c.signs_in(a), c.signed_in_by(&credential)), (None, None));
+        }
+        let weaker =
+            [c.clone().with_provider_sign_in(b, ProviderSignIn::default()), c.with_email_links(EmailLinks::default())];
+        for c in weaker {
+            assert_eq!((c.signs_in(a), c.first_passkey_replaces()), (Some(ProviderSignIn::default()), true));
+        }
+    }
+
+    #[test]
+    fn long_passkey_sessions_need_methods_that_open_the_account_anyway() {
+        let c = config("https://example.com").unwrap();
+        let refused = |c: &Config| {
+            assert_eq!(c.clone().with_long_passkey_sessions().err(), Some(ConfigError::LongPasskeySessions));
+            assert!(!Config { long_passkey_sessions: true, ..c.clone() }.passkey_sessions_are_long());
+        };
+        let provider = ProviderSignIn { with_passkey: true, ..ProviderSignIn::default() };
+        let on = c.clone().with_provider_sign_in("https://a.example", provider);
+        assert!(!on.passkey_sessions_are_long(), "off by default");
+        assert!(on.clone().with_long_passkey_sessions().unwrap().passkey_sessions_are_long());
+        refused(&c);
+        refused(&on.clone().with_email_links(EmailLinks::default()));
+        for policy in [
+            Policy { device_bound_passkeys: true, ..Policy::default() },
+            Policy { external: ["https://b.example".into()].into(), ..Policy::default() },
+            Policy { max_proof_age: DAY, ..Policy::default() },
+        ] {
+            refused(&on.clone().with_policy(policy));
+        }
+        let links = EmailLinks { with_passkey: true, ..EmailLinks::default() };
+        let mut mail = c.with_email_links(links).with_long_passkey_sessions().unwrap();
+        assert!(!mail.passkey_sessions_are_long(), "without email identity, no link signs in");
+        mail.email_identity = true;
+        assert!(mail.passkey_sessions_are_long());
     }
 
     #[test]

@@ -1,6 +1,7 @@
-//! A client of the account API, for a CLI and for wasm in a browser. It sends requests through [`Http`], proves its key
-//! with `DPoP` on each request, and renews its token. With the `e2ee` feature it seals and opens the identity key, also
-//! for a user device.
+//! A client of the account API, for a CLI and for wasm in a browser. It sends requests through [`Http`]. With the
+//! [`Binding::Dpop`] binding it proves its key with `DPoP` on each request and renews its token; with
+//! [`Binding::Cookie`], for a page on the server's own origin, the browser sends the server's session cookie. With the
+//! `e2ee` feature it seals and opens the identity key, also for a user device.
 
 #[cfg(feature = "browser")]
 pub mod browser;
@@ -66,6 +67,18 @@ impl Error {
     }
 }
 
+/// How a session is bound to this client.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Binding {
+    /// The token and the proof key are in this client: for a page on another origin, a native application or a CLI.
+    Dpop,
+    /// The server's `HttpOnly` session cookie, for a page on the server's own origin. The client keeps no token and no
+    /// key, and the session survives a reload.
+    Cookie,
+}
+
+/// One request. It has a `dpop` header unless the client has [`Binding::Cookie`]: then `browser::Fetch` sends the
+/// cookies of the origin.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Request {
     pub method: &'static str,
@@ -117,6 +130,44 @@ pub struct Session {
     pub expires_in: u64,
     #[serde(default)]
     envelope: Option<Envelope>,
+    /// After a sign-in by email link that should link a login at another provider: `linked`, or the code of the refusal.
+    #[serde(default)]
+    pub link: Option<String>,
+}
+
+/// The state of a mailed code, and the minutes that the code works.
+#[derive(Clone, Deserialize)]
+pub struct CodeSent {
+    pub state: String,
+    pub minutes: u64,
+    /// The login at another provider that waits for this mail ([`Client::sign_in_by_email_to_link`]). It replaces the one
+    /// that the client had.
+    #[serde(default)]
+    pub identity: Option<String>,
+}
+
+/// A login at another provider that a native application starts ([`Client::provider_nonce`]).
+#[derive(Clone, Deserialize)]
+pub struct ProviderLogin {
+    /// Keep it for [`Client::provider_token`].
+    pub state: String,
+    /// Give it to the system's login as it is.
+    pub nonce: String,
+    /// With `confirm`: the login will be the proof of the action. `false`: the account has a passkey or an address for
+    /// that, and the login only lets the action revoke the permission at the provider.
+    #[serde(default)]
+    pub proves: bool,
+}
+
+/// What the system gave the application after a login at another provider.
+#[derive(Clone, Copy, Default)]
+pub struct ProviderToken<'a> {
+    pub id_token: &'a str,
+    /// The person's name, if the system gave it.
+    pub name: Option<&'a str>,
+    /// The authorization code. Send it only to confirm an action that revokes the permission at the provider, such as
+    /// the deletion of the account. For a sign-in, drop it.
+    pub code: Option<&'a str>,
 }
 
 /// After a login, and with end-to-end encryption the identity secret.
@@ -250,7 +301,8 @@ pub struct Client<H, C, D> {
     origin: String,
     mount: String,
     namespace: String,
-    key: SigningKey,
+    /// `None` with [`Binding::Cookie`].
+    key: Option<SigningKey>,
     token: Option<Token>,
     nonce: Option<String>,
     device: Option<DeviceId>,
@@ -322,6 +374,17 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
     /// `key` is this client's own key: keep it as long as the session, or as the device. Make it with [`new_key`]; an
     /// ML-DSA-44 key works for device flows only.
     pub fn new(http: H, clock: C, draws: D, origin: &str, namespace: &str, key: SigningKey) -> Self {
+        Self::bound(http, clock, draws, origin, namespace, Some(key))
+    }
+
+    /// A client of a page on the server's own origin, with [`Binding::Cookie`]: the server keeps the session in its
+    /// `HttpOnly` cookie, and the client keeps no token and no key. Use `browser::Fetch` and `browser::page_origin()`
+    /// as `origin`. The device requests and the native provider sign-in need [`Client::new`].
+    pub fn with_cookie(http: H, clock: C, draws: D, origin: &str, namespace: &str) -> Self {
+        Self::bound(http, clock, draws, origin, namespace, None)
+    }
+
+    fn bound(http: H, clock: C, draws: D, origin: &str, namespace: &str, key: Option<SigningKey>) -> Self {
         Self {
             http,
             clock,
@@ -339,7 +402,7 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         }
     }
 
-    /// Where the server mounted the account API. The default is `/auth`.
+    /// Where the server mounted the account API, starting with `/`. The default is `/auth`.
     #[must_use]
     pub fn mounted_at(mut self, path: &str) -> Self {
         self.mount = path.trim_end_matches('/').into();
@@ -353,17 +416,25 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         self
     }
 
-    pub const fn key(&self) -> &SigningKey {
-        &self.key
+    /// This client's proof key. `None` with [`Binding::Cookie`].
+    pub const fn key(&self) -> Option<&SigningKey> {
+        self.key.as_ref()
     }
 
-    /// The current token and its end, to keep it between runs.
+    pub const fn binding(&self) -> Binding {
+        if self.key.is_some() { Binding::Dpop } else { Binding::Cookie }
+    }
+
+    /// The current token and its end, to keep it between runs. `None` with [`Binding::Cookie`].
     pub fn token(&self) -> Option<(&str, UnixTime)> {
         self.token.as_ref().map(|t| (t.value.as_str(), t.expires))
     }
 
-    /// Continues with a token that this client had before.
+    /// Continues with a token that this client had before. It does nothing with [`Binding::Cookie`].
     pub fn resume(&mut self, token: String, expires: UnixTime) {
+        if self.key.is_none() {
+            return;
+        }
         self.token = Some(Token { value: Zeroizing::new(token), expires });
     }
 
@@ -373,6 +444,9 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
     }
 
     fn set_token(&mut self, value: String, expires_in: u64) {
+        if self.key.is_none() {
+            return;
+        }
         let expires = self.clock.now().plus(expires_in);
         self.token = Some(Token { value: Zeroizing::new(value), expires });
     }
@@ -388,15 +462,19 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         token: Option<&str>,
         body: &Body<'_>,
     ) -> Result<Response, Error> {
+        on_origin(path)?;
         let mut last = None;
         for _ in 0..2 {
-            let target = Target { method, path: path.split('?').next().unwrap_or(path), token };
-            let mut draws = self.draws.clone();
-            let proof = prove(&self.key, self.clock.now(), &mut draws, &self.origin, target, self.nonce.as_deref())
-                .map_err(|_| Error::Key)?;
-            let mut headers = vec![("dpop", proof)];
-            if let Some(t) = token {
-                headers.push(("authorization", format!("DPoP {t}")));
+            let mut headers = Vec::new();
+            if let Some(key) = &self.key {
+                let target = Target { method, path: path.split('?').next().unwrap_or(path), token };
+                let mut draws = self.draws.clone();
+                let proof = prove(key, self.clock.now(), &mut draws, &self.origin, target, self.nonce.as_deref())
+                    .map_err(|_| Error::Key)?;
+                headers.push(("dpop", proof));
+                if let Some(t) = token {
+                    headers.push(("authorization", format!("DPoP {t}")));
+                }
             }
             let (kind, bytes) = match body {
                 Body::None => (None, Vec::new()),
@@ -415,7 +493,7 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
             if let Some(n) = &res.dpop_nonce {
                 self.nonce = Some(n.clone());
             }
-            let again = res.status >= 400 && code(&res) == "use_dpop_nonce";
+            let again = self.key.is_some() && res.status >= 400 && code(&res) == "use_dpop_nonce";
             last = Some(res);
             if !again {
                 break;
@@ -435,13 +513,16 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         if res.status < 300 { parse(&res) } else { Err(refused(&res)) }
     }
 
-    /// Renews the token: with the device key for a device, else with the session.
+    /// Renews the token: with the device key for a device, else with the session. After `conflict`, another renewal of
+    /// the same session at the same moment, it asks once more with the same token. With [`Binding::Cookie`] it does
+    /// nothing: the server keeps the cookie.
     pub async fn renew(&mut self) -> Result<(), Error> {
+        let Some(key) = &self.key else { return Ok(()) };
         if let Some(device) = self.device {
             let url = format!("{}/oauth/token", self.origin);
             let mut draws = self.draws.clone();
-            let signed = assertion(&self.key, self.clock.now(), &mut draws, &device.to_string(), &url)
-                .map_err(|_| Error::Key)?;
+            let signed =
+                assertion(key, self.clock.now(), &mut draws, &device.to_string(), &url).map_err(|_| Error::Key)?;
             let body = Body::Form(form(&[("grant_type", JWT_BEARER), ("assertion", &signed)]));
             let got: TokenAnswer = self.public("POST", "/oauth/token", body).await?;
             self.keep_sealed(&got);
@@ -450,7 +531,10 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         }
         let token = self.token.as_ref().map(|t| t.value.clone()).ok_or(Error::LoggedOut)?;
         let path = self.account("/session");
-        let res = self.attempt("POST", &path, Some(&token), &Body::None).await?;
+        let mut res = self.attempt("POST", &path, Some(&token), &Body::None).await?;
+        if res.status == 409 && code(&res) == "conflict" {
+            res = self.attempt("POST", &path, Some(&token), &Body::None).await?;
+        }
         match res.status {
             200 => {
                 let s: Session = parse(&res)?;
@@ -465,23 +549,29 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         }
     }
 
-    async fn current(&mut self) -> Result<Zeroizing<String>, Error> {
+    /// The token for a call: `None` with [`Binding::Cookie`].
+    async fn current(&mut self) -> Result<Option<Zeroizing<String>>, Error> {
+        if self.key.is_none() {
+            return Ok(None);
+        }
         let soon = self.clock.now().plus(RENEW_MARGIN);
         if self.token.as_ref().is_none_or(|t| t.expires <= soon) {
             self.renew().await?;
         }
-        self.token.as_ref().map(|t| t.value.clone()).ok_or(Error::LoggedOut)
+        self.token.as_ref().map(|t| Some(t.value.clone())).ok_or(Error::LoggedOut)
     }
 
     /// A call with the login. It renews the token when needed, and gives [`Error::StepUp`] when the passkey must be
-    /// used again.
+    /// used again. `path` starts with `/`, so that the request stays on the server's origin; another path is
+    /// [`Error::Malformed`], and nothing is sent.
     pub async fn call(&mut self, method: &'static str, path: &str, body: Option<&Value>) -> Result<Response, Error> {
         let json = body.map(serde_json::to_vec).transpose().map_err(|_| Error::Malformed)?;
         self.call_with(method, path, &[], json.as_deref()).await
     }
 
     /// [`Client::call`] with more headers, for example `If-Match`, and a body that is already JSON. The client sets
-    /// `authorization`, `dpop` and `content-type` itself and refuses them here.
+    /// `authorization`, `dpop` and `content-type` itself and refuses them here. With [`Binding::Cookie`], the refusal
+    /// `unauthenticated` is [`Error::LoggedOut`].
     pub async fn call_with(
         &mut self,
         method: &'static str,
@@ -495,16 +585,20 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         {
             return Err(Error::Malformed);
         }
+        on_origin(path)?;
         let body = Body::Raw { headers, json };
         let token = self.current().await?;
-        let mut res = self.attempt(method, path, Some(&token), &body).await?;
+        let mut res = self.attempt(method, path, token.as_deref().map(String::as_str), &body).await?;
         if res.status == 401 && code(&res) == "step_up_required" {
             return Err(Error::StepUp);
+        }
+        if res.status == 401 && self.key.is_none() {
+            return Err(if code(&res) == "unauthenticated" { Error::LoggedOut } else { refused(&res) });
         }
         if res.status == 401 {
             self.renew().await?;
             let token = self.current().await?;
-            res = self.attempt(method, path, Some(&token), &body).await?;
+            res = self.attempt(method, path, token.as_deref().map(String::as_str), &body).await?;
         }
         if res.status < 300 { Ok(res) } else { Err(refused(&res)) }
     }
@@ -622,6 +716,87 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         let body = json!({ "action": action, "ceremony": options.ceremony, "credential": used.credential });
         let path = self.account("/step-up/finish");
         self.call("POST", &path, Some(&body)).await.map(|_| ())
+    }
+
+    /// Asks for a mail with a code that signs in without a passkey, if the server has this. The answer is the same for
+    /// every address. A native application shows a field for the code.
+    pub async fn sign_in_by_email(&mut self, address: &str) -> Result<CodeSent, Error> {
+        self.public("POST", &self.account("/sign-in/email"), Body::Json(json!({ "address": address }))).await
+    }
+
+    /// [`Client::sign_in_by_email`] for a person who agreed to link a login at another provider that found no account:
+    /// `identity` of [`Client::provider_token`]. Keep [`CodeSent::identity`] for the sign-in.
+    pub async fn sign_in_by_email_to_link(&mut self, address: &str, identity: &str) -> Result<CodeSent, Error> {
+        let body = Body::Json(json!({ "address": address, "identity": identity }));
+        self.public("POST", &self.account("/sign-in/email"), body).await
+    }
+
+    /// Opens a session, bound to this client's key, with the code of the mail. A wrong code uses the state up.
+    pub async fn sign_in_with_code(&mut self, state: &str, code: &str, app: Value) -> Result<Session, Error> {
+        self.sign_in_with_code_and_link(state, code, None, app).await
+    }
+
+    /// [`Client::sign_in_with_code`] that also links the login `identity` of [`CodeSent::identity`], if the person agreed.
+    /// [`Session::link`] says if it worked: the session opens also when it did not.
+    pub async fn sign_in_with_code_and_link(
+        &mut self,
+        state: &str,
+        code: &str,
+        identity: Option<&str>,
+        app: Value,
+    ) -> Result<Session, Error> {
+        let body = Body::Json(json!({ "state": state, "code": code, "identity": identity, "app": app }));
+        let session: Session = self.public("POST", &self.account("/sign-in/email/finish"), body).await?;
+        Ok(self.opened(session))
+    }
+
+    /// Mails a code that confirms one named action of this session, for a person without a passkey. Send
+    /// `<state>:<code>` in the header `email-proof` of the action, with [`Client::call_with`].
+    pub async fn confirm_by_email(&mut self, action: &str) -> Result<CodeSent, Error> {
+        let path = self.account("/confirm/email");
+        parse(&self.call("POST", &path, Some(&json!({ "action": action }))).await?)
+    }
+
+    /// Asks for the nonce of a login at another provider. `purpose` is `sign_in`, or with this session `link`, or `confirm`
+    /// with an `action`.
+    pub async fn provider_nonce(
+        &mut self,
+        provider: &str,
+        purpose: &str,
+        action: Option<&str>,
+    ) -> Result<ProviderLogin, Error> {
+        let path = self.account(&format!("/external/{provider}/nonce"));
+        let body = json!({ "purpose": purpose, "action": action });
+        if purpose != "sign_in" {
+            return parse(&self.call("POST", &path, Some(&body)).await?);
+        }
+        self.public("POST", &path, Body::Json(body)).await
+    }
+
+    /// The server checks the ID token of the system. The answer is an identity that works once, for five minutes, with this
+    /// client's key: for [`Client::sign_in_with_provider`], for the body of `/external/link`, or in the header
+    /// `external-proof` of the confirmed action, with [`Client::call_with`].
+    pub async fn provider_token(
+        &mut self,
+        provider: &str,
+        state: &str,
+        token: ProviderToken<'_>,
+    ) -> Result<String, Error> {
+        #[derive(Deserialize)]
+        struct Checked {
+            identity: String,
+        }
+        let path = self.account(&format!("/external/{provider}/token"));
+        let body = json!({ "state": state, "id_token": token.id_token, "name": token.name, "code": token.code });
+        let checked: Checked = self.public("POST", &path, Body::Json(body)).await?;
+        Ok(checked.identity)
+    }
+
+    /// Opens a session, bound to this client's key, with a checked identity.
+    pub async fn sign_in_with_provider(&mut self, identity: &str, app: Value) -> Result<Session, Error> {
+        let body = Body::Json(json!({ "identity": identity, "app": app }));
+        let session: Session = self.public("POST", &self.account("/sign-in/external"), body).await?;
+        Ok(self.opened(session))
     }
 
     /// Adds a passkey. With end-to-end encryption, pass the secret: the new passkey gets its envelope.
@@ -904,6 +1079,12 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
             _ => Err(refused(&res)),
         }
     }
+}
+
+/// A path that keeps the request on the server's origin: `{origin}{path}` with a path that does not start with `/`
+/// names another host, for example `.evil.com/x` or `@evil.com/x`. The token and the proof must not go there.
+fn on_origin(path: &str) -> Result<(), Error> {
+    if path.starts_with('/') { Ok(()) } else { Err(Error::Malformed) }
 }
 
 /// The composite verifier of a recovery key, as the server stores it: the Ed25519 and the ML-DSA-65 public key.

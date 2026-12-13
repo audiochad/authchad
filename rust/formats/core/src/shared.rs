@@ -2,13 +2,14 @@
 
 use alloc::format;
 use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 use core::net::IpAddr;
 
 use crate::crypto::sha256;
 use crate::row::{Field as _, Row as _};
 use crate::rows::{Lease, Limit, Used};
 use crate::store::Query;
-use crate::{Code, CommitError, Draws, Error, Reader, Store, UnixTime, Write};
+use crate::{Code, CommitError, Draws, Error, Reader, Store, Stored, UnixTime, Write};
 
 /// A checked value that is good only once. [`Once::first_use`] records its mark and gives the value.
 #[must_use = "the value is good only after first_use"]
@@ -89,9 +90,34 @@ pub fn mark(key: &str, now: UnixTime, seconds: u64, draws: &mut impl Draws) -> W
     Write::insert(Limit { hash: window_hash(key), id: draws.bytes("mark"), expires: now.plus(seconds) })
 }
 
-/// The events of `key` that [`mark`] counted and that have not expired. A rolling window: each event counts for its own
-/// time. Expired rows that the worker has not pruned yet are read too, so the read takes up to `max` + 1000 rows.
-pub async fn counted(reader: &impl Reader, key: &str, now: UnixTime, max: usize) -> Result<usize, Error> {
+/// Room for one more event of `key` in a rolling window of `seconds`, or `None` when `max` events are in it. Commit the write
+/// with the change that it counts. The key has `max` places, and each event takes one until it expires: of two events at
+/// the same moment that take the same place, one commit fails. So the limit also holds for calls at the same time.
+pub async fn place(
+    reader: &impl Reader,
+    key: &str,
+    now: UnixTime,
+    seconds: u64,
+    max: usize,
+) -> Result<Option<Write>, Error> {
+    let rows = window(reader, key, max).await?;
+    if rows.iter().filter(|r| r.row.expires > now).count() >= max {
+        return Ok(None);
+    }
+    for n in 0..max {
+        let mut id = [0; 16];
+        id.iter_mut().zip(n.to_be_bytes()).for_each(|(to, from)| *to = from);
+        let row = Limit { hash: window_hash(key), id, expires: now.plus(seconds) };
+        match rows.iter().find(|r| r.row.id == id) {
+            None => return Ok(Some(Write::insert(row))),
+            Some(old) if old.row.expires <= now => return Ok(Some(old.replace(row))),
+            Some(_) => {}
+        }
+    }
+    Ok(None)
+}
+
+async fn window(reader: &impl Reader, key: &str, max: usize) -> Result<Vec<Stored<Limit>>, Error> {
     let query = Query {
         table: Limit::TABLE,
         column: "hash",
@@ -100,8 +126,13 @@ pub async fn counted(reader: &impl Reader, key: &str, now: UnixTime, max: usize)
         after: None,
         limit: u32::try_from(max.saturating_add(1000)).unwrap_or(u32::MAX),
     };
-    let rows = reader.find::<Limit>(query).await?;
-    Ok(rows.iter().filter(|r| r.row.expires > now).count())
+    Ok(reader.find::<Limit>(query).await?)
+}
+
+/// The events of `key` that [`mark`] and [`place`] counted and that have not expired. A rolling window: each event counts for its own
+/// time. Expired rows that the worker has not pruned yet are read too, so the read takes up to `max` + 1000 rows.
+pub async fn counted(reader: &impl Reader, key: &str, now: UnixTime, max: usize) -> Result<usize, Error> {
+    Ok(window(reader, key, max).await?.iter().filter(|r| r.row.expires > now).count())
 }
 
 /// The limit key of a client address: an IPv4 address as it is, the /64 prefix of an IPv6 address (one host often has a

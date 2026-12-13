@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Runs every test: Rust, doctests, stores on SQLite and PostgreSQL, Loco, the TypeScript client, and the browser flows.
-# Needs cargo-nextest, node, wasm-bindgen, chromium, and docker for a throwaway PostgreSQL. AUTH_CHAD_TEST_PG=<url> uses
-# another disposable server, whose user may create databases. The logs are in rust/target/test-logs.
+# Runs every test: Rust, doctests, stores on SQLite and PostgreSQL, Loco, the TypeScript client, the browser flows, and
+# the docs gate. Needs cargo-nextest, node, wasm-bindgen, chromium, and docker for a throwaway PostgreSQL.
+# AUTH_CHAD_TEST_PG=<url> uses another disposable server, whose user may create databases. The logs are in
+# rust/target/test-logs.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -42,6 +43,7 @@ start build-rust rust cargo nextest run --no-run --workspace --all-features
 start build-loco rust/loco cargo nextest run --no-run --workspace
 start build-js js/client js_build
 start build-example rust cargo build -p example-minimal --target-dir target/example
+start docs-gate . python3 -m unittest discover -s scripts -p '*_test.py'
 finish
 export MINIMAL_BIN=$root/rust/target/example/debug/example-minimal
 
@@ -52,6 +54,8 @@ start loco-postgres rust/loco env DATABASE_URL="$AUTH_CHAD_TEST_PG" DB_IDLE_MS=5
 start js js/client npm test
 start browser-axum rust node "$e2e"
 start browser-js rust node "$e2e" js
+start browser-links rust node "$e2e" links
+start browser-providers rust node "$e2e" providers
 start browser-loco rust node "$e2e" loco
 finish
 echo "all ok"

@@ -35,8 +35,9 @@ impl Hooks<SqliteStore> for App {
             // "A passkey was added to (or removed from) your account. Not you? Use your recovery key." No link. It goes
             // to `Hooks::notice_address`: by default the identifier with email identity.
             Mail::Passkey { to, added } => false,
+            Mail::Identity { to, issuer, added } => false,
             // Emailed codes: see the email-identity recipe.
-            Mail::Code { .. } | Mail::Known { .. } | Mail::Changed { .. } => false,
+            Mail::Code { .. } | Mail::SignIn { .. } | Mail::Confirm { .. } | Mail::Known { .. } | Mail::Changed { .. } => false,
         }
     }
 }

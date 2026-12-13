@@ -1,7 +1,7 @@
 # Flows
 
 > **Summary:** how data moves through authchad: the check on every request, the decide-then-commit loop, and the main journeys (signup, login, device login, recovery, connected apps).\
-> **Key terms:** request check, decide, commit, ceremony, DPoP, fresh login, device code, envelope, hold, outbox, worker.\
+> **Key terms:** request check, decide, commit, ceremony, DPoP, fresh login, approval without a passkey, action digest, granted scopes, device code, envelope, hold, outbox, worker.\
 > **Related:** [Data](data.md) · [Concepts](concepts.md) · [spec 02](../../spec/02-flows.md)
 
 Every request passes the same check. The authchad layer reads the cookie or the signed token, looks up the session in
@@ -117,6 +117,89 @@ invite and a passkey, as with any invite.
 - Blocked and allowed domains, and limits per client, per server and per domain for each hour.
 - `Hooks::open_invite_data` gives the invite your data, for example a mark that it came from an open signup.
 
+## Sign-in by email link
+
+`Config::with_email_links` with email identity lets a person sign in with a mail, without a passkey. It is off by
+default.
+
+```mermaid
+sequenceDiagram
+    participant A as Client that asks
+    participant S as Server
+    participant M as Mailbox
+    participant B as Browser that opens the link
+    A->>S: sign-in/email (address)
+    S-->>A: sealed state, the same for every address
+    Note over S: after the answer: limits, lookup, may_join, row
+    S->>M: link (token) and code
+    alt the code, typed where the person asked
+        A->>S: sign-in/email/finish (state, code)
+        S-->>A: session
+    else the link, after a button
+        opt another browser, with confirm_by_press
+            B->>S: sign-in/email/peek (token)
+            S-->>B: masked address, nothing used
+        end
+        B->>S: sign-in/email/finish (token, and the state or the typed address, or alone with confirm_by_press)
+        S-->>B: session
+    end
+```
+
+- The link and the code work once, for 10 minutes; one ends the other.
+- The session opens in the client that sends the link or the code, and nowhere else.
+- Another browser needs the typed address. With `EmailLinks::confirm_by_press`, it shows the masked address of
+  `email::sign_in::peek` and needs one press: the person accepts a link of somebody else's account if they press it.
+- `commit_sign_in` connects or makes your own row in the same commit, or refuses.
+- The session has the method `email_link`, lasts 30 days without use and a year in all, and is never fresh.
+- An account with a passkey gets a mail that says so, unless `EmailLinks::with_passkey` is on. With it on for every
+  method, `Config::with_long_passkey_sessions` can give web sessions with a passkey the same limits.
+
+A second mail confirms a sensitive action: `confirm/email` mails a code for one action of this session, and the request
+for the action carries it. `Confirmed<A>` accepts it; `FreshLogin` does not. It also starts the first passkey of the
+account. The answer is a new session with that passkey. The passkey also replaces the email link, unless
+`EmailLinks::with_passkey` is on: the other sessions and the connected apps of the account end in the same commit.
+
+With `ProviderSignIn::link_by_email`, the request for the mail and the sign-in can name a provider login that waits in
+the same client. The sign-in then links it in its commit ([decision 011](../decisions/011-link-by-email.md)).
+
+See the [recipe](../recipes/email-links.md) and [spec 19](../../spec/19-email-links.md).
+
+## Sign-in with another provider
+
+`Config::with_provider_sign_in` lets people sign in with one provider, such as Apple or Google, without a passkey. It is off
+by default.
+
+```mermaid
+sequenceDiagram
+    participant B as Browser
+    participant S as Server
+    participant P as Provider
+    B->>S: external/{id}/start (sign_in)
+    S-->>B: address of the provider, ceremony cookie
+    B->>P: login
+    P-->>B: code and state
+    B->>S: callback (redirect, or form post from the provider's page)
+    S->>P: code and PKCE verifier
+    P-->>S: ID token
+    Note over S: signature, issuer, audience, time, nonce
+    S-->>B: to the application's page, checked identity in a cookie
+    B->>S: sign-in/external (from that page)
+    S-->>B: session
+```
+
+- The account is found by issuer and subject, never by the address. `commit_external_sign_in` makes your row or refuses.
+- A refused sign-in can be linked to an account that the person proves first.
+- A native app asks for a nonce, gives it to the system's login, and sends the ID token. Its session is bound to its key.
+- A new login at the provider confirms a sensitive action for a person who has no passkey and no address. A deletion also
+  uses it to revoke the permission at the provider, through the outbox.
+- A notification of Apple ends the sessions of the identity (`external/{id}/events`).
+- The first passkey unlinks the other identities that could sign in, while "with passkey" is off. A logout clears a login that
+  waits in the browser.
+- The server keeps the provider's keys for an hour, and fetches at most once in a minute, in a task of its own.
+- `work` sends the mails before the revocations. `deliver` sends only the mails.
+
+See the [recipe](../recipes/provider-sign-in.md) and [spec 20](../../spec/20-provider-sign-in.md).
+
 ## Deleting and exporting an account
 
 With `with_account_deletion`, `me/delete` deletes the caller's account after a passkey use in the last 15 minutes and
@@ -139,6 +222,52 @@ Not committing is a dry run. Your application decides who may call it: authchad 
 2. `login/finish` verifies it and opens a session, bound to the client's key (DPoP) or, for page loads, to a cookie.
 3. A risky action requires a **fresh login**: a passkey use within the last few minutes. Without one, the response is
    `step_up_required`, and the client asks for the passkey again (`step-up`).
+4. A person without a passkey has no fresh login. An action that the application names for it accepts a proof of that
+   action instead: an emailed code or a new login at a linked provider. A new API key and a consent with write scopes
+   accept one only with `approve_access` (see [Approval without a passkey](#approval-without-a-passkey)).
+
+## API keys
+
+1. The person sends `POST keys` with a name, scopes and a lifetime. `api_key::check` checks the policy, the name, the
+   lifetime and the offered scopes, and `Hooks::may_create_key` decides who may.
+2. The key needs a fresh login, or for a person without a passkey a proof of the key's action digest or a recent
+   sign-in.
+3. `Hooks::commit_api_key` commits the key, so that the application adds its activity row to the same transaction. The
+   secret is in the answer once.
+
+## Approval without a passkey
+
+A person who signed in with an email link or another provider has no passkey, so has no fresh login. With
+`EmailLinks::approve_access` or `ProviderSignIn::approve_access`, a proof without a passkey approves one new API key or one
+consent with write scopes ([spec 04](../../spec/04-sessions.md#approval-without-a-passkey)). The proof names an **action
+digest**: the kind, `api_key` or `connect_app`, and a hash of the details. A proof for other details, another request or
+another scope set is `step_up_required`. An account that has a passkey uses it.
+
+```mermaid
+sequenceDiagram
+    participant P as Person's browser
+    participant S as Server
+    participant M as Mailbox
+    P->>S: POST confirm/email with the details (a key, or a consent and its scopes)
+    S->>S: check the details as the action will, compute the action digest
+    S-->>P: state
+    S->>M: mail: code, and what it approves (key name, or app name and scopes)
+    M-->>P: the person types the code
+    P->>S: POST keys, or POST consent/{id}, with the header email-proof
+    S->>S: the proof names this action and this session, and the account has no passkey
+    S-->>P: the key, or the redirect to the app
+```
+
+A **recent sign-in** is enough without a proof: `owner::signed_in` accepts a session that an email link or a provider
+with `approve_access` opened at most 5 minutes ago (`SIGN_IN_APPROVES_SECS`, and at most `Limits::fresh`), for an
+account without a passkey. A session in a tenant counts from its root session. `api_key::create` takes it as
+`Approval::SignIn`, a consent uses it when the choice has no proof, and the consent page answers `needs_fresh: false`
+for as long as it counts. So a person who signs in by mail inside an OAuth flow gives the app write scopes without a
+second code.
+
+A new login at a linked provider works in the same way: the client computes the action digest (`apiKeyAction`,
+`consentAction`, `deviceConsentAction`) and uses it as the action of `confirmWithProvider`. The rules of the digest
+(ASCII whitespace, UTF-8 order of scopes, the canonical user code) are in spec 04, and `client.json` has vectors for them.
 
 ## Device login (CLI, app, machine)
 
@@ -198,14 +327,55 @@ Ed25519 only is refused, except on the upgrade route.
 ## Connected apps (OAuth, MCP)
 
 1. The app sends the person to the login origin with a pushed authorization request.
-2. The person logs in and consents to named scopes, which creates a **grant**.
+2. The person logs in and consents to named scopes, which creates a **grant**. The person can grant some of the scopes
+   that the app asked for, at least one and never another one: the **granted scopes**. The token answer names them.
+   Write scopes need a fresh login, or an [approval without a passkey](#approval-without-a-passkey).
+   `Hooks::commit_consent` commits each consent, on both consent pages.
 3. The app receives short-lived tokens for one audience. These tokens cannot change passkeys, sessions or recovery.
+
+**An app without a browser,** for example an agent on a server, can connect with a code if `Provider::device_flow` is on
+([spec 08](../../spec/08-provider.md#apps-without-a-browser)). It is off by default.
+
+```mermaid
+sequenceDiagram
+    participant A as App (registered, no key)
+    participant S as Server
+    participant P as Person's browser
+    A->>S: device_authorization (client_id, scope, resource)
+    S-->>A: device code + user code + link to the connect page
+    A->>P: shows the link and the code
+    P->>S: GET consent/device/{code}: name, scopes, code
+    P->>S: POST consent/device/{code}: granted scopes, and for write scopes a fresh login or a proof of the action
+    loop until the choice
+        A->>S: token (device code, client_id)
+    end
+    S-->>A: access token + refresh token of a new grant
+```
+
+| | The application's own device | A connected app |
+|---|---|---|
+| Crate | `auth-chad-device` | `auth-chad-provider` |
+| Starts with | A `DPoP` proof | A `client_id` of a registered public client |
+| Rows | `device_requests` | Two rows of `codes`: the polls change one, the choice changes the other |
+| Page and routes | `Paths::device`, `device/{code}` | `Paths::app_device`, `consent/device/{code}` |
+| Gets | A first-party token, or the token of a machine | A grant with scopes and one audience |
+
+## Carrying over an old login
+
+An application that moves to authchad can keep its sessions and connected apps. It has no route of the library.
+
+- **A session:** your route checks the old session, and `carry_over_session` decides a session with the method
+  `carried_over` for the same client. You commit it with the end of the old one.
+- **A connected app:** a script gives `provider::carry_over` the hash of each refresh token. It can run again.
+
+The rules are in [spec 21](../../spec/21-carry-over.md), the code in the [recipe](../recipes/carry-over.md).
 
 ## After the commit: outbox and worker
 
 `work(&auth)` runs every few seconds, in the web process or in a separate worker process. It:
 
-- removes expired rows (limits, single-use marks, sessions, codes);
+- removes expired rows (limits, single-use marks, sessions, codes). An expired token whose session lives stays, so that an
+  application that was not used for days can renew its session;
 - sends mail from the outbox and retries failures: the library's own mail, and the entries that your application
   queues with `queue` in the commit of its change, which reach `Hooks::send` as `Mail::App`. `auth-chad-mail` renders
   a message from templates and sends it over SMTP (feature `smtp`), with a timeout below the lease;
