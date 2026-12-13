@@ -10,6 +10,8 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.9.0", fea
 
 ## Unreleased
 
+## 0.10.0 (2026-12-13)
+
 - **A recent sign-in approves a key and write scopes** (spec 04, issue 73). With `approve_access` on, a person without a
   passkey who signed in by email link or at a provider in the last 5 minutes makes an API key, or gives an app write
   scopes, without a second code. The consent pages answer `needs_fresh: false` in that window. Later sessions still need
