@@ -568,8 +568,8 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
     }
 
     /// [`Client::call`] with more headers, for example `If-Match`, and a body that is already JSON. The client sets
-    /// `authorization`, `dpop` and `content-type` itself and refuses them here. With [`Binding::Cookie`], a refusal
-    /// `401` other than `step_up_required` is [`Error::LoggedOut`].
+    /// `authorization`, `dpop` and `content-type` itself and refuses them here. With [`Binding::Cookie`], the refusal
+    /// `unauthenticated` is [`Error::LoggedOut`].
     pub async fn call_with(
         &mut self,
         method: &'static str,
@@ -590,7 +590,7 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
             return Err(Error::StepUp);
         }
         if res.status == 401 && self.key.is_none() {
-            return Err(Error::LoggedOut);
+            return Err(if code(&res) == "unauthenticated" { Error::LoggedOut } else { refused(&res) });
         }
         if res.status == 401 {
             self.renew().await?;

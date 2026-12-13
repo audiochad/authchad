@@ -63,7 +63,8 @@ no cookies. The token and the key are in memory, so a reload needs a new login.
 | Session | The server's `HttpOnly` cookie | A token bound to the client's key |
 | `key()`, `token()` | `None` | The key, and the token after a login |
 | `renew` | Does nothing: the server keeps the cookie | Renews the token |
-| A `401` | `Error::LoggedOut`, or `Error::StepUp` | One renewal, then `Error::LoggedOut` |
+| A `401` | `unauthenticated` is `Error::LoggedOut`; `step_up_required` is `Error::StepUp` | One renewal, then `Error::LoggedOut` |
+| Is there a session? | Ask the server, for example `get("/sessions")` | `token()` |
 | Device requests, native provider sign-in | Not available | Available |
 
 - **Where the API is:** `mounted_at` follows the server's `Auth::mounted_at`; the default is `/auth`.
