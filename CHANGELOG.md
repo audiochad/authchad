@@ -10,6 +10,15 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.9.0", fea
 
 ## Unreleased
 
+- **The Rust client uses the cookie session on a page of the server's own origin**, as the TypeScript client does
+  with the binding `cookie`. `Client::with_cookie` makes a client without a key: signup, login, recovery, sign-in by
+  code, step-up and every call use the server's `HttpOnly` cookie, and the client keeps no token and no proof key. The
+  session survives a reload, and server-rendered pages of the origin share it. `browser::Fetch` sends the cookies of the
+  page's origin for a request without a `DPoP` proof, and none for a request with one. End-to-end encryption works as
+  before. `Client::new` keeps `DPoP` for another origin, a native application and a CLI. **API additions:**
+  `Binding`, `Client::with_cookie`, `Client::binding`, `browser::page_origin`. **Breaking (minor version):**
+  `Client::key` returns `Option<&SigningKey>`.
+
 ## 0.10.0 (2026-12-13)
 
 - **A recent sign-in approves a key and write scopes** (spec 04, issue 73). With `approve_access` on, a person without a

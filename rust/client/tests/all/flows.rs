@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 
 use auth_chad_axum::Auth;
 use auth_chad_client::{
-    Algorithm, Assertion, Client, Created, CreationOptions, Error, Http, NewCredential, Passkeys, Poll, Prf, Request,
-    RequestOptions, Response, Signup, Used,
+    Algorithm, Assertion, Binding, Client, Created, CreationOptions, Error, Http, NewCredential, Passkeys, Poll, Prf,
+    Request, RequestOptions, Response, Signup, Used,
 };
 use auth_chad_core::Config;
 use auth_chad_core::crypto::sha256;
@@ -36,6 +36,51 @@ impl Http for Local {
         let body = res.into_body().collect().await.unwrap().to_bytes().to_vec();
         Ok(Response { status, dpop_nonce, body })
     }
+}
+
+/// A page on the server's origin: the browser adds `origin` and `sec-fetch-site`, and keeps the cookies that the server
+/// sets. It records every request, to check that none has a proof or a token.
+#[derive(Clone, Default)]
+struct Page {
+    router: Option<Router>,
+    jar: Arc<Mutex<Vec<(String, String)>>>,
+    sent: Arc<Mutex<Vec<Request>>>,
+}
+
+impl Http for Page {
+    async fn send(&self, r: Request) -> Result<Response, Error> {
+        self.sent.lock().unwrap().push(r.clone());
+        let path = r.url.strip_prefix(ISSUER).unwrap().to_owned();
+        let mut req = axum::http::Request::builder().method(r.method).uri(path);
+        for (k, v) in &r.headers {
+            req = req.header(*k, v);
+        }
+        req = req.header("origin", ORIGIN).header("sec-fetch-site", "same-origin");
+        let jar = self.jar.lock().unwrap().iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; ");
+        if !jar.is_empty() {
+            req = req.header("cookie", jar);
+        }
+        let router = self.router.clone().unwrap();
+        let res = router.oneshot(req.body(Body::from(r.body)).unwrap()).await.map_err(|_| Error::Network)?;
+        for set in res.headers().get_all("set-cookie") {
+            let text = set.to_str().unwrap();
+            let (pair, attributes) = text.split_once(';').unwrap_or((text, ""));
+            let (name, value) = pair.split_once('=').unwrap();
+            let mut jar = self.jar.lock().unwrap();
+            jar.retain(|(k, _)| k != name);
+            if !attributes.contains("Max-Age=0") {
+                jar.push((name.to_owned(), value.to_owned()));
+            }
+        }
+        let status = res.status().as_u16();
+        let body = res.into_body().collect().await.unwrap().to_bytes().to_vec();
+        Ok(Response { status, dpop_nonce: None, body })
+    }
+}
+
+fn page(router: &Router, clock: &FakeClock) -> (Page, Client<Page, FakeClock, SeqDraws>) {
+    let http = Page { router: Some(router.clone()), ..Page::default() };
+    (http.clone(), Client::with_cookie(http, clock.clone(), SeqDraws::default(), ISSUER, NAMESPACE))
 }
 
 /// Software passkeys. The PRF output is a hash of the credential and the input, as an authenticator's secret would be.
@@ -194,6 +239,53 @@ async fn a_signup_seals_the_secret_it_is_given_and_a_call_sends_more_headers() {
     assert!(serde_json::from_slice::<RequestOptions>(&started.body).is_ok(), "the JSON body arrived");
 }
 
+#[cfg(feature = "e2ee")]
+#[tokio::test]
+async fn a_page_on_the_servers_origin_uses_the_cookie_session_and_keeps_no_key() {
+    let (store, clock) = (MemStore::default(), FakeClock::default());
+    let router = server(&store, &clock);
+    let keys = Soft::default();
+    let (http, mut jane) = page(&router, &clock);
+    assert_eq!(jane.binding(), Binding::Cookie);
+    assert!(jane.key().is_none());
+    let ask = Signup { identifier: Some("jane"), display_name: "Jane", ..Signup::default() };
+    let (session, made) = jane.signup(&keys, ask, true).await.unwrap();
+    let made = made.unwrap();
+    let secret = made.secret.clone().unwrap();
+    assert!(jane.token().is_none(), "the session is in the cookie");
+    assert_eq!(http.jar.lock().unwrap().len(), 1);
+    let sessions: serde_json::Value = jane.get("/sessions").await.unwrap();
+    assert_eq!(sessions.as_array().unwrap().len(), 1);
+
+    jane.add_passkey(&keys, "jane", "Jane", Some(&secret)).await.unwrap();
+    jane.new_recovery_key(Some((session.user, &secret))).await.unwrap();
+    jane.step_up(&keys, "x").await.unwrap();
+
+    *keys.use_seed.lock().unwrap() = Some(2);
+    let (_, mut reload) = page(&router, &clock);
+    let back = reload.login(&keys, true).await.unwrap();
+    assert_eq!(back.session.user, session.user);
+    assert_eq!(*back.secret.unwrap(), *secret, "login with the added passkey opens its envelope");
+
+    jane.logout().await.unwrap();
+    assert!(http.jar.lock().unwrap().is_empty(), "the server deleted the cookie");
+    assert_eq!(jane.get::<serde_json::Value>("/sessions").await.err(), Some(Error::LoggedOut));
+    assert_eq!(jane.renew().await, Ok(()), "the server keeps the cookie");
+
+    let sent = http.sent.lock().unwrap();
+    assert!(sent.len() > 5);
+    assert!(sent.iter().all(|r| r.headers.iter().all(|(k, _)| *k != "dpop" && *k != "authorization")));
+}
+
+#[tokio::test]
+async fn a_dpop_client_keeps_its_key_and_token() {
+    let (store, clock) = (MemStore::default(), FakeClock::default());
+    let router = server_with(&store, &clock, false, None);
+    let jane = client(&router, &clock, 1);
+    assert_eq!(jane.binding(), Binding::Dpop);
+    assert!(jane.key().is_some());
+}
+
 #[tokio::test]
 async fn the_client_follows_the_mount_path() {
     let (store, clock) = (MemStore::default(), FakeClock::default());
@@ -228,7 +320,7 @@ async fn a_device_is_approved_with_the_fingerprint_of_its_keys() {
     let waiting = laptop.request_device("laptop", "user", "").await.unwrap();
     let seen = jane.waiting_device(&waiting.user_code).await.unwrap();
     assert_eq!((seen.device, seen.enc_key), (waiting.device_id, None));
-    assert_eq!(seen.fingerprint, auth_chad_device::fingerprint(&laptop.key().public()), "from the keys");
+    assert_eq!(seen.fingerprint, auth_chad_device::fingerprint(&laptop.key().unwrap().public()), "from the keys");
     jane.approve_device(&waiting.user_code, false, &serde_json::Value::Null).await.unwrap();
     clock.advance(6);
     assert_eq!(laptop.poll(&waiting).await.unwrap(), Poll::Approved);
@@ -249,7 +341,7 @@ async fn an_ml_dsa_44_device_key_works_for_a_device_only() {
     let mut ci = Client::new(Local(router.clone()), clock.clone(), draws.clone(), ISSUER, NAMESPACE, key);
     let waiting = ci.request_device("ci", "user", "").await.unwrap();
     let seen = jane.waiting_device(&waiting.user_code).await.unwrap();
-    assert_eq!(seen.fingerprint, auth_chad_device::fingerprint(&ci.key().public()), "from the keys");
+    assert_eq!(seen.fingerprint, auth_chad_device::fingerprint(&ci.key().unwrap().public()), "from the keys");
     assert!(seen.public_key.starts_with(r#"{"alg":"ML-DSA-44","kty":"AKP""#));
     jane.approve_device(&waiting.user_code, false, &serde_json::Value::Null).await.unwrap();
     clock.advance(6);
@@ -302,7 +394,7 @@ async fn an_approved_user_device_opens_the_identity_key_after_each_token() {
     let waiting = laptop.request_device_sealed("laptop", "user", "", &enc).await.unwrap();
     let seen = jane.waiting_device(&waiting.user_code).await.unwrap();
     assert_eq!((seen.enc_key.clone(), seen.enc_suite), (Some(enc.public().unwrap()), Some(DeviceSuite::XWing)));
-    let both = auth_chad_device::fingerprint_of(&laptop.key().public(), Some(&enc.public().unwrap()));
+    let both = auth_chad_device::fingerprint_of(&laptop.key().unwrap().public(), Some(&enc.public().unwrap()));
     assert_eq!(seen.fingerprint, both, "the person compares both keys");
     let plain = jane.approve_device(&waiting.user_code, false, &serde_json::Value::Null).await;
     assert_eq!(plain.err().and_then(|e| e.code().map(str::to_owned)).as_deref(), Some("invalid_request"));
@@ -358,7 +450,7 @@ async fn an_x25519_device_is_approved_again_and_moves_to_xwing() {
     assert_eq!(again.device_id, waiting.device_id, "the same device");
     let seen = jane.waiting_device(&again.user_code).await.unwrap();
     assert_eq!((seen.enc_suite, seen.again), (Some(DeviceSuite::XWing), true));
-    let both = auth_chad_device::fingerprint_of(&laptop.key().public(), Some(&new.public().unwrap()));
+    let both = auth_chad_device::fingerprint_of(&laptop.key().unwrap().public(), Some(&new.public().unwrap()));
     assert_eq!(seen.fingerprint, both);
     jane.approve_user_device(&again.user_code, &seen, session.user, &secret, &serde_json::Value::Null).await.unwrap();
     clock.advance(6);

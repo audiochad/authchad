@@ -29,7 +29,7 @@ getrandom = { workspace = true, optional = true }
 js-sys = { workspace = true, optional = true }
 wasm-bindgen = { workspace = true, optional = true }
 wasm-bindgen-futures = { workspace = true, optional = true }
-web-sys = { workspace = true, optional = true, features = ["Headers", "Request", "RequestInit", "RequestMode", "RequestCredentials", "RequestRedirect", "Response", "Window"] }
+web-sys = { workspace = true, optional = true, features = ["Headers", "Request", "RequestInit", "RequestMode", "RequestCredentials", "RequestRedirect", "Location", "Response", "Window"] }
 
 [dev-dependencies]
 auth-chad-axum = { workspace = true, features = ["e2ee"] }
