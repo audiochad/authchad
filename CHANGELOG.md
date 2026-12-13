@@ -10,6 +10,8 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.9.0", fea
 
 ## Unreleased
 
+## 0.11.0 (2026-12-13)
+
 - **The Rust client uses the cookie session on a page of the server's own origin**, as the TypeScript client does
   with the binding `cookie`. `Client::with_cookie` makes a client without a key: signup, login, recovery, sign-in by
   code, step-up and every call use the server's `HttpOnly` cookie, and the client keeps no token and no proof key. The
