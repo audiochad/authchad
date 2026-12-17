@@ -4,18 +4,16 @@
 > **Key terms:** AuthClient, binding, cookie session, key-bound session, DPoP, AuthError, step-up, Identity, sealed data, wasm.\
 > **Related:** [Keys](keys.md) · [Flows](flows.md) · [spec 04](../../spec/04-sessions.md) · [spec 12](../../spec/12-e2ee.md) · [Rust client](../recipes/client.md)
 
-`@auth-chad/client` calls the account API of an authchad server from a browser page. It is written in TypeScript, ships
-as ES modules, and uses WebAuthn, WebCrypto and `fetch`. It works with any framework, or with none. The optional entry
-point `@auth-chad/client/e2ee` seals and opens the identity key with WebAssembly that is compiled from the Rust crate
-`auth-chad-e2ee`, so the encryption code is the same in both languages. The default entry point never loads that
-module.
+Use `@auth-chad/client` to call your account API from a browser. The client works with plain JavaScript and with frameworks. It ships as TypeScript-compatible ES modules and uses WebAuthn, WebCrypto and `fetch`.
+
+If your app uses [end-to-end encryption](#end-to-end-encryption), import `@auth-chad/client/e2ee` separately. That module loads the same Rust encryption code through WebAssembly. The regular client skips this download.
 
 ## Install
 
-The package is not on npm yet. Each release has the built tarball as an asset (`auth-chad-client-<version>.tgz`):
+Install the package from GitHub. Each release has the built tarball as an asset (`auth-chad-client-<version>.tgz`):
 
 ```sh
-npm install https://github.com/audiochad/authchad/releases/download/v0.11.1/auth-chad-client-0.11.1.tgz
+bun add https://github.com/audiochad/authchad/releases/download/v0.11.1/auth-chad-client-0.11.1.tgz
 ```
 
 To build it from a release tag instead:
@@ -42,6 +40,8 @@ not have. It loads at the first recovery-key call. A page without a bundler maps
 
 ## Configure
 
+Suppose the browser loads your app from `https://app.example.com` and the account API runs at `https://api.example.com/auth`. Give the client the API host and path separately.
+
 ```ts
 import { createClient } from "@auth-chad/client";
 
@@ -51,6 +51,8 @@ export const auth = createClient({
   namespace: "example/v1",            // the server's Config namespace; the e2ee entry point needs it
 });
 ```
+
+Here `baseUrl` identifies the server and `mount` tells the client where the account routes begin. Together they point to `https://api.example.com/auth`.
 
 | Option | Default | Use |
 |---|---|---|

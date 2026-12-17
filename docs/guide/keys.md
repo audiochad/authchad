@@ -4,10 +4,11 @@
 > **Key terms:** passkey, session key, DPoP proof, device key, ML-DSA, ML-DSA-44, device encryption key, suite, X-Wing, master key, ceremony key, nonce key, link key, token hash, recovery key, verifier, composite verifier, identity secret, PRF output, envelope, device envelope, API key.\
 > **Related:** [How passkeys work](passkeys.md) · [Data](data.md) · [spec 00](../../spec/00-conventions.md#server-keys) · [Threats](../../THREATS.md)
 
-authchad uses a small set of keys and secrets. Private keys stay with the person, the client or the device that made
-them, and the server stores public keys, hashes and MACs. The server holds one master key, outside the database, and
-derives its own MAC keys from it. Some keys exist only when end-to-end encryption is on (`Auth::with_e2ee()`); the
-tables mark them **e2ee only**. The last section shows which keys take part in each step.
+A **key** lets its holder perform a particular operation, such as signing a message or checking a signature. A **secret** is a value that needs to stay private. Some keys are public by design.
+
+Suppose a backup of the notes app leaks. Can someone use Alice’s stored passkey record to sign in? Find the credential in these tables and compare what the server stores with what an attacker would need. [Signatures, encryption and hashes](cryptography.md) explains the differences.
+
+The server keeps its master key outside the database. It derives keys for message authentication codes (MACs) from that secret. A MAC lets the server detect a change to a message it protected earlier. Entries marked **e2ee only** apply when you enable `Auth::with_e2ee()`.
 
 ## People and sessions
 
@@ -19,6 +20,8 @@ tables mark them **e2ee only**. The last section shows which keys take part in e
 | Access token of a session or device | The server: 256 random bits | The client. It works for at most 15 minutes; after that, one of a session only renews the session | That a request belongs to a session or a device | SHA-256 hash in `tokens`, with the key's thumbprint | Nothing without the private key that it is bound to | [04](../../spec/04-sessions.md#key-bound-sessions) |
 | Session cookie | The server: 256 random bits | The browser, in a `__Host-` cookie with `Secure`, `HttpOnly`, `SameSite` | A page load of a cookie session | SHA-256 hash in `tokens` | The session until it ends (1 day idle, 7 days at most; 30 days idle and a year at most without a passkey, or with long passkey sessions). No sensitive action without a fresh login | [04](../../spec/04-sessions.md#cookie-sessions) |
 | Recovery key | The client, at signup or when the person replaces it: 256 random bits | The person: a 56-character text, shown once | Permission to create a new passkey. **e2ee:** also opens the recovery envelope | The verifier: an Ed25519 public key (HKDF, `<namespace>/recovery-key`) and an ML-DSA-65 public key (HKDF, `<namespace>/recovery-key-mldsa`, as the FIPS 204 seed), in `recovery_keys`. A verifier from an older client has the Ed25519 key only | A new passkey for the account. All sessions end, notices go out, and for 72 hours an older passkey can undo it. **e2ee:** also the identity secret | [06](../../spec/06-recovery.md#recovery-key) |
+
+The backup contains the public key from Alice’s passkey. That lets someone check a signature, but signing a new challenge still requires her private key.
 
 ## Devices and machines
 

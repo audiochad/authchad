@@ -4,10 +4,7 @@
 > **Key terms:** step, users' database, directory, place, load balancer, with_proxies, worker, lease, shared state.\
 > **Related:** [Flows](flows.md) · [load-balancer recipe](../recipes/load-balancer.md) · [directory recipe](../recipes/directory.md) · [spec 15](../../spec/15-places.md)
 
-An application with authchad scales in three steps: one process with one database, many processes with one
-database, and many processes with data spread over several database servers. Every request checks its session in the
-**users' database** before your code runs, so processes share no state and need no trust between them. Moving to the
-next step changes configuration and hosting; handlers stay the same. Most applications stay at step 1.
+With authchad, you start with one process and one SQLite file, and only add moving parts when traffic or customer isolation actually calls for it. Your route handlers don't change as you move between steps.
 
 ```mermaid
 flowchart TB
@@ -28,6 +25,8 @@ flowchart TB
     end
     s1 --> s2 --> s3
 ```
+
+In all three layouts, every process checks sessions directly against the users' database. A user can sign in on process 1 and hit process 2 on the next request with no sticky sessions needed. Most apps can stay on Step 1 for a long time.
 
 ## Which step
 
