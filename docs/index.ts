@@ -3,12 +3,10 @@ import sidebar from './.sidebar.json';
 
 const index = ['# authchad', '> Design principles, primitives, recipes, and a Rust reference implementation for owning your own authentication.'];
 const pages = [];
-// Preserve bookmarks into mdBook and the two short-lived prototype routes.
+// Preserve bookmarks into the legacy mdBook layout.
 const redirects = new Map([
   ['docs/recipes/index.html', 'recipes/'],
   ['docs/decisions/index.html', 'decisions/'],
-  ['sqlite/index.html', 'recipes/start/'],
-  ['browser/index.html', 'js-client/'],
 ]);
 const documents = new Map<string, string>();
 for (const group of sidebar) {
@@ -16,7 +14,7 @@ for (const group of sidebar) {
   for (const slug of group.items) {
     const file = (slug || 'index') + '.md';
     const route = base + (slug ? slug + '/' : '');
-    const html = await Bun.file('dist/' + slug + '/index.html').text();
+    const html = await Bun.file('dist/' + (slug ? slug + '/' : '') + 'index.html').text();
     if (!html.includes('type="text/markdown" href="' + base + file + '"')) {
       throw Error('Missing Markdown alternate on ' + route);
     }

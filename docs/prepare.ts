@@ -37,7 +37,7 @@ for (const [file, slug] of paths) {
     const title = text.split('\n')[0].replace(/^# /, '');
     const summary = text.match(/^> \*\*Summary:\*\* (.+)/m)?.[1].replace(/\\$/, '');
     const entry = pages.get('spec')?.split('\n').find(line => line.includes('(' + slug.slice(5) + '.md)'));
-    (groups[label] ??= []).push([slug, title, summary || entry?.split('|')[2].trim() || title]);
+    (groups[label] ??= []).push([slug, title, summary || entry?.split('|')[2]?.trim() || title]);
   }
 }
 

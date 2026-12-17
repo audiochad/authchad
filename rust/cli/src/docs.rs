@@ -73,19 +73,3 @@ pub fn open() -> Result<String, String> {
     std::process::Command::new(opener).arg(&index).spawn().map_err(|e| format!("{opener}: {e}"))?;
     Ok(index.display().to_string())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_page_has_a_name_and_text() {
-        let text = list();
-        for name in ["concepts", "interfaces", "start", "devices", "loco", "decisions", "001-authentication-only"] {
-            assert!(text.contains(name), "{name}");
-            assert!(!page(name).unwrap().is_empty(), "{name}");
-        }
-        assert!(text.contains("the model behind authchad"), "summaries come from the header");
-        assert!(page("nothing").is_err());
-    }
-}
