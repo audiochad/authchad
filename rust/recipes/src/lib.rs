@@ -47,13 +47,13 @@ pub mod tenants {}
 pub mod testing {}
 #[doc = include_str!("../../../docs/recipes/view-as.md")]
 pub mod view_as {}
-#[doc = include_str!("../../../docs/wiki/concepts.md")]
-pub mod wiki_concepts {}
-#[doc = include_str!("../../../docs/wiki/data.md")]
-pub mod wiki_data {}
-#[doc = include_str!("../../../docs/wiki/flows.md")]
-pub mod wiki_flows {}
-#[doc = include_str!("../../../docs/wiki/interfaces.md")]
-pub mod wiki_interfaces {}
-#[doc = include_str!("../../../docs/wiki/scaling.md")]
-pub mod wiki_scaling {}
+#[doc = include_str!("../../../docs/guide/concepts.md")]
+pub mod guide_concepts {}
+#[doc = include_str!("../../../docs/guide/data.md")]
+pub mod guide_data {}
+#[doc = include_str!("../../../docs/guide/flows.md")]
+pub mod guide_flows {}
+#[doc = include_str!("../../../docs/guide/interfaces.md")]
+pub mod guide_interfaces {}
+#[doc = include_str!("../../../docs/guide/scaling.md")]
+pub mod guide_scaling {}

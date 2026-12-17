@@ -1,0 +1,35 @@
+---
+interface Props {
+  type?: 'info' | 'tip' | 'warning' | 'critical' | 'question' | 'example';
+  title?: string;
+}
+
+const META = {
+  info: { label: 'INFO', symbol: 'i' },
+  tip: { label: 'TIP', symbol: '*' },
+  warning: { label: 'WARNING', symbol: '!' },
+  critical: { label: 'CRITICAL', symbol: '!!' },
+  question: { label: 'QUESTION', symbol: '?' },
+  example: { label: 'EXAMPLE', symbol: '>' },
+} as const;
+
+const { type = 'info', title } = Astro.props;
+const meta = META[type];
+const ariaLabel = title ? `${meta.label}: ${title}` : meta.label;
+---
+
+<aside class={`ac-admonition ac-admonition--${type}`} aria-label={ariaLabel}>
+  <div class="ac-admonition__head" aria-hidden="true">
+    <span class="ac-admonition__badge">{meta.symbol}</span>
+    <span class="ac-admonition__label">{meta.label}</span>
+    {title && (
+      <>
+        <span class="ac-admonition__sep">/</span>
+        <span class="ac-admonition__title">{title}</span>
+      </>
+    )}
+  </div>
+  <div class="ac-admonition__body">
+    <slot />
+  </div>
+</aside>

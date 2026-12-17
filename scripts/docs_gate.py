@@ -29,24 +29,24 @@ class Rule(NamedTuple):
     lines: str = ""  # only when an added or removed line of the files matches this regex
 
 
-# The wiki rule of AGENTS.md: a change to a concept, a table, a flow, an interface or a crate updates its wiki page,
+# The guide rule of AGENTS.md: a change to a concept, a table, a flow, an interface or a crate updates its guide page,
 # and a change of behavior updates spec/.
 RULES = (
     Rule("flow-rules", ("rust/flows/*/src/**",), ("spec/",)),
-    Rule("new-flow", ("rust/flows/*/src/**",), ("docs/wiki/flows.md",), added=True),
+    Rule("new-flow", ("rust/flows/*/src/**",), ("docs/guide/flows.md",), added=True),
     # The public functions and types of a flow, and the core types that flows take and return.
     Rule("flow-api", ("rust/flows/*/src/**",
                      "rust/formats/core/src/{proof,method,ceremony,owner,carry,device_code}.rs"),
-         ("docs/wiki/flows.md | docs/wiki/concepts.md",), lines=r"^\s*pub (fn|struct|enum|const)\b"),
+         ("docs/guide/flows.md | docs/guide/concepts.md",), lines=r"^\s*pub (fn|struct|enum|const)\b"),
     Rule("limits-and-refusals", ("rust/formats/core/src/{config,policy,error}.rs", "rust/adapters/axum/src/error.rs"),
          ("spec/",)),
-    Rule("tables", ("rust/formats/core/src/{rows,row}.rs", "schema/**"), ("docs/wiki/data.md",)),
+    Rule("tables", ("rust/formats/core/src/{rows,row}.rs", "schema/**"), ("docs/guide/data.md",)),
     Rule("storage", ("rust/formats/core/src/{schema,sql,store}.rs", "schema/**"), ("spec/10-storage.md",)),
-    Rule("routes", ("rust/adapters/axum/src/**",), ("docs/wiki/flows.md | docs/recipes/",), lines=r"\.route\("),
-    Rule("interfaces", ("rust/**.rs",), ("docs/wiki/interfaces.md",),
+    Rule("routes", ("rust/adapters/axum/src/**",), ("docs/guide/flows.md | docs/recipes/",), lines=r"\.route\("),
+    Rule("interfaces", ("rust/**.rs",), ("docs/guide/interfaces.md",),
          lines=r"^\s*pub trait \w|impl\b.*\bFromRequestParts\b"),
-    Rule("new-crate", ("rust/**/Cargo.toml",), ("docs/wiki/map.md",), added=True),
-    Rule("js-client", ("js/client/src/**", "rust/adapters/axum/js/auth-chad.js"), ("docs/wiki/js-client.md",)),
+    Rule("new-crate", ("rust/**/Cargo.toml",), ("docs/guide/map.md",), added=True),
+    Rule("js-client", ("js/client/src/**", "rust/adapters/axum/js/auth-chad.js"), ("docs/guide/js-client.md",)),
     Rule("loco", ("rust/loco/adapter/src/**",), ("docs/loco.md",)),
 )
 
@@ -88,7 +88,7 @@ def norm(key):
 
 
 def changed(entry, files):
-    """The files that satisfy one expected doc, such as "spec/" or "docs/wiki/flows.md | docs/recipes/"."""
+    """The files that satisfy one expected doc, such as "spec/" or "docs/guide/flows.md | docs/recipes/"."""
     options = [o.strip() for o in entry.split("|")]
     return [f for f in files if any(f == o or (o.endswith("/") and f.startswith(o)) for o in options)]
 
