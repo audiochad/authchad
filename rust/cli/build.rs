@@ -66,9 +66,16 @@ fn main() -> std::io::Result<()> {
     let out = PathBuf::from(std::env::var("OUT_DIR").map_err(std::io::Error::other)?).join("docs.rs");
     std::fs::write(out, code)?;
     let mut stdout = std::io::stdout();
-    writeln!(stdout, "cargo::rerun-if-changed={}", docs.display())?;
-    writeln!(stdout, "cargo::rerun-if-changed={}", root.join("spec").display())?;
-    writeln!(stdout, "cargo::rerun-if-changed={}", root.join("THREATS.md").display())?;
+    for dir in [
+        docs.clone(),
+        docs.join("guide"),
+        docs.join("recipes"),
+        docs.join("decisions"),
+        root.join("spec"),
+        root.join("THREATS.md"),
+    ] {
+        writeln!(stdout, "cargo::rerun-if-changed={}", dir.display())?;
+    }
     if site.exists() {
         writeln!(stdout, "cargo::rerun-if-changed={}", site.display())?;
     }

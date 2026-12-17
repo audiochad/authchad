@@ -220,7 +220,9 @@ site-search button[data-open-modal]:active {
   .pagination-links a:hover svg,
   .sidebar a:hover,
   .social-icons a:hover,
-  .social-icons a:active {
+  .social-icons a:active,
+  .ac-diagram__btn:hover,
+  .ac-diagram__btn:active {
     transform: none !important;
   }
 }
@@ -231,8 +233,7 @@ site-search button[data-open-modal]:active {
 .sl-markdown-content td:nth-child(2) { min-width: 14rem; }
 
 /* Branded admonitions matching designchad: square corners, 2px black edge, hard offset shadow. */
-.ac-admonition,
-.starlight-aside {
+.ac-admonition {
   margin-block: var(--ac-space-lg);
   padding: 0;
   border: var(--ac-border);
@@ -246,32 +247,28 @@ site-search button[data-open-modal]:active {
   --ac-adm-badge-fg: var(--ac-black);
 }
 
-.ac-admonition--info,
-.starlight-aside--note {
+.ac-admonition--info {
   --ac-adm-head-bg: var(--ac-primary);
   --ac-adm-head-fg: var(--ac-cream);
   --ac-adm-badge-bg: var(--ac-cream);
   --ac-adm-badge-fg: var(--ac-black);
 }
 
-.ac-admonition--tip,
-.starlight-aside--tip {
+.ac-admonition--tip {
   --ac-adm-head-bg: var(--ac-acid);
   --ac-adm-head-fg: var(--ac-black);
   --ac-adm-badge-bg: var(--ac-black);
   --ac-adm-badge-fg: var(--ac-acid);
 }
 
-.ac-admonition--warning,
-.starlight-aside--caution {
+.ac-admonition--warning {
   --ac-adm-head-bg: var(--ac-coral);
   --ac-adm-head-fg: var(--ac-black);
   --ac-adm-badge-bg: var(--ac-black);
   --ac-adm-badge-fg: var(--ac-cream);
 }
 
-.ac-admonition--critical,
-.starlight-aside--danger {
+.ac-admonition--critical {
   --ac-adm-head-bg: var(--ac-black);
   --ac-adm-head-fg: var(--ac-coral);
   --ac-adm-badge-bg: var(--ac-coral);
@@ -293,8 +290,7 @@ site-search button[data-open-modal]:active {
   --ac-adm-badge-fg: var(--ac-canvas);
 }
 
-.ac-admonition__head,
-.starlight-aside__title {
+.ac-admonition__head {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -335,30 +331,22 @@ site-search button[data-open-modal]:active {
   font-weight: 650;
 }
 
-.ac-admonition__body,
-.starlight-aside__content {
+.ac-admonition__body {
   margin-top: 0;
   padding: var(--ac-space-md);
   color: var(--ac-ink);
 }
 
-.ac-admonition__body > :first-child,
-.starlight-aside__content > :first-child {
+.ac-admonition__body > :first-child {
   margin-top: 0;
 }
 
-.ac-admonition__body > :last-child,
-.starlight-aside__content > :last-child {
+.ac-admonition__body > :last-child {
   margin-bottom: 0;
 }
 
-.ac-admonition__body a,
-.starlight-aside__content a {
+.ac-admonition__body a {
   color: var(--ac-accent-ink);
-}
-
-.starlight-aside__icon {
-  color: var(--ac-adm-head-fg);
 }
 
 /* Branded Mermaid diagrams & fullscreen inspection dialog (designchad). */
@@ -553,11 +541,4 @@ site-search button[data-open-modal]:active {
   left: 0;
   transform-origin: 0 0;
   will-change: transform;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .ac-diagram__btn:hover,
-  .ac-diagram__btn:active {
-    transform: none !important;
-  }
 }

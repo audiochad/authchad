@@ -32,12 +32,13 @@ def traits():
 
 def check():
     errors = design_drift()
-    read = lambda name: (GUIDE / name).read_text()
+    map_md = (GUIDE / "map.md").read_text()
+    interfaces_md = (GUIDE / "interfaces.md").read_text()
     for crate in crates():
-        if f"`{crate}`" not in read("map.md"):
+        if f"`{crate}`" not in map_md:
             errors.append(f"map.md: crate `{crate}` is missing")
     for trait in sorted(set(traits())):
-        if f"`{trait}`" not in read("interfaces.md"):
+        if f"`{trait}`" not in interfaces_md:
             errors.append(f"interfaces.md: trait `{trait}` is missing")
 
     recipes = (ROOT / "rust/recipes/src/lib.rs").read_text()
@@ -46,7 +47,7 @@ def check():
             errors.append(f"{page}: include Rust examples in rust/recipes")
     for page in [ROOT / "README.md", ROOT / "AGENTS.md", *(ROOT / "skills").rglob("*.md")]:
         for link in re.findall(r"\]\(([^)# ]+)", page.read_text()):
-            if "://" not in link and not (page.parent / link).exists():
+            if "://" not in link and not link.startswith(("mailto:", "/")) and not (page.parent / link).exists():
                 errors.append(f"{page}: missing {link}")
     if errors:
         raise SystemExit("\n".join(errors))

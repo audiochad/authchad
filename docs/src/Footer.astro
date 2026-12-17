@@ -9,115 +9,93 @@ import Footer from '@astrojs/starlight/components/Footer.astro';
 
     const isDark = () => document.documentElement.dataset.theme === 'dark';
 
-    const themeConfig = (dark: boolean) => ({
-      startOnLoad: false,
-      securityLevel: 'strict' as const,
-      theme: 'base' as const,
-      flowchart: {
-        htmlLabels: true,
-        curve: 'linear' as const,
-        padding: 16,
-        nodeSpacing: 44,
-        rankSpacing: 52,
-      },
-      sequence: {
-        mirrorActors: false,
-        actorMargin: 44,
-        boxMargin: 12,
-        messageMargin: 36,
-        noteMargin: 14,
-        useMaxWidth: false,
-      },
-      themeVariables: dark
-        ? {
-            fontFamily: "'Geist Mono', monospace",
-            fontSize: '15px',
-            background: '#2A2D29',
-            primaryColor: '#1D201F',
-            primaryTextColor: '#ECEBD9',
-            primaryBorderColor: '#ECEBD9',
-            secondaryColor: '#D6F440',
-            secondaryTextColor: '#1A1917',
-            secondaryBorderColor: '#1A1917',
-            tertiaryColor: '#232624',
-            tertiaryTextColor: '#ECEBD9',
-            tertiaryBorderColor: '#717368',
-            lineColor: '#ECEBD9',
-            textColor: '#ECEBD9',
-            mainBkg: '#1D201F',
-            nodeBorder: '#ECEBD9',
-            clusterBkg: '#1D201F',
-            clusterBorder: '#717368',
-            edgeLabelBackground: '#2A2D29',
-            actorBkg: '#D6F440',
-            actorTextColor: '#1A1917',
-            actorBorder: '#1A1917',
-            actorLineColor: '#B6B8A9',
-            signalColor: '#ECEBD9',
-            signalTextColor: '#ECEBD9',
-            noteBkgColor: '#3856CE',
-            noteTextColor: '#F6EFD9',
-            noteBorderColor: '#ECEBD9',
-            activationBkgColor: '#353934',
-            activationBorderColor: '#ECEBD9',
-            labelBoxBkgColor: '#FF7253',
-            labelBoxBorderColor: '#1A1917',
-            labelTextColor: '#1A1917',
-            loopTextColor: '#ECEBD9',
+    const themeConfig = (dark: boolean) => {
+      const css = getComputedStyle(document.documentElement);
+      const tok = (name: string) => css.getPropertyValue(name).trim();
+      const canvas = tok('--ac-canvas');
+      const sheet = tok('--ac-sheet');
+      const ink = tok('--ac-ink');
+      const quiet = tok('--ac-quiet');
+      const rule = tok('--ac-rule');
+      const primary = tok('--ac-primary');
+      const acid = tok('--ac-acid');
+      const coral = tok('--ac-coral');
+      const cream = tok('--ac-cream');
+      const black = tok('--ac-black');
+
+      return {
+        startOnLoad: false,
+        securityLevel: 'strict' as const,
+        theme: 'base' as const,
+        flowchart: {
+          htmlLabels: true,
+          curve: 'linear' as const,
+          padding: 16,
+          nodeSpacing: 44,
+          rankSpacing: 52,
+        },
+        sequence: {
+          mirrorActors: false,
+          actorMargin: 44,
+          boxMargin: 12,
+          messageMargin: 36,
+          noteMargin: 14,
+          useMaxWidth: false,
+        },
+        themeVariables: {
+          fontFamily: "'Geist Mono', monospace",
+          fontSize: '15px',
+          background: sheet,
+          primaryColor: dark ? canvas : cream,
+          primaryTextColor: ink,
+          primaryBorderColor: ink,
+          secondaryColor: acid,
+          secondaryTextColor: black,
+          secondaryBorderColor: black,
+          tertiaryColor: canvas,
+          tertiaryTextColor: ink,
+          tertiaryBorderColor: dark ? rule : ink,
+          lineColor: ink,
+          textColor: ink,
+          mainBkg: dark ? canvas : cream,
+          nodeBorder: ink,
+          clusterBkg: canvas,
+          clusterBorder: dark ? rule : ink,
+          edgeLabelBackground: sheet,
+          actorBkg: dark ? acid : primary,
+          actorTextColor: dark ? black : cream,
+          actorBorder: black,
+          actorLineColor: quiet,
+          signalColor: ink,
+          signalTextColor: ink,
+          noteBkgColor: dark ? primary : acid,
+          noteTextColor: dark ? cream : black,
+          noteBorderColor: dark ? ink : black,
+          activationBkgColor: canvas,
+          activationBorderColor: ink,
+          labelBoxBkgColor: coral,
+          labelBoxBorderColor: black,
+          labelTextColor: black,
+          loopTextColor: ink,
+        },
+        themeCSS: `
+          .node rect, .node polygon, .cluster rect, rect.actor, rect.note, rect.labelBox {
+            stroke-width: 2px !important;
+            rx: 0px !important;
+            ry: 0px !important;
           }
-        : {
-            fontFamily: "'Geist Mono', monospace",
-            fontSize: '15px',
-            background: '#FBF5E6',
-            primaryColor: '#F6EFD9',
-            primaryTextColor: '#1A1917',
-            primaryBorderColor: '#1A1917',
-            secondaryColor: '#D6F440',
-            secondaryTextColor: '#1A1917',
-            secondaryBorderColor: '#1A1917',
-            tertiaryColor: '#ECE7D8',
-            tertiaryTextColor: '#1A1917',
-            tertiaryBorderColor: '#1A1917',
-            lineColor: '#1A1917',
-            textColor: '#1A1917',
-            mainBkg: '#F6EFD9',
-            nodeBorder: '#1A1917',
-            clusterBkg: '#ECE7D8',
-            clusterBorder: '#1A1917',
-            edgeLabelBackground: '#FBF5E6',
-            actorBkg: '#3856CE',
-            actorTextColor: '#F6EFD9',
-            actorBorder: '#1A1917',
-            actorLineColor: '#5A594E',
-            signalColor: '#1A1917',
-            signalTextColor: '#1A1917',
-            noteBkgColor: '#D6F440',
-            noteTextColor: '#1A1917',
-            noteBorderColor: '#1A1917',
-            activationBkgColor: '#ECE7D8',
-            activationBorderColor: '#1A1917',
-            labelBoxBkgColor: '#FF7253',
-            labelBoxBorderColor: '#1A1917',
-            labelTextColor: '#1A1917',
-            loopTextColor: '#1A1917',
-          },
-      themeCSS: `
-        .node rect, .node polygon, .cluster rect, rect.actor, rect.note, rect.labelBox {
-          stroke-width: 2px !important;
-          rx: 0px !important;
-          ry: 0px !important;
-        }
-        text.actor > tspan {
-          font-weight: 650 !important;
-        }
-        .messageText, .edgeLabel, .nodeLabel, .cluster-label {
-          font-family: 'Geist Mono', monospace !important;
-        }
-        .flowchart-link, .messageLine0, .messageLine1 {
-          stroke-width: 2px !important;
-        }
-      `,
-    });
+          text.actor > tspan {
+            font-weight: 650 !important;
+          }
+          .messageText, .edgeLabel, .nodeLabel, .cluster-label {
+            font-family: 'Geist Mono', monospace !important;
+          }
+          .flowchart-link, .messageLine0, .messageLine1 {
+            stroke-width: 2px !important;
+          }
+        `,
+      };
+    };
 
     // Shared fullscreen modal with zoom & drag-to-pan.
     const dialog = document.createElement('dialog');
@@ -177,9 +155,8 @@ import Footer from '@astrojs/starlight/components/Footer.astro';
       applyTransform();
     };
 
-    const openModal = (entry: { source: string; stage: HTMLDivElement }) => {
-      activeEntry = entry;
-      canvas.innerHTML = entry.stage.innerHTML;
+    const syncModalCanvas = (entry: { source: string; stage: HTMLDivElement }) => {
+      canvas.innerHTML = entry.stage.innerHTML.replaceAll('ac-diagram-', 'ac-modal-diagram-');
       const svg = canvas.querySelector('svg');
       if (svg) {
         const box = svg.viewBox?.baseVal;
@@ -190,7 +167,12 @@ import Footer from '@astrojs/starlight/components/Footer.astro';
         svg.style.maxWidth = 'none';
         svg.style.minWidth = '0';
       }
-      dialog.showModal();
+    };
+
+    const openModal = (entry: { source: string; stage: HTMLDivElement }) => {
+      activeEntry = entry;
+      syncModalCanvas(entry);
+      if (!dialog.open) dialog.showModal();
       requestAnimationFrame(fitModal);
     };
 
@@ -330,7 +312,7 @@ import Footer from '@astrojs/starlight/components/Footer.astro';
       const pass = ++renderPass;
       mermaid.initialize(themeConfig(isDark()));
       const scratch = document.createElement('div');
-      scratch.style.cssText = 'position:absolute;inset:0;overflow:hidden;visibility:hidden;pointer-events:none';
+      scratch.style.cssText = 'position:fixed;inset:0;overflow:hidden;visibility:hidden;pointer-events:none';
       document.body.append(scratch);
       for (const [i, entry] of entries.entries()) {
         try {
@@ -350,7 +332,7 @@ import Footer from '@astrojs/starlight/components/Footer.astro';
       }
       scratch.remove();
       if (dialog.open && activeEntry) {
-        openModal(activeEntry);
+        syncModalCanvas(activeEntry);
       }
     };
 

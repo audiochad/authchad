@@ -16,5 +16,12 @@ const versions = JSON.parse(process.env.DOCS_VERSIONS || '[]');
   });
 </script>
 <style>
-  select { background: var(--ac-sheet); color: var(--ac-ink); font: var(--ac-type-caption); }
+  select {
+    background: var(--ac-sheet);
+    color: var(--ac-ink);
+    font: var(--ac-type-caption);
+    border: var(--ac-border);
+    border-radius: var(--ac-radius-square);
+    padding: 0.15rem 0.35rem;
+  }
 </style>
