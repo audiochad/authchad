@@ -2,6 +2,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "dev": "bun prepare.ts && astro dev",
     "build": "bun prepare.ts && astro build && bun index.ts",
     "preview": "astro preview"
   },

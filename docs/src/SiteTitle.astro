@@ -1,14 +1,24 @@
 ---
 import SiteTitle from '@astrojs/starlight/components/SiteTitle.astro';
-const versions = JSON.parse(process.env.DOCS_VERSIONS || '[]');
+const current = process.env.DOCS_REF || 'main';
+const versions = process.env.DOCS_VERSIONS
+  ? JSON.parse(process.env.DOCS_VERSIONS)
+  : import.meta.env.DEV
+    ? [{ version: 'main', path: '/' }, { version: 'v0.11.1', path: '/' }]
+    : [];
 ---
 <SiteTitle><slot /></SiteTitle>
 {versions.length > 0 && (
-  <select aria-label="Documentation release" id="release">
-    {versions.map(({ version, path }) => (
-      <option value={path} selected={version === process.env.DOCS_REF}>{version}</option>
-    ))}
-  </select>
+  <span class="ac-release">
+    <select aria-label="Documentation release" id="release">
+      {versions.map(({ version, path }) => (
+        <option value={path} selected={version === current}>{version}</option>
+      ))}
+    </select>
+    <svg class="ac-release__caret" viewBox="0 0 12 12" width="10" height="10" aria-hidden="true">
+      <path d="M2 4l4 4 4-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" />
+    </svg>
+  </span>
 )}
 <script>
   document.querySelector('#release')?.addEventListener('change', (event) => {
@@ -16,12 +26,64 @@ const versions = JSON.parse(process.env.DOCS_VERSIONS || '[]');
   });
 </script>
 <style>
-  select {
-    background: var(--ac-sheet);
+  .ac-release {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    align-self: center;
+    flex-shrink: 0;
+    margin-inline-start: var(--ac-space-md);
     color: var(--ac-ink);
-    font: var(--ac-type-caption);
+  }
+  select {
+    appearance: none;
+    cursor: pointer;
+    margin: 0;
+    padding: 0.3rem 1.85rem 0.3rem 0.65rem;
+    background: var(--ac-sheet);
+    color: inherit;
+    font: var(--ac-type-eyebrow);
+    letter-spacing: var(--ac-track-eyebrow);
     border: var(--ac-border);
     border-radius: var(--ac-radius-square);
-    padding: 0.15rem 0.35rem;
+    box-shadow: var(--ac-shadow-label);
+    transition: transform 90ms ease-out, box-shadow 90ms ease-out, background-color 90ms ease-out,
+      color 90ms ease-out;
+  }
+  .ac-release:hover {
+    color: var(--ac-interactive-fg);
+  }
+  .ac-release:hover select {
+    background: var(--ac-interactive-bg);
+    box-shadow: var(--ac-shadow-key);
+    transform: translate(-1px, -1px);
+  }
+  .ac-release:active select {
+    transform: translate(2px, 2px);
+    box-shadow: 0 0 0 var(--ac-black);
+  }
+  option {
+    background: var(--ac-sheet);
+    color: var(--ac-ink);
+  }
+  .ac-release__caret {
+    position: absolute;
+    inset-inline-end: 0.55rem;
+    pointer-events: none;
+    transition: transform 90ms ease-out;
+  }
+  .ac-release:hover .ac-release__caret {
+    transform: translate(-1px, -1px);
+  }
+  .ac-release:active .ac-release__caret {
+    transform: translate(2px, 2px);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .ac-release:hover select,
+    .ac-release:active select,
+    .ac-release:hover .ac-release__caret,
+    .ac-release:active .ac-release__caret {
+      transform: none;
+    }
   }
 </style>
