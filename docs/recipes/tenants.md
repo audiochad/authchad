@@ -1,8 +1,8 @@
 # Tenants
 
-A tenant is an organization or a customer: a boundary for sessions, with members. Rules: [spec 14](../../spec/14-tenants.md).
-How to grow: the [wiki](../wiki/scaling.md). Load balancer settings for both kinds of address:
-[load-balancer](load-balancer.md).
+A membership connects an account to an organization. Store the user’s role on that membership. For example, Alice can manage the design team and have read-only access to the finance team. If you’re deciding how to divide accounts, read [organizations and roles](../guide/organizations.md) first.
+
+See [the membership rules](../../spec/14-tenants.md), [scaling](../guide/scaling.md) and [load balancer settings](load-balancer.md).
 
 ```rust
 use std::sync::Arc;
@@ -41,6 +41,8 @@ async fn report(who: FirstParty, here: Here, member: Member<Membership>) -> Stri
     format!("{} in {:?} as {}", who.0.tenant(), here.name, member.0.columns.role)
 }
 ```
+
+The handler reads the role from `Member<Membership>` in the active tenant. When Alice switches workspaces, the role the handler sees changes with her membership.
 
 - **Where the tenant is in a request:** `Tenancy::Host` (`acme.example.com`: each tenant has its own web origin; needs a
   wildcard DNS record and certificate) or `Tenancy::Path` (`/t/acme/`: one host and certificate, one cookie for each

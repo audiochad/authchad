@@ -1,6 +1,8 @@
 # End-to-end encryption
 
-Each user has a 64-byte identity secret. The client makes it and seals it; the server stores envelopes.
+To keep user data private from the server, the client creates a 64-byte identity secret for each user. It encrypts that secret before sending it to the server. Each encrypted copy is called an envelope.
+
+Alice wants to open a private notebook with either a passkey or a recovery key. She needs a separate envelope for each method.
 
 ```rust
 use auth_chad::core::Draws;
@@ -15,6 +17,8 @@ fn new_recovery_key(draws: &mut impl Draws) -> RecoveryKey {
     RecoveryKey::generate(draws)   // show `display()` once, seal with Method::Recovery
 }
 ```
+
+The first function seals her identity secret using a value derived through the passkey. The second generates a recovery key. To make recovery work, also seal the same secret with `Method::Recovery`. Each method then has its own envelope.
 
 Turn the mode on in the routes with `Auth::with_e2ee()` (feature `e2ee`; the facade's `axum` feature does not turn it on).
 The routes then keep each envelope in the commit that adds, uses or removes its passkey or user device:

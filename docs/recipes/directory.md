@@ -1,8 +1,10 @@
 # A separate directory
 
-The users' database becomes the directory: users, sessions, tenants, memberships and the place of each tenant or user.
-Your data is on PostgreSQL servers: each with one database for many tenants, or one database for each. Rules:
-[spec 15](../../spec/15-places.md). When to use it: the [wiki](../wiki/scaling.md#step-3-your-data-on-database-servers).
+A **directory** tells the app where each tenant’s or user’s data lives. The users’ database keeps this location alongside accounts, sessions and memberships. The application data lives on PostgreSQL servers, with either shared or separate databases.
+
+Suppose the design team’s notes live on `db2`. When Alice opens that workspace, the handler needs the server and database for the design team. The `Place` type below carries those two names.
+
+See [when to split databases](../guide/scaling.md#step-3-your-data-on-database-servers) and [the placement rules](../../spec/15-places.md).
 
 ```rust
 use std::collections::HashMap;
@@ -74,6 +76,8 @@ async fn notes(who: FirstParty, at: At<Place>) -> String {
     format!("{} uses {} on {}", who.0.tenant(), at.place.database, at.place.server)
 }
 ```
+
+The `notes` handler receives the location through `At<Place>`. If the team moves to another database, the directory can point to the new location without changing the handler.
 
 - **Tables:** places are an optional feature (`Feature::Places`, and `Feature::Tenants` to place by tenant). Migrate
   with them and call `auth.check_tables()` at start.

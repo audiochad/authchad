@@ -1,11 +1,8 @@
 # A Rust client: CLI or wasm in a browser
 
-For a browser page in TypeScript or JavaScript, use [the TypeScript client](../wiki/js-client.md) instead.
+The Rust client calls the account API from a CLI or a browser. You provide the HTTP transport. The client signs requests with DPoP and renews its token. On a page served from the API’s own origin, it can use a session cookie. With end-to-end encryption enabled, it also seals and opens the identity key.
 
-`auth_chad::client::Client` talks to the account API. It proves its own key with `DPoP` on each call and renews its
-token, or on a page of the server's own origin it uses the server's cookie session. With end-to-end encryption it seals
-and opens the identity key. It sends requests through your `Http`, so the same
-code runs in a CLI and in a browser.
+Suppose Alice runs your CLI on a new laptop. The CLI shows a link and code, then waits while she approves the laptop in her browser. For a JavaScript page, see [the TypeScript client](../guide/js-client.md).
 
 ```rust
 use auth_chad::client::{Client, Error, Http, Request, Response, Signup};
@@ -34,6 +31,8 @@ fn keep(client: &Client<Net, impl Clock, impl Draws + Clone>) -> Option<(String,
     client.token().map(|(t, end)| (t.to_owned(), end))   // store it with the key; `resume` continues
 }
 ```
+
+Replace the `Net` stub with your HTTP library and poll at the supplied interval until Alice approves the laptop. The client can then call `/sessions`. Save the token with its key if you want to resume later.
 
 In a browser, add the crate with the `browser` feature and build for `wasm32-unknown-unknown`. It gives `Fetch` (no
 redirects), `WebClock`, `WebDraws`, `Passkey` (WebAuthn with the PRF extension) and `page_origin`. Call passkey methods

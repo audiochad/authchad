@@ -1,6 +1,8 @@
 # Protect a route
 
-Add `Auth::layer` to the routes, and an extractor to the handler. The state of the application can be anything.
+Wrap your Axum routes with `Auth::layer`, then declare what each handler needs as an extractor argument. Your router keeps its own state type.
+
+In this example, anyone can visit `/`, while `/notes` requires a signed-in user:
 
 ```rust
 use std::sync::Arc;
@@ -24,7 +26,11 @@ fn app(auth: &Arc<Auth<SqliteStore>>) -> Router {
 }
 ```
 
-Your own extractor builds on it, for example for a user's role:
+`Option<FirstParty>` lets anonymous visitors load `/`. Requiring `FirstParty` rejects unauthenticated requests automatically, and `who.user()?` returns `forbidden` if the caller is a machine key instead of a human user.
+
+## Custom role extractors
+
+You can build your own extractors (like `Admin`) on top of `Caller`:
 
 ```rust
 use auth_chad::axum::{Caller, Refused};
@@ -44,7 +50,13 @@ impl<S: Sync> FromRequestParts<S> for Admin {
 }
 ```
 
-- Cookies and DPoP both work. A `POST` with a cookie must come from a page in `Config.origins`.
-- The layer runs once per request and refuses nothing. Without it, the extractors answer 503 to everyone.
-- Other middleware can read `Caller`, for example to log who did what. It must be inside the layer.
-- **May this user do this?** That is the application's decision. The library says who it is.
+:::warning[Replace the placeholder check]
+The snippet above accepts every first-party user until you add your database lookup and return `forbidden` for non-admins.
+:::
+
+## Good to know
+
+- Both cookies and DPoP tokens work with these extractors. A cookie `POST` must originate from one of your `Config.origins`.
+- `Auth::layer` runs once per request and doesn't reject anonymous requests on its own. Without the layer, extractors return `503`.
+- Other middleware can read `Caller` (for example, to attach a user ID to request logs) as long as it runs inside `Auth::layer`.
+- authchad tells you *who* called; your app decides *what* they're allowed to do.

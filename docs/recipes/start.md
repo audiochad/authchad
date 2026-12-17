@@ -1,11 +1,19 @@
-# Start
+# Set up Axum and SQLite
 
-A new application: `auth-chad new <dir>` (add `--postgres` for PostgreSQL) writes this setup as a whole axum application.
+Start a brand-new project with `auth-chad new myapp` (pass `--postgres` for PostgreSQL). If you're adding authchad to an existing Axum app, follow the steps below.
+
+## 1. Add the dependency
+
+Add `auth-chad` to your `Cargo.toml`:
 
 ```toml
 [dependencies]
 auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.11.1", features = ["axum", "sqlite"] }
 ```
+
+## 2. Open the database and configure `Auth`
+
+Suppose your app runs at `https://app.example.com` and stores its SQLite file at `/var/lib/myapp/app.db`. Apply the schema before calling `SqliteStore::open` (run `auth-chad schema sqlite` to print the SQL).
 
 ```rust,no_run
 use std::{path::Path, sync::Arc};
@@ -24,21 +32,22 @@ fn auth(master: &[u8; 32]) -> Result<Arc<Auth<SqliteStore>>, Box<dyn std::error:
 }
 ```
 
-- **Master key:** 32 random bytes from a secret store. Never in the repository.
-- **Tables:** run the migration as a deploy step, not at start. `auth-chad schema sqlite` prints the SQL, and
-  `SqliteStore::create(path, prefix, readers, &[])` runs it. `open` never creates tables. Tenants and places are
-  optional features: add them with `&[Feature::Tenants]` when you use them, and call `auth.check_tables()` at start.
-- **Routes:** `Router::new()….with_state(auth.clone()).merge(auth.router())`. The API is below `/auth`.
-- **Page:** `import { signup, login, logout, session, stepUp } from "/auth/auth-chad.js"`. Call them from a click.
-  `signup()` answers `recovery_key` while the policy needs one (the default): show it to the person once.
-- **Behind a proxy:** `with_proxies(n)` ([load-balancer](load-balancer.md)).
-- **A web app on another host** (for example `app.example.com` calling `api.example.com`): list its origin in
-  `Config` origins (for passkeys) and in `with_web_origins` (for CORS). Its calls carry no cookies, so it logs in with
-  a key-bound token, for example with the [Rust client](client.md). A key-bound policy refuses cookies everywhere.
-- **No client addresses in audit events:** `without_addresses()`. Rate limits still use them.
-- **Housekeeping:** call `auth_chad::axum::work(&auth)` every few seconds: it prunes, sends mails and runs places.
+:::critical[Keep your namespace and passkey domain stable]
+Never change the namespace (`"myapp/v1"`) or the passkey RP ID (`"app.example.com"`) after users sign up. Changing either breaks existing passkeys and derived keys.
+:::
 
-A whole application: `rust/examples/minimal`.
+## 3. Wire up routes, browser calls, and housekeeping
+
+- **Master key:** Load 32 random bytes from your secret store. Never commit it to git.
+- **Migrations:** Run schema upgrades as a deploy step, not on server startup. `auth-chad schema sqlite` prints the SQL, and `SqliteStore::create(path, prefix, readers, &[])` applies it. `open` never creates tables. If you enable optional features like tenants or places, pass `&[Feature::Tenants]` and call `auth.check_tables()` at startup.
+- **Mount the routes:** `Router::new()….with_state(auth.clone()).merge(auth.router())` mounts the account API under `/auth`.
+- **Browser calls:** Import `{ signup, login, logout, session, stepUp } from "/auth/auth-chad.js"` (or use `@auth-chad/client` from [Browser client](../guide/js-client.md)). Trigger passkey flows from a click handler. By default `signup()` returns a `recovery_key` — show it to the user once.
+- **Behind a reverse proxy:** Call `with_proxies(n)` so rate limits see real client IPs ([Load balancing](load-balancer.md)).
+- **Separate frontend origin:** If `app.example.com` calls `api.example.com`, list the frontend origin in both `Config` origins (for WebAuthn) and `with_web_origins` (for CORS). Cross-origin calls use key-bound DPoP tokens instead of cookies.
+- **Privacy:** Call `without_addresses()` if you don't want client IP addresses stored in audit events (rate limits still use them).
+- **Housekeeping loop:** Call `auth_chad::axum::work(&auth)` every few seconds to prune expired rows, send queued mail, and run place jobs.
+
+See `rust/examples/minimal` for a complete working app.
 
 ## Upgrading to schema version 10
 

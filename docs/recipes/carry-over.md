@@ -1,13 +1,12 @@
 # Carry over an old login
 
-For an application that had its own login before. Its people keep their sessions and their connected apps. Read
+When you replace an existing login system, you can keep users signed in and preserve their connected apps. Read
 [spec 21](../../spec/21-carry-over.md) and the [threats](../../THREATS.md#carrying-over-an-old-login) first: the library
 believes what you say about the old login.
 
 ## 1. Accounts
 
-Make one `User` row for each person, before the rest. Give it an address as `identifier` only if the person proved that
-address, and then as its lookup key.
+Create a `User` row for each person before migrating sessions. Suppose Alice verified her email address in the old app. The function below converts that address to a lookup key for her `identifier`.
 
 ```rust
 use auth_chad::core::email;
@@ -19,6 +18,8 @@ fn account(id: UserId, proved_address: &str, created: UnixTime) -> Result<Write,
     Ok(Write::insert(User { id, identifier, created, disabled: false, hold_until: None, recovered_at: None }))
 }
 ```
+
+Only pass a verified address to `account`. If Alice merely typed an address into her profile, leave the identifier unset until she proves she controls that mailbox.
 
 ## 2. Sessions, when a person comes back
 
