@@ -62,7 +62,7 @@ def build():
             if not src.exists():
                 export(tag, src)
             env = dict(os.environ, DOCS_BASE=base, DOCS_ROOT=str(src), DOCS_REF=tag,
-                       DOCS_VERSIONS=json.dumps(versions), DOCS_SITE="https://docs.authchad.com")
+                       DOCS_VERSIONS=json.dumps(versions), DOCS_SITE="https://authchad.com")
             subprocess.run(["bun", "run", "build"], cwd=APP, env=env, check=True)
             shutil.copytree(APP / "dist", output if base == "/" else output / tag)
     (output / "versions.json").write_text(json.dumps(dict(newest=newest, versions=versions)))

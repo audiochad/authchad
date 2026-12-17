@@ -79,5 +79,5 @@ The key is a doc from the output, a rule name or `all`. A rule that is wrong oft
 
 Add a line to `CHANGELOG.md` for each change that a user of the crates or the spec notices. A release bumps the workspace version, moves the lines under a new heading with the date, and tags `vX.Y.Z` on main.
 
-The docs workflow publishes release documentation to https://docs.authchad.com.
+The docs workflow publishes release documentation to https://authchad.com.
 Run it manually with `gh workflow run docs.yml` to republish.
