@@ -5,9 +5,8 @@
 > **Related:** [Interfaces](interfaces.md) · [Data](data.md) · [AGENTS.md](../../AGENTS.md)
 
 The Rust code has three layers. **Formats** parse and verify signatures, keys and tokens. **Flows** apply the
-authentication rules to the rows they read and return decisions; they do no I/O. **Adapters** connect the flows to a
-database, a web framework and the system clock. Dependencies point downward only, so every rule can be tested without a
-database or a network.
+authentication rules to the rows they read and return decisions without performing I/O. **Adapters** connect the flows to a
+database, a web framework and the system clock. For example, when Alice signs in, the Axum adapter receives the request, the passkey flow decides whether to accept it, and the WebAuthn code checks the signed data.
 
 ```mermaid
 flowchart TB
@@ -36,13 +35,16 @@ flowchart TB
     adapters --> formats
 ```
 
+Dependencies run from the adapters down to the flows and formats. You can test a sign-in rule with sample data before connecting a database or starting a web server.
+
 ## The repository
 
 | Folder | Contents |
 |---|---|
 | `spec/` | The exact rules. Change it in the same commit as the behavior |
 | `schema/` | Reference SQL for SQLite and PostgreSQL: the core tables and each optional feature |
-| `docs/wiki/` | This wiki |
+| `docs/guide/` | Learning material and reference pages |
+| `docs/` | Documentation sources, Starlight site, navigation, theme and agent exports |
 | `docs/recipes/` | One page per task. Their Rust code compiles |
 | `docs/decisions/` | Decisions and their reasons |
 | `skills/` | Instructions for coding agents that add authchad to an application, and set it up |
@@ -86,7 +88,7 @@ flowchart TB
 | `auth-chad-doctor` | tool | The checks of `auth-chad doctor`, also for the Loco task `auth_chad:doctor`. Its TLS offers the hybrid key exchange first, and it warns when the API does not choose it. It connects with Happy Eyeballs |
 | `auth-chad-testing` | test | A memory store, a fake clock, fake random bytes, a software authenticator, storage tests |
 | `auth-chad-flow-tests` | test | All flows together |
-| `auth-chad-recipes` | test | Compiles the Rust code in the recipes and in this wiki |
+| `auth-chad-recipes` | test | Compiles the Rust code in the recipes and in this guide |
 | `example-minimal` | example | A whole application with passkeys |
 | `auth-chad-loco` | adapter | Loco integration (in `rust/loco/`) |
 | `example-loco` | example | A Loco application with authchad (in `rust/loco/`) |
@@ -148,6 +150,6 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.11.1", fe
 | HTTP tests (`rust/adapters/axum/tests`) | Every route |
 | Browser tests with a virtual authenticator | `example-minimal`, the Loco example, the TypeScript client (`run.mjs js`) |
 | Node tests (`js/client`) | The TypeScript client against a fake server and the Rust vectors |
-| Compiled recipes and wiki | `auth-chad-recipes` |
+| Compiled recipes and guide | `auth-chad-recipes` |
 
 All crates share one version and release together. Before 1.0, an application pins a commit.

@@ -4,10 +4,11 @@
 > **Key terms:** request check, decide, commit, ceremony, DPoP, fresh login, approval without a passkey, action digest, granted scopes, device code, envelope, hold, outbox, worker.\
 > **Related:** [Data](data.md) · [Concepts](concepts.md) · [spec 02](../../spec/02-flows.md)
 
-Every request passes the same check. The authchad layer reads the cookie or the signed token, looks up the session in
-the database, and either creates an `Authenticated` value or rejects the request; then your handler runs. A request
-that changes an account calls a **flow**, which decides the change. The change and its audit event are stored in one
-transaction. Work that must follow the change, such as a mail, waits in the **outbox** until the **worker** runs it.
+A **request check** verifies the caller’s session. A **flow** decides what should happen when the caller asks to change an account.
+
+When Alice opens a notebook, authchad checks her session before your handler runs. On a protected route, your handler receives an `Authenticated` value if the check succeeds.
+
+If Alice changes her email address, a flow decides which rows to write. Your app saves the change and its audit event together. If the change requires an email, a worker picks it up from a queue called the **outbox** after the transaction succeeds.
 
 ## The check on every request
 

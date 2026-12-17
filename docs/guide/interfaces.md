@@ -4,10 +4,9 @@
 > **Key terms:** trait, generic, Store, Reader, Clock, Draws, Hooks, Refusal, By, extractor, Placement, Mailer, Transport, Http, Passkeys.\
 > **Related:** [Map](map.md) · [Data](data.md) · [Recipes](recipes.md)
 
-authchad performs no I/O of its own. It receives storage, time, random bytes and your application's rules through a
-few Rust traits, passed as generic parameters. Most applications implement one trait, **`Hooks`**, and override only
-the methods they need, since every method has a safe default. Handlers state the proof they require by naming an
-**extractor** in their signature.
+Rust **traits** describe the operations authchad needs from your app, such as reading a database or checking who may send an invitation. An **extractor** tells a request handler what proof it needs from the caller.
+
+For example, a handler can require a signed-in user. Your `Hooks` implementation can then check whether that user manages the team they want to invite someone into.
 
 ```mermaid
 flowchart LR
@@ -27,6 +26,8 @@ flowchart LR
     A --> S
     A --> C
 ```
+
+The handler specifies who can reach it. The hook supplies the team’s invitation policy. Most apps implement only the `Hooks` methods they need and use the defaults for the rest.
 
 ## What you implement, what you call
 

@@ -4,9 +4,9 @@
 > **Key terms:** row, table, version, Stored, Write, Decision, Authenticated, Ctx, hash at rest, prefix, feature.\
 > **Related:** [Flows](flows.md) · [Interfaces](interfaces.md) · [spec 10](../../spec/10-storage.md)
 
-authchad stores its data in ordinary tables in your database, prefixed with `auth_`. Each row has a **version** that
-increases with every change, and every write names the version it expects. Tokens, invites and codes are stored as
-**hashes**, and keys are stored as **public keys**. A copy of the database is therefore not enough to log in.
+authchad stores accounts, credentials and sessions in tables in your database. The default table prefix is `auth_`. Each row has a version that increases on every change. A write names the version it expects so it can detect a conflicting update.
+
+Suppose Alice signs in on a laptop and a phone. Look at the lines from `users` to `sessions` below. Both sessions belong to the same account.
 
 ```mermaid
 erDiagram
@@ -21,6 +21,10 @@ erDiagram
     users ||--o{ memberships : has
     users ||--o{ events : "audit"
 ```
+
+Signing out on the laptop can end that session while the phone stays signed in. The account and its passkeys still exist.
+
+The database stores public keys and hashes of tokens, invitations and codes. A copy of those records alone can’t sign someone in.
 
 ## The tables
 
