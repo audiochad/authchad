@@ -1,6 +1,9 @@
 name: docs
 
 on:
+  push:
+    branches: [main]
+    paths: [docs/**, spec/**, THREATS.md, scripts/publish_docs.py, .github/workflows/docs.yml]
   release:
     types: [published]
   workflow_dispatch:
