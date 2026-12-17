@@ -2,8 +2,6 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-const WIKI: &[&str] = &["index", "concepts", "map", "data", "flows", "interfaces", "scaling", "recipes", "INDEX"];
-
 fn markdown(dir: &Path, skip: &str) -> std::io::Result<Vec<PathBuf>> {
     let mut found: Vec<PathBuf> = std::fs::read_dir(dir)?
         .filter_map(Result::ok)
@@ -30,9 +28,13 @@ fn main() -> std::io::Result<()> {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").map_err(std::io::Error::other)?);
     let root = manifest.join("../..").canonicalize()?;
     let docs = root.join("docs");
-    let site = root.join("rust/target/wiki");
-    let mut pages: Vec<(String, PathBuf)> =
-        WIKI.iter().map(|n| ((*n).to_owned(), docs.join(format!("wiki/{n}.md")))).collect();
+    let site = docs.join("dist");
+    let mut pages = Vec::new();
+    for path in markdown(&docs.join("guide"), "")? {
+        let name = stem(&path);
+        // Keep "recovery" for the original recipe.
+        pages.push((if name == "recovery" { "lost-devices".into() } else { name }, path));
+    }
     for path in markdown(&docs.join("recipes"), "README")?.into_iter().chain([docs.join("loco.md")]) {
         pages.push((stem(&path), path));
     }
@@ -40,6 +42,11 @@ fn main() -> std::io::Result<()> {
     for path in markdown(&docs.join("decisions"), "README")? {
         pages.push((stem(&path), path));
     }
+    for path in markdown(&root.join("spec"), "")? {
+        let name = stem(&path);
+        pages.push((if name == "README" { "spec".into() } else { name }, path));
+    }
+    pages.push(("threats".into(), root.join("THREATS.md")));
     let mut code = String::from("pub const PAGES: &[(&str, &str)] = &[\n");
     for (name, path) in &pages {
         writeln!(code, "    ({name:?}, include_str!({:?})),", path.display()).map_err(std::io::Error::other)?;
@@ -52,7 +59,7 @@ fn main() -> std::io::Result<()> {
     }
     for path in &built {
         let rel = path.strip_prefix(&site).map_err(std::io::Error::other)?;
-        writeln!(code, "    ({:?}, include_bytes!({:?})),", rel.to_string_lossy(), path.display())
+        writeln!(code, "    ({:?}, include_bytes!({:?})),", rel.to_string_lossy().replace('\\', "/"), path.display())
             .map_err(std::io::Error::other)?;
     }
     code.push_str("];\n");
@@ -60,6 +67,8 @@ fn main() -> std::io::Result<()> {
     std::fs::write(out, code)?;
     let mut stdout = std::io::stdout();
     writeln!(stdout, "cargo::rerun-if-changed={}", docs.display())?;
+    writeln!(stdout, "cargo::rerun-if-changed={}", root.join("spec").display())?;
+    writeln!(stdout, "cargo::rerun-if-changed={}", root.join("THREATS.md").display())?;
     if site.exists() {
         writeln!(stdout, "cargo::rerun-if-changed={}", site.display())?;
     }

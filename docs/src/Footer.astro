@@ -1,0 +1,47 @@
+---
+import Footer from '@astrojs/starlight/components/Footer.astro';
+---
+<Footer><slot /></Footer>
+<script>
+  const diagrams = document.querySelectorAll('pre[data-language="mermaid"]');
+  if (diagrams.length) {
+    const { default: mermaid } = await import('mermaid');
+    mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'neutral' });
+    // Keep Mermaid's temporary measuring SVG inside a scroll container on narrow screens.
+    const scratch = document.createElement('div');
+    scratch.style.cssText = 'position:absolute;inset:0;overflow:hidden;visibility:hidden;pointer-events:none';
+    document.body.append(scratch);
+    for (const [i, block] of diagrams.entries()) {
+      const source = Array.from(block.querySelectorAll('.code'), line => line.textContent).join('\n');
+      try {
+        const { svg } = await mermaid.render('diagram-' + i, source, scratch);
+        const figure = document.createElement('figure');
+        figure.className = 'diagram';
+        figure.innerHTML = svg;
+        // The first code block may own the shared stylesheet for the entire page.
+        const wrapper = block.closest('.expressive-code');
+        wrapper?.querySelectorAll('link[rel=stylesheet], style').forEach(node => document.head.append(node));
+        if (wrapper) {
+          const details = document.createElement('details');
+          const summary = document.createElement('summary');
+          summary.textContent = 'Diagram source';
+          details.append(summary);
+          wrapper.replaceWith(figure, details);
+          details.append(wrapper);
+        }
+      } catch (error) {
+        console.error('Could not render diagram', error);
+      }
+    }
+    scratch.remove();
+  }
+</script>
+<style is:global>
+  .diagram {
+    overflow-x: auto;
+    background: var(--ac-cream);
+    padding: 1rem;
+    border: var(--ac-border);
+  }
+  .diagram svg { display: block; margin: auto; min-width: min(36rem, 100vw); }
+</style>

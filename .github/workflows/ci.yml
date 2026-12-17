@@ -65,19 +65,23 @@ jobs:
             cargo check --quiet -p auth-chad --no-default-features --features $f
           done
 
-  wiki:
+  documentation:
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: .
     steps:
       - uses: actions/checkout@v5
-      - uses: taiki-e/install-action@v2
+      - uses: actions/setup-node@v5
         with:
-          tool: mdbook@0.5.4
-      - run: python3 scripts/wiki.py check
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+        working-directory: docs
+      - run: python3 scripts/check_docs.py
       - run: python3 -m unittest discover -s scripts -p '*_test.py'
-      - run: CHROMIUM=google-chrome python3 scripts/wiki.py build
+      - run: bun run build
+        working-directory: docs
 
   browser:
     runs-on: ubuntu-latest

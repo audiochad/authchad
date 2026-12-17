@@ -1,0 +1,20 @@
+---
+import SiteTitle from '@astrojs/starlight/components/SiteTitle.astro';
+const versions = JSON.parse(process.env.DOCS_VERSIONS || '[]');
+---
+<SiteTitle><slot /></SiteTitle>
+{versions.length > 0 && (
+  <select aria-label="Documentation release" id="release">
+    {versions.map(({ version, path }) => (
+      <option value={path} selected={version === process.env.DOCS_REF}>{version}</option>
+    ))}
+  </select>
+)}
+<script>
+  document.querySelector('#release')?.addEventListener('change', (event) => {
+    location.assign((event.target as HTMLSelectElement).value);
+  });
+</script>
+<style>
+  select { background: var(--ac-sheet); color: var(--ac-ink); font: var(--ac-type-caption); }
+</style>

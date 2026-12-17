@@ -1,0 +1,14 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun prepare.ts && astro build && bun index.ts",
+    "preview": "astro preview"
+  },
+  "dependencies": {
+    "@astrojs/starlight": "^0.43.3",
+    "astro": "^7.5.1",
+    "mermaid": "^12.4.1",
+    "starlight-md-txt": "^0.2.0"
+  }
+}
