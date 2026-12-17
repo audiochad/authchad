@@ -15,7 +15,8 @@ In teaching sections, define the concept in plain language, then give a short ex
 when it helps. Close by explaining what the example shows and how it affects the reader’s next decision.
 Update the relevant guide when a concept, table, flow, interface or crate changes.
 
-Run `cd docs && bun install --frozen-lockfile && bun run build` and `bun run preview`.
+Use `cd docs && bun run dev` for live CSS/component iteration (includes a sample release selector; rerun `bun prepare.ts` after Markdown edits).
+Run `cd docs && bun install --frozen-lockfile && bun run build` and `bun run preview` to test the full static site, search, links, and `.md` outputs.
 Register new guides and recipes in docs/navigation.mjs. The build checks links and coverage.
 Change tokens and fonts in audiochad/designchad first, then copy them to docs/src/brand.
 

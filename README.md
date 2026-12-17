@@ -23,7 +23,8 @@ Every page on the docs site is agent-friendly: append `.md` to any URL to fetch 
 
 ```sh
 (cd rust && cargo run -p example-minimal)   # local passkey app on http://localhost:3000
-cd docs && bun install && bun run build && bun run preview
+cd docs && bun install && bun run dev       # live dev server for styles/components (includes sample release selector)
+cd docs && bun run build && bun run preview # full static build with search, link checks, and .md endpoints
 ```
 
 MIT license.
