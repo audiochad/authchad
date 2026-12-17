@@ -1,4 +1,4 @@
-"""Build the newest stable release at / and one snapshot per minor release."""
+"""Build main at / and one snapshot per minor release at /<tag>/."""
 import json
 import os
 import re
@@ -51,21 +51,24 @@ def export(tag, into):
 
 def build():
     kept, newest = releases()
-    versions = [{"version": tag, "path": "/" if tag == newest else f"/{tag}/",
-                 "prerelease": "-" in tag} for tag in kept]
+    versions = [{"version": "main", "path": "/", "prerelease": False}]
+    versions += [{"version": tag, "path": f"/{tag}/", "prerelease": "-" in tag} for tag in kept]
     output = APP / "release"
     shutil.rmtree(output, ignore_errors=True)
+    site = dict(DOCS_VERSIONS=json.dumps(versions), DOCS_SITE="https://authchad.com")
+    # main builds from the checkout, without DOCS_REF, so its links are checked.
+    run(dict(os.environ, DOCS_BASE="/", DOCS_ROOT=str(ROOT), **site), output)
     with tempfile.TemporaryDirectory() as work:
-        builds = [(newest, "/")] + [(tag, f"/{tag}/") for tag in kept]
-        for tag, base in builds:
+        for tag in kept:
             src = Path(work) / tag
-            if not src.exists():
-                export(tag, src)
-            env = dict(os.environ, DOCS_BASE=base, DOCS_ROOT=str(src), DOCS_REF=tag,
-                       DOCS_VERSIONS=json.dumps(versions), DOCS_SITE="https://authchad.com")
-            subprocess.run(["bun", "run", "build"], cwd=APP, env=env, check=True)
-            shutil.copytree(APP / "dist", output if base == "/" else output / tag)
+            export(tag, src)
+            run(dict(os.environ, DOCS_BASE=f"/{tag}/", DOCS_ROOT=str(src), DOCS_REF=tag, **site), output / tag)
     (output / "versions.json").write_text(json.dumps(dict(newest=newest, versions=versions)))
+
+
+def run(env, into):
+    subprocess.run(["bun", "run", "build"], cwd=APP, env=env, check=True)
+    shutil.copytree(APP / "dist", into)
 
 
 if __name__ == "__main__":
