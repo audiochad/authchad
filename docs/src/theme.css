@@ -381,3 +381,212 @@ site-search button[data-open-modal]:active {
 .starlight-aside__icon {
   color: var(--ac-adm-head-fg);
 }
+
+/* Branded Mermaid diagrams & fullscreen inspection dialog (designchad). */
+.ac-diagram {
+  margin-block: var(--ac-space-lg);
+  padding: 0;
+  border: var(--ac-border);
+  border-radius: var(--ac-radius-square);
+  background: var(--ac-sheet);
+  box-shadow: var(--ac-shadow-key);
+}
+
+.ac-diagram__bar,
+.ac-diagram-modal__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--ac-space-sm);
+  margin: 0;
+  padding: var(--ac-space-sm) var(--ac-space-md);
+  background: var(--ac-canvas);
+  border-bottom: var(--ac-border);
+  font: var(--ac-type-label);
+  letter-spacing: var(--ac-track-label);
+}
+
+.ac-diagram__bar > *,
+.ac-diagram-modal__bar > *,
+.ac-diagram__actions > *,
+.ac-diagram__id > *,
+.ac-diagram-modal__id > *,
+.ac-diagram > .ac-diagram__stage,
+.ac-diagram > .ac-diagram__source {
+  margin: 0;
+}
+
+.ac-diagram__id,
+.ac-diagram-modal__id {
+  display: flex;
+  align-items: center;
+  gap: var(--ac-space-sm);
+  color: var(--ac-ink);
+}
+
+.ac-diagram__badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.5rem;
+  height: 1.5rem;
+  padding-inline: 0.25rem;
+  background: var(--ac-ink);
+  color: var(--ac-canvas);
+  font: var(--ac-type-eyebrow);
+  letter-spacing: 0;
+  line-height: 1;
+}
+
+.ac-diagram__label {
+  text-transform: uppercase;
+}
+
+.ac-diagram-modal__zoom {
+  padding: 0.15rem 0.45rem;
+  background: var(--ac-sheet);
+  border: 1px solid var(--ac-ink);
+  color: var(--ac-ink);
+  font: var(--ac-type-caption);
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.ac-diagram__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--ac-space-sm);
+}
+
+.ac-diagram__btn {
+  appearance: none;
+  cursor: pointer;
+  padding: 0.3rem 0.65rem;
+  border: var(--ac-border);
+  border-radius: var(--ac-radius-square);
+  background: var(--ac-sheet);
+  color: var(--ac-ink);
+  font: var(--ac-type-eyebrow);
+  letter-spacing: var(--ac-track-eyebrow);
+  text-transform: uppercase;
+  box-shadow: var(--ac-shadow-label);
+  transition: transform 90ms ease-out, box-shadow 90ms ease-out, background-color 90ms ease-out,
+    color 90ms ease-out;
+}
+
+.ac-diagram__btn:hover {
+  background: var(--ac-acid);
+  color: var(--ac-black);
+  transform: translate(-1px, -1px);
+  box-shadow: var(--ac-shadow-key);
+}
+
+.ac-diagram__btn:active {
+  transform: translate(2px, 2px);
+  box-shadow: 0 0 0 var(--ac-black);
+}
+
+.ac-diagram__btn--expand {
+  background: var(--ac-primary);
+  color: var(--ac-cream);
+}
+[data-theme='dark'] .ac-diagram__btn--expand {
+  background: var(--ac-acid);
+  color: var(--ac-black);
+}
+.ac-diagram__btn--expand:hover {
+  background: var(--ac-acid);
+  color: var(--ac-black);
+}
+[data-theme='dark'] .ac-diagram__btn--expand:hover {
+  background: var(--ac-coral);
+  color: var(--ac-black);
+}
+
+.ac-diagram__btn--close:hover {
+  background: var(--ac-coral);
+  color: var(--ac-black);
+}
+
+.ac-diagram__btn.is-active {
+  background: var(--ac-ink);
+  color: var(--ac-sheet);
+}
+
+.ac-diagram__stage {
+  overflow-x: auto;
+  padding: var(--ac-space-lg) var(--ac-space-md);
+  background: var(--ac-sheet);
+  cursor: zoom-in;
+}
+
+.ac-diagram__stage svg {
+  display: block;
+  margin: auto;
+  height: auto;
+  max-width: 100%;
+}
+
+.ac-diagram__source {
+  border-top: var(--ac-border);
+  padding: var(--ac-space-md);
+  background: var(--ac-canvas);
+}
+
+.ac-diagram__source .expressive-code {
+  margin: 0;
+}
+
+/* Fullscreen dialog */
+.ac-diagram-modal {
+  width: min(94vw, 1360px);
+  height: min(88vh, 880px);
+  max-width: none;
+  max-height: none;
+  margin: auto;
+  padding: 0;
+  border: var(--ac-border);
+  border-radius: var(--ac-radius-square);
+  background: var(--ac-sheet);
+  color: var(--ac-ink);
+  box-shadow: var(--ac-shadow-panel);
+  overflow: hidden;
+}
+
+.ac-diagram-modal[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.ac-diagram-modal::backdrop {
+  background: rgba(26, 25, 23, 0.72);
+}
+
+.ac-diagram-modal__viewport {
+  position: relative;
+  flex: 1;
+  overflow: hidden;
+  background: var(--ac-sheet);
+  cursor: grab;
+  touch-action: none;
+}
+
+.ac-diagram-modal__viewport.is-dragging {
+  cursor: grabbing;
+}
+
+.ac-diagram-modal__canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ac-diagram__btn:hover,
+  .ac-diagram__btn:active {
+    transform: none !important;
+  }
+}
