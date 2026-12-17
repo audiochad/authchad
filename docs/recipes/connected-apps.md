@@ -1,5 +1,9 @@
 # Apps of others: OAuth and MCP
 
+A connected app uses OAuth to request specific permissions from a user. Each permission is called a [scope](../guide/delegation.md).
+
+Suppose Alice lets a tool read her notes through an MCP server. The tool requests `notes:read`. Register that scope and check it in the handler that serves the notes.
+
 ```rust,no_run
 use std::sync::Arc;
 use auth_chad::axum::{Auth, ConnectedApp, Refused};
@@ -22,6 +26,8 @@ async fn mcp(app: ConnectedApp) -> Result<&'static str, Refused> {
     if app.0.has_scope("notes:read") { Ok("data") } else { Err(Code::Forbidden.into()) }
 }
 ```
+
+The handler returns `forbidden` if the grant lacks `notes:read`. When you replace the sample response with real notes, also check which notebooks Alice can read.
 
 - Merge `auth.oauth_router()` at the root: metadata, authorize, token, revoke, register.
 - **Consent page:** it gets `?request=<id>`. `GET /auth/consent/{id}` shows the client, its redirect host and the scopes;

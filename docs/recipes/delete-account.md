@@ -1,7 +1,8 @@
 # Deleting and exporting an account
 
-Let a person delete their own account and download their data. The library handles its own rows; your hooks handle
-yours in the same transaction.
+The account routes let a user download their data or delete their account. Your app supplies the rules for its own records through hooks.
+
+Suppose Alice is the last administrator of a team. Before deleting her account, you want her to appoint someone else. The `commit_delete` hook is where you can check that rule.
 
 ```rust
 use std::sync::Arc;
@@ -39,6 +40,8 @@ fn routes(auth: Auth<SqliteStore, App>) -> Arc<Auth<SqliteStore, App>> {
     Arc::new(auth.with_account_deletion().with_account_export())
 }
 ```
+
+Replace the sample’s `last_admin = false` with a check against your membership records. If Alice is the last administrator, the hook can return `last_admin` before it commits the deletion. Otherwise, use `commit_with` to delete your own rows in the same transaction.
 
 | Route below `/auth` | Body | Answer |
 |---|---|---|

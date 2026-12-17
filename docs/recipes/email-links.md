@@ -1,8 +1,8 @@
 # Sign in with an email link
 
-Turn this on when people should sign in without a passkey. The mailbox is then the credential of these accounts. Read
-[decision 007](../decisions/007-email-links.md) first. It needs [email identity](email-identity.md), and it does not
-work with end-to-end encryption.
+An email sign-in link lets someone open an account by proving access to its mailbox. This option requires [email identity](email-identity.md) and is incompatible with end-to-end encryption. Review [the security tradeoffs](../decisions/007-email-links.md) before enabling it.
+
+Suppose you want people with an `example.com` address to join your app. For a new address, check the domain before sending the message.
 
 ```rust
 use std::sync::Arc;
@@ -61,6 +61,8 @@ fn auth(config: Config, master: &[u8; 32], store: SqliteStore) -> Result<Arc<Aut
 }
 ```
 
+The domain check decides who may join. Redeeming the link proves access to that particular mailbox. If you link an existing profile, check that it has no user ID before assigning one.
+
 | Route below `/auth` | Body | Answer |
 |---|---|---|
 | `POST sign-in/email` | `{"address"}` | `{"state", "minutes"}`, the same for every address |
@@ -69,7 +71,7 @@ fn auth(config: Config, master: &[u8; 32], store: SqliteStore) -> Result<Arc<Aut
 
 ## The pages
 
-The script `/auth/auth-chad.js` and the [TypeScript client](../wiki/js-client.md) have `signInByEmail`, `signInWithLink`,
+The script `/auth/auth-chad.js` and the [TypeScript client](../guide/js-client.md) have `signInByEmail`, `signInWithLink`,
 `signInWithCode` and `confirmByEmail`. `rust/examples/minimal/src/sign-in.html` is a whole page: run the example with
 `MINIMAL_LINKS=1`, and read the mails in the terminal.
 

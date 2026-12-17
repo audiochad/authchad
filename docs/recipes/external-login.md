@@ -1,6 +1,6 @@
-# Another provider
+# Verify a claim with a provider
 
-It proves a claim. It does not log a user in: after it comes a passkey. To sign people in with Apple or Google alone, see
+Use a provider to verify a claim, such as membership in a company. The user still signs in with a passkey. To sign people in with Apple or Google alone, see
 [sign in with Apple or Google](provider-sign-in.md).
 
 ```rust
@@ -37,7 +37,9 @@ impl Hooks<SqliteStore> for App {
 }
 ```
 
-Then `Auth::new(…)?.with_hooks(App).with_external(vec![company()], "/welcome")`. Register the redirect URI
+The sample hooks return `None` until you connect them to the provider. Once you connect them, authchad can check the provider’s signed claim. The passkey still proves access to the account.
+
+Register the provider with `Auth::new(…)?.with_hooks(App).with_external(vec![company()], "/welcome")`. Register the redirect URI
 `<issuer>/auth/external/company/callback` at the provider. In the browser:
 
 ```js

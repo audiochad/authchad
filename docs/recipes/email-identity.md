@@ -1,7 +1,8 @@
 # Email addresses as identifiers
 
-Turn on email identity when the identifier of an account is an email address. A person can then change it with a
-mailed code. Without it, the identifier is whatever your application chooses, and the routes below answer `not_found`.
+Email identity uses a verified address to identify an account. Without this feature, your app chooses its identifier and these routes return `not_found`.
+
+Suppose Alice changes her address. She enters the code sent to the new mailbox. Your app also keeps a profile, so it needs to save the address there when the change succeeds.
 
 ```rust
 use std::sync::Arc;
@@ -42,6 +43,8 @@ fn routes(auth: Auth<SqliteStore, App>) -> Arc<Auth<SqliteStore, App>> {
     Arc::new(auth.with_email_identity())
 }
 ```
+
+The hook receives the verified address as `address.display`. The sample reads it into `_shown`. To update Alice’s profile, save that value in the same transaction as the identifier change and connect the mail hook to your sender.
 
 | Route below `/auth` | Body | Answer |
 |---|---|---|

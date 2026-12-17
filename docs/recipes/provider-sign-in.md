@@ -1,8 +1,10 @@
 # Sign in with Apple or Google
 
-Turn this on when people should sign in with another provider and without a passkey. The provider is then the credential of
-these accounts. Read [decision 008](../decisions/008-provider-sign-in.md) first. It does not work with end-to-end
-encryption. For a company login in addition to a passkey, see [external login](external-login.md).
+Choose this option if a successful sign-in at Apple or Google should open a linked account. You’re trusting the provider to identify the user. Read [the tradeoffs](../decisions/008-provider-sign-in.md) before enabling it.
+
+For example, Alice already linked her Google identity to her account. When she returns, Google can confirm that identity and your app can open the linked account.
+
+This method is incompatible with end-to-end encryption. If you want a company login followed by a passkey check, [verify a provider claim](external-login.md).
 
 ```rust
 use std::sync::Arc;
@@ -80,6 +82,8 @@ fn http(google_secret: &str, team_id: &str, key_id: &str, p8: &str) -> Option<Pr
     ProviderHttp::new().with_secret("https://accounts.google.com", google_secret).with_apple(team_id, key_id, p8).ok()
 }
 ```
+
+The provider configuration handles the exchange with Google. The sign-in hook lets you save your own changes alongside the account changes.
 
 It needs the features `axum` and `oidc-http`. `ProviderHttp` has a limit of 5 seconds and 64 KiB for each request, and
 follows no redirect. You can write the three hooks with your own HTTP client instead. Run `auth_chad::axum::work` as always:

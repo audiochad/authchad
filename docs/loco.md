@@ -1,7 +1,8 @@
 # authchad in a Loco application
 
-It works with Loco 1.3 and SeaORM 2, on SQLite and PostgreSQL. A whole application, with tests, is in
-[`rust/loco/example`](../rust/loco/example).
+The Loco adapter connects authchad to a Loco 1.3 app that uses SeaORM 2 with SQLite or PostgreSQL.
+
+For example, when Alice signs up for the notes app, you want her profile and account to appear together. You can follow that transaction in [`src/accounts.rs`](../rust/loco/example/src/accounts.rs). The [example project](../rust/loco/example) includes tests.
 
 | You want to see | File |
 |---|---|
@@ -26,6 +27,8 @@ cd rust/loco
 cargo run -p example-loco -- start   # in example/: http://localhost:5150
 cargo test
 ```
+
+The example keeps account changes and profile updates in one transaction. Follow the setup below to give your own Loco controllers access to that same account data.
 
 ## Wiring
 

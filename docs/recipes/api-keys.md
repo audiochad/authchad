@@ -1,10 +1,8 @@
 # API keys
 
-**We do not recommend them.** Whoever has the text of a key can use it. Use a [device](devices.md) for your own CLIs and
-machines, and a [connected app](connected-apps.md) for programs of others. Use an API key only if a program can send
-nothing but a fixed header.
+An API key is a secret a program sends with a request. Anyone who copies it can use it. API keys are off by default. Prefer a [device key](devices.md) for your own tools or a [connected app](connected-apps.md) for third-party software.
 
-They are off until you turn them on:
+Suppose a reporting tool can send only a fixed header. It needs to read reports. Enable API keys with the single permission `reports:read`.
 
 ```rust
 use auth_chad::api_key::ApiKeys;
@@ -30,6 +28,8 @@ async fn reports(key: ApiKey) -> Result<String, auth_chad::axum::Refused> {
     Ok(format!("reports of {}", key.user()?))
 }
 ```
+
+The creation hook limits which keys the tool can obtain. The handler checks the permission again on each request. A key without `reports:read` gets `forbidden`.
 
 | Call | Does |
 |---|---|

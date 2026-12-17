@@ -1,6 +1,6 @@
 # A way back into an account
 
-Offer a second passkey first. Then choose:
+Recovery gives a user permission to register a replacement passkey. If Alice loses her phone, first check whether she has [another working passkey](../guide/recovery.md). If she does, she can sign in directly. Otherwise choose which recovery methods your app will accept.
 
 | Method | Routes below `/auth` | The application does | Strength |
 |---|---|---|---|
@@ -42,6 +42,8 @@ impl Hooks<SqliteStore> for App {
     }
 }
 ```
+
+The example starts with recovery by owner approval denied and the address lookup empty. For owner approval, check the approver’s role in Alice’s organization. For email recovery, look up a previously verified address. A recovery key works independently of those two hooks.
 
 In the browser (`/auth/auth-chad.js`):
 

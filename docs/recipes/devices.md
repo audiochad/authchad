@@ -1,9 +1,11 @@
 # CLIs and machines
 
-This is for the programs of your application. A program of somebody else, for example an agent that uses your MCP server,
+A device key lets a program you control prove its identity on later requests. A third-party tool, such as an agent that uses your MCP server,
 is a [connected app](connected-apps.md#apps-without-a-browser).
 
-Merge `auth.oauth_router()` at the root. A device makes a key, and sends it with a DPoP proof:
+Alice installs your CLI on her laptop. She can approve the laptop in her browser by comparing the fingerprint shown there with the one in her terminal.
+
+Merge `auth.oauth_router()` at the root. The device creates a key and sends a [DPoP proof](../guide/sessions.md) with the request.
 
 | Step | Who | Call |
 |---|---|---|
@@ -38,6 +40,8 @@ impl<S: Store> Hooks<S> for App {
     }
 }
 ```
+
+Here the requested scope distinguishes a user’s device from a machine. A request for another scope fails before anyone can approve it. The approval hook in this example allows only the `user` scope, so a machine request can start but can’t be approved through that hook.
 
 - `commit_approve` gets the approval's own `"app"` field and the writes: add your rows, for example a key sealed to the
   device, in the same commit. `commit_revoke` does the same for a revocation, and can refuse it.

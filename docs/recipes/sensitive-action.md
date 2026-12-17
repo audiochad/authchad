@@ -1,4 +1,8 @@
-# Ask for the passkey again
+# Sensitive actions
+
+Some actions shouldn't succeed just because a browser tab was left unlocked. Deleting an account, adding a passkey, or transferring ownership should ask the user to prove their passkey again.
+
+Use `FreshLogin<SECS>` in your Axum handler to require a passkey check within the last `SECS` seconds (up to 900 seconds; anything higher won't compile):
 
 ```rust
 use auth_chad::axum::FreshLogin;
@@ -8,7 +12,7 @@ async fn delete_account(fresh: FreshLogin<300>) -> String {
 }
 ```
 
-More than 900 seconds does not compile. In the page:
+If the user's passkey check is older than 5 minutes, Axum returns `401` with `{"error": "step_up_required"}`. Your frontend catches that, triggers `stepUp`, and retries:
 
 ```js
 import { stepUp } from "/auth/auth-chad.js";
@@ -22,7 +26,7 @@ button.onclick = async () => {
 };
 ```
 
-Inside the application, take `Fresh<300>` as an argument. Then no caller can forget the check:
+Pass `Fresh<300>` down into your internal Rust functions so no caller can accidentally skip the check:
 
 ```rust
 use auth_chad::Fresh;
