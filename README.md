@@ -1,29 +1,29 @@
 # authchad
 
-A specification of authentication patterns (passkey login, sessions, device login, connected apps and account
-recovery), with guidance on when and how to use each one. The authentication code runs inside your application and
-stores its data in your database. The Rust crates in `rust/` are the first implementation; other languages will follow
-the same spec.
+authchad is a set of design principles, composable primitives, recipes, and a Rust reference implementation for building secure authentication directly into your own app.
 
-**Status: before a first release.** The Rust crates work and are tested. No external security review has happened yet.
+Own your accounts, sessions and security rules in your own database without vendor lock-in. The Rust crates (`auth-chad`) plug into Axum, Loco, SQLite, PostgreSQL and SeaORM today, with more languages coming soon.
 
-**Start here: [the wiki](docs/wiki/index.md).** It covers what authchad is for and not for, the concepts, the
-crates, the data, the flows and the interfaces, with code on each page.
+Every page on the docs site is agent-friendly: append `.md` to any URL to fetch Markdown, or use `/llms.txt`.
 
-| You want | Go to |
+> The Rust crates have extensive automated tests, but an external security review is still pending. See [THREATS.md](THREATS.md).
+
+[Start with the overview](docs/guide/index.md) or [try the local example](docs/guide/quickstart.md).
+
+| What you want | Where to go |
 |---|---|
-| To understand it | [Concepts](docs/wiki/concepts.md) |
-| To add it to an application | [Recipes](docs/wiki/recipes.md) |
-| To call it from a browser page in TypeScript | [JavaScript client](docs/wiki/js-client.md) |
-| The exact rules | [spec/](spec/README.md) |
-| To judge the security | [THREATS.md](THREATS.md) |
-| The reasons for a decision | [docs/decisions/](docs/decisions/README.md) |
-| To work on this repository (agents too) | [AGENTS.md](AGENTS.md) |
-| To use it from a coding agent | [skills/auth-chad](skills/auth-chad/SKILL.md); to set it up, [skills/auth-chad-setup](skills/auth-chad-setup/SKILL.md) |
+| Understand the design | [Core principles](docs/guide/principles.md) and [Primitives](docs/guide/primitives.md) |
+| Add it to a Rust app | [Build an app](docs/guide/recipes.md) |
+| Call it from a browser in TypeScript | [Browser client](docs/guide/js-client.md) |
+| Read the formal contract | [Specification](spec/README.md) |
+| Review the security model | [THREATS.md](THREATS.md) |
+| See why decisions were made | [Design decisions](docs/decisions/README.md) |
+| Contribute (humans and agents) | [AGENTS.md](AGENTS.md) |
+| Use with a coding agent | [skills/auth-chad](skills/auth-chad/SKILL.md) and [skills/auth-chad-setup](skills/auth-chad-setup/SKILL.md) |
 
 ```sh
-cd rust && cargo run -p example-minimal   # a whole application with passkeys, on http://localhost:3000
-scripts/wiki.py build --open              # the wiki in your browser
+(cd rust && cargo run -p example-minimal)   # local passkey app on http://localhost:3000
+cd docs && bun install && bun run build && bun run preview
 ```
 
 MIT license.

@@ -2,7 +2,7 @@
 
 > **Summary:** why a tenant is a boundary for sessions and not a role system, and why the data's place is chosen by tenant or by user, never both.\
 > **Key terms:** tenant, membership, place, directory, PlaceBy.\
-> **Related:** [Scaling](../wiki/scaling.md) · [spec 14](../../spec/14-tenants.md) · [spec 15](../../spec/15-places.md)
+> **Related:** [Scaling](../guide/scaling.md) · [spec 14](../../spec/14-tenants.md) · [spec 15](../../spec/15-places.md)
 
 **Date:** 2026-11-25. **State:** in force, built.
 

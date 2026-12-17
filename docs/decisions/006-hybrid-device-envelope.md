@@ -2,7 +2,7 @@
 
 > **Summary:** plan to seal the device envelope with the hybrid KEM X-Wing (ML-KEM-768 and X25519), so that a copy of it taken today stays closed to a future quantum computer; and the order in which signatures move to ML-DSA.\
 > **Key terms:** device envelope, device encryption key, KEM, ML-KEM-768, X25519, X-Wing, harvest now, decrypt later, suite, ML-DSA, composite signature, recovery key verifier.\
-> **Related:** [spec 12](../../spec/12-e2ee.md#user-devices) · [Keys](../wiki/keys.md) · [005](005-e2ee-routes.md) · [Threats](../../THREATS.md) · [secretschad's key wraps](https://github.com/audiochad/secretschad/blob/main/docs/decisions/005-xwing-wraps.md)
+> **Related:** [spec 12](../../spec/12-e2ee.md#user-devices) · [Keys](../guide/keys.md) · [005](005-e2ee-routes.md) · [Threats](../../THREATS.md) · [secretschad's key wraps](https://github.com/audiochad/secretschad/blob/main/docs/decisions/005-xwing-wraps.md)
 
 **Date:** 2026-12-02, signatures added 2026-12-03. **State:** device envelope steps 1 to 7 built (2026-12-03, see
 "Built"); the recovery key verifier step built (2026-12-03, [spec 06](../../spec/06-recovery.md#verifier)); ML-DSA-44
@@ -79,7 +79,7 @@ The device request and each token answer grow by about 2.3 KB. The upper limits 
 5. Moving existing devices: an `x25519` envelope stays open to the attack until it is replaced. Offer a step where the
    person approves the device again, so it gets an `xwing` envelope, and the old envelope is deleted in the same commit.
 6. An end date: after it, a server refuses new `x25519` device requests. Later it refuses to return `x25519` envelopes.
-7. Wiki: `keys.md` (device encryption key and device envelope rows), `THREATS.md`.
+7. Guide: `keys.md` (device encryption key and device envelope rows), `THREATS.md`.
 
 ## Built
 
@@ -96,7 +96,7 @@ The device request and each token answer grow by about 2.3 KB. The upper limits 
   envelope in its commit (`e2ee::store_device`).
 - Step 6: `Policy::x25519_requests_until` and `x25519_envelopes_until`. The dates themselves are the application's
   choice; none by default.
-- Step 7: wiki `keys.md`, `data.md`, `flows.md`, `concepts.md`, `js-client.md`, and `THREATS.md`.
+- Step 7: guide `keys.md`, `data.md`, `flows.md`, `concepts.md`, `js-client.md`, and `THREATS.md`.
 
 An approval again is no new device: the hook `commit_approve` gets it with the event `device_approve_again`, and an
 application that sends a new-device notice does not send it then (spec 07). A notice for it says that the device got a
@@ -191,7 +191,7 @@ Check the edge and the origin before a device key algorithm is chosen. ML-DSA-44
   The JOSE draft uses the key type `AKP`, with its own thumbprint members. The COSE IDs come from the draft
   (draft-ietf-cose-dilithium); check them before use, because the drafts can still change.
 - Spec 00: the algorithm table and the upper limits. Spec 06 or 07 for the key that uses it.
-- Test vectors, the Rust and JS clients, the Loco crate and the wiki (`keys.md`).
+- Test vectors, the Rust and JS clients, the Loco crate and the guide (`keys.md`).
 - Composite signatures in JOSE and COSE are also drafts (draft-ietf-lamps-pq-composite-sigs and the JOSE/COSE work).
   Until one is final, the recovery verifier uses our own composite: two public keys and two signatures over the same
   challenge, each checked by its own algorithm.

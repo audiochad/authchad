@@ -2,7 +2,7 @@
 
 > **Summary:** why the tenants, memberships and places tables exist only in databases that ask for them.\
 > **Key terms:** feature, migration, check_tables, schema version.\
-> **Related:** [Data](../wiki/data.md) · [spec 10](../../spec/10-storage.md)
+> **Related:** [Data](../guide/data.md) · [spec 10](../../spec/10-storage.md)
 
 **Date:** 2026-11-25. **State:** in force, built.
 

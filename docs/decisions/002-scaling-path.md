@@ -2,7 +2,7 @@
 
 > **Summary:** why the same binary runs in every process, every request is checked in the users' database, and growth happens in three steps.\
 > **Key terms:** step, users' database, shared state, worker, with_proxies.\
-> **Related:** [Scaling](../wiki/scaling.md) · [spec 10](../../spec/10-storage.md)
+> **Related:** [Scaling](../guide/scaling.md) · [spec 10](../../spec/10-storage.md)
 
 **Date:** 2026-11-25. **State:** in force. It replaced an earlier list of four separate architectures.
 

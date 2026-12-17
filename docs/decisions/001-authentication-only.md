@@ -2,7 +2,7 @@
 
 > **Summary:** why authchad logs people in with keys only, leaves authorization to the application, and has no weaker settings.\
 > **Key terms:** passkey, device key, profile, policy, refused, not now.\
-> **Related:** [Concepts](../wiki/concepts.md) · [007](007-email-links.md) · [008](008-provider-sign-in.md) · [Threats](../../THREATS.md)
+> **Related:** [Concepts](../guide/concepts.md) · [007](007-email-links.md) · [008](008-provider-sign-in.md) · [Threats](../../THREATS.md)
 
 **Date:** 2026-11-24. **State:** in force, amended by [007](007-email-links.md) (sign-in by email link,
 2026-12-09) and [008](008-provider-sign-in.md) (sign-in with another provider, 2026-12-09).
