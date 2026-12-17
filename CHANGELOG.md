@@ -10,6 +10,9 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.9.0", fea
 
 ## Unreleased
 
+- The documentation now opens with [a guide to authentication](docs/guide/index.md). The Starlight site includes
+  searchable guides, Markdown exports and an index at `/llms.txt`. The CLI also lists the specification and threat model.
+
 ## 0.11.1 (2026-12-13)
 
 - **The Rust client keeps each request on the server's origin**, as the TypeScript client does. A path that does not

@@ -1,5 +1,7 @@
 # Threat model
 
+Start with the attacker’s access. A copy of the database exposes different information from an unlocked browser. The tables below describe the protections each case needs and the risks your application still owns.
+
 ## Assets
 
 Accounts, sessions, credentials, the link between a person and an account, tenant boundaries, and (with the `e2ee` part)
