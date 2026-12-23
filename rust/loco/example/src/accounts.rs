@@ -281,6 +281,11 @@ impl Hooks<SeaOrmStore> for Accounts {
                 let text = format!("TOTP was {change} your account. If you did not do this, reset your password.");
                 (to, "Your second factor changed", text)
             }
+            Mail::TotpFailed { to } => (
+                to,
+                "Someone has your password",
+                "Someone entered your password, but not the code. Change your password.".into(),
+            ),
             Mail::App { kind: auth_chad_loco::tasks::INVITE_MAIL, to, data } => {
                 let link = format!("http://localhost:5150/signup?invite={data}");
                 (to, "You are invited", format!("Make your account with a passkey: {link}"))

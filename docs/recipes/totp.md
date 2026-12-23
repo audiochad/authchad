@@ -74,9 +74,14 @@ sequenceDiagram
 
 A wrong password answers `wrong_credentials` as before, with the same work for every account. A state works for
 5 minutes, for 3 codes, once, and only for the client that typed the password: the same key, or a page. The codes of an
-account count 10 an hour, and those of a client address 30 an hour (`rate_limited`). A code works once: the server keeps
+account count 5 an hour, and those of a client address 30 an hour (`rate_limited`). A code works once: the server keeps
 the step of the last accepted code, and refuses it and older ones. So a person who signs in twice in 30 seconds waits for
-the next code.
+the next code. Of two uses of one code at once, the server decides the second again after the first: it gets
+`wrong_totp`.
+
+When the 3rd code of a state is wrong too, the server queues `Mail::TotpFailed`: somebody typed the right password but
+not the code. At most one goes to an account in an hour. Write its text in your `Hooks::send`, for example "Someone
+entered your password, but not the code. Change your password."
 
 ## Need TOTP on a route
 
@@ -102,14 +107,21 @@ fn app(auth: &Arc<Auth<SqliteStore>>) -> Router {
 ```
 
 The setting `Totp { required: true }` forces nothing in the library: a person without TOTP still signs in, and the
-session has the method `password`. Use it as your own flag: show the enrolment page after such a sign-in, and guard
-the routes that need it with `SecondFactor`.
+session has the method `password`. While it is on, such a session of an account without a confirmed TOTP is marked:
+`GET session` answers `"totp_missing": true`, the TypeScript client's `session()` has `totpMissing: true`, and your
+handlers see `Authenticated::totp_missing()`. Show the enrolment page then, and guard the routes that need TOTP with
+`SecondFactor`. The mark costs one read of the TOTP row for each request of a password session.
 
 ## A lost device
 
-The person signs in with an email link and sends an emailed proof of `remove_totp` to `DELETE me/totp`, then enrols
-again. Without email links, the person uses [recovery](recovery.md): a recovery deletes the password and its TOTP. There
-are no recovery codes. A removal ends the other password sessions and sends `Mail::Totp { added: false }`.
+There are two paths, and no recovery codes:
+
+- The person signs in with an email link and sends an emailed proof of `remove_totp` to `DELETE me/totp`, then enrols
+  again.
+- The person recovers the account ([recovery](recovery.md), spec 06). A recovery deletes the password and its TOTP. A
+  recovery key is no proof of `remove_totp`: it only starts a recovery.
+
+A removal ends the other password sessions and sends `Mail::Totp { added: false }`.
 
 The password takes TOTP along: removing the password, the first passkey that replaces it, a recovery and a deletion of
 the account delete TOTP too.

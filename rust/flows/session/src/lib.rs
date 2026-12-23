@@ -437,6 +437,18 @@ fn first_party(s: &Session, binding: Binding) -> Authenticated {
     })
 }
 
+/// [`first_party`], with [`Authenticated::totp_missing`]: one read of the TOTP row, only for a password session while
+/// TOTP is required.
+async fn person(ctx: &Ctx<'_>, reader: &impl Reader, s: &Session, binding: Binding) -> Result<Authenticated, Error> {
+    let who = first_party(s, binding);
+    let asked = ctx.config.totp().is_some_and(|t| t.required);
+    if !asked || who.method() != Some(Method::Password) {
+        return Ok(who);
+    }
+    let missing = auth_chad_core::owner::totp(ctx, reader, s.user).await?.is_none();
+    Ok(who.with_totp_missing(missing))
+}
+
 async fn connected(ctx: &Ctx<'_>, reader: &impl Reader, t: &Token, binding: Binding) -> Result<Authenticated, Error> {
     let id = t.grant.ok_or(Code::Unauthenticated)?;
     let grant = reader.get::<Grant>(&[id.store()]).await?.ok_or(Code::Unauthenticated)?.row;
@@ -473,7 +485,7 @@ pub async fn authenticate_key(
         (_, Some(id), _) => {
             let session = load_session(ctx, reader, id).await?.row;
             still_member(ctx, reader, session.user).await?;
-            Ok(first_party(&session, binding))
+            person(ctx, reader, &session, binding).await
         }
         (_, None, Some(device)) => {
             if let Some(user) = t.user {
@@ -530,7 +542,7 @@ pub async fn authenticate_cookie(
         writes.push(session.replace(renewed(ctx, &session.row)));
         writes.extend(renew_root(ctx, reader, &session.row).await?);
     }
-    Ok(Decision { out: first_party(&session.row, Binding::Cookie), writes })
+    Ok(Decision { out: person(ctx, reader, &session.row, Binding::Cookie).await?, writes })
 }
 
 /// A new access token for a key-bound session. The old token may be expired: the store keeps it while the session lives

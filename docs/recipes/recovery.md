@@ -40,6 +40,8 @@ impl Hooks<SqliteStore> for App {
             Mail::Password { to, change } => false,
             // With the feature `totp`: "TOTP was added to (or removed from) your account. Not you? Reset your password." No link.
             Mail::Totp { to, added } => false,
+            // "Someone entered your password, but not the code. Change your password." No link; at most one an hour.
+            Mail::TotpFailed { to } => false,
             // Emailed codes: see the email-identity recipe.
             Mail::Code { .. } | Mail::SignIn { .. } | Mail::Confirm { .. } | Mail::Known { .. } | Mail::Changed { .. } => false,
         }

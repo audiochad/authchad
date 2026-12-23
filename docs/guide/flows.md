@@ -256,19 +256,21 @@ sequenceDiagram
     S->>D: the password step, as above, and the event password_right
     S-->>P: {totp_required, state} and a device token, no session
     P->>S: POST sign-in/totp {state, code}
-    S->>D: count the code: the state (3), the account (10/h), the client address (30/h)
+    S->>D: count the code: the state (3), the account (5/h), the client address (30/h)
     S->>D: read the account, the password, the TOTP row; decrypt the secret
     alt the code of a step in the window, after the last step
         S->>D: mark the state used, touch the account, require the password, replace the TOTP row (last step)
         S-->>P: session (method password_totp)
     else a wrong code
-        S->>D: commit the counts
+        S->>D: commit the counts, and a warning mail if this was the last code of the state (1/h)
         S-->>P: wrong_totp
     end
 ```
 
 - The state lasts 5 minutes, takes 3 codes and works once, only for the client that typed the password.
-- A code works once: the step of each accepted code becomes the last step. Of two uses at once, one gets `conflict`.
+- A code works once: the step of each accepted code becomes the last step. A conflict is decided again, so of two uses
+  at once the second gets `wrong_totp`.
+- While `Totp::required` is on, a password session of an account without TOTP is marked `totp_missing`.
 - `POST me/totp` (with a confirmation of `set_totp`) answers a pending secret once; `PUT me/totp` with a right code
   confirms it. `DELETE me/totp` needs a confirmation of `remove_totp`; an emailed proof does, for a lost device.
 - Adding and removing TOTP end the other password sessions and send `Mail::Totp`. The password takes TOTP along.

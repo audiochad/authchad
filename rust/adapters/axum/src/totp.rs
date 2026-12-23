@@ -4,10 +4,10 @@
 
 use std::sync::Arc;
 
-use auth_chad_core::{Code, Store as _, Tenant, UnixTime, UserId};
+use auth_chad_core::{Code, Decision, Store as _, Tenant, UnixTime, UserId};
 use auth_chad_session::{self as session, Bind};
 use auth_chad_totp::enrol::{self, Status};
-use auth_chad_totp::sign_in::{self, Second};
+use auth_chad_totp::sign_in::{self, Checked, Second};
 use auth_chad_totp::{REMOVE_ACTION, SET_ACTION};
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::extract::{Action, Confirmed, InPerson, MaybeProof, Public, Seen};
 use crate::password::approval;
 use crate::routes::{SENSITIVE, notice_address, opened, page};
-use crate::{Parts, Refused, Service};
+use crate::{DECISIONS, Parts, Refused, Service, committed};
 
 type St<A> = State<Arc<A>>;
 type Result<T> = core::result::Result<T, Refused>;
@@ -110,7 +110,7 @@ struct SignInBody {
     code: String,
 }
 
-/// One commit: of two uses of one code at once, the second is `conflict`.
+/// Decides again after a conflict, from fresh reads: a second use of one code then sees the new last step, and is wrong.
 async fn sign_in<A: Service>(
     State(auth): St<A>,
     Public(ip): Public,
@@ -122,16 +122,31 @@ async fn sign_in<A: Service>(
     let bind = page(&p, &headers, &proof)?;
     let ctx = p.ctx(Tenant::ROOT, ip.as_deref());
     let mut draws = p.draws();
-    let made =
-        sign_in::finish(&ctx, p.store, &mut draws, p.previous_keys, ip.as_deref(), &b.state, key_of(bind), &b.code)
-            .await?;
-    let Some(proved) = made.out else {
-        p.store.commit(made.writes).await?;
-        return Err(Refused(Code::WrongTotp));
-    };
-    let next = session::open(&ctx, p.store, &mut draws, &proved, bind).await?.and(made.writes);
-    p.store.commit(next.writes).await?;
-    Ok(opened(&p, proved.user(), next.out, bind, None))
+    for _ in 0..DECISIONS {
+        let made =
+            sign_in::finish(&ctx, p.store, &mut draws, p.previous_keys, ip.as_deref(), &b.state, key_of(bind), &b.code)
+                .await?;
+        let Decision { out, mut writes } = made;
+        let proved = match out {
+            Checked::Right(proved) => proved,
+            Checked::Wrong { used_up } => {
+                if let Some(user) = used_up
+                    && let Some(to) = notice_address(&p, user).await?
+                {
+                    writes.extend(sign_in::warn(&ctx, p.store, &mut draws, user, &to).await?);
+                }
+                if committed(p.store, Decision { out: (), writes }).await?.is_some() {
+                    return Err(Refused(Code::WrongTotp));
+                }
+                continue;
+            }
+        };
+        let next = session::open(&ctx, p.store, &mut draws, &proved, bind).await?.and(writes);
+        if let Some(out) = committed(p.store, next).await? {
+            return Ok(opened(&p, proved.user(), out, bind, None));
+        }
+    }
+    Err(Refused(Code::Conflict))
 }
 
 async fn status<A: Service>(who: InPerson, State(auth): St<A>) -> Result<Json<Status>> {

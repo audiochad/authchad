@@ -104,6 +104,7 @@ impl Hooks<MemStore> for App {
             Mail::Identity { to, issuer, added } => format!("identity {to} {issuer} {added}"),
             Mail::Password { to, change } => format!("password {to} {change}"),
             Mail::Totp { to, added } => format!("totp {to} {added}"),
+            Mail::TotpFailed { to } => format!("totp failed {to}"),
             Mail::Link { to, .. } | Mail::Notice { to, .. } | Mail::App { to, .. } => format!("other {to}"),
         };
         self.mails.lock().unwrap().push(text);
@@ -1204,6 +1205,16 @@ async fn a_lost_totp_device_is_removed_with_an_emailed_proof() {
     let typed = json!({ "code": String::from_utf8(digits.to_vec()).unwrap() });
     assert_eq!(s.call("PUT", "/auth/me/totp", &cookie, typed).await.status, StatusCode::NO_CONTENT);
     assert!(s.mails().await.contains(&"totp jane@example.com true".to_owned()));
+
+    // The right password, then three wrong codes: the owner learns that the password is known.
+    let password = json!({ "identifier": "jane@example.com", "password": "correct horse battery staple" });
+    let first = s.call("POST", "/auth/sign-in/password", "", password).await;
+    assert_eq!(first.body["totp_required"], json!(true), "{}", first.body);
+    for _ in 0..auth_chad_totp::sign_in::CODES_PER_STATE {
+        let wrong = json!({ "state": first.body["state"], "code": "000000" });
+        assert_eq!(s.call("POST", "/auth/sign-in/totp", "", wrong).await.body["error"], json!("wrong_totp"));
+    }
+    assert!(s.mails().await.contains(&"totp failed jane@example.com".to_owned()));
 
     // The device is lost: an email link still signs in, and its proof removes TOTP.
     let cookie = by_mail(&s, "jane@example.com").await;

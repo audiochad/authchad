@@ -7,12 +7,12 @@ use auth_chad_core::store::settle;
 use auth_chad_core::{
     ActionProof, Approval, Code, Decision, Keys, Method, Proved, Reader as _, Store as _, Totp, UserId,
 };
-use auth_chad_flow_tests::{World, code, done};
+use auth_chad_flow_tests::{Person, World, code, done};
 use auth_chad_password::{Argon2id, Hasher as _, proof, sign_in as password};
 use auth_chad_session as session;
 use auth_chad_totp::enrol::{self, Enrolment};
 use auth_chad_totp::import::import;
-use auth_chad_totp::sign_in::{self, CODES_PER_STATE, STATE_SECS};
+use auth_chad_totp::sign_in::{self, CODES_PER_STATE, Checked, STATE_SECS};
 use auth_chad_totp::{PER_ACCOUNT_PER_HOUR, REMOVE_ACTION, SET_ACTION, STEP_SECS, base32, step, unbase32};
 
 use crate::password::{CLIENT, RIGHT, Signed, WRONG, bind, confirmed, hasher, join, settings};
@@ -79,11 +79,18 @@ async fn second(w: &World, state: &str, typed: &str, seed: u8) -> Result<Signed,
     let made = sign_in::finish(&w.ctx(), &w.store, &mut draws, &[], CLIENT, state, jkt, typed)
         .await
         .map_err(auth_chad_core::Error::code)?;
-    let Some(proved) = made.out else {
-        done(w, made).await;
-        return Err(Code::WrongTotp);
+    let Decision { out, mut writes } = made;
+    let proved = match out {
+        Checked::Right(proved) => proved,
+        Checked::Wrong { used_up } => {
+            if let Some(user) = used_up {
+                writes.extend(sign_in::warn(&w.ctx(), &w.store, &mut draws, user, "jane@example.com").await.unwrap());
+            }
+            w.store.commit(writes).await.unwrap();
+            return Err(Code::WrongTotp);
+        }
     };
-    let opened = session::open(&w.ctx(), &w.store, &mut draws, &proved, bind).await.unwrap().and(made.writes);
+    let opened = session::open(&w.ctx(), &w.store, &mut draws, &proved, bind).await.unwrap().and(writes);
     let opened = settle(&w.store, opened).await.map_err(|_| Code::Conflict)?;
     Ok(Signed { user: proved.user(), opened, key })
 }
@@ -124,6 +131,9 @@ fn a_code_works_one_step_either_side_and_once() {
             let state = first(&w, &h, RIGHT, 50).await.unwrap().unwrap();
             assert_eq!(second(&w, &state, &code_at(SECRET, far), 50).await.err(), Some(Code::WrongTotp), "{far}");
         }
+        // A new hour for the count of the account, which takes 5 codes.
+        w.clock.advance(60 * 60);
+        let now = step(w.ctx().now);
         let state = first(&w, &h, RIGHT, 50).await.unwrap().unwrap();
         second(&w, &state, &code_at(SECRET, now - 1), 50).await.unwrap();
         let state = first(&w, &h, RIGHT, 50).await.unwrap().unwrap();
@@ -136,13 +146,20 @@ fn a_code_works_one_step_either_side_and_once() {
     });
 }
 
-async fn decide(w: &World, state: &str, typed: &str) -> Decision<Option<Proved>> {
+async fn decide(w: &World, state: &str, typed: &str) -> Decision<Checked> {
     let jkt = Some(bind(50).0.public().thumbprint());
     sign_in::finish(&w.ctx(), &w.store, &mut w.draws(), &[], CLIENT, state, jkt, typed).await.unwrap()
 }
 
-async fn open(w: &World, made: Decision<Option<Proved>>) -> Decision<session::Opened> {
-    let proved = made.out.unwrap();
+fn right(made: &Decision<Checked>) -> Option<Proved> {
+    match &made.out {
+        Checked::Right(proved) => Some(proved.clone()),
+        Checked::Wrong { .. } => None,
+    }
+}
+
+async fn open(w: &World, made: Decision<Checked>) -> Decision<session::Opened> {
+    let proved = right(&made).unwrap();
     session::open(&w.ctx(), &w.store, &mut w.draws(), &proved, bind(50).1).await.unwrap().and(made.writes)
 }
 
@@ -156,7 +173,7 @@ fn of_two_uses_of_one_code_at_once_one_conflicts() {
         let b = first(&w, &h, RIGHT, 50).await.unwrap().unwrap();
         let typed = now_code(&w, SECRET);
         let (one, two) = (decide(&w, &a, &typed).await, decide(&w, &b, &typed).await);
-        assert!(one.out.is_some() && two.out.is_some(), "both are right when they are decided");
+        assert!(right(&one).is_some() && right(&two).is_some(), "both are right when they are decided");
         let (one, two) = (open(&w, one).await, open(&w, two).await);
         settle(&w.store, one).await.unwrap();
         assert!(settle(&w.store, two).await.is_err(), "the second commit conflicts");
@@ -170,9 +187,13 @@ fn codes_count_for_the_state_and_for_the_account() {
         let h = hasher(&w);
         jane(&w, &h).await;
         let state = first(&w, &h, RIGHT, 50).await.unwrap().unwrap();
-        for _ in 0..CODES_PER_STATE {
-            assert_eq!(second(&w, &state, "000000", 50).await.err(), Some(Code::WrongTotp));
+        let mails = || w.store.count("outbox");
+        let before = mails();
+        for n in 0..CODES_PER_STATE {
+            assert_eq!(mails(), before, "no warning before the last code of the state");
+            assert_eq!(second(&w, &state, "000000", 50).await.err(), Some(Code::WrongTotp), "code {n}");
         }
+        assert_eq!(mails(), before + 1, "the used-up state warns the owner");
         let right = now_code(&w, SECRET);
         assert_eq!(second(&w, &state, &right, 50).await.err(), Some(Code::Ceremony), "the state is used up");
         let mut tried = CODES_PER_STATE;
@@ -182,10 +203,26 @@ fn codes_count_for_the_state_and_for_the_account() {
             tried += 1;
         }
         let state = first(&w, &h, RIGHT, 50).await.unwrap().unwrap();
-        assert_eq!(second(&w, &state, &right, 50).await.err(), Some(Code::RateLimited), "the 11th in an hour");
+        assert_eq!(second(&w, &state, &right, 50).await.err(), Some(Code::RateLimited), "one more in the hour");
         w.clock.advance(60 * 60);
         let state = first(&w, &h, RIGHT, 50).await.unwrap().unwrap();
         second(&w, &state, &now_code(&w, SECRET), 50).await.unwrap();
+    });
+}
+
+#[test]
+fn a_warning_goes_at_most_once_an_hour() {
+    auth_chad_flow_tests::block_on(async {
+        let w = on();
+        let id = Person::join(&w, 1, "jane").await.id;
+        let warn =
+            || async { sign_in::warn(&w.ctx(), &w.store, &mut w.draws(), id, "jane@example.com").await.unwrap() };
+        let made = warn().await;
+        assert_eq!(made.len(), 2, "a place and the mail");
+        w.store.commit(made).await.unwrap();
+        assert!(warn().await.is_empty(), "the place of the hour is taken");
+        w.clock.advance(60 * 60);
+        assert_eq!(warn().await.len(), 2);
     });
 }
 
@@ -243,7 +280,7 @@ fn a_new_master_key_reads_old_secrets_and_encrypts_them_again() {
         assert_eq!(code(lost), Some(Code::Backend), "without the old key the secret cannot be read");
         let made =
             sign_in::finish(&w.ctx(), &w.store, &mut w.draws(), &[old], CLIENT, &state, jkt, &typed).await.unwrap();
-        let proved = made.out.clone().unwrap();
+        let proved = right(&made).unwrap();
         let opened = session::open(&w.ctx(), &w.store, &mut w.draws(), &proved, bind).await.unwrap();
         done(&w, opened.and(made.writes)).await;
         let again = row(&w, id).await.unwrap();
@@ -364,5 +401,24 @@ fn a_removal_needs_a_proof_and_the_password_takes_totp_along() {
         assert_eq!(forget.len(), 2, "the password and its TOTP");
         w.store.commit(forget).await.unwrap();
         assert!(row(&w, id).await.is_none());
+    });
+}
+
+#[test]
+fn a_password_session_without_totp_is_marked_while_totp_is_required() {
+    auth_chad_flow_tests::block_on(async {
+        let mut w = on();
+        let h = hasher(&w);
+        let signed = join(&w, &h, "jane").await;
+        assert!(!signed.who(&w).await.unwrap().totp_missing(), "not required");
+        w.config = w.config.clone().with_totp(Totp { required: true });
+        assert!(signed.who(&w).await.unwrap().totp_missing(), "required, and none");
+        with_totp(&w, signed.user).await;
+        assert!(!signed.who(&w).await.unwrap().totp_missing(), "confirmed now");
+        let state = first(&w, &h, RIGHT, 50).await.unwrap().unwrap();
+        let both = second(&w, &state, &now_code(&w, SECRET), 50).await.unwrap();
+        assert!(!both.who(&w).await.unwrap().totp_missing(), "a session with a code");
+        let passkey = Person::join(&w, 2, "john").await;
+        assert!(!passkey.who(&w).await.unwrap().totp_missing(), "a passkey session needs none");
     });
 }

@@ -20,7 +20,7 @@
   written.
 - **One profile of RFC 6238:** HMAC-SHA1, a step of 30 seconds, 6 digits, T0 = 0. The server accepts the current step
   and one step either side. It refuses a step at or before the last accepted step of the account, so a code works once.
-  The commit replaces the row at its version, so of two uses of one code at once, one conflicts. The code is compared in
+  The commit replaces the row at its version, so of two uses of one code at once, only one opens a session. The code is compared in
   constant time. The library writes the HOTP truncation, which is protocol logic; HMAC and SHA-1 come from RustCrypto.
 - **The secret is 20 random bytes** (160 bits, the recommendation of RFC 4226), encrypted with XChaCha20-Poly1305 under a
   key from HKDF of the master key (label `totp-secret`), with a random nonce for each row and the user ID in the
@@ -29,15 +29,21 @@
 - **A right password does not open a session for an account with TOTP.** It answers a second-step state: sealed, of its
   own kind, for 5 minutes, bound to the client as the session would be. The code with the state opens the session, with
   the method `password_totp`. A wrong password answers as before, with equal work.
-- **Codes count before the check:** 10 an hour for the account and 30 an hour for the client address. A state takes up
-  to 3 codes, then it is used up.
+- **Codes count before the check:** 5 an hour for the account and 30 an hour for the client address. A state takes up
+  to 3 codes, then it is used up. When wrong codes use up a state, the owner gets a notice mail: somebody knows the
+  password, so change it. At most one such mail an hour for an account.
+- **A conflict is decided again.** The sign-in with a code decides again from fresh reads after a conflict, so a second
+  use of one code gets `wrong_totp`, and unrelated writes at the same moment refuse nothing.
 - **Enrolment needs a confirmation of `set_totp`**, and a right code confirms the secret. **Removal needs a confirmation
-  of `remove_totp`.** An emailed proof does, so a person who lost the device can remove it. Both end the other password
-  sessions and send a notice mail.
+  of `remove_totp`.** Both end the other password sessions and send a notice mail.
+- **A lost device has two paths:** an emailed proof of `remove_totp` after a sign-in by email link, or a full recovery
+  ([spec 06](../../spec/06-recovery.md)), which deletes the password and its TOTP. A recovery key confirms no action: it
+  only starts a recovery.
 - **The password takes TOTP along.** A removal of the password, the first passkey that replaces it, a recovery and a
   deletion delete TOTP too.
 - **The setting `required` forces nothing.** The library does not force an enrolment. A session without TOTP keeps the
-  method `password`, and the application decides what it may do, for example with the extractor `SecondFactor`.
+  method `password`, and while `required` is on it is marked `totp_missing` (in `GET session` and in the session that
+  the application sees). The application decides what it may do, for example with the extractor `SecondFactor`.
 - **Secrets of another system can move in** (`import`), as base32 of the fixed profile, from 16 to 64 bytes. One commit
   for each account, and a second run changes nothing.
 
@@ -63,9 +69,10 @@ who has only the password, for example from a breach of another site. A passkey 
 | XChaCha20-Poly1305 | A random 24-byte nonce for each row is safe without a counter. The crate is in the workspace already | None known |
 | A second-step state of 5 minutes, bound to the client | Only the client that typed the right password sends its code | A person who waits longer types the password again |
 | 3 codes for each state | A typo does not need the password again. More codes for one state would make it a long-lived permit | After 3 wrong codes, the password again |
-| Counts for the account, 10 an hour | Only a client that knows the password reaches the count, so nobody outside fills it. 10 codes an hour, each right for 3 of 1,000,000 values, bound the guesses | A thief with the password who guesses without a stop for a year has about 1 chance in 4 (87,600 tries). The events `password_right` show it |
+| Counts for the account, 5 an hour | Only a client that knows the password reaches the count, so nobody outside fills it. 5 codes an hour, each right for 3 of 1,000,000 values, bound the guesses | A thief with the password who guesses without a stop for a year has about 1 chance in 8 (43,800 tries). A person who mistypes 5 codes waits up to an hour |
+| A notice mail when wrong codes use up a state, at most one an hour | The owner learns that the password is known, and changes it, which ends the guessing | A thief who sends only 2 codes for each state, and types the password again for the next, gets no mail: the password count of 10 an hour for the identifier, and the events `password_right`, still bound and show it |
 | Removal with an emailed proof | The lost-device path, without recovery codes | Whoever controls the mailbox removes TOTP. A thief of the mailbox who also has the password gets in |
-| `required` forces nothing | Forcing an enrolment in the library needs screens that only the application has | The application must check the method on the routes that need TOTP |
+| `required` forces nothing, and marks the session | Forcing an enrolment in the library needs screens that only the application has. The mark `totp_missing` tells the application when to show them | The application must check the method on the routes that need TOTP. The mark costs one read of the TOTP row for each request of a password session while `required` is on |
 
 ## Rules out
 
@@ -79,6 +86,6 @@ who has only the password, for example from a breach of another site. A passkey 
 
 | Not now | What can change it |
 |---|---|
-| Recovery codes | People who lose the device remove TOTP with an emailed proof or a recovery key. Recovery codes of another system do not move in |
+| Recovery codes | People who lose the device remove TOTP with an emailed proof of `remove_totp`, or recover the account. Recovery codes of another system do not move in |
 | TOTP after an email link or a provider sign-in | A need, and an answer to what a second factor adds to a mailbox |
 | A setting that forces an enrolment | Screens for it in the application, and a need |

@@ -12,6 +12,7 @@ use alloc::vec::Vec;
 
 use auth_chad_core::ceremony;
 use auth_chad_core::encoding::b64;
+use auth_chad_core::outbox::queue;
 use auth_chad_core::owner;
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::User;
@@ -21,7 +22,7 @@ use auth_chad_core::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{accepted, matching, open, settings, tries};
+use crate::{TOTP_FAILED, accepted, matching, open, settings, tries};
 
 /// How long a state of the second step works, in seconds.
 pub const STATE_SECS: u64 = 5 * 60;
@@ -29,6 +30,19 @@ pub const STATE_SECS: u64 = 5 * 60;
 pub const CODES_PER_STATE: usize = 3;
 
 const KIND: &str = "totp_sign_in";
+const HOUR: u64 = 60 * 60;
+/// Warnings of [`warn`] for one account in an hour.
+const WARNINGS_PER_HOUR: usize = 1;
+
+/// The result of a code.
+#[derive(Clone, Debug)]
+pub enum Checked {
+    /// The code was right: open the session of this person in the same commit.
+    Right(Proved),
+    /// The code was wrong: commit the writes, which are the counts, and refuse with `wrong_totp`. `used_up` names the
+    /// account when this was the last code of the state: then add the writes of [`warn`] to the commit.
+    Wrong { used_up: Option<UserId> },
+}
 
 #[derive(Serialize, Deserialize)]
 struct Waiting {
@@ -68,10 +82,10 @@ pub fn start(
 
 /// Checks `code` for the state. A state that is not of this server, expired, used, of another binding, or whose account
 /// changed its password or lost its TOTP is `ceremony_invalid`; so is a state after [`CODES_PER_STATE`] codes. A full count
-/// of the account or of the client address is `rate_limited`, and no client address is `backend`. The answer is `None` for a
-/// wrong code: commit the writes, which are the counts, and refuse with `wrong_totp`. A right code answers the person,
-/// whose session opens in the same commit; the commit requires the account and the password, and replaces the TOTP row
-/// at its version, so of two uses of one code at once one conflicts.
+/// of the account or of the client address is `rate_limited`, and no client address is `backend`. A right code answers
+/// the person, whose session opens in the same commit; the commit requires the account and the password, and replaces
+/// the TOTP row at its version, so of two uses of one code at once one conflicts. Decide again after a conflict: the
+/// second use then sees the new last step, and its code is wrong.
 #[allow(clippy::too_many_arguments)]
 pub async fn finish(
     ctx: &Ctx<'_>,
@@ -82,7 +96,7 @@ pub async fn finish(
     state: &str,
     key: Option<[u8; 32]>,
     code: &str,
-) -> Result<Decision<Option<Proved>>, Error> {
+) -> Result<Decision<Checked>, Error> {
     settings(ctx)?;
     let address = auth_chad_password::client(address)?;
     let finished = ceremony::finish::<Waiting>(ctx, KIND, state)?;
@@ -92,6 +106,7 @@ pub async fn finish(
     }
     let this = format!("totp_state.{}", b64(&finished.challenge));
     let by_state = place(reader, &this, ctx.now, STATE_SECS, CODES_PER_STATE).await?.ok_or(Error(Code::Ceremony))?;
+    let last = place(reader, &this, ctx.now, STATE_SECS, CODES_PER_STATE - 1).await?.is_none();
     let counted = tries(ctx, reader, waiting.user, address).await?;
     let mut writes = Vec::from([by_state]);
     writes.extend(counted);
@@ -103,12 +118,28 @@ pub async fn finish(
     };
     let (secret, stale) = open(ctx, previous, &totp.row)?;
     let Some(step) = matching(&secret, code, ctx.now, totp.row.last_step)? else {
-        return Ok(Decision { out: None, writes });
+        return Ok(Decision { out: Checked::Wrong { used_up: last.then_some(waiting.user) }, writes });
     };
     let new = accepted(ctx, draws, &totp.row, &secret, stale, step)?;
     writes.extend([finished.used, user.touch(), password.require(), totp.replace(new)]);
     let mut event = ctx.event(draws, Some(user.row.id), "login");
     event.target = Some("password_totp".into());
     writes.push(Write::insert(event));
-    Ok(Decision { out: Some(Proved::without_passkey(user.row.id, WithoutPasskey::PasswordTotp)), writes })
+    Ok(Decision { out: Checked::Right(Proved::without_passkey(user.row.id, WithoutPasskey::PasswordTotp)), writes })
+}
+
+/// The notice to `to` after the last wrong code of a state ([`Checked::Wrong`]): somebody knows the password. It takes a
+/// place of one an hour for the account, so wrong codes cannot flood the mailbox; with the place taken, nothing.
+pub async fn warn(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    user: UserId,
+    to: &str,
+) -> Result<Vec<Write>, Error> {
+    let key = format!("totp_warn.{}", b64(&user.0));
+    let Some(taken) = place(reader, &key, ctx.now, HOUR, WARNINGS_PER_HOUR).await? else {
+        return Ok(Vec::new());
+    };
+    Ok(Vec::from([taken, queue(ctx, draws, TOTP_FAILED, to, String::new())]))
 }

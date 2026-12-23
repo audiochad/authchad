@@ -32,7 +32,7 @@ use hmac::{Hmac, Mac};
 use sha1::Sha1;
 use zeroize::Zeroizing;
 
-pub use auth_chad_core::outbox::TOTP_CHANGED;
+pub use auth_chad_core::outbox::{TOTP_CHANGED, TOTP_FAILED};
 
 /// The length of a time step, in seconds.
 pub const STEP_SECS: u64 = 30;
@@ -47,7 +47,7 @@ pub const IMPORT_MIN_LEN: usize = 16;
 /// The longest imported secret, in bytes.
 pub const IMPORT_MAX_LEN: usize = 64;
 /// Codes for one account in an hour, from all its sign-in states and enrolments together.
-pub const PER_ACCOUNT_PER_HOUR: usize = 10;
+pub const PER_ACCOUNT_PER_HOUR: usize = 5;
 /// Codes from one client address in an hour, for all accounts together.
 pub const PER_CLIENT_PER_HOUR: usize = 30;
 /// The action that a proof must name to add TOTP.

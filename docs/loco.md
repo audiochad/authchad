@@ -177,7 +177,7 @@ password proof to unknown paths, which answer `404`, and uses it once at `POST /
 
 The example turns on TOTP too ([recipe](recipes/totp.md)): `auth-chad` has the feature `totp`, the migration
 `m20261223_000006_auth_chad_totp` adds the table `totp`, and `accounts::build` adds `.with_totp(Totp::default())`. The
-mail text of `set_totp` and `remove_totp`, and of `Mail::Totp`, is in `accounts.rs`. The test
+mail text of `set_totp` and `remove_totp`, and of `Mail::Totp` and `Mail::TotpFailed`, is in `accounts.rs`. The test
 `totp_after_a_password_signs_in_in_two_steps` enrols with an emailed proof, confirms with a code, and signs in with the
 password and then a code. The session has the method `password_totp`. To need it on a route, take the extractor
 `SecondFactor` of `auth_chad_loco::axum_adapter`.

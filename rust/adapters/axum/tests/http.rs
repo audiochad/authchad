@@ -185,6 +185,7 @@ impl Hooks<MemStore> for App {
             Mail::Identity { to, issuer, added } => format!("identity {to} {issuer} {added}"),
             Mail::Password { to, change } => format!("password {to} {change}"),
             Mail::Totp { to, added } => format!("totp {to} {added}"),
+            Mail::TotpFailed { to } => format!("totp failed {to}"),
         };
         self.mails.lock().unwrap().push(text);
         true

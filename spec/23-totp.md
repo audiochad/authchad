@@ -13,7 +13,7 @@ leaves them out.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| Required | off | The application asks each account with a password to add TOTP. It forces nothing: a sign-in without TOTP still works, and its session has the method `password`. The application decides what that session may do |
+| Required | off | The application asks each account with a password to add TOTP. It forces nothing: a sign-in without TOTP still works, its session has the method `password`, and it is marked [`totp_missing`](#the-session). The application decides what that session may do |
 
 Every count of this spec needs the client address of the request, as in [22](22-passwords.md). Without one the routes
 answer `backend`.
@@ -61,15 +61,20 @@ works once. The vectors of RFC 6238 Appendix B (SHA-1) and RFC 4226 Appendix D c
    page. It works only for the same binding.
 4. The client sends the state and the code. A state that is not of this server, expired, of another binding, or used is
    `ceremony_invalid`. So is one whose account is disabled, changed its password, or lost its TOTP since.
-5. Each code takes a place in three counts before the check: 3† for the state, 10† an hour for the account, and 30† an
+5. Each code takes a place in three counts before the check: 3† for the state, 5† an hour for the account, and 30† an
    hour for the client address. A full count of the state is `ceremony_invalid`: sign in with the password again. A full
    count of the account or of the address is `rate_limited`. Only a client that knows the password reaches the count of
    the account, so nobody outside fills it.
-6. A wrong code commits the places and answers `wrong_totp`. The state works for the next code.
+6. A wrong code commits the places and answers `wrong_totp`. The state works for the next code. The last code of a
+   state (its 3rd†) that is wrong also queues the notice `totp_failed` to the account, in the same commit: somebody
+   knows the password. The notice takes a place in a count of 1† an hour for the account, so wrong codes cannot flood
+   the mailbox; with that place taken, the commit has no notice.
 7. A right code opens the session in the same commit, with the method `password_totp`. The commit marks the state used,
    changes the version of the account, requires the password row at its version, and replaces the TOTP row at its version
-   with the new last step. Of two uses of one code at once, one is refused with `conflict`. The event is `login`, with
-   the target `password_totp`.
+   with the new last step. The event is `login`, with the target `password_totp`.
+8. A commit that conflicts is decided again from fresh reads. So of two uses of one code at once, one opens the
+   session, and the other sees the new last step and is `wrong_totp` (or `ceremony_invalid` for the same state, now
+   used). A write at the same moment that has nothing to do with the code gives no refusal.
 
 The second step exists only after a right password. It shows only what the right password proves already: that the
 account exists and has TOTP.
@@ -79,7 +84,10 @@ account exists and has TOTP.
 The method is `password_totp`. The credential column is empty. The session has the limits and the rules of the method
 `password` ([22](22-passwords.md#the-session)), and is never a fresh login. `GET session` shows the method. An
 application that needs a second factor for a route accepts a session with the method `passkey` or `password_totp`, and
-refuses others with `second_factor_required` (`403`). A device token of [22](22-passwords.md#device-tokens) works for the
+refuses others with `second_factor_required` (`403`). While the setting "required" is on, a session with the method `password` of an account
+without a confirmed TOTP is marked `totp_missing`: `GET session` has `"totp_missing": true`, and the session that the
+application sees says so too. The field is absent for every other session. The mark is a hint for the application, for
+example to show the enrolment; it grants and refuses nothing. A device token of [22](22-passwords.md#device-tokens) works for the
 password step as before.
 
 ## Enrolling, confirming and removing
@@ -87,7 +95,7 @@ password step as before.
 | Action | Needs | Effect |
 |---|---|---|
 | Start (`set_totp`) | A passkey use in the last 15 minutes, or a proof of `set_totp`: emailed, at a provider, or a password proof. An account with a passkey needs the passkey use | A new pending secret, encrypted at once. The answer has it once, as base32 and as a URI. A pending secret is replaced; a confirmed one must be removed first (`invalid_request`). The account needs a password (else `not_found`) |
-| Confirm | A session in person, and a right code of the pending secret | The code counts as at sign-in (10† an hour for the account, 30† for the address). A wrong code is `wrong_totp`. A right one confirms the secret, and its step becomes the last step. The other sessions with the method `password` or `password_totp` end. The event `totp_add`, and the notice `totp_changed` with `added` |
+| Confirm | A session in person, and a right code of the pending secret | The code counts as at sign-in (5† an hour for the account, 30† for the address). A wrong code is `wrong_totp`. A right one confirms the secret, and its step becomes the last step. The other sessions with the method `password` or `password_totp` end. The event `totp_add`, and the notice `totp_changed` with `added` |
 | Remove (`remove_totp`) | The same as start, with the action `remove_totp` | The row is deleted, pending or confirmed (else `not_found`). The other password sessions end. The event `totp_remove`, and the notice with `removed` if it was confirmed |
 
 - Start, confirm and remove change the version of the account.
@@ -95,8 +103,9 @@ password step as before.
   The issuer is the name of the service, and the account is its identifier. Both are percent-encoded: every byte other
   than `A`–`Z`, `a`–`z`, `0`–`9`, `-`, `.`, `_` and `~`. The base32 is RFC 4648 without padding.
 - A pending secret asks for no code at sign-in.
-- **A lost device.** The person signs in with an email link and removes TOTP with an emailed proof of `remove_totp`, or
-  recovers the account ([06](06-recovery.md)). There are no recovery codes.
+- **A lost device.** There are two paths, and no recovery codes. The person signs in with an email link and removes TOTP
+  with an emailed proof of `remove_totp`. Or the person recovers the account ([06](06-recovery.md)), which deletes the
+  password and its TOTP. A recovery key is no proof of `remove_totp`: it only starts a recovery.
 - The password takes TOTP along: a removal of the password, the first passkey that replaces it
   ([22](22-passwords.md#adding-changing-and-removing)), a recovery and a deletion ([18](18-account.md)) delete the TOTP
   row in the same commit.
@@ -117,6 +126,7 @@ code.
 | Kind | Data |
 |---|---|
 | `totp_changed` | `added` or `removed`. No link, no secret |
+| `totp_failed` | None. "Someone entered your password, but not the code. Change your password." No link. At most one an hour for an account |
 
 ## Storage
 

@@ -407,6 +407,9 @@ struct Me {
     /// Someone views as this user. Show it on every page.
     #[serde(skip_serializing_if = "Option::is_none")]
     view: Option<ViewBody>,
+    /// A password session of an account without TOTP, while TOTP is required (spec 23).
+    #[serde(skip_serializing_if = "core::ops::Not::not")]
+    totp_missing: bool,
 }
 
 #[derive(Serialize)]
@@ -425,6 +428,7 @@ async fn me<A: Service>(who: FirstParty, State(_): St<A>) -> Result<Json<Me>> {
         proved_at: w.proved_at(),
         method: w.method(),
         view,
+        totp_missing: w.totp_missing(),
     }))
 }
 
