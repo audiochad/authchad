@@ -159,6 +159,69 @@ pub struct ProviderSignIn {
     pub link_by_email: bool,
 }
 
+/// The shortest password when it is the only factor, in Unicode code points after NFKC (NIST SP 800-63B-4).
+pub const PASSWORD_MIN: usize = 15;
+/// The longest password, in Unicode code points. A longer one is refused before any hash.
+pub const PASSWORD_MAX: usize = 256;
+/// The memory of the Argon2id profile, in KiB (OWASP: 19 MiB, 2 passes, 1 lane).
+pub const PASSWORD_MEMORY_KIB: u32 = 19_456;
+/// The passes of the Argon2id profile.
+pub const PASSWORD_PASSES: u32 = 2;
+/// The highest memory that a setting can ask for, in KiB: 1 GiB.
+pub const PASSWORD_MEMORY_MAX_KIB: u32 = 1 << 20;
+/// The most passes that a setting can ask for.
+pub const PASSWORD_PASSES_MAX: u32 = 16;
+
+/// Sign-in with an identifier and a password ([`Config::with_password_sign_in`], spec 22). Not recommended: a password can
+/// be phished and guessed. Every switch is off by default, and the numbers only grow.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[allow(clippy::struct_excessive_bools, reason = "independent switches, one for each row of the table of spec 22")]
+pub struct PasswordSignIn {
+    /// A person can make an account with a password. The policy must allow the signup mode of the request (spec 05).
+    pub new_accounts: bool,
+    /// An account that has a passkey can sign in with its password too. It has an effect only if every method without a
+    /// passkey has it on.
+    pub with_passkey: bool,
+    /// A person without a passkey can delete the account with a password proof. Needs account deletion to be on.
+    pub delete_account: bool,
+    /// A person without a passkey can make an API key, and give an app write scopes, with a password proof of that key or
+    /// that consent.
+    pub approve_access: bool,
+    /// The shortest new password, in code points after NFKC. At least [`PASSWORD_MIN`], at most [`PASSWORD_MAX`].
+    pub min_length: usize,
+    /// The memory of a new hash, in KiB. At least [`PASSWORD_MEMORY_KIB`], at most [`PASSWORD_MEMORY_MAX_KIB`].
+    pub memory_kib: u32,
+    /// The passes of a new hash. At least [`PASSWORD_PASSES`], at most [`PASSWORD_PASSES_MAX`].
+    pub passes: u32,
+}
+
+impl Default for PasswordSignIn {
+    fn default() -> Self {
+        Self {
+            new_accounts: false,
+            with_passkey: false,
+            delete_account: false,
+            approve_access: false,
+            min_length: PASSWORD_MIN,
+            memory_kib: PASSWORD_MEMORY_KIB,
+            passes: PASSWORD_PASSES,
+        }
+    }
+}
+
+impl PasswordSignIn {
+    /// The numbers within their bounds: a lower value counts as the lower bound, a higher one as the upper bound.
+    #[must_use]
+    pub fn bounded(self) -> Self {
+        Self {
+            min_length: self.min_length.clamp(PASSWORD_MIN, PASSWORD_MAX),
+            memory_kib: self.memory_kib.clamp(PASSWORD_MEMORY_KIB, PASSWORD_MEMORY_MAX_KIB),
+            passes: self.passes.clamp(PASSWORD_PASSES, PASSWORD_PASSES_MAX),
+            ..self
+        }
+    }
+}
+
 /// One realm. Build it with [`Config::new`], which applies the profile's limits.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -187,6 +250,9 @@ pub struct Config {
     /// Issuers that can sign people in. Empty unless the application turns one on. Read it with
     /// [`Config::signs_in`], which also looks at the policy.
     pub provider_sign_in: Vec<(Box<str>, ProviderSignIn)>,
+    /// Sign-in with a password is off unless the application turns it on. Read it with [`Config::passwords`], which also
+    /// looks at the policy. Off also ends the sessions that it opened.
+    pub password_sign_in: Option<PasswordSignIn>,
     /// Web sessions with a passkey have the limits of sessions without one. [`Config::with_long_passkey_sessions`] sets it.
     /// Read it with [`Config::passkey_sessions_are_long`], which also looks at the other settings.
     pub long_passkey_sessions: bool,
@@ -206,7 +272,7 @@ pub enum ConfigError {
     #[error("at least one origin is needed")]
     NoOrigin,
     #[error(
-        "long passkey sessions need email links or a provider that signs in, each with with_passkey, and a policy that accepts them without limits of its own"
+        "long passkey sessions need email links, passwords or a provider that signs in, each with with_passkey, and a policy that accepts them without limits of its own"
     )]
     LongPasskeySessions,
 }
@@ -260,6 +326,7 @@ impl Config {
             email_links: None,
             carry_over: false,
             provider_sign_in: Vec::new(),
+            password_sign_in: None,
             long_passkey_sessions: false,
             ed25519_verifier_until: None,
         })
@@ -316,6 +383,21 @@ impl Config {
         self
     }
 
+    /// Sign-in with an identifier and a password (spec 22). It needs the crate feature `password` for its routes and hashes.
+    /// Never with end-to-end encryption: a password does not open the identity key. The numbers are [`PasswordSignIn::bounded`].
+    #[must_use]
+    pub fn with_password_sign_in(mut self, settings: PasswordSignIn) -> Self {
+        self.password_sign_in = Some(settings.bounded());
+        self
+    }
+
+    /// The password settings now. `None` while they are off, and while the policy needs device-bound passkeys.
+    /// `with_passkey` is on only if every method without a passkey has it.
+    pub fn passwords(&self) -> Option<PasswordSignIn> {
+        let found = self.password_sign_in.filter(|_| !self.policy.device_bound_passkeys)?;
+        Some(PasswordSignIn { with_passkey: self.providers_with_passkey(), ..found.bounded() })
+    }
+
     /// The settings of a provider that signs people in now. `None` while it is off, while the policy needs device-bound
     /// passkeys, and for an issuer in [`Policy::external`]: its login is needed in addition to the sign-in, so it cannot be
     /// the sign-in too.
@@ -340,13 +422,15 @@ impl Config {
     }
 
     fn providers_with_passkey(&self) -> bool {
-        self.email_links.is_none_or(|l| l.with_passkey) && self.provider_sign_in.iter().all(|(_, s)| s.with_passkey)
+        self.email_links.is_none_or(|l| l.with_passkey)
+            && self.password_sign_in.is_none_or(|p| p.with_passkey)
+            && self.provider_sign_in.iter().all(|(_, s)| s.with_passkey)
     }
 
     /// Does the first passkey of an account end what the methods without a passkey opened? Not if each of them can still
     /// sign in to the account.
     pub fn first_passkey_replaces(&self) -> bool {
-        let none = self.email_links.is_none() && self.provider_sign_in.is_empty();
+        let none = self.email_links.is_none() && self.password_sign_in.is_none() && self.provider_sign_in.is_empty();
         none || !self.providers_with_passkey()
     }
 
@@ -373,7 +457,9 @@ impl Config {
     fn opens_without_passkey(&self, email_identity: bool) -> bool {
         let p = &self.policy;
         let full = !p.device_bound_passkeys && p.external.is_empty() && p.max_proof_age == u64::MAX;
-        let some = (email_identity && self.email_links.is_some()) || !self.provider_sign_in.is_empty();
+        let some = (email_identity && self.email_links.is_some())
+            || self.password_sign_in.is_some()
+            || !self.provider_sign_in.is_empty();
         full && some && self.providers_with_passkey()
     }
 
@@ -470,6 +556,28 @@ mod tests {
         assert!(!mail.passkey_sessions_are_long(), "without email identity, no link signs in");
         mail.email_identity = true;
         assert!(mail.passkey_sessions_are_long());
+    }
+
+    #[test]
+    fn password_settings_stay_within_the_profile() {
+        let weak = PasswordSignIn { min_length: 8, memory_kib: 1024, passes: 1, ..PasswordSignIn::default() };
+        let c = config("https://example.com").unwrap().with_password_sign_in(weak);
+        let got = c.passwords().unwrap();
+        assert_eq!((got.min_length, got.memory_kib, got.passes), (PASSWORD_MIN, PASSWORD_MEMORY_KIB, PASSWORD_PASSES));
+        let huge = PasswordSignIn { min_length: 1000, memory_kib: u32::MAX, passes: 99, ..PasswordSignIn::default() };
+        let got = c.clone().with_password_sign_in(huge).passwords().unwrap();
+        assert_eq!((got.min_length, got.memory_kib, got.passes), (PASSWORD_MAX, PASSWORD_MEMORY_MAX_KIB, 16));
+        assert!(c.first_passkey_replaces());
+        let bound = Policy { device_bound_passkeys: true, ..Policy::default() };
+        assert_eq!(c.clone().with_policy(bound).passwords(), None);
+        let both = PasswordSignIn { with_passkey: true, ..PasswordSignIn::default() };
+        let c = c.with_password_sign_in(both);
+        assert!(c.passwords().unwrap().with_passkey && !c.first_passkey_replaces());
+        let c = c.with_email_links(EmailLinks::default());
+        assert!(
+            !c.passwords().unwrap().with_passkey && c.first_passkey_replaces(),
+            "one method without it turns it off"
+        );
     }
 
     #[test]

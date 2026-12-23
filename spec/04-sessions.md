@@ -54,8 +54,8 @@ A web session (key-bound in a browser, or with a cookie) that a passkey opened h
 ([00](00-conventions.md#upper-limits)). An application MAY give it the limits of a session without a passkey. This is off by
 default, and allowed only if all of this is true:
 
-- [Email links](19-email-links.md) or [sign-in with another provider](20-provider-sign-in.md) is on, and the setting "with
-  passkey" is on for each of these methods. Then they open an account with a passkey too.
+- [Email links](19-email-links.md), [sign-in with another provider](20-provider-sign-in.md) or
+  [passwords](22-passwords.md) is on, and the setting "with passkey" is on for each of these methods. Then they open an account with a passkey too.
 - The policy needs no passkeys that do not sync, no login at another provider, and has no longest age of the passkey use.
 
 The configuration is refused otherwise. While a later change breaks a condition, the shorter limits apply, also to sessions
@@ -63,14 +63,15 @@ that are open. Fresh logins, native sessions and views do not change.
 
 ## Fresh login
 
-A session that was opened without a passkey ([19](19-email-links.md), [20](20-provider-sign-in.md)) has no passkey use, so
-it is not fresh.
+A session that was opened without a passkey ([19](19-email-links.md), [20](20-provider-sign-in.md),
+[22](22-passwords.md)) has no passkey use, so it is not fresh.
 
 A fresh login is a new passkey assertion, bound to the session and to the action's name. It satisfies `Fresh<n>` for at
 most `n` seconds. Sensitive actions include: credentials, recovery, sessions of others, account deletion, approving a
 device, and consent to a connected app with write scopes. A person without a passkey can confirm the actions that the
-application names for it with an [emailed proof](19-email-links.md#emailed-proof) or a
-[new login at a provider](20-provider-sign-in.md#a-new-login-as-a-proof), which are weaker.
+application names for it with an [emailed proof](19-email-links.md#emailed-proof), a
+[new login at a provider](20-provider-sign-in.md#a-new-login-as-a-proof) or a
+[password proof](22-passwords.md#password-proof), which are weaker.
 
 ### Approval without a passkey
 
@@ -99,7 +100,7 @@ A **recent sign-in** approves the same actions without a proof: the person prove
 moment ago, and a second code for it adds nothing. It counts only if all of these hold, otherwise the action needs a
 proof:
 
-- The session was opened by an email link or a login at another provider, and the application turned on
+- The session was opened by an email link, a login at another provider or a password, and the application turned on
   `approve_access` for that method. A session of an old login (carried over) or of a viewer never counts.
 - The sign-in is at most 5 minutes old, and not older than the limit of a fresh login. A renewal keeps the time of the
   sign-in. A session in a tenant counts from the sign-in of its root session.

@@ -37,7 +37,7 @@ pub const EMAIL_CHANGED: &str = "email_changed";
 pub const EMAIL_SIGN_IN: &str = "email_sign_in";
 /// A code that confirms an action: `data` is `<action> <code> <minutes>`, and a secret.
 pub const EMAIL_CONFIRM: &str = "email_confirm";
-pub use auth_chad_core::outbox::{IDENTITY_CHANGED, PASSKEY_CHANGED};
+pub use auth_chad_core::outbox::{IDENTITY_CHANGED, PASSKEY_CHANGED, PASSWORD_CHANGED};
 
 async fn active(reader: &impl Reader, user: UserId) -> Result<Stored<User>, Error> {
     reader.get::<User>(&[user.store()]).await?.filter(|u| !u.row.disabled).ok_or_else(|| Code::Forbidden.into())
@@ -76,6 +76,8 @@ pub enum Mail<'a> {
     Passkey { to: &'a str, added: bool },
     /// The provider `issuer` can sign in to the account of `to` from now on (`added`), or not any more. No link.
     Identity { to: &'a str, issuer: &'a str, added: bool },
+    /// The password of the account of `to` was `added`, `changed` or `removed` (spec 22). No link.
+    Password { to: &'a str, change: &'a str },
     /// An entry that the application queued with [`queue`], of its own kind.
     App { kind: &'a str, to: &'a str, data: &'a str },
 }
@@ -184,6 +186,7 @@ fn read(row: &Outbox) -> Option<Mail<'_>> {
             Some(Mail::Identity { to: &row.to, issuer, added: change == "added" })
         }
         PASSKEY_CHANGED => Some(Mail::Passkey { to: &row.to, added: row.data == "added" }),
+        PASSWORD_CHANGED => Some(Mail::Password { to: &row.to, change: &row.data }),
         kind => Some(Mail::App { kind, to: &row.to, data: &row.data }),
     }
 }
@@ -413,7 +416,7 @@ pub async fn link_finish(
     Ok(done.and([state.used, found.delete(), Write::delete_where::<Recovery>("user", state.data.user.store())]))
 }
 
-/// Adds the passkey, ends every session and holds older credentials. The caller has checked the permission: this is for
+/// Adds the passkey, ends every session, deletes the password and holds older credentials. The caller has checked the permission: this is for
 /// recovery methods of the application, for example a proof with an end-to-end key.
 pub async fn complete(
     ctx: &Ctx<'_>,
@@ -434,6 +437,8 @@ pub async fn complete(
     let mut writes = Vec::from([owner.replace(held)]);
     writes.extend(end_everything(user));
     writes.extend(auth_chad_core::carry::close(ctx, reader, auth_chad_core::Tenant::ROOT, user).await?);
+    // Whoever made the person lose the account can know the password.
+    writes.extend(auth_chad_core::owner::forget_password(reader, user).await?);
     writes.push(Write::insert(passkey));
     writes.push(Write::insert(ctx.event(draws, Some(user), RECOVERED)));
     Ok(Decision { out: proved, writes })

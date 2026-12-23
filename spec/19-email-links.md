@@ -88,7 +88,7 @@ so the link still works. The event is `signup` or `login`, with the target `emai
 
 ## The session
 
-A session records its **method** in a required column: `passkey`, `email_link`, `external` ([20](20-provider-sign-in.md)) or
+A session records its **method** in a required column: `passkey`, `email_link`, `external` ([20](20-provider-sign-in.md)), `password` ([22](22-passwords.md)) or
 `carried_over` ([21](21-carry-over.md)).
 The credential column holds the ID of the passkey, and is empty for `email_link`. A session with another method is refused. `GET session` and `GET sessions`
 always have the field `method`. It is `null` for a device and for a view.
@@ -140,9 +140,10 @@ The scopes are never cut: a list of more than 1,000† characters, or with a con
 (`invalid_request`).
 
 The code has the form of a sign-in code, from a MAC over the purpose, the account, the session, the action and the
-challenge. It works for 10 minutes†, in that session only. The server commits its single-use mark before the action runs,
-so the proof is used up also if the action then fails. Of two uses at once, one gets `conflict`. A wrong code is
-`wrong_code` and uses the state up. A state that is used, expired, or of another session or purpose is
+challenge. It works for 10 minutes†, in that session only. The server commits its single-use mark when a route that
+takes the proof runs, before the action runs, so the proof is used up also if the action then fails. A request to a path
+without a route, or to a route that takes no proof, uses up nothing and writes nothing for the proof. Of two uses at
+once, one gets `conflict`. A wrong code is `wrong_code` and uses the state up, also only at a route that takes it. A state that is used, expired, or of another session or purpose is
 `ceremony_invalid`. A proof of another action is `step_up_required`. If the account got a passkey since the mail, the
 proof is refused with `step_up_required`.
 

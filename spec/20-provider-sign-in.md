@@ -164,8 +164,10 @@ names that action.
    the account, the session and the action. The answer says whether the login will prove the action.
 2. The checked identity goes with the request for the action: the header `external-proof` has `cookie`, or the sealed
    identity of a native application.
-3. The server commits its single-use mark before the action runs. Another session is `ceremony_invalid`. An identity that is
-   not linked to this account is `external_identity_refused`. Another action is `step_up_required`.
+3. The server commits its single-use mark when a route that takes the proof runs, before the action runs, as for an
+   [emailed proof](19-email-links.md#emailed-proof): a path without a route uses up nothing. Another session is
+   `ceremony_invalid`. An identity that is not linked to this account is `external_identity_refused`. Another action is
+   `step_up_required`.
 
 It proves nothing for an account that has a passkey, or that has an address that gets emailed proofs: the stronger
 method is needed there (`step_up_required`). The server checks this again when it takes the proof, and requires the version of

@@ -11,8 +11,8 @@ the users' identity keys.
 
 | Attacker | Can do | Must not be able to | Defence |
 |---|---|---|---|
-| Phisher with a look-alike page | Show any page, relay messages live | Log in as the user | Passkeys are bound to the RP ID and origin |
-| Thief of a database copy | Read every row | Log in, or call an API | Public keys and hashes only; no reusable secret at rest |
+| Phisher with a look-alike page | Show any page, relay messages live | Log in as the user | Passkeys are bound to the RP ID and origin. With [passwords](#passwords) turned on, a typed password is not |
+| Thief of a database copy | Read every row | Log in, or call an API | Public keys and hashes only; no reusable secret at rest. With [passwords](#passwords), Argon2id hashes with a pepper that the database does not have |
 | Thief of a log | Read metadata | Log in | The library writes no logs; tokens are never in URLs, except single-use links |
 | Thief of a first-party token | Replay it | Use it, or renew the session with it when it is expired | DPoP with server nonces |
 | Thief of a session cookie | Use it until it ends | Change credentials, stay forever | Short life (longer with [long passkey sessions](#long-passkey-sessions)), hashed, fresh proof for sensitive actions |
@@ -182,13 +182,42 @@ application's own code can do it, and the library believes what that code says a
 | A client had a secret | It is public afterwards. A thief of its refresh token needs no secret. One use and the detection of reuse stay |
 | Wrong units of time (milliseconds) | Refused: the end is beyond the limits |
 
+## Passwords
+
+Off by default, behind a crate feature and a setting ([spec 22](spec/22-passwords.md),
+[decision 012](docs/decisions/012-passwords.md)). Not recommended: passkeys stay the default. The application that
+turns it on accepts that a password is the credential of an account without a passkey.
+
+| Case | Result |
+|---|---|
+| Online guessing of one account | 10 tries an hour for an identifier, from all client addresses together without a device token of it, counted before the hash. A device token adds 10 tries an hour for its own pair, so a stolen token gives 10 more, until the password changes. A thief of a session gets 10 more an hour through password proofs, which count for the account apart from the identifier, so that nobody outside can block them. **Not stopped** for a weak password over a long time: 87,600 tries a year. The rule of 15 code points and the application's breached-password check make a guess unlikely |
+| Somebody blocks the password sign-in of one identifier | **Not stopped** for new devices: anyone who knows an identifier can use up its count, an hour at a time, renewed each hour, and then a sign-in with the password from a device without a device token of it is `rate_limited`. Devices that signed in with the password before send their device token (OWASP "device cookies") and count apart, so they are not blocked. Passkeys and email links are not affected. Password proofs of the owner count for the account and are not blocked |
+| A device token outlives its account | A token holds the account and the change time of the password, and counts for its pair only while the lookup finds both. A change of the password, a deletion, a disable and an identifier that another account has now make it count as none |
+| No client address | Every count of passwords needs it. Without `ConnectInfo` or the proxy settings, the routes answer `backend` before any write or hash, the same for every identifier |
+| Credential stuffing: pairs from other sites | 30 tries an hour for a client address. **Not stopped** for an attacker with many addresses and a password that the person reused. The application's check of breached passwords at signup and change is the defence |
+| A thief of a database copy cracks hashes offline | Argon2id with 19 MiB and 2 passes, and a pepper from the master key that is not in the database: without the master key, no guess can be checked. With the master key too, each guess costs one Argon2id. Imported hashes have no pepper until their first sign-in |
+| A thief of the master key and a database copy | Can check guesses offline at the cost of Argon2id. Rotate the master key: each hash moves to the new pepper at its next sign-in. The old key stays a previous key until then |
+| The time of an answer shows which identifiers exist | The same reads, writes, counts and one Argon2id for an unknown identifier, an account without a password, a disabled account, an account with a passkey while "with passkey" is off, and a wrong password. One code, `wrong_credentials`. The dummy hash has the profile and the pepper. A right password does more work, but then the caller knows the account anyway |
+| The time shows which accounts were imported | While the table has imported hashes, every sign-in runs one dummy of each declared set of parameters. **Not stopped** for a row whose parameters match no declared sample: it takes another time. Declare one sample for each set, and count them with `imported_remaining` |
+| The time shows which accounts did not sign in since the costs went up | The operator who raises the memory or the passes declares the old costs (`with_previous_costs`) until `older_costs_remaining` is 0. Every sign-in then runs one dummy of each declared set. **Not stopped** for older costs that are not declared: their rows take another time |
+| Signup shows that an identifier exists | Without email identity, a signup with a taken identifier answers `taken`, as a signup with a passkey does. **Not stopped**: identifiers are then public names. With email identity, only an invite for the address signs up |
+| A phisher with a look-alike page | **Not stopped.** The person types the password there. A passkey stops it. The application accepts this when it turns passwords on |
+| Somebody makes the server hash all the time | A bound of hashes at once (by default the processors, at most 8), and a wait of 5 seconds for a turn, then `rate_limited` with `Retry-After: 5`. Counts before the hash, at signup too: a refused signup and the 31st signup of a client address in an hour cost no hash. Each hash takes 19 MiB: 8 at once take 152 MiB, more with imports and older costs |
+| A very long password or identifier | More than 256 code points, or an identifier of more than 254 bytes, is `invalid_request` before any read and any hash |
+| A thief of a password session | 30 days without use and one year in all; never a fresh login. A sensitive action needs a password proof or another proof of the action. A change of the password ends the other password sessions |
+| A thief of a session and of the password adds a passkey | **Not stopped** for an account without a passkey. The first passkey then ends the owner's password and sessions, unless "with passkey" is on |
+| A proof for one action is used for another, in another session, or twice | Refused: the seal covers the session and the action, and the first use commits a mark |
+| The setting is turned off | Its routes answer `not_found`, and its sessions are refused at once. Connected apps stay until the application ends them |
+| The check of an old password (`legacy`) shows which addresses have an old account | One Argon2 for every request, against the stored hash or a dummy of the shape of the sample, with the same counts. **Not stopped** for an old hash with other parameters than the sample |
+
 ## Weakest links, in order
 
-1. Sign-in by email link or with another provider, and sessions of an old login, where an application turns them on.
-2. Recovery by email, where an application enables it.
-3. Device approval by a careless user, above all with the device flow of connected apps, where an application turns it on.
-4. API keys, where an application turns them on.
-5. Session cookies.
-6. The passkey provider's account recovery.
+1. Passwords, where an application turns them on.
+2. Sign-in by email link or with another provider, and sessions of an old login, where an application turns them on.
+3. Recovery by email, where an application enables it.
+4. Device approval by a careless user, above all with the device flow of connected apps, where an application turns it on.
+5. API keys, where an application turns them on.
+6. Session cookies.
+7. The passkey provider's account recovery.
 
 A change that adds a weaker link than these needs a change to the thesis first.

@@ -5,8 +5,8 @@ use core::fmt::Write as _;
 use crate::row::Row as _;
 use crate::row::{Kind, Table};
 use crate::rows::{
-    CORE, DeviceRequest, Envelope, ExternalIdentity, FeatureRow, Lease, Limit, Membership, Place, RecoveryKey, Session,
-    TenantRow, Token,
+    CORE, DeviceRequest, Envelope, ExternalIdentity, FeatureRow, Lease, Limit, Membership, Password, Place,
+    RecoveryKey, Session, TenantRow, Token,
 };
 
 /// Version of the core schema.
@@ -99,15 +99,18 @@ pub enum Feature {
     Tenants,
     /// `places`, for a separate directory.
     Places,
+    /// `passwords`, for sign-in with a password (spec 22).
+    Passwords,
 }
 
 impl Feature {
-    pub const ALL: [Self; 2] = [Self::Tenants, Self::Places];
+    pub const ALL: [Self; 3] = [Self::Tenants, Self::Places, Self::Passwords];
 
     pub const fn name(self) -> &'static str {
         match self {
             Self::Tenants => "tenants",
             Self::Places => "places",
+            Self::Passwords => "passwords",
         }
     }
 
@@ -124,6 +127,7 @@ impl Feature {
         match self {
             Self::Tenants => &[TenantRow::TABLE, Membership::TABLE],
             Self::Places => &[Place::TABLE],
+            Self::Passwords => &[Password::TABLE],
         }
     }
 }

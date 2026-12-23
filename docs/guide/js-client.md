@@ -13,16 +13,16 @@ If your app uses [end-to-end encryption](#end-to-end-encryption), import `@auth-
 Install the package from GitHub. Each release has the built tarball as an asset (`auth-chad-client-<version>.tgz`):
 
 ```sh
-bun add https://github.com/audiochad/authchad/releases/download/v0.11.1/auth-chad-client-0.11.1.tgz
+bun add https://github.com/audiochad/authchad/releases/download/v0.12.0/auth-chad-client-0.12.0.tgz
 ```
 
 To build it from a release tag instead:
 
 ```sh
-git clone --depth 1 --branch v0.11.1 https://github.com/audiochad/authchad
+git clone --depth 1 --branch v0.12.0 https://github.com/audiochad/authchad
 cd auth-chad/js/client
-npm ci && npm run build && npm pack        # writes auth-chad-client-0.11.1.tgz
-cd /path/to/app && npm install /path/to/auth-chad-client-0.11.1.tgz
+npm ci && npm run build && npm pack        # writes auth-chad-client-0.12.0.tgz
+cd /path/to/app && npm install /path/to/auth-chad-client-0.12.0.tgz
 ```
 
 The build needs Node 22 or later, the Rust toolchain of `rust/rust-toolchain.toml` with the `wasm32-unknown-unknown`
@@ -148,6 +148,9 @@ await auth.logout();
 | Identities at other providers | `externals()`, `linkExternal({ identity?, proof?, link? })`, `unlinkExternal(issuer, subject, proof?)` |
 | Confirm an action with another provider | `confirmWithProvider(provider, action)`, go to `redirect`, then the proof `{ external: true }` |
 | Confirm an action without a passkey | `confirmByEmail(action)`, then `proofHeaders({ state, code })` in `fetch`, or `proof` in `addPasskey` and `deleteAccount` |
+| Sign-in with a password (opt-in, not recommended) | `signInWithPassword({ identifier, password })`, `signUpWithPassword({ identifier?, displayName, password, invite?, tenant?, app? })`. Every refusal is `wrong_credentials`. With the binding `dpop`, the client keeps the device token of each identifier in its store, under the SHA-256 of the form of a lookup (an address trimmed and in lower case), and sends it back. A logout keeps them; `forgetDevice(identifier?)` drops one or all |
+| Confirm an action with the password | `confirmWithPassword(action, password)`: a `PasswordProof` for `proofHeaders` or a `proof` argument |
+| The password of the account | `passwordStatus()`, `setPassword(password, proof?)`, `removePassword(proof?)`, which forgets the local session when the server ended it |
 | Approve a key or a consent without a passkey | `confirmApiKey(ask)`, then `newApiKey(ask, proof)`; `confirmConsent({ request or userCode, scopes })`, then the proof in the consent's `fetch`. With a provider: `apiKeyAction(ask)`, `consentAction(request, scopes)` or `deviceConsentAction(userCode, scopes)` as the action of `confirmWithProvider` |
 | Invites | `invites()`, `createInvite({ identifier?, data? })`, `checkInvite(token)`, `cancelInvite(id)` |
 | The account | `deleteAccount(confirm, app?, proof?)`, `exportAccount()`, `events()` |
@@ -214,7 +217,8 @@ try {
 
 `SERVER_CODES` lists the server's codes (`rust/formats/core/src/error.rs`), for example `step_up_required`,
 `unauthenticated`, `signup_closed`, `taken`, `last_passkey`, `on_hold` and `wrong_code`. An application's hooks can
-refuse with their own codes. `CLIENT_CODES` lists this client's codes:
+refuse with their own codes. An answer without a code of the server becomes `not_found` for a `404`, for example a
+route of a feature that is off, and `unavailable` from `500` up. `CLIENT_CODES` lists this client's codes:
 
 | Code | Meaning |
 |---|---|

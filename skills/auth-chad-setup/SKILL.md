@@ -16,7 +16,7 @@ person before you choose the values that never change (step 2).
 `--postgres` uses PostgreSQL instead of SQLite. It refuses a directory that is not empty.
 
 ```sh
-cargo install --git https://github.com/audiochad/authchad --tag v0.11.1 auth-chad-cli
+cargo install --git https://github.com/audiochad/authchad --tag v0.12.0 auth-chad-cli
 auth-chad new shop            # or: auth-chad new shop --postgres
 ```
 
@@ -26,7 +26,7 @@ Then continue at step 8. For an existing application, follow all the steps.
 
 ```toml
 [dependencies]
-auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.11.1", features = ["axum", "sqlite"] }
+auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.12.0", features = ["axum", "sqlite"] }
 ```
 
 Use `postgres` instead of `sqlite` for PostgreSQL, and `sea-orm` for an application with SeaORM. Never depend on a
@@ -106,6 +106,7 @@ let app = auth.layer(app).merge(auth.router());   // the account API is below /a
 | Sign-in with an email link, without a passkey | `config.with_email_links(..)` and email identity; read decision 007 first |
 | Sign-in with Apple or Google, without a passkey | `config.with_provider_sign_in(..)` and `auth.with_external(..)` (feature `oidc-http`); read decision 008 first |
 | A provider login that finds no account linked by one email link | `ProviderSignIn { link_by_email: true, .. }` with email links; read decision 011 first |
+| Sign-in with a password (not recommended) | Feature `password`, `config.with_password_sign_in(..)` and the table feature `passwords`; read decision 012 first |
 | Recovery by email | `config.with_email_recovery()`, and `Hooks::send` for the mails |
 | Account deletion, data export | `auth.with_account_deletion()`, `auth.with_account_export()` |
 | Other apps as clients (OAuth, MCP) | `auth.with_provider(provider)`, and merge `auth.oauth_router()` at the root |
@@ -120,7 +121,8 @@ Each row has a recipe: `auth-chad docs` lists them.
 The application owns its users table, profiles and other data. Write them in the hooks, in the same transaction as
 authchad's writes: `Hooks::commit_signup` for the user's row, `commit_identifier` for an address, `commit_delete` for
 a deletion, `export_data` for an export. Recipe: `own-tables`. A hook that fails rolls back authchad's writes too.
-Never add password, session or token columns: authchad has what replaces them.
+Never add password, session or token columns: authchad has what replaces them. If the application must have passwords,
+use the opt-in feature `password`, not a column of your own.
 
 ## 8. Protect the routes with extractors
 

@@ -13,13 +13,14 @@ Every flow in this section is optional or configurable. You turn on only the one
 | Let people sign in via email link (no passkey) | [Email sign-in](../recipes/email-links.md) | Off by default; trusts the user's mailbox |
 | Check a corporate or external provider alongside a passkey | [External identity check](../recipes/external-login.md) | Keeps the passkey as the login proof |
 | Let people sign in with Apple or Google (no passkey) | [Apple and Google sign-in](../recipes/provider-sign-in.md) | Off by default; trusts the identity provider |
+| Let people sign in with a password (no passkey) | [Passwords](../recipes/passwords.md) | Off by default, a crate feature and a setting; not recommended |
 | Set up recovery keys, owner approval or email recovery | [Configure recovery](../recipes/recovery.md) | Recovery keys are on by default |
 | Let users export or delete their account | [Export or delete an account](../recipes/delete-account.md) | Deletes your app rows in the same commit |
 | Move users off an older auth system | [Migrate existing logins](../recipes/carry-over.md) | Keeps existing sessions and connected apps working |
 | Let support staff inspect a user's view | [Support access](../recipes/view-as.md) | Records who acted in the audit log |
 
 :::warning[Know who you're trusting before turning on opt-in sign-in]
-Passkeys are the default because nobody else sits in the middle of a login. Turning on [email sign-in](../recipes/email-links.md) or [Apple and Google sign-in](../recipes/provider-sign-in.md) is convenient, and authchad supports both, but it means whoever controls that mailbox or provider account can open a session. Sessions started without a passkey can't run sensitive actions without an extra check.
+Passkeys are the default because nobody else sits in the middle of a login. Turning on [email sign-in](../recipes/email-links.md) or [Apple and Google sign-in](../recipes/provider-sign-in.md) is convenient, and authchad supports both, but it means whoever controls that mailbox or provider account can open a session. [Passwords](../recipes/passwords.md) are weaker still: they can be phished, guessed and reused, so authchad offers them only as an opt-in feature and does not recommend them. Sessions started without a passkey can't run sensitive actions without an extra check.
 :::
 
 ## How these flows stay safe

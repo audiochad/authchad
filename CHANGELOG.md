@@ -5,13 +5,48 @@ version (0.x) may change the API. The spec has its own draft number and profile 
 a git tag `vX.Y.Z`. Depend on a tag:
 
 ```toml
-auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.9.0", features = ["axum", "sqlite"] }
+auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.12.0", features = ["axum", "sqlite"] }
 ```
 
 ## Unreleased
 
+## 0.12.0 (2026-12-23)
+
+A breaking minor release before 1.0: new variants of public enums (`Method`, `WithoutPasskey`, `Code`, `Mail`,
+`Confirmation`, `ActionProof`), the new field `Export::password`, and `async` `Caller::confirmed` and
+`Caller::action_proof`. A `match` on these enums needs the new variants.
+
 - The documentation now opens with [a guide to authentication](docs/guide/index.md). The Starlight site includes
   searchable guides, Markdown exports and an index at `/llms.txt`. The CLI also lists the specification and threat model.
+- **Passwords, as an opt-in** ([decision 012](docs/decisions/012-passwords.md), [spec 22](spec/22-passwords.md),
+  [recipe](docs/recipes/passwords.md)). Not recommended: passkeys stay the default.
+  - The crate feature `password` (crate `auth-chad-password`, with `argon2` and `unicode-normalization`) is off by
+    default and not in `axum`. `Config::with_password_sign_in` turns sign-in on; while it is off, the routes are not
+    mounted.
+  - Argon2id (m=19456 KiB, t=2, p=1) with a pepper from the master key. Older master keys verify and rehash
+    (`Auth::with_previous_masters`); older costs keep equal work (`with_previous_password_costs`,
+    `older_costs_remaining`).
+  - Equal work and one code (`wrong_credentials`) for every identifier. Tries count before the hash: 30 an hour for a
+    client address, 10 an hour for an identifier. A good sign-in gives a device token, bound to the account and the
+    password's change time, so a full identifier count blocks only new devices. The routes need the client address
+    (`unavailable` without it). A bound of hashes at once; a busy hasher answers `rate_limited` with `Retry-After: 5`.
+  - A signup checks its permission and the new password, and counts (30 an hour for a client address), before its hash.
+  - A password proof (`POST confirm/password`, header `password-proof`) confirms one named action. It counts 10 an hour
+    for its account and requires the password row.
+  - Imported Argon2 PHC hashes (`import::import`, `Auth::with_password_imports`, `imported_remaining`), rehashed at the
+    next sign-in. `legacy::Legacy` checks an old hash with exactly one Argon2, also for a user without a hash.
+  - New: the table feature `passwords`, the session method `password`, the codes `wrong_credentials` and
+    `weak_password`, `Mail::Password`, `Hooks::password_allowed`, `Caller::ip`, `Export::password` (times and scheme),
+    and the TypeScript calls `signInWithPassword`, `signUpWithPassword`, `confirmWithPassword`, `passwordStatus`,
+    `setPassword`, `removePassword` and `forgetDevice`. The TypeScript client reads an empty `404` as `not_found`.
+  - The Loco example's legacy check uses `legacy`: it no longer answers faster for a row without a password hash, refuses
+    a long password before the read, and bounds its hashes.
+- **A proof is used up only by a route that takes it** (fixes #82). Around the application's own routes (`Auth::layer`),
+  in the Loco adapter and below `Auth::router`, a request to a path without a route used up the single-use mark of its
+  `email-proof`, `external-proof` or `password-proof` header and then answered `404`. The middleware now checks the
+  proofs and writes nothing for them; `Confirmed<A>` and `Caller::action_proof` commit the mark before the handler runs.
+  Breaking: `Caller::confirmed` and `Caller::action_proof` are now `async`. The Loco example has the route `POST /approve`
+  (`Confirmed<ApproveReport>`).
 
 ## 0.11.1 (2026-12-13)
 

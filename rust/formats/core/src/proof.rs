@@ -319,11 +319,41 @@ impl ProviderProof {
     }
 }
 
-/// Either proof of one action by a person without a passkey. A function that accepts both takes `impl Into<ActionProof>`.
+/// A person without a passkey confirmed one action of one session with the password of the account (spec 22). It is no
+/// [`Fresh`], as an [`EmailProof`]. Only the password code makes one, and it works once.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PasswordProof {
+    user: UserId,
+    session: SessionId,
+    action: String,
+}
+
+impl PasswordProof {
+    /// For authentication code and tests. An application never calls this.
+    #[doc(hidden)]
+    pub fn assert(user: UserId, session: SessionId, action: &str) -> Self {
+        Self { user, session, action: action.into() }
+    }
+
+    pub const fn user(&self) -> UserId {
+        self.user
+    }
+
+    pub const fn session(&self) -> SessionId {
+        self.session
+    }
+
+    pub fn action(&self) -> &str {
+        &self.action
+    }
+}
+
+/// A proof of one action by a person without a passkey. A function that accepts each takes `impl Into<ActionProof>`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ActionProof<'a> {
     Email(&'a EmailProof),
     Provider(&'a ProviderProof),
+    Password(&'a PasswordProof),
 }
 
 impl ActionProof<'_> {
@@ -331,6 +361,7 @@ impl ActionProof<'_> {
         match self {
             Self::Email(p) => p.user(),
             Self::Provider(p) => p.user(),
+            Self::Password(p) => p.user(),
         }
     }
 
@@ -338,6 +369,7 @@ impl ActionProof<'_> {
         match self {
             Self::Email(p) => p.session(),
             Self::Provider(p) => p.session(),
+            Self::Password(p) => p.session(),
         }
     }
 
@@ -345,6 +377,7 @@ impl ActionProof<'_> {
         match self {
             Self::Email(p) => p.action(),
             Self::Provider(p) => p.action(),
+            Self::Password(p) => p.action(),
         }
     }
 }
@@ -355,6 +388,7 @@ impl ActionProof<'_> {
         match self {
             Self::Email(_) => config.email_links.is_some_and(|l| l.approve_access),
             Self::Provider(p) => config.signs_in(p.issuer()).is_some_and(|s| s.approve_access),
+            Self::Password(_) => config.passwords().is_some_and(|s| s.approve_access),
         }
     }
 }
@@ -440,6 +474,12 @@ impl<'a> From<&'a EmailProof> for ActionProof<'a> {
 impl<'a> From<&'a ProviderProof> for ActionProof<'a> {
     fn from(proof: &'a ProviderProof) -> Self {
         Self::Provider(proof)
+    }
+}
+
+impl<'a> From<&'a PasswordProof> for ActionProof<'a> {
+    fn from(proof: &'a PasswordProof) -> Self {
+        Self::Password(proof)
     }
 }
 

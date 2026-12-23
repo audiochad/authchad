@@ -8,7 +8,7 @@ Add `auth-chad` to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.11.1", features = ["axum", "sqlite"] }
+auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.12.0", features = ["axum", "sqlite"] }
 ```
 
 ## 2. Open the database and configure `Auth`

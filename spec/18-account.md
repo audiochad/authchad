@@ -11,12 +11,13 @@ A person deletes their own account. It is optional for an application, and off u
   account's identifier as the person typed it (case and spaces around it do not matter). An account without an
   identifier types `delete`. Another text is refused with `unconfirmed`.
 - An application MAY also accept an emailed proof of the action `delete_account` from a person without a passkey
-  ([19](19-email-links.md#emailed-proof)), or a new login at a provider that signs the person in
-  ([20](20-provider-sign-in.md#deletion)). Both are off by default. If the account has a passkey by then, the answer is
+  ([19](19-email-links.md#emailed-proof)), a new login at a provider that signs the person in
+  ([20](20-provider-sign-in.md#deletion)), or a password proof ([22](22-passwords.md#password-proof)). Each is off by
+  default. If the account has a passkey by then, the answer is
   `step_up_required`.
 - One commit deletes the library's rows of the account: sessions, tokens, user devices and their tokens, passkeys,
   envelopes ([12](12-e2ee.md)) and the recovery key where they exist, recoveries, grants and codes of connected apps,
-  API keys, outside identities, the open invites that the user made, memberships ([14](14-tenants.md)), the user's
+  API keys, outside identities, the password ([22](22-passwords.md)), the open invites that the user made, memberships ([14](14-tenants.md)), the user's
   events and the user. The user's own place ([15](15-places.md)) goes to `removing` in the same commit, with the work
   that removes its data, as any removal of a place. It writes one event `account_delete` for the user, without an address or device.
 - If the request has a token of another provider to revoke, the commit queues it
@@ -31,8 +32,9 @@ A person deletes their own account. It is optional for an application, and off u
 
 Optional, and off unless the application turns it on. A person in person, with a first-party client, gets what the
 library knows about their account: the identifier, the creation time, devices (name,
-kind, creation, revoked), passkeys (creation, last use, whether they sync) and the account's own events, newest first,
-at most 10 000. It has no key, hash, envelope or token. The application adds its own part.
+kind, creation, revoked), passkeys (creation, last use, whether they sync), the password if the account has one
+([22](22-passwords.md): the time it was set, of its last change, and its scheme) and the account's own events, newest
+first, at most 10 000. It has no key, hash, name of a pepper, envelope or token. The application adds its own part.
 
 ## Disabling
 

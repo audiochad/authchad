@@ -217,6 +217,7 @@ impl<A: Service> MiddlewareLayer for Authenticate<A> {
 
     fn apply(&self, app: Router<AppContext>) -> Result<Router<AppContext>> {
         let auth = self.auth.as_ref().ok_or_else(|| message("not installed in after_context, or cannot be made"))?;
+        // Also for paths without a route: the middleware writes nothing for a proof, the extractor that takes it does.
         Ok(app.layer(from_fn_with_state(Arc::clone(auth), authenticate::<A>)).layer(from_fn(client_ip)))
     }
 }

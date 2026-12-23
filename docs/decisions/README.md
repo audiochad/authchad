@@ -4,7 +4,7 @@
 > **Key terms:** decision, reason, refused, not now.\
 > **Related:** [guide](../guide/index.md) · [spec](../../spec/README.md)
 
-Every record here documents one architectural decision, the alternatives we considered, and the tradeoffs we accepted. Check the date and look for amendments before relying on an older record: for example, [001](001-authentication-only.md) established the passkey-only baseline, while [007](007-email-links.md) and [008](008-provider-sign-in.md) later added opt-in email and provider sign-in.
+Every record here documents one architectural decision, the alternatives we considered, and the tradeoffs we accepted. Check the date and look for amendments before relying on an older record: for example, [001](001-authentication-only.md) established the passkey-only baseline, while [007](007-email-links.md), [008](008-provider-sign-in.md) and [012](012-passwords.md) later added opt-in email, provider and password sign-in.
 
 When a decision changes, add a new numbered record and link it back to the one it amends.
 
@@ -21,3 +21,4 @@ When a decision changes, add a new numbered record and link it back to the one i
 | [009](009-app-device-flow.md) | Device flow for connected apps without a key, as an opt-in | 2026-12-10 |
 | [010](010-carry-over.md) | Carrying over sessions and connected apps from an old login, as an opt-in | 2026-12-10 |
 | [011](011-link-by-email.md) | Linking an unmatched provider login via the first email link, as an opt-in (amends 008) | 2026-12-10 |
+| [012](012-passwords.md) | Passwords, as an opt-in crate feature and setting (amends 001, 007 and 008) | 2026-12-23 |

@@ -42,7 +42,7 @@ The database stores public keys and hashes of tokens, invitations and codes. A c
 
 | Table | One row is | Notes |
 |---|---|---|
-| `sessions` | A login | Tenant, kind (`browser`, `cookie`, `native`), key thumbprint, `method` (`passkey`, `email_link`, `external` or `carried_over`), the ID of the passkey, the hash of the external identity or the end of the old session (empty for an email link), last passkey use (0: none), expiry |
+| `sessions` | A login | Tenant, kind (`browser`, `cookie`, `native`), key thumbprint, `method` (`passkey`, `email_link`, `external`, `password` or `carried_over`), the ID of the passkey, the hash of the external identity or the end of the old session (empty for an email link), last passkey use (0: none), expiry |
 | `tokens` | An access, cookie, refresh or connected-app token | Stored as a hash. A used refresh token stays, so reuse is detected. An expired access token stays while its session lives: it only renews the session. Indexed by session and expiry, so the cleanup finds the tokens without a session at once |
 | `devices` | An approved CLI, app or machine | Public key, kind (`user` or `machine`), scope, your `data` |
 | `device_requests` | A device waiting for approval, or an approved device that asks to be approved again | User code (hash), address, state, with e2ee the device's encryption key (`enc_key`) and its suite (`enc_suite`: `xwing` or `x25519`) |
@@ -72,7 +72,7 @@ The database stores public keys and hashes of tokens, invitations and codes. A c
 | `used` | A single-use mark | The hash of a used challenge or proof |
 | `limits` | One counted call for a rate limit | Expires after one minute |
 | `leases` | The process that currently owns a piece of work | Prevents two processes from sending the same mail |
-| `features` | An optional group of tables that this database has | `tenants`, `places` |
+| `features` | An optional group of tables that this database has | `tenants`, `places`, `passwords` |
 
 ### Optional features
 
@@ -81,6 +81,7 @@ The database stores public keys and hashes of tokens, invitations and codes. A c
 | `tenants` | `tenants` | An organization or customer, with its tag for a host or path |
 | `memberships` | `tenants` | A user who may enter a tenant, plus your own columns |
 | `places` | `places` | The location of a tenant's or user's data |
+| `passwords` | `passwords` | The password of an account: scheme (`argon2id`, or `imported-argon2` until its first sign-in), the PHC string, the name of the pepper, created and changed. See [Passwords](../recipes/passwords.md) |
 
 Run `auth-chad schema sqlite --with tenants` to print the SQL.
 

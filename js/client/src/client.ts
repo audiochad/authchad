@@ -1,5 +1,5 @@
 import { prove, newSessionKey } from "./dpop.js";
-import { type Bytes, random } from "./encoding.js";
+import { type Bytes, b64, random } from "./encoding.js";
 import { AuthError, refusal } from "./errors.js";
 import { type DeviceSuite, deviceFingerprint } from "./fingerprint.js";
 import { browserPasskeys, type CreationOptions, type Passkeys, type RequestOptions } from "./passkeys.js";
@@ -179,6 +179,14 @@ export interface ProviderProof extends Partial<EmailProof> {
   external: true | string;
 }
 
+/** A password that confirms one action, once, in this session: the answer of {@link AuthClient.confirmWithPassword}. */
+export interface PasswordProof {
+  passwordProof: string;
+}
+
+/** A proof without a passkey of one named action: by email, by another provider or by the password. */
+export type ActionProof = EmailProof | ProviderProof | PasswordProof;
+
 /** The name of an action with its details, for {@link AuthClient.confirmByEmail} and {@link AuthClient.confirmWithProvider}:
  * the proof then confirms only these details. `kind`, `_`, and 32 hexadecimal digits of SHA-256 of `kind` and the parts,
  * each after a line feed. */
@@ -220,8 +228,12 @@ export async function deviceConsentAction(userCode: string, scopes: string[]): P
 }
 
 /** The headers that carry a proof, for {@link AuthClient.fetch} to the application's own route. */
-export function proofHeaders(proof?: EmailProof | ProviderProof): Record<string, string> {
+export function proofHeaders(proof?: ActionProof): Record<string, string> {
   const headers: Record<string, string> = {};
+  if (proof && "passwordProof" in proof) {
+    headers["password-proof"] = proof.passwordProof;
+    return headers;
+  }
   if (proof?.state !== undefined && proof.code !== undefined) headers["email-proof"] = `${proof.state}:${proof.code.replace(/[^0-9A-Za-z]/g, "")}`;
   if (proof && "external" in proof) headers["external-proof"] = proof.external === true ? "cookie" : proof.external;
   return headers;
@@ -242,7 +254,7 @@ export interface ExternalRow {
 }
 
 /** How a person opened a session. */
-export type SessionMethod = "passkey" | "email_link" | "external" | "carried_over";
+export type SessionMethod = "passkey" | "email_link" | "external" | "carried_over" | "password";
 
 export type Json = Record<string, unknown>;
 
@@ -254,6 +266,22 @@ export interface SessionBody {
   expires_in: number;
   envelope?: Json;
   link?: string;
+  /** After a sign-in with a password, with the binding `dpop`: the device token for the next sign-ins of the identifier. */
+  device_token?: string;
+}
+
+/** The device tokens of the identifiers that signed in with a password here, at most this many. */
+const DEVICE_TOKENS = 8;
+
+/** The key of an identifier in the map of device tokens: SHA-256 of the form of a lookup. An address (ASCII, one `@`, a
+ * dot in the domain) is trimmed and in lower case, as a server with email identity looks it up; other text stays as
+ * typed. The store keeps no identifier. */
+async function deviceKey(identifier: string): Promise<string> {
+  const trimmed = identifier.trim();
+  const at = trimmed.indexOf("@");
+  const address = at > 0 && at === trimmed.lastIndexOf("@") && trimmed.slice(at + 1).includes(".") && /^[\x21-\x7e]+$/.test(trimmed);
+  const form = address ? trimmed.toLowerCase() : identifier;
+  return b64(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(form)));
 }
 
 /** A token is renewed when it ends within this many seconds. */
@@ -337,7 +365,7 @@ export class AuthClient {
 
   /** The key of one kind of value in the store, for this server and mount, so that clients of two servers can share a
    * store. */
-  storageKey(kind: "session" | "identity"): string {
+  storageKey(kind: "session" | "identity" | "device"): string {
     return `auth-chad/${kind}/${this.origin}${this.mount}`;
   }
 
@@ -690,7 +718,7 @@ export class AuthClient {
    * browser may refuse a second prompt from one click. The first passkey of an account takes the `proof` of
    * {@link confirmByEmail} or {@link confirmWithProvider} with the action `add_passkey` instead, and a new session replaces
    * this one. Its answer has `recoveryKey` when the server's policy needs one: show it once. */
-  async addPasskey(names: { userName: string; displayName: string; proof?: EmailProof | ProviderProof }): Promise<{ recoveryKey?: string }> {
+  async addPasskey(names: { userName: string; displayName: string; proof?: ActionProof }): Promise<{ recoveryKey?: string }> {
     const options = await this.call<CreationOptions & { recovery_key?: boolean; namespace?: string }>("POST", "/passkeys/start", { user_name: names.userName, display_name: names.displayName }, proofHeaders(names.proof));
     const made = await this.passkeys.create(options);
     const body: Json = { ceremony: options.ceremony, credential: made.credential };
@@ -882,6 +910,83 @@ export class AuthClient {
     return this.call("POST", "/confirm/email", { connect_app: { request: ask.request, user_code: ask.userCode, scopes: ask.scopes } });
   }
 
+  // ---- passwords ----
+
+  /** Signs in with an identifier and a password, if the server has turned passwords on (not recommended: passkeys stay
+   * the default). A wrong password, an unknown identifier and an account that cannot sign in this way all answer
+   * `wrong_credentials`; too many tries answer `rate_limited`. A good sign-in gives this device a device token of the
+   * identifier, so that tries of others for the same identifier do not block it: a page keeps it in a cookie, and with
+   * the binding `dpop` the client keeps it in its store. */
+  async signInWithPassword(ask: { identifier: string; password: string }): Promise<Session> {
+    const tokens = this.binding === "dpop" ? await this.#deviceTokens() : {};
+    const key = await deviceKey(ask.identifier);
+    const body = { identifier: ask.identifier, password: ask.password, device_token: tokens[key] };
+    const opened = await this.publicCall<SessionBody>("POST", "/sign-in/password", body);
+    const token = opened.device_token;
+    if (token) {
+      const kept = Object.entries(tokens).filter(([other]) => other !== key).slice(-(DEVICE_TOKENS - 1));
+      await this.store.set(this.storageKey("device"), Object.fromEntries([...kept, [key, token]])).catch(() => undefined);
+    }
+    return this.adopt(opened);
+  }
+
+  /** Forgets the device token of `identifier` in the store, or every device token without one: the next sign-in with a
+   * password from here counts as one from a new device. A logout keeps them, because that is their purpose. With the
+   * binding `cookie` the browser keeps its `HttpOnly` cookie until it ends or the site data is cleared. */
+  async forgetDevice(identifier?: string): Promise<void> {
+    const place = this.storageKey("device");
+    if (identifier === undefined) {
+      await this.store.delete(place).catch(() => undefined);
+      return;
+    }
+    const key = await deviceKey(identifier);
+    const kept = Object.entries(await this.#deviceTokens()).filter(([other]) => other !== key);
+    await this.store.set(place, Object.fromEntries(kept)).catch(() => undefined);
+  }
+
+  async #deviceTokens(): Promise<Record<string, string>> {
+    const found = await this.store.get(this.storageKey("device")).catch(() => undefined);
+    if (typeof found !== "object" || found === null) return {};
+    return Object.fromEntries(Object.entries(found).filter((e): e is [string, string] => typeof e[1] === "string"));
+  }
+
+  /** A new account with a password, while the server lets new accounts choose one. A password that is too short, or
+   * that the application refuses, is `weak_password`. */
+  async signUpWithPassword(ask: { identifier?: string; displayName: string; password: string; invite?: string; tenant?: string; app?: unknown }): Promise<Session> {
+    const body = { identifier: ask.identifier, display_name: ask.displayName, password: ask.password, invite: ask.invite, tenant: ask.tenant, app: ask.app ?? null };
+    return this.adopt(await this.publicCall<SessionBody>("POST", "/signup/password", body));
+  }
+
+  /** The password confirms one named action of this session, for a person without a passkey. Send the answer with
+   * {@link proofHeaders}, or as the `proof` of a call that takes one. An account with a passkey gets `step_up_required`. */
+  async confirmWithPassword(action: string, password: string): Promise<PasswordProof> {
+    const got = await this.call<{ proof: string }>("POST", "/confirm/password", { action, password });
+    return { passwordProof: got.proof };
+  }
+
+  /** When the account's password was set and last changed, or `null` without one. */
+  async passwordStatus(): Promise<{ created: number; changed: number } | null> {
+    try {
+      return await this.call("GET", "/me/password");
+    } catch (e) {
+      if (e instanceof AuthError && e.code === "not_found") return null;
+      throw e;
+    }
+  }
+
+  /** Adds or changes the password. Needs a fresh login, or a `proof` of the action `set_password`, for example the
+   * current password with {@link confirmWithPassword}. The other sessions that a password opened end. */
+  async setPassword(password: string, proof?: ActionProof): Promise<void> {
+    await this.call("PUT", "/me/password", { password }, proofHeaders(proof));
+  }
+
+  /** Removes the password. Needs a fresh login, or a `proof` of the action `remove_password`. `last_sign_in`: it is the
+   * only way into the account. Every session that a password opened ends, this one too: then the client forgets it. */
+  async removePassword(proof?: ActionProof): Promise<void> {
+    const got = await this.call<{ session_ended: boolean }>("DELETE", "/me/password", undefined, proofHeaders(proof));
+    if (got.session_ended) await this.#forget();
+  }
+
   // ---- other providers ----
 
   /** Where the browser must go for a login at another provider: `location.assign(redirect)`. It comes back to the server's
@@ -930,13 +1035,13 @@ export class AuthClient {
   /** Links the login of `?purpose=link`, of a sign-in that the application refused, or the `identity` of a native app.
    * Needs a fresh login, or a `proof` of the action `link_identity`. `link` names a login that waited for a mail, as
    * {@link waitingLogin} showed it. */
-  async linkExternal(ask: { identity?: string; proof?: EmailProof | ProviderProof; link?: string } = {}): Promise<void> {
+  async linkExternal(ask: { identity?: string; proof?: ActionProof; link?: string } = {}): Promise<void> {
     await this.call("POST", "/external/link", { identity: ask.identity, link: ask.link }, proofHeaders(ask.proof));
   }
 
   /** Needs a fresh login, or a `proof` of the action `unlink_identity`. `last_sign_in`: it is the only way into the
    * account. The sessions that it opened end. */
-  async unlinkExternal(issuer: string, subject: string, proof?: EmailProof | ProviderProof): Promise<void> {
+  async unlinkExternal(issuer: string, subject: string, proof?: ActionProof): Promise<void> {
     await this.call("POST", "/external/unlink", { issuer, subject }, proofHeaders(proof));
   }
 
@@ -971,7 +1076,7 @@ export class AuthClient {
   /** Deletes the account. `confirm` is the identifier as the person typed it, or `delete` for an account without one.
    * Needs a fresh login, or the `proof` of {@link confirmByEmail} or {@link confirmWithProvider} with the action
    * `delete_account` if the server accepts it. A login at the provider also lets the server revoke its permission there. */
-  async deleteAccount(confirm: string, app?: unknown, proof?: EmailProof | ProviderProof): Promise<void> {
+  async deleteAccount(confirm: string, app?: unknown, proof?: ActionProof): Promise<void> {
     await this.call("POST", "/me/delete", { confirm, app: app ?? null }, proofHeaders(proof));
     await this.#forget();
   }
@@ -1000,7 +1105,7 @@ export class AuthClient {
 
   /** Creates an API key. Its secret is in the answer once: show it, and keep it nowhere. Needs a fresh login, or the
    * `proof` of {@link apiKeyAction} with the same details, if the application accepts it. */
-  newApiKey(ask: { name: string; scopes: string[]; days: number }, proof?: EmailProof | ProviderProof): Promise<Json> {
+  newApiKey(ask: { name: string; scopes: string[]; days: number }, proof?: ActionProof): Promise<Json> {
     return this.call("POST", "/keys", { name: ask.name, scopes: ask.scopes, lifetime: ask.days * 86400 }, proofHeaders(proof));
   }
 

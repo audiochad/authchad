@@ -415,6 +415,22 @@ table! {
     }
 }
 
+table! {
+    /// The password of an account (spec 22), with the optional table feature `passwords`. One row for each account at most.
+    Password = "passwords", unique(), index(scheme) {
+        key { user: UserId }
+        /// `argon2id`: the profile, with the pepper `pepper`. `imported-argon2`: an Argon2 hash of another system, without
+        /// a pepper, until the next sign-in rehashes it.
+        scheme: String,
+        /// The PHC string.
+        hash: String,
+        /// The name of the pepper ([`crate::Keys::password_pepper_id`]). `None` for an imported hash.
+        pepper: Option<String>,
+        created: UnixTime,
+        changed: UnixTime,
+    }
+}
+
 /// The tables that every database has.
 pub const CORE: &[&Table] = &[
     User::TABLE,
@@ -466,4 +482,5 @@ pub const TABLES: &[&Table] = &[
     TenantRow::TABLE,
     Membership::TABLE,
     Place::TABLE,
+    Password::TABLE,
 ];

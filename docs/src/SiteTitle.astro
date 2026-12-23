@@ -4,7 +4,7 @@ const current = process.env.DOCS_REF || 'main';
 const versions = process.env.DOCS_VERSIONS
   ? JSON.parse(process.env.DOCS_VERSIONS)
   : import.meta.env.DEV
-    ? [{ version: 'main', path: '/' }, { version: 'v0.11.1', path: '/' }]
+    ? [{ version: 'main', path: '/' }, { version: 'v0.12.0', path: '/' }]
     : [];
 ---
 <SiteTitle><slot /></SiteTitle>

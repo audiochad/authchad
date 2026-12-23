@@ -232,6 +232,7 @@ async fn enter<A: Service>(
         expires_in: opened.expires_in,
         envelope: None,
         link: None,
+        device_token: None,
     };
     let mut res = Json(body).into_response();
     if let Some(value) = cookie {

@@ -634,8 +634,8 @@ struct DecideBody {
 }
 
 impl DecideBody {
-    fn choice<'a>(&self, scopes: Option<&'a [&'a str]>, caller: &'a Caller) -> Result<Choice<'a>> {
-        Ok(if self.allow { Choice::Allow { scopes, proof: caller.action_proof()? } } else { Choice::Deny })
+    async fn choice<'a>(&self, scopes: Option<&'a [&'a str]>, caller: &'a Caller) -> Result<Choice<'a>> {
+        Ok(if self.allow { Choice::Allow { scopes, proof: caller.action_proof().await? } } else { Choice::Deny })
     }
 
     fn scopes(&self) -> Option<Vec<&str>> {
@@ -653,7 +653,7 @@ async fn decide<A: Service>(
 ) -> core::result::Result<Json<Value>, Refusal> {
     let p = auth.auth();
     let scopes = b.scopes();
-    let choice = b.choice(scopes.as_deref(), &caller)?;
+    let choice = b.choice(scopes.as_deref(), &caller).await?;
     let ctx = seen.ctx(&p, Tenant::ROOT);
     let d = provider::decide(&ctx, p.store, &mut p.draws(), p.provider, &who.0, &id, choice).await?;
     match &d.out.granted {
@@ -719,7 +719,7 @@ async fn device_decide<A: Service>(
     let p = auth.auth();
     per_user(&p, &who).await?;
     let scopes = b.scopes();
-    let choice = b.choice(scopes.as_deref(), &caller)?;
+    let choice = b.choice(scopes.as_deref(), &caller).await?;
     let ctx = seen.ctx(&p, Tenant::ROOT);
     for _ in 0..DECISIONS {
         let made = provider::device_decide(&ctx, p.store, &mut p.draws(), p.provider, &who.0, &code, choice).await?;

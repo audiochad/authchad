@@ -74,6 +74,11 @@ codes! {
     NotReady => "not_ready",
     /// The data of this tenant or user moves now. Try again soon.
     Moving => "moving",
+    /// The identifier or the password is wrong, or the account cannot sign in with a password. Deliberately one code.
+    WrongCredentials => "wrong_credentials",
+    /// A new password is too short, or the application refused it, for example because it is in a list of breached
+    /// passwords.
+    WeakPassword => "weak_password",
     Backend => "unavailable",
 }
 

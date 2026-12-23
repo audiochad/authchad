@@ -270,6 +270,10 @@ impl Hooks<SeaOrmStore> for Accounts {
                 let change = if added { "can now open" } else { "cannot open any more" };
                 (to, "The ways into your account changed", format!("A login at {issuer} {change} your account."))
             }
+            Mail::Password { to, change } => {
+                let text = format!("The password of your account was {change}. If you did not do this, reset it.");
+                (to, "Your password changed", text)
+            }
             Mail::App { kind: auth_chad_loco::tasks::INVITE_MAIL, to, data } => {
                 let link = format!("http://localhost:5150/signup?invite={data}");
                 (to, "You are invited", format!("Make your account with a passkey: {link}"))
@@ -295,6 +299,7 @@ fn confirmed_text(action: &str, about: Option<About<'_>>) -> Option<String> {
         }
         ("delete_account", None) => "delete your account".into(),
         ("add_passkey", None) => "add a passkey to your account".into(),
+        ("approve_report", None) => "approve the report".into(),
         _ => return None,
     })
 }

@@ -43,6 +43,7 @@ The handler specifies who can reach it. The hook supplies the team’s invitatio
 | `Transport` | Nothing with SMTP; implement it for another mail service | `smtp::Smtp` (feature `smtp`) |
 | `Columns` | Declare with `member_columns!` for your membership columns | `()` |
 | `Http`, `Passkeys` | Implement them only in a client on a new platform | `browser::Fetch`, `browser::Passkey` |
+| `Hasher` | Nothing, except in tests, with the `password` feature: it runs Argon2 on a blocking thread | `Argon2id` |
 | `Service` | Nothing: `Auth` implements it | — |
 | `Row`, `Field`, `Worker` | Nothing: used inside the library | — |
 
@@ -85,6 +86,7 @@ impl Hooks<SqliteStore> for Rules {
 | Devices | `may_request_device`, `may_approve`, `device_kind`, `commit_approve`, `commit_revoke`, `commit_rename` | Which devices, who approves, your rows |
 | Email identity | `commit_identifier`, `open_invite_data` | Your rows for a new address |
 | Email links | `may_join`, `commit_sign_in` | Which new addresses get a mail, your row of a person who signed in |
+| Passwords | `password_allowed` | Refuse a new password, for example a breached one |
 | Account | `commit_delete`, `export_data` | Your rows of a deleted account, refusals (last admin, only owner), your part of an export |
 | Recovery | `commit_recovery`, `commit_undo`, `may_recover`, `verified_address`, `find_account` | Notices, your clean-up |
 | Notices | `notice_address` | The address of a user for notices such as a passkey change, or none. The default is the identifier with email identity |
@@ -107,13 +109,13 @@ impl Hooks<SqliteStore> for Rules {
 | `FirstParty` | A session of your own client, or a user device | `unauthenticated` |
 | `InPerson` | The user in person: not a machine, not someone who views as the user | `forbidden` |
 | `FreshLogin<SECS>` | A passkey use in the last `SECS` seconds | `step_up_required` |
-| `Confirmed<A, SECS>` | The same, or the code of a mail or a new login at a provider for the action `A`, from a person without a passkey. `A` implements `Action`, which has the action's `NAME` | `step_up_required`, `wrong_code` |
+| `Confirmed<A, SECS>` | The same, or the code of a mail, a password proof or a new login at a provider for the action `A`, from a person without a passkey. `A` implements `Action`, which has the action's `NAME`. It commits the proof's single-use mark before the handler runs | `step_up_required`, `wrong_code` |
 | `ConnectedApp` | A token of an app that the user allowed, for this API. Check its scopes | `unauthenticated`, `forbidden` |
 | `ApiKey` | An API key (only if turned on) | `unauthenticated` |
 | `Here` | The tenant of the request (the root tenant outside one) | — |
 | `Member<C>` | A membership in the request's tenant, with your columns | `not_found` |
 | `At<P>` | The place of the request's tenant or user | `503` `not_ready` or `moving` |
-| `Caller` | The result of the layer's check, for your own extractors and middleware. Also an extractor. `action_proof()` gives a proof without a passkey of the request, for a flow that checks its action | — |
+| `Caller` | The result of the layer's check, for your own extractors and middleware. Also an extractor. `action_proof().await` gives a proof without a passkey of the request, for a flow that checks its action, and uses it up, as `confirmed::<SECS>(action).await` does | — |
 
 ```rust
 use auth_chad::axum::{Caller, Refused};

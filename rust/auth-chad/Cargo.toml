@@ -24,6 +24,9 @@ oidc = ["dep:auth-chad-oidc"]
 oidc-http = ["oidc", "dep:auth-chad-oidc-http"]
 e2ee = ["passkey", "dep:auth-chad-e2ee", "auth-chad-axum?/e2ee", "auth-chad-client?/e2ee"]
 email = ["recovery", "dep:auth-chad-email"]
+# Sign-in with a password: Argon2id with a pepper. Off by default, and not in `axum`: it brings in `argon2` and
+# `unicode-normalization`. The configuration must turn it on too (`Config::with_password_sign_in`).
+password = ["session", "dep:auth-chad-password", "auth-chad-axum?/password"]
 account = ["dep:auth-chad-account"]
 client = ["dep:auth-chad-client"]
 sqlite = ["dep:auth-chad-sqlite"]
@@ -48,6 +51,7 @@ auth-chad-mail = { workspace = true, optional = true }
 auth-chad-oidc = { workspace = true, optional = true }
 auth-chad-oidc-http = { workspace = true, optional = true }
 auth-chad-passkey = { workspace = true, optional = true }
+auth-chad-password = { workspace = true, optional = true }
 auth-chad-place = { workspace = true, optional = true }
 auth-chad-postgres = { workspace = true, optional = true }
 auth-chad-provider = { workspace = true, optional = true }

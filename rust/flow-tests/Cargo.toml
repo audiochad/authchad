@@ -27,6 +27,7 @@ auth-chad-email.workspace = true
 auth-chad-jose.workspace = true
 auth-chad-keys = { workspace = true, features = ["rs256-sign"] }
 auth-chad-oidc.workspace = true
+auth-chad-password.workspace = true
 auth-chad-provider.workspace = true
 auth-chad-sqlite.workspace = true
 auth-chad-tenant.workspace = true

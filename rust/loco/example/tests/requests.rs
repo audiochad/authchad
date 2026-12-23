@@ -44,8 +44,23 @@ struct Answer {
 
 impl Site {
     async fn call(&self, method: &str, path: &str, cookie: &str, body: Value) -> Answer {
+        self.call_with(method, path, cookie, None, body).await
+    }
+
+    /// [`Site::call`] with one more header, such as a proof.
+    async fn call_with(
+        &self,
+        method: &str,
+        path: &str,
+        cookie: &str,
+        header: Option<(&'static str, &str)>,
+        body: Value,
+    ) -> Answer {
         let mut req = self.server.method(method.parse().unwrap(), path);
         req = req.add_header("origin", ORIGIN).add_header("sec-fetch-site", "same-origin");
+        if let Some((name, value)) = header {
+            req = req.add_header(name, value);
+        }
         if !cookie.is_empty() {
             req = req.add_header("cookie", cookie);
         }
@@ -301,6 +316,27 @@ fn an_account_with_a_password_moves_to_a_passkey() {
         assert_eq!(s.call("POST", "/api/legacy/start", "", ask("correct horse")).await.status, 401);
         let open = s.call("POST", "/auth/signup/start", "", json!({ "display_name": "x", "invite": "made up" })).await;
         assert!(!open.status.is_success());
+        let bare = users::ActiveModel {
+            name: Set("Bare".into()),
+            email: Set(Some("bare@example.com".into())),
+            password_hash: Set(None),
+            ..Default::default()
+        };
+        bare.insert(&ctx.db).await.unwrap();
+        for email in ["bare@example.com", "nobody@example.com"] {
+            let ask = json!({ "email": email, "password": "correct horse" });
+            assert_eq!(s.call("POST", "/api/legacy/start", "", ask).await.status, 401, "{email}: one answer, one hash");
+        }
+        let long: String = std::iter::repeat_n('a', 257).collect();
+        let long = json!({ "email": "long@example.com", "password": long });
+        for _ in 0..=auth_chad::password::PER_IDENTIFIER_PER_HOUR {
+            assert_eq!(s.call("POST", "/api/legacy/start", "", long.clone()).await.status, 400, "before any count");
+        }
+        let many = json!({ "email": "many@example.com", "password": "guess" });
+        for _ in 0..auth_chad::password::PER_IDENTIFIER_PER_HOUR {
+            assert_eq!(s.call("POST", "/api/legacy/start", "", many.clone()).await.status, 401);
+        }
+        assert_eq!(s.call("POST", "/api/legacy/start", "", many).await.status, 429, "counted before the hash");
     });
 }
 
@@ -575,6 +611,73 @@ fn suites_counts_without_rows() {
         let after = suites(&ctx, &vars(&[])).await.unwrap();
         assert_eq!(after, "envelopes_x25519\t0\ndevice_requests_x25519\t0\nrecovery_keys_ed25519_only\t1\n");
         task(&ctx, "auth_chad:suites", &[]).await.unwrap();
+    });
+}
+
+/// Signs in by mail as a person with a row, and without a passkey. Answers the cookie.
+async fn by_mail(s: &Site, ctx: &AppContext, name: &str, address: &str) -> String {
+    let row = users::ActiveModel { name: Set(name.into()), email: Set(Some(address.into())), ..Default::default() };
+    row.insert(&ctx.db).await.unwrap();
+    let asked = s.call("POST", "/auth/sign-in/email", "", json!({ "address": address })).await;
+    assert_eq!(asked.status, StatusCode::OK, "{}", asked.body);
+    let mail = delivered(ctx, "Or type ").await;
+    let body = json!({ "state": asked.body["state"], "code": mail.get(..8).unwrap() });
+    let signed_in = s.call("POST", "/auth/sign-in/email/finish", "", body).await;
+    assert_eq!(signed_in.status, StatusCode::OK, "{}", signed_in.body);
+    signed_in.cookie.unwrap()
+}
+
+/// Runs `auth_work` until a mail has `before`, and answers its text after `before`.
+async fn delivered(ctx: &AppContext, before: &str) -> String {
+    let mut tasks = loco_rs::task::Tasks::default();
+    <App as loco_rs::app::Hooks>::register_tasks(&mut tasks);
+    for _ in 0..200 {
+        tasks.run(ctx, "auth_work", &loco_rs::task::Vars::default()).await.unwrap();
+        let messages = ctx.mailer.as_ref().unwrap().deliveries().messages;
+        if let Some((_, after)) = messages.last().and_then(|m| m.split_once(before)) {
+            return after.to_owned();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    unreachable!("no mail with {before:?}");
+}
+
+/// The value of the header `email-proof` for `action`.
+async fn emailed_proof(s: &Site, ctx: &AppContext, cookie: &str, action: &str) -> String {
+    let asked = s.call("POST", "/auth/confirm/email", cookie, json!({ "action": action })).await;
+    assert_eq!(asked.status, StatusCode::OK, "{}", asked.body);
+    let mail = delivered(ctx, "Type ").await;
+    let code = mail.split(' ').next().unwrap();
+    format!("{}:{code}", asked.body["state"].as_str().unwrap())
+}
+
+#[test]
+fn a_path_without_a_route_uses_up_no_proof() {
+    with_app(|s, ctx| async move {
+        let cookie = by_mail(&s, &ctx, "Jane", "jane@example.com").await;
+        let proof = emailed_proof(&s, &ctx, &cookie, "approve_report").await;
+        let header = Some(("email-proof", proof.as_str()));
+        for path in ["/nowhere", "/approve/more", "/api/nowhere", "/auth/nowhere"] {
+            let missed = s.call_with("POST", path, &cookie, header, Value::Null).await;
+            assert_eq!(missed.status, StatusCode::NOT_FOUND, "{path}");
+        }
+        let plain = s.call_with("GET", "/secret", &cookie, header, Value::Null).await;
+        assert_eq!(plain.body, "hello Jane", "a route that takes no proof");
+        let done = s.call_with("POST", "/approve", &cookie, header, Value::Null).await;
+        assert_eq!(done.status, StatusCode::OK, "still unused: {}", done.body);
+        let again = s.call_with("POST", "/approve", &cookie, header, Value::Null).await;
+        assert_eq!((again.status, &again.body["error"]), (StatusCode::BAD_REQUEST, &json!("ceremony_invalid")));
+
+        let proof = emailed_proof(&s, &ctx, &cookie, "approve_report").await;
+        let header = Some(("email-proof", proof.as_str()));
+        let (a, b) = tokio::join!(
+            s.call_with("POST", "/approve", &cookie, header, Value::Null),
+            s.call_with("POST", "/approve", &cookie, header, Value::Null)
+        );
+        let mut got = [a.status, b.status];
+        got.sort();
+        assert_eq!(got[0], StatusCode::OK, "two at once: one uses it");
+        assert!([StatusCode::BAD_REQUEST, StatusCode::CONFLICT].contains(&got[1]), "the other is refused: {got:?}");
     });
 }
 

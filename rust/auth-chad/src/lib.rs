@@ -19,6 +19,7 @@
 //! | `e2ee` | Identity keys that the server cannot read. With `axum`: `with_e2ee`. With `client`: the identity key flows and sealing it to a user device (HPKE) |
 //! | `account` | Deleting and exporting an account, disabling it |
 //! | `email` | Email addresses as identifiers, emailed codes |
+//! | `password` | Sign-in with a password, as an opt-in, and the check of old password hashes. Not recommended. With `axum`: its routes |
 //! | `mail` | Branded mail from templates, for the outbox |
 //! | `smtp` | `mail`, and an SMTP sender with TLS |
 //! | `sqlite`, `postgres`, `sea-orm` | Storage |
@@ -57,6 +58,8 @@ pub use auth_chad_oidc as oidc;
 pub use auth_chad_oidc_http as oidc_http;
 #[cfg(feature = "passkey")]
 pub use auth_chad_passkey as passkey;
+#[cfg(feature = "password")]
+pub use auth_chad_password as password;
 #[cfg(feature = "place")]
 pub use auth_chad_place as place;
 #[cfg(feature = "postgres")]

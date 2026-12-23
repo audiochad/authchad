@@ -16,6 +16,8 @@ text_enum! {
         External => "external",
         // A session of the login that the application had before.
         CarriedOver => "carried_over",
+        // An identifier and a password (spec 22).
+        Password => "password",
     }
 }
 
@@ -46,6 +48,7 @@ pub enum WithoutPasskey<'a> {
     CarriedOver {
         ends: UnixTime,
     },
+    Password,
 }
 
 /// The end of a session with [`Method::CarriedOver`], from its `credential`. No other end is stored for it.
@@ -56,7 +59,7 @@ pub fn carried_end(credential: &[u8]) -> Option<UnixTime> {
 impl WithoutPasskey<'_> {
     pub(crate) fn credential(self) -> Vec<u8> {
         match self {
-            Self::EmailLink => Vec::new(),
+            Self::EmailLink | Self::Password => Vec::new(),
             Self::External { issuer, subject } => external_credential(issuer, subject),
             Self::CarriedOver { ends } => ends.0.to_be_bytes().to_vec(),
         }
@@ -69,6 +72,7 @@ impl From<WithoutPasskey<'_>> for Method {
             WithoutPasskey::EmailLink => Self::EmailLink,
             WithoutPasskey::External { .. } => Self::External,
             WithoutPasskey::CarriedOver { .. } => Self::CarriedOver,
+            WithoutPasskey::Password => Self::Password,
         }
     }
 }
@@ -81,7 +85,7 @@ mod tests {
 
     #[test]
     fn an_unknown_or_empty_method_is_no_method() {
-        for known in [Method::Passkey, Method::EmailLink, Method::External, Method::CarriedOver] {
+        for known in [Method::Passkey, Method::EmailLink, Method::External, Method::CarriedOver, Method::Password] {
             assert_eq!(Method::load(known.store()), Ok(known));
         }
         for unknown in ["", "later", "Passkey"] {

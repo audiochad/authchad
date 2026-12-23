@@ -16,6 +16,8 @@ mod error;
 mod external;
 mod extract;
 mod oauth;
+#[cfg(feature = "password")]
+mod password;
 mod place;
 mod recover;
 mod routes;
@@ -53,8 +55,17 @@ pub use extract::{
     Action, ApiKey, Caller, Confirmation, Confirmed, ConnectedApp, FirstParty, FreshLogin, InPerson, authenticate,
     header_ip,
 };
+#[cfg(feature = "password")]
+pub use password::{RemovePassword, SetPassword, WAIT as PASSWORD_WAIT};
 pub use place::{At, NoPlaces, PlaceBy, Placement, run_places};
 pub use tenant::{Here, Member, Tenancy};
+
+#[cfg(feature = "password")]
+type Passwords = password::Passwords;
+/// Without the feature `password` there is no hasher.
+#[cfg(not(feature = "password"))]
+#[derive(Debug)]
+enum Passwords {}
 
 /// A new API key, for [`Hooks::commit_api_key`]. The secret is not here.
 #[derive(Clone, Copy, Debug)]
@@ -94,6 +105,13 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
     /// is the one that the invite names, if it names one.
     fn valid_names(&self, _identifier: Option<&str>, _display_name: &str) -> bool {
         true
+    }
+
+    /// May a person choose this new password (spec 22)? `password` is in NFKC and long enough. For example check it
+    /// against a list of breached passwords: the library ships none. `false` answers `weak_password`. `identifier` is the
+    /// account's, if known. Never store or log the password.
+    fn password_allowed(&self, _identifier: Option<&str>, _password: &str) -> impl Future<Output = bool> + Send {
+        async { true }
     }
 
     /// The data of a new invite, from what the person who invites asked for. `None` refuses it. The default stores what
@@ -529,6 +547,7 @@ pub struct Auth<S, H = NoHooks, C = SystemClock, D = OsDraws, M = (), P = NoPlac
     pub(crate) proxies: u8,
     pub(crate) ip_header: Option<axum::http::HeaderName>,
     pub(crate) e2ee: bool,
+    pub(crate) passwords: Option<Arc<Passwords>>,
     pub(crate) email: Option<EmailIdentity>,
     pub(crate) deletion: Deletion,
     pub(crate) export: Export,
@@ -551,6 +570,13 @@ impl<S: Store> Auth<S> {
     /// sessions.
     pub fn new(config: Config, master: &[u8; 32], store: S) -> Result<Self, Error> {
         let keys = Keys::new(master, &config.namespace)?;
+        #[cfg(feature = "password")]
+        let passwords = match config.passwords() {
+            Some(settings) => Some(Arc::new(Passwords::new(&keys, &settings)?)),
+            None => None,
+        };
+        #[cfg(not(feature = "password"))]
+        let passwords = None;
         let secure = config.origins.iter().any(|o| o.starts_with("https://"));
         let paths = Paths {
             mount: "/auth".into(),
@@ -577,6 +603,7 @@ impl<S: Store> Auth<S> {
             proxies: 0,
             ip_header: None,
             e2ee: false,
+            passwords,
             email: None,
             deletion: Deletion::Off,
             export: Export::Off,
@@ -608,6 +635,7 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             proxies: self.proxies,
             ip_header: self.ip_header,
             e2ee: self.e2ee,
+            passwords: self.passwords,
             email: self.email,
             deletion: self.deletion,
             export: self.export,
@@ -638,6 +666,7 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             proxies: self.proxies,
             ip_header: self.ip_header,
             e2ee: self.e2ee,
+            passwords: self.passwords,
             email: self.email,
             deletion: self.deletion,
             export: self.export,
@@ -668,6 +697,7 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             proxies: self.proxies,
             ip_header: self.ip_header,
             e2ee: self.e2ee,
+            passwords: self.passwords,
             email: self.email,
             deletion: self.deletion,
             export: self.export,
@@ -699,6 +729,7 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             proxies: self.proxies,
             ip_header: self.ip_header,
             e2ee: self.e2ee,
+            passwords: self.passwords,
             email: self.email,
             deletion: self.deletion,
             export: self.export,
@@ -789,9 +820,56 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
     #[must_use]
     pub fn with_e2ee(mut self) -> Self {
         self.e2ee = true;
+        self.config.password_sign_in = None;
+        self.passwords = None;
         self.config.email_links = None;
         self.config.carry_over = false;
         self.config.provider_sign_in.clear();
+        self
+    }
+
+    /// The master keys that were current before `master`: a password hash with the pepper of one still verifies, and the
+    /// next good sign-in rehashes it with the current pepper. Needs the `password` feature.
+    #[cfg(feature = "password")]
+    pub fn with_previous_masters(mut self, masters: &[[u8; 32]]) -> Result<Self, Error> {
+        for master in masters {
+            let keys = Keys::new(master, &self.config.namespace)?;
+            self.passwords = self.passwords.map(|p| Arc::new(Arc::unwrap_or_clone(p).with_previous(&keys)));
+        }
+        Ok(self)
+    }
+
+    /// The imported password hashes that the table still has: one sample PHC string for each distinct set of parameters
+    /// (spec 22). Every sign-in with a password then runs one Argon2 more for each, so that the time does not show which
+    /// accounts are imported. Remove them when `auth_chad_password::import::imported_remaining` is 0. A sample that is no
+    /// Argon2 PHC string is `invalid_request`. Needs the `password` feature.
+    #[cfg(feature = "password")]
+    pub fn with_password_imports(mut self, samples: &[&str]) -> Result<Self, Error> {
+        if let Some(p) = self.passwords.take() {
+            self.passwords = Some(Arc::new(Arc::unwrap_or_clone(p).with_imports(samples)?));
+        }
+        Ok(self)
+    }
+
+    /// Older costs of the password profile that the table still has, after a raise of `memory_kib` or `passes` (spec 22):
+    /// one call for each set. Every sign-in with a password then runs one Argon2id more for each, so that the time does not
+    /// show which accounts did not sign in since. Declare every older set until
+    /// `auth_chad_password::import::older_costs_remaining` is 0. Needs the `password` feature.
+    #[cfg(feature = "password")]
+    pub fn with_previous_password_costs(mut self, memory_kib: u32, passes: u32) -> Result<Self, Error> {
+        if let Some(p) = self.passwords.take() {
+            self.passwords = Some(Arc::new(Arc::unwrap_or_clone(p).with_previous_costs(memory_kib, passes)?));
+        }
+        Ok(self)
+    }
+
+    /// How many password hashes run at once, at least 1. The default is the processors of the machine, at most 8. Each
+    /// takes the memory of the profile, 19 MiB by default, and more with imports and older costs. Needs the `password`
+    /// feature.
+    #[cfg(feature = "password")]
+    #[must_use]
+    pub fn with_password_hashes(mut self, at_once: usize) -> Self {
+        self.passwords = self.passwords.map(|p| Arc::new(Arc::unwrap_or_clone(p).with_slots(at_once)));
         self
     }
 
@@ -898,7 +976,8 @@ impl std::error::Error for TablesMissing {}
 pub fn features<A: Service>(auth: &A) -> Vec<Feature> {
     let tenants = (*auth.auth().tenancy != Tenancy::None).then_some(Feature::Tenants);
     let places = A::Placement::BY.map(|_| Feature::Places);
-    tenants.into_iter().chain(places).collect()
+    let passwords = auth.auth().config.passwords().map(|_| Feature::Passwords);
+    tenants.into_iter().chain(places).chain(passwords).collect()
 }
 
 /// Fails when the database does not have the tables of a feature that the configuration uses. Call it at start.
@@ -940,6 +1019,8 @@ pub struct Parts<'a, T: Service + ?Sized> {
     pub(crate) proxies: u8,
     pub(crate) ip_header: Option<&'a axum::http::HeaderName>,
     pub(crate) e2ee: bool,
+    #[cfg_attr(not(feature = "password"), allow(dead_code))]
+    pub(crate) passwords: Option<&'a Arc<Passwords>>,
     pub(crate) email: Option<&'a EmailIdentity>,
     pub(crate) deletion: Deletion,
     pub(crate) export: Export,
@@ -995,6 +1076,7 @@ where
             proxies: self.proxies,
             ip_header: self.ip_header.as_ref(),
             e2ee: self.e2ee,
+            passwords: self.passwords.as_ref(),
             email: self.email.as_ref(),
             deletion: self.deletion,
             export: self.export,
@@ -1120,7 +1202,8 @@ where
         oauth::router(Arc::clone(self))
     }
 
-    /// Adds [`authenticate`] to the routes that `router` has now. Their handlers can use the extractors.
+    /// Adds [`authenticate`] to `router`. Its handlers can use the extractors. A request to a path without a route uses up
+    /// no proof: only an extractor that takes it, such as [`Confirmed`], commits its single-use mark.
     pub fn layer<T: Clone + Send + Sync + 'static>(self: &Arc<Self>, router: axum::Router<T>) -> axum::Router<T> {
         router.layer(axum::middleware::from_fn_with_state(Arc::clone(self), authenticate::<Self>))
     }

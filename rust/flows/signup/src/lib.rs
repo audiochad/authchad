@@ -12,7 +12,8 @@ use auth_chad_core::row::{Field, Row};
 use auth_chad_core::rows::{ExternalIdentity, Invite, MemberState, Membership, User};
 use auth_chad_core::store::Query;
 use auth_chad_core::{
-    Code, Ctx, Decision, Draws, Error, Proved, Reader, SignupMode, Stored, Tenant, UnixTime, UserId, Write, token_hash,
+    Code, Ctx, Decision, Draws, Error, Method, Proved, Reader, SignupMode, Stored, Tenant, UnixTime, UserId,
+    WithoutPasskey, Write, token_hash,
 };
 use auth_chad_passkey::{CreationOptions, Names, NewCredential, check_new, creation_options};
 use auth_chad_recovery::Verifier;
@@ -304,4 +305,105 @@ pub async fn finish(
     }
     writes.push(Write::insert(ctx.event(draws, Some(user.id), "signup")));
     Ok(Decision { out: Created { user, display_name: data.display_name, proved, invite: used }, writes })
+}
+
+/// The permission of a signup without a passkey, and the invite that gives it.
+struct Allowed {
+    found: Option<Stored<Invite>>,
+    fixed: Option<String>,
+}
+
+async fn allowed(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    permission: Permission<'_>,
+    identifier: Option<&str>,
+    display_name: &str,
+) -> Result<Allowed, Error> {
+    let (mode, hash) = match permission {
+        Permission::Open => (SignupMode::Open, None),
+        Permission::App => (SignupMode::App, None),
+        Permission::Invite(token) => (SignupMode::Invite, Some(token_hash(token))),
+        Permission::External { .. } => return Err(Code::InvalidRequest.into()),
+    };
+    if !ctx.config.policy.allows(mode) || (ctx.tenant != Tenant::ROOT && hash.is_none()) {
+        return Err(Code::SignupClosed.into());
+    }
+    if !text_ok(display_name, MAX_NAME * 4) || identifier.is_some_and(|i| !text_ok(i, MAX_IDENTIFIER)) {
+        return Err(Code::InvalidRequest.into());
+    }
+    let found = match hash {
+        Some(hash) => Some(as_written(ctx, reader, hash).await?),
+        None => None,
+    };
+    let fixed = found.as_ref().and_then(|i| i.row.identifier.clone());
+    let form = |i: &str| ctx.config.identifier(i);
+    if let (Some(a), Some(b)) = (fixed.as_deref(), identifier)
+        && form(a) != form(b)
+    {
+        return Err(Code::Forbidden.into());
+    }
+    if ctx.config.email_identity && fixed.is_none() {
+        return Err(Code::SignupClosed.into());
+    }
+    if fixed.is_none() && identifier.is_none() {
+        return Err(Code::InvalidRequest.into());
+    }
+    Ok(Allowed { found, fixed })
+}
+
+/// The checks of [`without_passkey`] before its work: the policy, the tenant, the names and the invite. It writes nothing,
+/// and [`without_passkey`] checks again. A method with costly work, such as a password hash, runs it only after this check.
+/// A taken identifier is found only by [`without_passkey`].
+pub async fn may_sign_up_without_passkey(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    permission: Permission<'_>,
+    identifier: Option<&str>,
+    display_name: &str,
+) -> Result<(), Error> {
+    allowed(ctx, reader, permission, identifier, display_name).await.map(|_| ())
+}
+
+/// Creates a user without a passkey, for a method that opens a session at once, such as a password (spec 22). The same
+/// rules as [`start`] and [`finish`]: the policy allows the mode of `permission`, an invite of the tenant in a tenant, the
+/// identifier that an invite names, and a free identifier. `identifier` is required. With email identity, only an invite
+/// that names the identifier gives the permission: nobody proved the address otherwise. A login at another provider is
+/// `invalid_request`: it has its own signup. The policy `recovery_key_required` does not apply, as for the other methods
+/// without a passkey. Add the credential, a session and the application's rows to the same commit.
+pub async fn without_passkey(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    permission: Permission<'_>,
+    identifier: Option<&str>,
+    display_name: &str,
+    method: WithoutPasskey<'_>,
+) -> Result<Decision<Created>, Error> {
+    let Allowed { found, fixed } = allowed(ctx, reader, permission, identifier, display_name).await?;
+    let form = |i: &str| ctx.config.identifier(i);
+    let text = fixed.as_deref().or(identifier).ok_or(Code::InvalidRequest)?;
+    free(ctx, reader, text).await?;
+    let user = User {
+        id: UserId(draws.bytes("user")),
+        identifier: Some(form(text)),
+        created: ctx.now,
+        disabled: false,
+        hold_until: None,
+        recovered_at: None,
+    };
+    let mut writes = Vec::from([Write::insert(user.clone())]);
+    let mut proved = Proved::without_passkey(user.id, method);
+    if let Some(found) = &found {
+        writes.push(found.delete());
+    }
+    if ctx.tenant != Tenant::ROOT {
+        writes.push(Write::insert(Membership { tenant: ctx.tenant, user: user.id, state: MemberState::Active }));
+        proved = proved.with_membership(ctx.tenant);
+    }
+    let mut event = ctx.event(draws, Some(user.id), "signup");
+    event.target = Some(Method::from(method).as_str().into());
+    writes.push(Write::insert(event));
+    let invite = found.map(|f| f.row);
+    Ok(Decision { out: Created { user, display_name: display_name.into(), proved, invite }, writes })
 }
