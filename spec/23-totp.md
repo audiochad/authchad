@@ -141,7 +141,7 @@ code.
 | Kind | Data |
 |---|---|
 | `totp_changed` | `added` or `removed`. No link, no secret |
-| `totp_failed` | None. "Someone entered your password, but not the code. Change your password." No link. At most one an hour for an account |
+| `totp_failed` | None. "Your password was entered, then wrong codes. If this was not you, change your password." Also after the person's own typos, so the text does not say that someone else did it. No link. At most one an hour for an account |
 
 ## Storage
 

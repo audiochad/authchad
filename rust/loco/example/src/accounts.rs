@@ -284,7 +284,7 @@ impl Hooks<SeaOrmStore> for Accounts {
             Mail::TotpFailed { to } => (
                 to,
                 "Someone has your password",
-                "Someone entered your password, but not the code. Change your password.".into(),
+                "Your password was entered, then wrong codes. If this was not you, change your password.".into(),
             ),
             Mail::App { kind: auth_chad_loco::tasks::INVITE_MAIL, to, data } => {
                 let link = format!("http://localhost:5150/signup?invite={data}");

@@ -88,8 +88,9 @@ the next code. Of two uses of one code at once, the server decides the second ag
 
 When the 3rd code of a state is wrong too, the server queues `Mail::TotpFailed`: somebody typed the right password but
 not the code. So does a wrong code that fills the count of the account (5 an hour), so a client that sends 2 codes for
-each state still warns. At most one goes to an account in an hour. Write its text in your `Hooks::send`, for example "Someone
-entered your password, but not the code. Change your password."
+each state still warns. At most one goes to an account in an hour. Write its text in your `Hooks::send`, for example
+"Your password was entered, then wrong codes. If this was not you, change your password." It also goes after a person's
+own typos, so do not say that someone else did it.
 
 ## Need TOTP on a route
 
