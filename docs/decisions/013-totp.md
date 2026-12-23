@@ -17,7 +17,7 @@
   crate `auth-chad-totp` and `sha1`. The bundle `axum` does not turn it on.
 - **The application turns TOTP on in its configuration too** (`Config::with_totp`). It works only while password
   sign-in is on. While it is off, its routes are not mounted, a password sign-in asks for no code, and nothing is
-  written.
+  written. `Auth::new` refuses the setting without the crate feature, so no account with TOTP signs in without its code.
 - **One profile of RFC 6238:** HMAC-SHA1, a step of 30 seconds, 6 digits, T0 = 0. The server accepts the current step
   and one step either side. It refuses a step at or before the last accepted step of the account, so a code works once.
   The commit replaces the row at its version, so of two uses of one code at once, only one opens a session. The code is compared in
@@ -26,12 +26,18 @@
   key from HKDF of the master key (label `totp-secret`), with a random nonce for each row and the user ID in the
   associated data. Each row names its key, so an older master key still decrypts, and the next accepted code encrypts it
   again under the current one. The server never answers the secret after the enrolment.
-- **A right password does not open a session for an account with TOTP.** It answers a second-step state: sealed, of its
-  own kind, for 5 minutes, bound to the client as the session would be. The code with the state opens the session, with
-  the method `password_totp`. A wrong password answers as before, with equal work.
+- **A right password does not open a session for an account with TOTP, and the password flow decides it.** While TOTP is
+  on, the password step reads the TOTP row (for every identifier, so the work stays equal), and its finish gives no proof
+  for an account with a confirmed TOTP: only a value that the second step of `auth-chad-totp` turns into a session. It
+  answers a second-step state: sealed, of its own kind, for 5 minutes, bound to the key of the client, or for a page to
+  a nonce in an `HttpOnly` cookie, and to the time of the TOTP's confirmation. The code with the state opens the session,
+  with the method `password_totp`. A wrong password answers as before, with equal work.
 - **Codes count before the check:** 5 an hour for the account and 30 an hour for the client address. A state takes up
-  to 3 codes, then it is used up. When wrong codes use up a state, the owner gets a notice mail: somebody knows the
-  password, so change it. At most one such mail an hour for an account.
+  to 3 codes, then it is used up. When wrong codes use up a state, or fill the count of the account, the owner gets a
+  notice mail: somebody knows the password, so change it. At most one such mail an hour for an account.
+- **A confirmation with a password session gives a new session.** The caller just typed a code, so its password session
+  ends and a `password_totp` session replaces it, as a first passkey replaces a session. A session also passed a second
+  factor after a passkey use in it (a step-up).
 - **A conflict is decided again.** The sign-in with a code decides again from fresh reads after a conflict, so a second
   use of one code gets `wrong_totp`, and unrelated writes at the same moment refuse nothing.
 - **Enrolment needs a confirmation of `set_totp`**, and a right code confirms the secret. **Removal needs a confirmation
@@ -67,10 +73,11 @@ who has only the password, for example from a breach of another site. A passkey 
 | The last accepted step | A code that a person typed cannot be used again, also not in the same 90 seconds | A person who signs in twice within 30 seconds waits for the next code |
 | An encrypted secret, with a key from the master key | A stolen database alone gives no secret | A lost master key loses every secret: those people remove TOTP with an emailed proof |
 | XChaCha20-Poly1305 | A random 24-byte nonce for each row is safe without a counter. The crate is in the workspace already | None known |
-| A second-step state of 5 minutes, bound to the client | Only the client that typed the right password sends its code | A person who waits longer types the password again |
+| A second-step state of 5 minutes, bound to the client | Only the client that typed the right password sends its code. A page's state alone is no bearer token: it needs the cookie of the same browser | A person who waits longer types the password again |
+| The decision in the password flow | No adapter, and no application that calls the flows, can open a password session for an account with TOTP by mistake | The password step reads the TOTP row while TOTP is on, also for unknown identifiers |
 | 3 codes for each state | A typo does not need the password again. More codes for one state would make it a long-lived permit | After 3 wrong codes, the password again |
 | Counts for the account, 5 an hour | Only a client that knows the password reaches the count, so nobody outside fills it. 5 codes an hour, each right for 3 of 1,000,000 values, bound the guesses | A thief with the password who guesses without a stop for a year has about 1 chance in 8 (43,800 tries). A person who mistypes 5 codes waits up to an hour |
-| A notice mail when wrong codes use up a state, at most one an hour | The owner learns that the password is known, and changes it, which ends the guessing | A thief who sends only 2 codes for each state, and types the password again for the next, gets no mail: the password count of 10 an hour for the identifier, and the events `password_right`, still bound and show it |
+| A notice mail when wrong codes use up a state or fill the count of the account, at most one an hour | The owner learns that the password is known, and changes it, which ends the guessing. A thief who sends only 2 codes for each state still fills the count of the account | A person who mistypes 5 codes in an hour gets the mail too |
 | Removal with an emailed proof | The lost-device path, without recovery codes | Whoever controls the mailbox removes TOTP. A thief of the mailbox who also has the password gets in |
 | `required` forces nothing, and marks the session | Forcing an enrolment in the library needs screens that only the application has. The mark `totp_missing` tells the application when to show them | The application must check the method on the routes that need TOTP. The mark costs one read of the TOTP row for each request of a password session while `required` is on |
 

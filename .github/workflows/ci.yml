@@ -53,6 +53,8 @@ jobs:
       - name: clippy for the feature sets of applications
         run: ../scripts/clippy-features.sh
       - run: cargo nextest run --workspace --all-features
+      # The start-up refusal of TOTP without its feature.
+      - run: cargo nextest run -p auth-chad-axum --features password --test password
       - run: cargo test --doc --workspace
       - name: the pure crates build without std
         run: |

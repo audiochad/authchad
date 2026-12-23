@@ -92,7 +92,13 @@ pub(crate) async fn join(w: &World, h: &Argon2id, name: &str) -> Signed {
 }
 
 /// Signs in, as the adapter does: the counts commit before the hash.
-async fn sign_in(w: &World, h: &Argon2id, identifier: &str, typed: &str, seed: u8) -> Result<(Signed, bool), Code> {
+pub(crate) async fn sign_in(
+    w: &World,
+    h: &Argon2id,
+    identifier: &str,
+    typed: &str,
+    seed: u8,
+) -> Result<(Signed, bool), Code> {
     let (signed, rehashed, _) = from_device(w, h, identifier, typed, seed, None).await?;
     Ok((signed, rehashed))
 }
@@ -113,10 +119,19 @@ async fn from_device(
     let pending = done(w, made).await;
     let verified = h.verify(pending.check(), &password(typed), pending.salt());
     let made = sign_in::finish(&w.ctx(), &mut draws, pending, verified).map_err(auth_chad_core::Error::code)?;
+    let out = signed_in(made.out);
     let (key, bind) = bind(seed);
-    let opened = session::open(&w.ctx(), &w.store, &mut draws, &made.out.proved, bind).await.unwrap();
+    let opened = session::open(&w.ctx(), &w.store, &mut draws, &out.proved, bind).await.unwrap();
     let opened = settle(&w.store, opened.and(made.writes)).await.unwrap();
-    Ok((Signed { user: made.out.user.id, opened, key }, made.out.rehashed, made.out.device))
+    Ok((Signed { user: out.user.id, opened, key }, out.rehashed, out.device))
+}
+
+/// The session of a right password, for an account without TOTP.
+pub(crate) fn signed_in(outcome: sign_in::Outcome) -> sign_in::SignedIn {
+    match outcome {
+        sign_in::Outcome::SignedIn(out) => out,
+        sign_in::Outcome::CodeNeeded(_) => unreachable!("an account without TOTP"),
+    }
 }
 
 /// A password proof of `action`, as `confirm/password` and the header `password-proof` give it.
@@ -174,7 +189,7 @@ fn shape(writes: &[Write]) -> Vec<String> {
 }
 
 /// An account with a passkey and a password, added while "with passkey" was on. It is off again then.
-async fn with_passkey_password(w: &mut World, h: &Argon2id) -> Person {
+pub(crate) async fn with_passkey_password(w: &mut World, h: &Argon2id) -> Person {
     w.config = w.config.clone().with_password_sign_in(PasswordSignIn { with_passkey: true, ..settings() });
     let person = Person::join(w, 1, "jane").await;
     let fresh = person.fresh(w).await;
@@ -262,8 +277,16 @@ fn every_refusal_reads_writes_and_hashes_the_same() {
     ];
     let traces: Vec<_> = cases.iter().map(|c| trace(*c)).collect();
     let (reads, writes, _, _, _) = &traces[0];
-    let expected =
-        ["find users.identifier", "get passwords", "find passkeys.user", "find limits.hash", "find limits.hash"];
+    // TOTP is on in every case: its row is read for the user ID of nobody too.
+    let expected = [
+        "find users.identifier",
+        "get passwords",
+        "find passkeys.user",
+        "get features",
+        "get totp",
+        "find limits.hash",
+        "find limits.hash",
+    ];
     assert_eq!(reads, &expected);
     assert_eq!(writes, &["insert limits", "insert limits"]);
     for ((r, wr, runs, dummy, answer), case) in traces.iter().zip(cases) {

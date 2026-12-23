@@ -137,6 +137,12 @@ impl Authenticated {
         self.totp_missing
     }
 
+    /// The session passed a second factor (spec 23): a passkey opened it, a password with a TOTP code opened it, or a
+    /// passkey was used in it since (a step-up).
+    pub const fn second_factor(&self) -> bool {
+        matches!(self.method, Some(Method::Passkey | Method::PasswordTotp)) || self.proved_at.is_some()
+    }
+
     pub fn has_scope(&self, scope: &str) -> bool {
         self.scopes.iter().any(|s| s == scope)
     }

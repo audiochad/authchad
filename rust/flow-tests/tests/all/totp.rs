@@ -5,14 +5,15 @@ use auth_chad_core::row::Field;
 use auth_chad_core::rows::Totp as Row;
 use auth_chad_core::store::settle;
 use auth_chad_core::{
-    ActionProof, Approval, Code, Decision, Keys, Method, Proved, Reader as _, Store as _, Totp, UserId,
+    ActionProof, Approval, Code, Decision, Keys, Method, PasswordSignIn, Proved, Reader as _, Store as _, Totp, UserId,
 };
 use auth_chad_flow_tests::{Person, World, code, done};
+use auth_chad_password::sign_in::Outcome;
 use auth_chad_password::{Argon2id, Hasher as _, proof, sign_in as password};
 use auth_chad_session as session;
-use auth_chad_totp::enrol::{self, Enrolment};
+use auth_chad_totp::enrol::{self, Confirm, Enrolment};
 use auth_chad_totp::import::import;
-use auth_chad_totp::sign_in::{self, CODES_PER_STATE, Checked, STATE_SECS};
+use auth_chad_totp::sign_in::{self, CODES_PER_STATE, Checked, Client, STATE_SECS};
 use auth_chad_totp::{PER_ACCOUNT_PER_HOUR, REMOVE_ACTION, SET_ACTION, STEP_SECS, base32, step, unbase32};
 
 use crate::password::{CLIENT, RIGHT, Signed, WRONG, bind, confirmed, hasher, join, settings};
@@ -53,29 +54,23 @@ async fn first(w: &World, h: &Argon2id, typed: &str, seed: u8) -> Result<Option<
     let pending = done(w, made).await;
     let verified = h.verify(pending.check(), &crate::password::password(typed), pending.salt());
     let ctx = w.ctx();
-    let user = pending.opens(&verified);
-    let changed = pending.changed();
-    if let (Some(user), Some(changed)) = (user, changed)
-        && sign_in::needed(&ctx, &w.store, user).await.unwrap()
-    {
-        let made = password::finish_before_totp(&ctx, &mut draws, pending, verified).unwrap();
-        assert_eq!(made.out.proved.method(), Method::Password, "the proof that the adapter does not use");
-        done(w, made).await;
-        let (key, _) = bind(seed);
-        return Ok(Some(
-            sign_in::start(&ctx, &mut draws, user, changed, Some(key.public().thumbprint())).unwrap().state,
-        ));
-    }
     let made = password::finish(&ctx, &mut draws, pending, verified).map_err(auth_chad_core::Error::code)?;
-    done(w, made).await;
-    Ok(None)
+    let Decision { out, writes } = made;
+    w.store.commit(writes).await.unwrap();
+    match out {
+        Outcome::SignedIn(_) => Ok(None),
+        Outcome::CodeNeeded(needed) => {
+            let client = Client::Key(bind(seed).0.public().thumbprint());
+            Ok(Some(sign_in::start(&ctx, &mut draws, &needed, client).unwrap().state))
+        }
+    }
 }
 
 /// The second step: a session, or the refusal after the commit of the counts.
 async fn second(w: &World, state: &str, typed: &str, seed: u8) -> Result<Signed, Code> {
     let (key, bind) = bind(seed);
     let mut draws = w.draws();
-    let jkt = Some(key.public().thumbprint());
+    let jkt = Client::Key(key.public().thumbprint());
     let made = sign_in::finish(&w.ctx(), &w.store, &mut draws, &[], CLIENT, state, jkt, typed)
         .await
         .map_err(auth_chad_core::Error::code)?;
@@ -121,6 +116,31 @@ fn a_right_password_with_totp_opens_no_session_and_a_code_does() {
 }
 
 #[test]
+fn the_password_flow_gives_no_session_to_an_account_with_totp() {
+    auth_chad_flow_tests::block_on(async {
+        let w = on();
+        let h = hasher(&w);
+        let id = jane(&w, &h).await;
+        let mut draws = w.draws();
+        let made = password::start(&w.ctx(), &w.store, &mut draws, CLIENT, "jane", None).await.unwrap();
+        let pending = done(&w, made).await;
+        let verified = h.verify(pending.check(), &crate::password::password(RIGHT), pending.salt());
+        let made = password::finish(&w.ctx(), &mut draws, pending, verified).unwrap();
+        let Outcome::CodeNeeded(needed) = &made.out else { unreachable!("a right password of an account with TOTP") };
+        assert_eq!((needed.user(), needed.totp()), (id, row(&w, id).await.unwrap().confirmed.unwrap()));
+
+        // TOTP off: the same account signs in with the password alone, and its row stays.
+        let mut off = crate::password::world(settings());
+        off.store = w.store.clone();
+        let made = password::start(&off.ctx(), &off.store, &mut draws, CLIENT, "jane", None).await.unwrap();
+        let pending = done(&off, made).await;
+        let verified = h.verify(pending.check(), &crate::password::password(RIGHT), pending.salt());
+        let made = password::finish(&off.ctx(), &mut draws, pending, verified).unwrap();
+        assert!(matches!(made.out, Outcome::SignedIn(_)), "TOTP off");
+    });
+}
+
+#[test]
 fn a_code_works_one_step_either_side_and_once() {
     auth_chad_flow_tests::block_on(async {
         let w = on();
@@ -147,7 +167,7 @@ fn a_code_works_one_step_either_side_and_once() {
 }
 
 async fn decide(w: &World, state: &str, typed: &str) -> Decision<Checked> {
-    let jkt = Some(bind(50).0.public().thumbprint());
+    let jkt = Client::Key(bind(50).0.public().thumbprint());
     sign_in::finish(&w.ctx(), &w.store, &mut w.draws(), &[], CLIENT, state, jkt, typed).await.unwrap()
 }
 
@@ -274,7 +294,7 @@ fn a_new_master_key_reads_old_secrets_and_encrypts_them_again() {
         let h = hasher(&w).with_previous(&old);
         let state = first(&w, &h, RIGHT, 50).await.unwrap().unwrap();
         let (key, bind) = bind(50);
-        let jkt = Some(key.public().thumbprint());
+        let jkt = Client::Key(key.public().thumbprint());
         let typed = now_code(&w, SECRET);
         let lost = sign_in::finish(&w.ctx(), &w.store, &mut w.draws(), &[], CLIENT, &state, jkt, &typed).await;
         assert_eq!(code(lost), Some(Code::Backend), "without the old key the secret cannot be read");
@@ -326,7 +346,7 @@ async fn enrolled(w: &World, h: &Argon2id, signed: &Signed) -> Result<Enrolment,
     Ok(done(w, made.map_err(auth_chad_core::Error::code)?).await)
 }
 
-async fn confirm(w: &World, who: &auth_chad_core::Authenticated, typed: &str) -> Decision<bool> {
+async fn confirm(w: &World, who: &auth_chad_core::Authenticated, typed: &str) -> Decision<Confirm> {
     let to = Some("jane@example.com");
     enrol::confirm(&w.ctx(), &w.store, &mut w.draws(), &[], CLIENT, who, typed, to).await.unwrap()
 }
@@ -357,15 +377,18 @@ fn an_enrolment_needs_a_proof_and_a_right_code() {
         assert_eq!(first(&w, &h, RIGHT, 50).await, Ok(None), "a pending secret does not ask for a code");
 
         let wrong = confirm(&w, &who, "000000").await;
-        assert!(!wrong.out);
+        assert_eq!(wrong.out, Confirm::Wrong);
         done(&w, wrong).await;
         assert_eq!(row(&w, signed.user).await.unwrap().confirmed, None, "only a right code confirms it");
         let right = confirm(&w, &who, &now_code(&w, &secret)).await;
-        assert!(right.out);
-        done(&w, right).await;
+        let Confirm::Session { opened, .. } = done(&w, right).await else { unreachable!("a password session") };
         let on = row(&w, signed.user).await.unwrap();
         assert_eq!((on.confirmed, on.last_step), (Some(w.ctx().now), Some(step(w.ctx().now))));
-        assert!(who.session().is_some() && signed.who(&w).await.is_ok(), "the session of the caller stays");
+        assert_eq!(code(signed.who(&w).await), Some(Code::Unauthenticated), "the password session ended");
+        let signed = Signed { user: signed.user, opened, key: bind(40).0 };
+        let now = signed.who(&w).await.unwrap();
+        assert_eq!(now.method(), Some(Method::PasswordTotp), "the caller has a session with the code now");
+        assert!(now.second_factor());
         let export = auth_chad_account::export(&w.store, signed.user).await.unwrap();
         let shown = export.totp.unwrap();
         assert_eq!((shown.created, shown.confirmed), (on.created, on.confirmed), "the export has no secret");
@@ -420,5 +443,63 @@ fn a_password_session_without_totp_is_marked_while_totp_is_required() {
         assert!(!both.who(&w).await.unwrap().totp_missing(), "a session with a code");
         let passkey = Person::join(&w, 2, "john").await;
         assert!(!passkey.who(&w).await.unwrap().totp_missing(), "a passkey session needs none");
+    });
+}
+
+#[test]
+fn a_state_ends_when_totp_is_removed_and_added_again() {
+    auth_chad_flow_tests::block_on(async {
+        let w = on();
+        let h = hasher(&w);
+        let id = jane(&w, &h).await;
+        let state = first(&w, &h, RIGHT, 50).await.unwrap().unwrap();
+        let forget = auth_chad_core::owner::forget_totp(&w.store, id).await.unwrap().unwrap();
+        w.store.commit(vec![forget]).await.unwrap();
+        w.clock.advance(1);
+        with_totp(&w, id).await;
+        let again = second(&w, &state, &now_code(&w, SECRET), 50).await;
+        assert_eq!(again.err(), Some(Code::Ceremony), "the state is of the TOTP before");
+    });
+}
+
+#[test]
+fn a_full_count_of_the_account_warns_too() {
+    auth_chad_flow_tests::block_on(async {
+        let w = on();
+        let h = hasher(&w);
+        jane(&w, &h).await;
+        let before = w.store.count("outbox");
+        // One code for each state, so that no state is used up.
+        for n in 0..PER_ACCOUNT_PER_HOUR {
+            assert_eq!(w.store.count("outbox"), before, "no warning before the count is full");
+            let state = first(&w, &h, RIGHT, 50).await.unwrap().unwrap();
+            assert_eq!(second(&w, &state, "000000", 50).await.err(), Some(Code::WrongTotp), "code {n}");
+        }
+        assert_eq!(w.store.count("outbox"), before + 1, "the code that filled the count warns");
+    });
+}
+
+#[test]
+fn a_passkey_use_in_a_password_session_is_a_second_factor() {
+    auth_chad_flow_tests::block_on(async {
+        let mut w = on();
+        let h = hasher(&w);
+        let person = crate::password::with_passkey_password(&mut w, &h).await;
+        w.config = w.config.clone().with_password_sign_in(PasswordSignIn { with_passkey: true, ..settings() });
+        let (signed, _) = crate::password::sign_in(&w, &h, "jane", RIGHT, 52).await.unwrap();
+        let who = signed.who(&w).await.unwrap();
+        assert!(!who.second_factor(), "a password alone");
+        let (ctx, mut draws) = (w.ctx(), w.draws());
+        let options = auth_chad_passkey::step_up_start(&ctx, &mut draws, &who, "admin").unwrap();
+        let answer = auth_chad_flow_tests::assertion(&person.soft, person.id, &options.challenge, 2);
+        let proved =
+            auth_chad_passkey::step_up_finish(&ctx, &w.store, &mut draws, &who, "admin", &options.ceremony, &answer)
+                .await
+                .unwrap();
+        let up = session::step_up(&ctx, &w.store, &mut draws, &who, &proved.out).await.unwrap();
+        done(&w, up.and(proved.writes)).await;
+        let who = signed.who(&w).await.unwrap();
+        assert_eq!(who.method(), Some(Method::Password));
+        assert!(who.second_factor(), "a passkey was used in it");
     });
 }

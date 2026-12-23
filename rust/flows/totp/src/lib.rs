@@ -144,11 +144,27 @@ pub fn base32(bytes: &[u8]) -> Zeroizing<String> {
     out
 }
 
-/// The bytes of base32 text, in either case, with spaces and `=` padding left out. Another character is `None`.
+/// The bytes of base32 text (RFC 4648), strictly. Lower case reads as upper case, and ASCII spaces are left out. Padding
+/// is optional, but if there is any it is only at the end and of the right amount. A length of digits whose remainder
+/// modulo 8 is 1, 3 or 6, unused bits that are not zero, and any other character are `None`.
 pub fn unbase32(text: &str) -> Option<Zeroizing<Vec<u8>>> {
-    let mut out = Zeroizing::new(Vec::with_capacity(text.len() * 5 / 8));
+    let digits = Zeroizing::new(text.bytes().filter(|b| *b != b' ').collect::<Vec<u8>>());
+    let end = digits.iter().position(|b| *b == b'=').unwrap_or(digits.len());
+    let (body, padding) = digits.split_at(end);
+    let pad = match body.len() % 8 {
+        0 => 0,
+        2 => 6,
+        4 => 4,
+        5 => 3,
+        7 => 1,
+        _ => return None,
+    };
+    if !padding.is_empty() && (padding.len() != pad || padding.iter().any(|b| *b != b'=')) {
+        return None;
+    }
+    let mut out = Zeroizing::new(Vec::with_capacity(body.len() * 5 / 8));
     let (mut buffer, mut bits) = (0u16, 0u32);
-    for c in text.bytes().filter(|b| *b != b' ' && *b != b'=') {
+    for c in body {
         let value = BASE32.iter().position(|v| *v == c.to_ascii_uppercase())?;
         buffer = (buffer << 5) | u16::try_from(value).ok()?;
         bits += 5;
@@ -158,7 +174,7 @@ pub fn unbase32(text: &str) -> Option<Zeroizing<Vec<u8>>> {
             buffer &= (1 << bits) - 1;
         }
     }
-    Some(out)
+    (buffer == 0).then_some(out)
 }
 
 fn percent(text: &str) -> String {
@@ -254,19 +270,21 @@ pub(crate) fn accepted(
     Ok(Row { last_step: Some(step), confirmed, ..row.clone() })
 }
 
-/// Counts a code for the account and for the client address before its check. Full is `rate_limited`.
+/// Counts a code for the account and for the client address before its check. Full is `rate_limited`. The flag says that
+/// this code takes the last place of the account's count.
 pub(crate) async fn tries(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
     user: UserId,
     client: &str,
-) -> Result<[Write; 2], Error> {
+) -> Result<([Write; 2], bool), Error> {
     let account = format!("totp_user.{}", auth_chad_core::encoding::b64(&user.0));
     let address = format!("totp_ip.{}", ip_bucket(Some(client)));
     let by_account = place(reader, &account, ctx.now, HOUR, PER_ACCOUNT_PER_HOUR).await?;
+    let full = place(reader, &account, ctx.now, HOUR, PER_ACCOUNT_PER_HOUR - 1).await?.is_none();
     let by_address = place(reader, &address, ctx.now, HOUR, PER_CLIENT_PER_HOUR).await?;
     match (by_account, by_address) {
-        (Some(a), Some(b)) => Ok([a, b]),
+        (Some(a), Some(b)) => Ok(([a, b], full)),
         _ => Err(Code::RateLimited.into()),
     }
 }

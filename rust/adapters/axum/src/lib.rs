@@ -574,8 +574,12 @@ impl<S, H, C, D, M, P> core::fmt::Debug for Auth<S, H, C, D, M, P> {
 
 impl<S: Store> Auth<S> {
     /// `master` is 32 random bytes that the application keeps secret. A new value ends open ceremonies and links, not
-    /// sessions.
+    /// sessions. A configuration with TOTP ([`Config::with_totp`]) needs the crate feature `totp`: without it this is
+    /// `invalid_request`, so that no account with TOTP signs in without its code.
     pub fn new(config: Config, master: &[u8; 32], store: S) -> Result<Self, Error> {
+        if config.totp().is_some() && !cfg!(feature = "totp") {
+            return Err(Code::InvalidRequest.into());
+        }
         let keys = Keys::new(master, &config.namespace)?;
         #[cfg(feature = "password")]
         let passwords = match config.passwords() {

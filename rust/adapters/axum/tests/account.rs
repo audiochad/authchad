@@ -165,6 +165,9 @@ struct Answer {
     status: StatusCode,
     body: Value,
     cookie: Option<String>,
+    /// Every cookie that the answer sets, as a `cookie` header sends them back. Only the TOTP tests read it.
+    #[cfg_attr(not(feature = "totp"), allow(dead_code))]
+    cookies: String,
 }
 
 impl Site {
@@ -181,9 +184,11 @@ impl Site {
         let res = self.router.clone().oneshot(req).await.unwrap();
         let status = res.status();
         let cookie = res.headers().get("set-cookie").map(|v| v.to_str().unwrap().split(';').next().unwrap().to_owned());
+        let all = res.headers().get_all("set-cookie").iter();
+        let cookies = all.map(|v| v.to_str().unwrap().split(';').next().unwrap()).collect::<Vec<_>>().join("; ");
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
         let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-        Answer { status, body, cookie }
+        Answer { status, body, cookie, cookies }
     }
 
     async fn mails(&self) -> Vec<String> {
@@ -1180,7 +1185,7 @@ async fn send_as(s: &Site, method: &str, path: &str, cookie: &str, header: (&str
     let res = s.router.clone().oneshot(req).await.unwrap();
     let status = res.status();
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
-    Answer { status, body: serde_json::from_slice(&bytes).unwrap_or(Value::Null), cookie: None }
+    Answer { status, body: serde_json::from_slice(&bytes).unwrap_or(Value::Null), cookie: None, cookies: String::new() }
 }
 
 #[cfg(feature = "totp")]
@@ -1212,7 +1217,8 @@ async fn a_lost_totp_device_is_removed_with_an_emailed_proof() {
     assert_eq!(first.body["totp_required"], json!(true), "{}", first.body);
     for _ in 0..auth_chad_totp::sign_in::CODES_PER_STATE {
         let wrong = json!({ "state": first.body["state"], "code": "000000" });
-        assert_eq!(s.call("POST", "/auth/sign-in/totp", "", wrong).await.body["error"], json!("wrong_totp"));
+        let got = s.call("POST", "/auth/sign-in/totp", &first.cookies, wrong).await;
+        assert_eq!(got.body["error"], json!("wrong_totp"));
     }
     assert!(s.mails().await.contains(&"totp failed jane@example.com".to_owned()));
 

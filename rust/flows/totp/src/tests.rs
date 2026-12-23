@@ -79,6 +79,13 @@ fn base32_has_the_values_of_rfc_4648() {
     }
     assert_eq!(unbase32("mzxw 6ytb oi======").unwrap().as_slice(), b"foobar");
     assert!(unbase32("MZXW1").is_none(), "1 is no base32 digit");
+    assert!(unbase32(&"A".repeat(27)).is_none(), "27 digits: a remainder of 3");
+    assert!(unbase32("MY").is_some() && unbase32("MZ").is_none(), "unused bits must be zero");
+    assert!(unbase32("MZ=XW6===").is_none(), "padding only at the end");
+    assert!(unbase32("MY=====").is_none() && unbase32("MY=======").is_none(), "the right amount of padding");
+    assert_eq!(unbase32("MY======").unwrap().as_slice(), b"f");
+    assert_eq!(unbase32("MY").unwrap().as_slice(), b"f", "padding is optional");
+    assert!(unbase32("MZXW6===x").is_none(), "nothing after the padding");
 }
 
 #[test]

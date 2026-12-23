@@ -12,14 +12,15 @@ use alloc::vec::Vec;
 use auth_chad_core::outbox::queue;
 use auth_chad_core::owner;
 use auth_chad_core::row::Field;
-use auth_chad_core::rows::{Passkey, Totp as Row};
+use auth_chad_core::rows::{Passkey, Session, SessionKind, Totp as Row};
 use auth_chad_core::schema::Feature;
 use auth_chad_core::store::missing;
 use auth_chad_core::{
-    Approval, Authenticated, Code, Ctx, Decision, Draws, Error, Keys, Reader, SessionId, Stored, UnixTime, UserId,
-    Write,
+    Approval, Authenticated, Code, Ctx, Decision, Draws, Error, Keys, Method, Proved, Reader, SessionId, Stored,
+    Tenant, UnixTime, UserId, WithoutPasskey, Write,
 };
 use auth_chad_password::manage::{chain, end_sessions};
+use auth_chad_session::{self as session, Bind, Opened};
 use zeroize::Zeroizing;
 
 use crate::{REMOVE_ACTION, SECRET_LEN, SET_ACTION, TOTP_CHANGED, accepted, matching, open, seal, settings, tries};
@@ -102,10 +103,23 @@ pub async fn start<const S: u64>(
     Ok(Decision { out: enrolment, writes })
 }
 
+/// The answer of [`confirm`].
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Confirm {
+    /// A wrong code: commit the writes, which are the counts, and refuse with `wrong_totp`.
+    Wrong,
+    /// Confirmed. The caller's session stays.
+    Done,
+    /// Confirmed, and the caller's password session is replaced by a session of the method `password_totp`, with the
+    /// same binding: give it to the client. The old one ended.
+    Session { opened: Opened, bind: Bind },
+}
+
 /// Confirms the pending secret of the caller with a code of the app (`not_found` without one). The code counts first, for
-/// the account and for the client address (`rate_limited` when full; `backend` without an address). The answer is `false`
-/// for a wrong code: commit the writes, which are the counts, and refuse with `wrong_totp`. A right one confirms it, and
-/// its step becomes the last accepted one. `previous` are the keys of earlier master keys.
+/// the account and for the client address (`rate_limited` when full; `backend` without an address). A right one confirms
+/// it, and its step becomes the last accepted one. The other sessions that a password opened end. When the caller's own
+/// session is one of them, it ends too, and a new one with the method `password_totp` opens in the same commit, as a
+/// first passkey replaces a session. `previous` are the keys of earlier master keys.
 #[allow(clippy::too_many_arguments)]
 pub async fn confirm(
     ctx: &Ctx<'_>,
@@ -116,7 +130,7 @@ pub async fn confirm(
     who: &Authenticated,
     code: &str,
     notify: Option<&str>,
-) -> Result<Decision<bool>, Error> {
+) -> Result<Decision<Confirm>, Error> {
     settings(ctx)?;
     let address = auth_chad_password::client(address)?;
     let user = who.in_person()?;
@@ -125,18 +139,39 @@ pub async fn confirm(
     if row.row.confirmed.is_some() {
         return Err(Code::InvalidRequest.into());
     }
-    let counted = tries(ctx, reader, user, address).await?;
+    let (counted, _) = tries(ctx, reader, user, address).await?;
     let (secret, stale) = open(ctx, previous, &row.row)?;
     let Some(step) = matching(&secret, code, ctx.now, None)? else {
-        return Ok(Decision { out: false, writes: counted.into() });
+        return Ok(Decision { out: Confirm::Wrong, writes: counted.into() });
     };
     let new = accepted(ctx, draws, &row.row, &secret, stale, step)?;
     let mut writes = Vec::from(counted);
     writes.extend([owner.touch(), row.replace(new)]);
-    writes.extend(end_sessions(reader, user, &chain(reader, who.session()).await?).await?);
+    let chain = chain(reader, who.session()).await?;
+    let root = match chain.last() {
+        Some(id) => reader.get::<Session>(&[id.store()]).await?,
+        None => None,
+    };
+    let replaced = root.filter(|r| r.row.method == Method::Password && r.row.actor.is_none());
+    let out = if let Some(root) = replaced {
+        let bind = match (root.row.kind, root.row.jkt) {
+            (SessionKind::Cookie, _) => Bind::Cookie,
+            (kind, Some(jkt)) => Bind::Key { jkt, native: kind == SessionKind::Native },
+            (_, None) => return Err(Code::Forbidden.into()),
+        };
+        writes.extend(end_sessions(reader, user, &[]).await?);
+        let proved = Proved::without_passkey(user, WithoutPasskey::PasswordTotp);
+        let root_ctx = Ctx { tenant: Tenant::ROOT, ..*ctx };
+        let next = session::open(&root_ctx, reader, draws, &proved, bind).await?;
+        writes.extend(next.writes);
+        Confirm::Session { opened: next.out, bind }
+    } else {
+        writes.extend(end_sessions(reader, user, &chain).await?);
+        Confirm::Done
+    };
     writes.push(Write::insert(ctx.event(draws, Some(user), "totp_add")));
     writes.extend(notify.map(|to| queue(ctx, draws, TOTP_CHANGED, to, "added".into())));
-    Ok(Decision { out: true, writes })
+    Ok(Decision { out, writes })
 }
 
 /// Removes the TOTP of the approver, pending or confirmed (`not_found` without one), and ends the other sessions that a

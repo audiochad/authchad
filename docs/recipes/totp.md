@@ -34,15 +34,17 @@ fn auth(config: Config, master: &[u8; 32], store: SqliteStore) -> Result<Arc<Aut
 
 TOTP is an optional table feature, next to `passwords`. Migrate with both
 (`SqliteStore::create(…, &[Feature::Passwords, Feature::Totp])`, `auth_chad::postgres::migrate` with them, or
-`auth-chad feature sqlite totp`), and call `check_tables` at start: it fails while the table is missing.
+`auth-chad feature sqlite totp`), and call `check_tables` at start: it fails while the table is missing. `Auth::new`
+refuses a `Config` with TOTP when the crate feature `totp` is off (`invalid_request`): else accounts with TOTP would sign
+in with the password alone.
 
 | Route below `/auth` | Body | Answer |
 |---|---|---|
-| `POST sign-in/password` | As for [passwords](passwords.md) | For an account with TOTP: `{"totp_required": true, "state", "expires_in"}`, no session, and the device token |
-| `POST sign-in/totp` | `{"state", "code"}` | A session, as after a login. `wrong_totp`: try again with the same state. `ceremony_invalid`: the state is used up or expired, so sign in with the password again |
+| `POST sign-in/password` | As for [passwords](passwords.md) | For an account with TOTP: `{"totp_required": true, "state", "expires_in"}`, no session, and the device token. A page also gets the cookie `__Secure-totp-state` (`totp-state` without TLS) |
+| `POST sign-in/totp` | `{"state", "code"}`, and a page's state cookie | A session, as after a login. `wrong_totp`: try again with the same state. `ceremony_invalid`: the state is used up, expired, or sent without its cookie, so sign in with the password again |
 | `GET me/totp` | | `{"created", "confirmed"}`; `confirmed` is `null` while pending. `not_found` without TOTP |
 | `POST me/totp` | With a fresh login or a proof of `set_totp` | `201` with `{"uri", "secret"}`, once |
-| `PUT me/totp` | `{"code"}` | `204`: the secret is confirmed. `wrong_totp` for a wrong code |
+| `PUT me/totp` | `{"code"}` | The secret is confirmed. For a caller whose session a password opened: a new session with the method `password_totp`, as after a login, and the old one ends. Else `204`. `wrong_totp` for a wrong code |
 | `DELETE me/totp` | With a fresh login or a proof of `remove_totp` | `204` |
 
 The [TypeScript client](../guide/js-client.md) has `signInWithTotp`, `startTotp`, `confirmTotp`, `removeTotp` and
@@ -58,7 +60,9 @@ The [TypeScript client](../guide/js-client.md) has `signInWithTotp`, `startTotp`
    asks for no code, and a new `POST me/totp` replaces the pending secret.
 
 A confirmation ends the other password sessions of the account and sends the mail `Mail::Totp { added: true }`. Write
-its text in your `Hooks::send`, as for the other notices ([recovery](recovery.md)).
+its text in your `Hooks::send`, as for the other notices ([recovery](recovery.md)). If a password opened the caller's
+session, that session ends too, and the answer is a new session with the method `password_totp`: the person just typed
+a code. A page gets the new cookie, and `confirmTotp` of the TypeScript client adopts the new token.
 
 ## Sign in in two steps
 
@@ -72,21 +76,26 @@ sequenceDiagram
     S-->>C: session, method password_totp
 ```
 
-A wrong password answers `wrong_credentials` as before, with the same work for every account. A state works for
-5 minutes, for 3 codes, once, and only for the client that typed the password: the same key, or a page. The codes of an
+A wrong password answers `wrong_credentials` as before, with the same work for every account. The password flow
+decides, not the adapter: `password::sign_in::finish` answers `Outcome::CodeNeeded` for an account with TOTP, which holds
+no proof, and only the second step of `auth-chad-totp` turns it into a session. A state works for 5 minutes, for 3
+codes, once, and only for the client that typed the password: the same key, or the same browser, by its state cookie. A
+removal of TOTP and a new enrolment in the 5 minutes also end the state. The codes of an
 account count 5 an hour, and those of a client address 30 an hour (`rate_limited`). A code works once: the server keeps
 the step of the last accepted code, and refuses it and older ones. So a person who signs in twice in 30 seconds waits for
 the next code. Of two uses of one code at once, the server decides the second again after the first: it gets
 `wrong_totp`.
 
 When the 3rd code of a state is wrong too, the server queues `Mail::TotpFailed`: somebody typed the right password but
-not the code. At most one goes to an account in an hour. Write its text in your `Hooks::send`, for example "Someone
+not the code. So does a wrong code that fills the count of the account (5 an hour), so a client that sends 2 codes for
+each state still warns. At most one goes to an account in an hour. Write its text in your `Hooks::send`, for example "Someone
 entered your password, but not the code. Change your password."
 
 ## Need TOTP on a route
 
 A session that a password alone opened has the method `password`; one with a code has `password_totp`. `GET session`
-shows it. The extractor `SecondFactor` accepts a session of a passkey or of a password with a code, and refuses others
+shows it. The extractor `SecondFactor` accepts a session that passed a second factor (`Authenticated::second_factor()`):
+one of a passkey, one of a password with a code, or one in which a passkey was used since (a step-up). It refuses others
 with `second_factor_required` (`403`):
 
 ```rust
@@ -130,6 +139,8 @@ the account delete TOTP too.
 
 Secrets of another system can move in, so that their people keep their app. Only the fixed profile imports: HMAC-SHA1,
 30 seconds, 6 digits. Give the base32 secret (16 to 64 bytes) and, if the old system kept it, the last step it accepted.
+The base32 is strict RFC 4648: `A`–`Z` and `2`–`7` in any case, spaces ignored, padding optional but only at the end and
+of the right amount, and zero unused bits. Anything else is `invalid_request`.
 The account needs a password first ([moving users with passwords](passwords.md#moving-users-with-passwords)).
 
 An import is server code: there is no route. It encrypts the secret at once and commits one account at a time. A second

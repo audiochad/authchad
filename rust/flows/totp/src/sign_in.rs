@@ -22,6 +22,10 @@ use auth_chad_core::{
 };
 use serde::{Deserialize, Serialize};
 
+use auth_chad_core::crypto::sha256;
+use auth_chad_password::sign_in::CodeNeeded;
+use zeroize::Zeroizing;
+
 use crate::{TOTP_FAILED, accepted, matching, open, settings, tries};
 
 /// How long a state of the second step works, in seconds.
@@ -40,8 +44,32 @@ pub enum Checked {
     /// The code was right: open the session of this person in the same commit.
     Right(Proved),
     /// The code was wrong: commit the writes, which are the counts, and refuse with `wrong_totp`. `used_up` names the
-    /// account when this was the last code of the state: then add the writes of [`warn`] to the commit.
+    /// account when this was the last code of the state, or the code that filled the count of the account: then add the
+    /// writes of [`warn`] to the commit.
     Wrong { used_up: Option<UserId> },
+}
+
+/// The client that typed the right password, which alone may send the code.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Client {
+    /// A client with a key proof: the thumbprint of its key.
+    Key(#[serde(with = "auth_chad_core::encoding::serde_b64::array")] [u8; 32]),
+    /// A page: the SHA-256 of the random nonce in its cookie ([`page`], [`page_of`]).
+    Page(#[serde(with = "auth_chad_core::encoding::serde_b64::array")] [u8; 32]),
+}
+
+/// A new nonce for the cookie of a page, and the client that it makes. Set the text as an `HttpOnly`, `Secure`,
+/// `SameSite=Strict` cookie for [`STATE_SECS`]; the state holds only its hash.
+pub fn page(draws: &mut impl Draws) -> (Zeroizing<String>, Client) {
+    let nonce = Zeroizing::new(draws.bytes::<32>("totp_page"));
+    let text = Zeroizing::new(b64(nonce.as_slice()));
+    let client = page_of(&text);
+    (text, client)
+}
+
+/// The client of a page that sends the cookie of [`page`].
+pub fn page_of(cookie: &str) -> Client {
+    Client::Page(sha256(cookie.as_bytes()))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -49,9 +77,9 @@ struct Waiting {
     user: UserId,
     /// The change time of the password that was right: a change since ends the state.
     changed: UnixTime,
-    /// The key of the client, or `None` for a page.
-    #[serde(with = "auth_chad_core::encoding::serde_b64::option_array", default)]
-    key: Option<[u8; 32]>,
+    /// The confirmation time of the TOTP: a removal and a new enrolment since end the state.
+    totp: UnixTime,
+    client: Client,
 }
 
 /// The state of the second step, for the client.
@@ -61,27 +89,17 @@ pub struct Second {
     pub expires_in: u64,
 }
 
-/// Does a right password of `user` need a code next? Only with a confirmed TOTP, while TOTP is on.
-pub async fn needed(ctx: &Ctx<'_>, reader: &impl Reader, user: UserId) -> Result<bool, Error> {
-    Ok(owner::totp(ctx, reader, user).await?.is_some())
-}
-
-/// Seals the state for `user`, whose password changed last at `changed`. `key` is the thumbprint of the client's key, or
-/// `None` for a page: the state works only with the same one.
-pub fn start(
-    ctx: &Ctx<'_>,
-    draws: &mut impl Draws,
-    user: UserId,
-    changed: UnixTime,
-    key: Option<[u8; 32]>,
-) -> Result<Second, Error> {
+/// Seals the state of the second step after a right password ([`CodeNeeded`]), for `client`: the state works only with
+/// the same one.
+pub fn start(ctx: &Ctx<'_>, draws: &mut impl Draws, needed: &CodeNeeded, client: Client) -> Result<Second, Error> {
     settings(ctx)?;
-    let started = ceremony::start_until(ctx, draws, KIND, Waiting { user, changed, key }, ctx.now.plus(STATE_SECS))?;
+    let waiting = Waiting { user: needed.user(), changed: needed.changed(), totp: needed.totp(), client };
+    let started = ceremony::start_until(ctx, draws, KIND, waiting, ctx.now.plus(STATE_SECS))?;
     Ok(Second { state: started.ceremony, expires_in: STATE_SECS })
 }
 
-/// Checks `code` for the state. A state that is not of this server, expired, used, of another binding, or whose account
-/// changed its password or lost its TOTP is `ceremony_invalid`; so is a state after [`CODES_PER_STATE`] codes. A full count
+/// Checks `code` for the state. A state that is not of this server, expired, used, of another client, or whose account
+/// changed its password or its TOTP since is `ceremony_invalid`; so is a state after [`CODES_PER_STATE`] codes. A full count
 /// of the account or of the client address is `rate_limited`, and no client address is `backend`. A right code answers
 /// the person, whose session opens in the same commit; the commit requires the account and the password, and replaces
 /// the TOTP row at its version, so of two uses of one code at once one conflicts. Decide again after a conflict: the
@@ -94,31 +112,31 @@ pub async fn finish(
     previous: &[Keys],
     address: Option<&str>,
     state: &str,
-    key: Option<[u8; 32]>,
+    client: Client,
     code: &str,
 ) -> Result<Decision<Checked>, Error> {
     settings(ctx)?;
     let address = auth_chad_password::client(address)?;
     let finished = ceremony::finish::<Waiting>(ctx, KIND, state)?;
     let waiting = finished.data;
-    if waiting.key != key || ceremony::is_used(reader, &finished.challenge).await? {
+    if waiting.client != client || ceremony::is_used(reader, &finished.challenge).await? {
         return Err(Code::Ceremony.into());
     }
     let this = format!("totp_state.{}", b64(&finished.challenge));
     let by_state = place(reader, &this, ctx.now, STATE_SECS, CODES_PER_STATE).await?.ok_or(Error(Code::Ceremony))?;
     let last = place(reader, &this, ctx.now, STATE_SECS, CODES_PER_STATE - 1).await?.is_none();
-    let counted = tries(ctx, reader, waiting.user, address).await?;
+    let (counted, full) = tries(ctx, reader, waiting.user, address).await?;
     let mut writes = Vec::from([by_state]);
     writes.extend(counted);
     let user = reader.get::<User>(&[waiting.user.store()]).await?.filter(|u| !u.row.disabled);
     let password = owner::password(ctx, reader, waiting.user).await?.filter(|p| p.row.changed == waiting.changed);
-    let totp = owner::totp(ctx, reader, waiting.user).await?;
+    let totp = owner::totp(ctx, reader, waiting.user).await?.filter(|t| t.row.confirmed == Some(waiting.totp));
     let (Some(user), Some(password), Some(totp)) = (user, password, totp) else {
         return Err(Code::Ceremony.into());
     };
     let (secret, stale) = open(ctx, previous, &totp.row)?;
     let Some(step) = matching(&secret, code, ctx.now, totp.row.last_step)? else {
-        return Ok(Decision { out: Checked::Wrong { used_up: last.then_some(waiting.user) }, writes });
+        return Ok(Decision { out: Checked::Wrong { used_up: (last || full).then_some(waiting.user) }, writes });
     };
     let new = accepted(ctx, draws, &totp.row, &secret, stale, step)?;
     writes.extend([finished.used, user.touch(), password.require(), totp.replace(new)]);

@@ -38,6 +38,8 @@ struct Site {
 struct Answer {
     status: StatusCode,
     cookie: Option<String>,
+    /// The cookie that binds the state of a TOTP step to this browser.
+    totp_state: Option<String>,
     body: Value,
     challenge: String,
 }
@@ -70,6 +72,7 @@ impl Site {
         Answer {
             status: res.status_code(),
             cookie: session_cookie(&res),
+            totp_state: set_cookies(&res).find(|pair| pair.starts_with("totp-state=")),
             body: serde_json::from_str(&text).unwrap_or(Value::String(text)),
             challenge: header("www-authenticate").unwrap_or_default(),
         }
@@ -100,10 +103,16 @@ impl Site {
     }
 }
 
-/// The `name=value` of the session cookie that a response sets. A password sign-in sets a device cookie too.
-fn session_cookie(res: &axum_test::TestResponse) -> Option<String> {
+/// The `name=value` pairs of the cookies that a response sets.
+fn set_cookies(res: &axum_test::TestResponse) -> impl Iterator<Item = String> {
     let pairs = res.iter_headers_by_name("set-cookie").filter_map(|v| v.to_str().ok()?.split(';').next());
-    pairs.filter(|pair| !pair.contains("password-device=")).map(ToOwned::to_owned).next()
+    pairs.map(ToOwned::to_owned).collect::<Vec<_>>().into_iter()
+}
+
+/// The `name=value` of the session cookie that a response sets. A password sign-in sets a device cookie too, and a step of
+/// TOTP a state cookie.
+fn session_cookie(res: &axum_test::TestResponse) -> Option<String> {
+    set_cookies(res).find(|pair| !pair.contains("password-device=") && !pair.contains("totp-state="))
 }
 
 /// Runs `auth_work`, which sends the mails that wait through Loco's mailer, and reads the code of the last one.
@@ -717,7 +726,8 @@ fn totp_after_a_password_signs_in_in_two_steps() {
         assert_eq!((first.status, &first.body["totp_required"]), (StatusCode::OK, &json!(true)), "{}", first.body);
         assert!(first.cookie.is_none(), "no session after the password alone");
         let second = json!({ "state": first.body["state"], "code": totp_code(&secret, now + 1) });
-        let signed_in = s.call("POST", "/auth/sign-in/totp", "", second).await;
+        let state = first.totp_state.unwrap();
+        let signed_in = s.call("POST", "/auth/sign-in/totp", &state, second).await;
         assert_eq!(signed_in.status, StatusCode::OK, "{}", signed_in.body);
         let cookie = signed_in.cookie.unwrap();
         assert_eq!(s.call("GET", "/secret", &cookie, Value::Null).await.body, "hello Jane");
