@@ -687,6 +687,44 @@ fn a_path_without_a_route_uses_up_no_proof() {
     });
 }
 
+/// The code of `secret` at `step`, as an authenticator app shows it.
+fn totp_code(secret: &[u8], step: u64) -> String {
+    String::from_utf8(auth_chad::totp::code(secret, step).unwrap().to_vec()).unwrap()
+}
+
+#[test]
+fn totp_after_a_password_signs_in_in_two_steps() {
+    with_app(|s, ctx| async move {
+        const PASSWORD: &str = "correct horse battery staple";
+        let step = || auth_chad::totp::step(auth_chad::core::Clock::now(&auth_chad::axum::SystemClock));
+        let cookie = by_mail(&s, &ctx, "Jane", "jane@example.com").await;
+        let proof = emailed_proof(&s, &ctx, &cookie, "set_password").await;
+        let header = Some(("email-proof", proof.as_str()));
+        let set = s.call_with("PUT", "/auth/me/password", &cookie, header, json!({ "password": PASSWORD })).await;
+        assert_eq!(set.status, StatusCode::NO_CONTENT, "{}", set.body);
+        let proof = emailed_proof(&s, &ctx, &cookie, "set_totp").await;
+        let header = Some(("email-proof", proof.as_str()));
+        let made = s.call_with("POST", "/auth/me/totp", &cookie, header, Value::Null).await;
+        assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
+        let secret = auth_chad::totp::unbase32(made.body["secret"].as_str().unwrap()).unwrap();
+        // The step of now confirms it, and the next one signs in: both stay in the window of one step either side.
+        let now = step();
+        let confirmed = s.call("PUT", "/auth/me/totp", &cookie, json!({ "code": totp_code(&secret, now) })).await;
+        assert_eq!(confirmed.status, StatusCode::NO_CONTENT, "{}", confirmed.body);
+
+        let body = json!({ "identifier": "jane@example.com", "password": PASSWORD });
+        let first = s.call("POST", "/auth/sign-in/password", "", body).await;
+        assert_eq!((first.status, &first.body["totp_required"]), (StatusCode::OK, &json!(true)), "{}", first.body);
+        assert!(first.cookie.is_none(), "no session after the password alone");
+        let second = json!({ "state": first.body["state"], "code": totp_code(&secret, now + 1) });
+        let signed_in = s.call("POST", "/auth/sign-in/totp", "", second).await;
+        assert_eq!(signed_in.status, StatusCode::OK, "{}", signed_in.body);
+        let cookie = signed_in.cookie.unwrap();
+        assert_eq!(s.call("GET", "/secret", &cookie, Value::Null).await.body, "hello Jane");
+        assert_eq!(s.call("GET", "/auth/session", &cookie, Value::Null).await.body["method"], "password_totp");
+    });
+}
+
 #[test]
 fn a_password_signs_in_and_its_proof_is_used_up_only_at_a_route() {
     with_app(|s, ctx| async move {

@@ -7,7 +7,14 @@ pub struct Migrator;
 #[async_trait::async_trait]
 impl MigratorTrait for Migrator {
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        vec![Box::new(Auth), Box::new(Tables), Box::new(AuthUpgrade), Box::new(AuthMethod), Box::new(AuthPasswords)]
+        vec![
+            Box::new(Auth),
+            Box::new(Tables),
+            Box::new(AuthUpgrade),
+            Box::new(AuthMethod),
+            Box::new(AuthPasswords),
+            Box::new(AuthTotp),
+        ]
     }
 }
 
@@ -75,6 +82,26 @@ impl MigrationTrait for AuthPasswords {
     async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
         let prefix = Prefix::new("auth_").map_err(|e| DbErr::Custom(e.to_string()))?;
         let features = [auth_chad::Feature::Passwords];
+        auth_chad::sea_orm::upgrade(m.get_connection(), &prefix, &features)
+            .await
+            .map_err(|e| DbErr::Custom(e.to_string()))
+    }
+}
+
+/// Adds the table of the feature `totp`.
+struct AuthTotp;
+
+impl MigrationName for AuthTotp {
+    fn name(&self) -> &'static str {
+        "m20261223_000006_auth_chad_totp"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for AuthTotp {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        let prefix = Prefix::new("auth_").map_err(|e| DbErr::Custom(e.to_string()))?;
+        let features = [auth_chad::Feature::Totp];
         auth_chad::sea_orm::upgrade(m.get_connection(), &prefix, &features)
             .await
             .map_err(|e| DbErr::Custom(e.to_string()))

@@ -173,6 +173,15 @@ a passkey can add a password and then sign in with the address and the password.
 The test `a_password_signs_in_and_its_proof_is_used_up_only_at_a_route` signs in with a password. It then sends a
 password proof to unknown paths, which answer `404`, and uses it once at `POST /approve`.
 
+### TOTP after the password
+
+The example turns on TOTP too ([recipe](recipes/totp.md)): `auth-chad` has the feature `totp`, the migration
+`m20261223_000006_auth_chad_totp` adds the table `totp`, and `accounts::build` adds `.with_totp(Totp::default())`. The
+mail text of `set_totp` and `remove_totp`, and of `Mail::Totp`, is in `accounts.rs`. The test
+`totp_after_a_password_signs_in_in_two_steps` enrols with an emailed proof, confirms with a code, and signs in with the
+password and then a code. The session has the method `password_totp`. To need it on a route, take the extractor
+`SecondFactor` of `auth_chad_loco::axum_adapter`.
+
 ## Worker
 
 Run the task `auth_work` from Loco's scheduler every few seconds. It removes expired rows, sends the mails that wait and
