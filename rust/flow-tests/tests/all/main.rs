@@ -6,6 +6,7 @@ mod device;
 mod email;
 mod oidc;
 mod passkey;
+mod password;
 mod place;
 mod provider;
 mod provider_sign_in;

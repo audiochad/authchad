@@ -81,6 +81,7 @@ pub async fn delete_confirmed<'p>(
     let on = match proof {
         ActionProof::Email(_) => ctx.config.email_links.is_some_and(|l| l.delete_account),
         ActionProof::Provider(p) => ctx.config.signs_in(p.issuer()).is_some_and(|s| s.delete_account),
+        ActionProof::Password(_) => ctx.config.passwords().is_some_and(|s| s.delete_account),
     };
     if !on || proof.action() != DELETE_ACTION {
         return Err(Code::StepUp.into());
@@ -132,6 +133,7 @@ async fn remove(
     if let Some(key) = reader.get::<RecoveryKey>(&[id.store()]).await? {
         writes.push(key.delete());
     }
+    writes.extend(auth_chad_core::owner::forget_password(reader, id).await?);
     writes.push(user.delete());
     writes.push(Write::insert(Event { ip: None, device: None, ..ctx.event(draws, Some(id), "account_delete") }));
     let devices = mine.iter().map(|d| d.row.id).collect();

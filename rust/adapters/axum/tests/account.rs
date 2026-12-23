@@ -102,6 +102,7 @@ impl Hooks<MemStore> for App {
             Mail::Changed { to, new } => format!("changed {to} {new}"),
             Mail::Passkey { to, added } => format!("passkey {to} {added}"),
             Mail::Identity { to, issuer, added } => format!("identity {to} {issuer} {added}"),
+            Mail::Password { to, change } => format!("password {to} {change}"),
             Mail::Link { to, .. } | Mail::Notice { to, .. } | Mail::App { to, .. } => format!("other {to}"),
         };
         self.mails.lock().unwrap().push(text);

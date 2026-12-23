@@ -53,7 +53,7 @@ pub async fn first_passkey_start<'p>(
     root_session(reader, proof.session()).await?;
     session::recent_external(ctx, reader, user, None).await?;
     let identity = match proof {
-        ActionProof::Email(_) => None,
+        ActionProof::Email(_) | ActionProof::Password(_) => None,
         ActionProof::Provider(p) => Some(p.credential().to_vec()),
     };
     let started = ceremony::start(ctx, draws, KIND, Data { user, session: proof.session(), identity })?;
@@ -68,8 +68,9 @@ pub struct Added {
 }
 
 /// Adds the first passkey, in the session that started it. That session ends, and a new one opens with the passkey, as after
-/// a signup. Unless `with_passkey` is on for each method without a passkey, everything that the mailbox or the provider alone
-/// could open ends: the other sessions, the connected apps with their tokens, the codes and the recoveries that wait.
+/// a signup. Unless `with_passkey` is on for each method without a passkey, everything that the mailbox, the password or the
+/// provider alone could open ends: the other sessions, the connected apps with their tokens, the codes, the recoveries that
+/// wait, and the password.
 /// The other identities that could sign in are unlinked then, each with a notice.
 /// `recovery` is then the verifier of a recovery key if [`needs_recovery_key`]. `notify` is the address that gets the notice
 /// of a new passkey.
@@ -115,6 +116,7 @@ pub async fn first_passkey_finish(
         writes.extend(auth_chad_core::carry::close(ctx, reader, auth_chad_core::Tenant::ROOT, user).await?);
         // A link that the mailbox asked for before would otherwise take the account from the passkey, without a new wait.
         writes.push(Write::delete_where::<Recovery>("user", user.store()));
+        writes.extend(auth_chad_core::owner::forget_password(reader, user).await?);
         let opened = (own.row.method == Method::External).then_some(&own.row.credential);
         let keep = [opened, state.data.identity.as_ref()];
         writes.extend(unlink_others(ctx, reader, draws, user, keep, notify).await?);

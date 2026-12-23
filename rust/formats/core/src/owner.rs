@@ -1,8 +1,10 @@
 //! The owner of a new credential.
 
 use crate::row::Field;
-use crate::rows::{Device, Passkey, Session, User};
-use crate::{ActionProof, Authenticated, Code, Ctx, Error, Method, Reader, SessionId, Stored, UserId};
+use crate::rows::{Device, Passkey, Password, Session, User};
+use crate::schema::Feature;
+use crate::store::missing;
+use crate::{ActionProof, Authenticated, Code, Ctx, Error, Method, Reader, SessionId, Stored, UserId, Write};
 
 /// How long a sign-in without a passkey approves what [`approving`] approves, in the session that it opened.
 pub const SIGN_IN_APPROVES_SECS: u64 = 300;
@@ -68,6 +70,7 @@ pub async fn signed_in(ctx: &Ctx<'_>, reader: &impl Reader, who: &Authenticated)
     let approves = match root.method {
         Method::EmailLink => ctx.config.email_links.is_some_and(|l| l.approve_access),
         Method::External => ctx.config.signed_in_by(&root.credential).is_some_and(|s| s.approve_access),
+        Method::Password => ctx.config.passwords().is_some_and(|p| p.approve_access),
         Method::Passkey | Method::CarriedOver => false,
     };
     if !recent || !approves || root.user != user || root.actor.is_some() {
@@ -83,4 +86,20 @@ async fn without_passkey(reader: &impl Reader, owner: Stored<User>) -> Result<St
     } else {
         Err(Code::StepUp.into())
     }
+}
+
+/// The write that deletes the password of `user` (spec 22), if the database has the table feature `passwords`. A recovery,
+/// the deletion of the account, and a first passkey that replaces the other methods commit it.
+pub async fn forget_password(reader: &impl Reader, user: UserId) -> Result<Option<Write>, Error> {
+    let has = missing(reader, &[Feature::Passwords]).await?.is_none();
+    Ok(has.then(|| Write::delete_where::<Password>("user", user.store())))
+}
+
+/// The password of `user`, while password sign-in is on and the database has its table. A way in for the rule of the last
+/// one: require its version in the commit that removes another.
+pub async fn password(ctx: &Ctx<'_>, reader: &impl Reader, user: UserId) -> Result<Option<Stored<Password>>, Error> {
+    if ctx.config.passwords().is_none() || missing(reader, &[Feature::Passwords]).await?.is_some() {
+        return Ok(None);
+    }
+    Ok(reader.get::<Password>(&[user.store()]).await?)
 }

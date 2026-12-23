@@ -1,0 +1,180 @@
+//! A new account with a password, and a password that a person adds, changes or removes.
+//!
+//! The adapter checks the rules of a new password ([`check_new`](crate::check_new)) and hashes it on a blocking thread
+//! first: these functions take the [`NewHash`]. Adding or changing needs a passkey use in the last minutes, or a proof of
+//! [`SET_ACTION`] by email, by another provider or by the current password. Removing needs one of [`REMOVE_ACTION`].
+
+use alloc::vec::Vec;
+
+use auth_chad_core::email;
+use auth_chad_core::outbox::queue;
+use auth_chad_core::owner;
+use auth_chad_core::row::Field;
+use auth_chad_core::rows::{ExternalIdentity, Passkey, Password as Row, Session, Token, User};
+use auth_chad_core::{
+    Approval, Code, Ctx, Decision, Draws, Error, Method, Reader, SessionId, Stored, UnixTime, UserId, WithoutPasskey,
+    Write,
+};
+use auth_chad_signup::{Created, Permission};
+
+use crate::{NewHash, PASSWORD_CHANGED, settings};
+
+/// The action that a proof must name to add or change the password.
+pub const SET_ACTION: &str = "set_password";
+/// The action that a proof must name to remove the password.
+pub const REMOVE_ACTION: &str = "remove_password";
+
+/// The user and the session of an approval, and whether it is a proof without a passkey.
+fn approver<const S: u64>(approval: Approval<'_, S>, action: &str) -> Result<(UserId, Option<SessionId>, bool), Error> {
+    match approval {
+        Approval::Passkey(fresh) => Ok((fresh.user(), fresh.session(), false)),
+        Approval::Proof(proof) if proof.action() == action => Ok((proof.user(), Some(proof.session()), true)),
+        Approval::Proof(_) | Approval::SignIn(_) => Err(Code::StepUp.into()),
+    }
+}
+
+async fn passkeys(reader: &impl Reader, user: UserId) -> Result<bool, Error> {
+    Ok(!reader.find_by::<Passkey>("user", user.store()).await?.is_empty())
+}
+
+/// The session and the sessions above it, which stay.
+async fn chain(reader: &impl Reader, session: Option<SessionId>) -> Result<Vec<SessionId>, Error> {
+    let mut out = Vec::new();
+    let mut next = session;
+    while let Some(id) = next {
+        out.push(id);
+        next = reader.get::<Session>(&[id.store()]).await?.and_then(|s| s.row.parent);
+    }
+    Ok(out)
+}
+
+/// Ends the sessions that a password opened, with their tokens, except those in `keep` and their sessions in tenants.
+async fn end_sessions(reader: &impl Reader, user: UserId, keep: &[SessionId]) -> Result<Vec<Write>, Error> {
+    let mut writes = Vec::new();
+    for s in reader.find_by::<Session>("user", user.store()).await? {
+        let kept = keep.contains(&s.row.id) || s.row.parent.is_some_and(|p| keep.contains(&p));
+        if s.row.method == Method::Password && s.row.actor.is_none() && !kept {
+            writes.push(Write::delete_where::<Token>("session", s.row.id.store()));
+            writes.push(s.delete());
+        }
+    }
+    Ok(writes)
+}
+
+/// Adds or changes the password of the approver. An account with a passkey gets one only while "with passkey" is on
+/// (`passkey_required`), and only with a passkey use: a proof without a passkey is `step_up_required` there. A change ends
+/// the other sessions that a password opened. `notify` gets the notice [`PASSWORD_CHANGED`].
+pub async fn set<const S: u64>(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    approval: Approval<'_, S>,
+    new: &NewHash,
+    notify: Option<&str>,
+) -> Result<Decision<()>, Error> {
+    let settings = settings(ctx)?;
+    let (user, session, by_proof) = approver(approval, SET_ACTION)?;
+    let owner = owner::adding(reader, user, session).await?;
+    let has_passkey = passkeys(reader, user).await?;
+    if has_passkey && by_proof {
+        return Err(Code::StepUp.into());
+    }
+    if has_passkey && !settings.with_passkey {
+        return Err(Code::PasskeyRequired.into());
+    }
+    let old = reader.get::<Row>(&[user.store()]).await?;
+    let row = new.row(user, old.as_ref().map_or(ctx.now, |o| o.row.created), ctx.now);
+    let mut writes = Vec::from([owner.touch()]);
+    let (action, change) = match &old {
+        Some(old) => (old.replace(row), "changed"),
+        None => (Write::insert(row), "added"),
+    };
+    writes.push(action);
+    writes.extend(end_sessions(reader, user, &chain(reader, session).await?).await?);
+    let name = if old.is_some() { "password_change" } else { "password_add" };
+    writes.push(Write::insert(ctx.event(draws, Some(user), name)));
+    writes.extend(notify.map(|to| queue(ctx, draws, PASSWORD_CHANGED, to, change.into())));
+    Ok(Decision { out: (), writes })
+}
+
+/// Can the account sign in in another way than its password? A passkey, an address that gets email links, or an identity
+/// of a provider that signs in. The write requires that identity, so two removals at once cannot take the last two.
+async fn other_way(ctx: &Ctx<'_>, reader: &impl Reader, user: &User) -> Result<Option<Option<Write>>, Error> {
+    if passkeys(reader, user.id).await? {
+        return Ok(Some(None));
+    }
+    let mail = ctx.config.email_links.is_some() && ctx.config.email_identity;
+    if mail && user.identifier.as_deref().and_then(email::parse).is_some() {
+        return Ok(Some(None));
+    }
+    let identities = reader.find_by::<ExternalIdentity>("user", user.id.store()).await?;
+    let live = |i: &&Stored<ExternalIdentity>| {
+        i.row.revoked.is_none_or(|at| i.row.checked > at) && ctx.config.signs_in(&i.row.issuer).is_some()
+    };
+    Ok(identities.iter().find(live).map(|i| Some(i.require())))
+}
+
+/// Removes the password of the approver, and ends every session that a password opened. The last way in stays:
+/// `last_sign_in`. The answer says whether the approver's own session ended.
+pub async fn remove<const S: u64>(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    approval: Approval<'_, S>,
+    notify: Option<&str>,
+) -> Result<Decision<bool>, Error> {
+    settings(ctx)?;
+    let (user, session, by_proof) = approver(approval, REMOVE_ACTION)?;
+    let owner = owner::adding(reader, user, session).await?;
+    if by_proof && passkeys(reader, user).await? {
+        return Err(Code::StepUp.into());
+    }
+    let row = reader.get::<Row>(&[user.store()]).await?.ok_or(Code::NotFound)?;
+    let other = other_way(ctx, reader, &owner.row).await?.ok_or(Code::LastSignIn)?;
+    let mut writes = Vec::from([owner.touch(), row.delete()]);
+    writes.extend(other);
+    let ended = end_sessions(reader, user, &[]).await?;
+    let own = match session {
+        Some(id) => reader.get::<Session>(&[id.store()]).await?.is_some_and(|s| s.row.method == Method::Password),
+        None => false,
+    };
+    writes.extend(ended);
+    writes.push(Write::insert(ctx.event(draws, Some(user), "password_remove")));
+    writes.extend(notify.map(|to| queue(ctx, draws, PASSWORD_CHANGED, to, "removed".into())));
+    Ok(Decision { out: own, writes })
+}
+
+/// A new account with a password, with "new accounts" on (else `signup_closed`) and the rules of
+/// [`auth_chad_signup::without_passkey`]. `proved` of the answer opens a session in the same commit.
+#[allow(clippy::too_many_arguments)]
+pub async fn signup(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    permission: Permission<'_>,
+    identifier: Option<&str>,
+    display_name: &str,
+    new: &NewHash,
+) -> Result<Decision<Created>, Error> {
+    if !settings(ctx)?.new_accounts {
+        return Err(Code::SignupClosed.into());
+    }
+    let method = WithoutPasskey::Password;
+    let made =
+        auth_chad_signup::without_passkey(ctx, reader, draws, permission, identifier, display_name, method).await?;
+    let row = new.row(made.out.user.id, ctx.now, ctx.now);
+    Ok(made.and([Write::insert(row)]))
+}
+
+/// What a person sees of the password of the account.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
+pub struct Status {
+    pub created: UnixTime,
+    pub changed: UnixTime,
+}
+
+/// The password of `user`, without its hash. `None` without one, also while passwords are off.
+pub async fn status(ctx: &Ctx<'_>, reader: &impl Reader, user: UserId) -> Result<Option<Status>, Error> {
+    let found = owner::password(ctx, reader, user).await?;
+    Ok(found.map(|p| Status { created: p.row.created, changed: p.row.changed }))
+}

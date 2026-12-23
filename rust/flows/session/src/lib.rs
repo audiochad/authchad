@@ -94,6 +94,7 @@ fn accepted(ctx: &Ctx<'_>, s: &Session) -> bool {
         // The session of a viewer has the viewer's method, and the viewer's own session is checked too.
         Method::External => ctx.config.signed_in_by(&s.credential).is_some(),
         Method::CarriedOver => ctx.config.carry_over && !ctx.config.policy.device_bound_passkeys,
+        Method::Password => ctx.config.passwords().is_some(),
     }
 }
 
@@ -105,6 +106,7 @@ async fn still_without_passkey(ctx: &Ctx<'_>, reader: &impl Reader, s: &Session)
         Method::EmailLink => ctx.config.email_links.is_some_and(|l| l.with_passkey),
         Method::External => ctx.config.signed_in_by(&s.credential).is_some_and(|p| p.with_passkey),
         Method::CarriedOver => !ctx.config.first_passkey_replaces(),
+        Method::Password => ctx.config.passwords().is_some_and(|p| p.with_passkey),
     };
     // The method of a view is the viewer's, whose own session is checked.
     if s.actor.is_some() || both {
