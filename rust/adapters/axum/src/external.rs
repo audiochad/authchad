@@ -893,6 +893,7 @@ async fn link<A: Service>(
         Confirmation::Passkey(fresh) => oidc::link(&ctx, p.store, &mut draws, fresh, &who).await?,
         Confirmation::Email(proof) => oidc::link_confirmed(&ctx, p.store, &mut draws, &proof, &who).await?,
         Confirmation::Provider(proof) => oidc::link_confirmed(&ctx, p.store, &mut draws, &proof, &who).await?,
+        Confirmation::Password(proof) => oidc::link_confirmed(&ctx, p.store, &mut draws, &proof, &who).await?,
     };
     writes.extend(done.writes);
     writes.extend(notice(&p, &ctx, user, who.issuer(), "added").await?);
@@ -948,6 +949,9 @@ async fn unlink<A: Service>(
             sign_in::unlink_confirmed(&ctx, p.store, &mut draws, &proof, issuer, subject).await?
         }
         Confirmation::Provider(proof) => {
+            sign_in::unlink_confirmed(&ctx, p.store, &mut draws, &proof, issuer, subject).await?
+        }
+        Confirmation::Password(proof) => {
             sign_in::unlink_confirmed(&ctx, p.store, &mut draws, &proof, issuer, subject).await?
         }
     };

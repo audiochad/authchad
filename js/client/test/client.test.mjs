@@ -450,6 +450,41 @@ test("an emailed proof goes in its header, for the first passkey and a deletion"
   assert.deepEqual(proofHeaders(), {});
 });
 
+test("passwords: sign-in, signup, a proof in its header, and the change", async () => {
+  const s = server({
+    "POST /auth/sign-in/password": (r) => (r.body.password === "correct horse battery staple" ? opened("t1") : json(400, { error: "wrong_credentials" })),
+    "POST /auth/signup/password": (r) => (r.body.password.length < 15 ? json(400, { error: "weak_password" }) : opened("t2")),
+    "POST /auth/confirm/password": (r) => ({ proof: `sealed-${r.body.action}` }),
+    "GET /auth/me/password": () => ({ created: 1, changed: 2 }),
+    "PUT /auth/me/password": () => new Response(null, { status: 204 }),
+    "DELETE /auth/me/password": () => new Response(null, { status: 204 }),
+    "GET /auth/session": () => ({ user: USER, tenant: "root", session: "s1", proved_at: null, method: "password" }),
+  });
+  const client = new AuthClient({ baseUrl: ORIGIN, binding: "dpop", fetch: s.fetch, passkeys: passkeys() });
+  await assert.rejects(client.signInWithPassword({ identifier: "jane", password: "wrong" }), { code: "wrong_credentials" });
+  const session = await client.signInWithPassword({ identifier: "jane", password: "correct horse battery staple" });
+  assert.equal(session.user, USER);
+  assert.ok(s.seen.at(-1).headers.has("dpop"), "the session is bound to the client's key");
+  assert.deepEqual(s.seen.at(-1).body, { identifier: "jane", password: "correct horse battery staple" });
+  assert.equal((await client.session()).method, "password");
+  await assert.rejects(client.signUpWithPassword({ identifier: "jane", displayName: "Jane Doe", password: "short" }), { code: "weak_password" });
+  await client.signUpWithPassword({ identifier: "jane", displayName: "Jane Doe", password: "a long enough passphrase", invite: "i" });
+  assert.deepEqual(s.seen.at(-1).body, { identifier: "jane", display_name: "Jane Doe", password: "a long enough passphrase", invite: "i", app: null });
+  const proof = await client.confirmWithPassword("set_password", "correct horse battery staple");
+  assert.deepEqual(proof, { passwordProof: "sealed-set_password" });
+  assert.deepEqual(proofHeaders(proof), { "password-proof": "sealed-set_password" });
+  await client.setPassword("a new and longer passphrase", proof);
+  assert.equal(s.seen.at(-1).headers.get("password-proof"), "sealed-set_password");
+  assert.deepEqual(s.seen.at(-1).body, { password: "a new and longer passphrase" });
+  assert.deepEqual(await client.passwordStatus(), { created: 1, changed: 2 });
+  await client.removePassword(await client.confirmWithPassword("remove_password", "a new and longer passphrase"));
+  assert.equal(s.seen.at(-1).method, "DELETE");
+  assert.equal(s.seen.at(-1).headers.get("password-proof"), "sealed-remove_password");
+  const none = server({});
+  const bare = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: none.fetch, passkeys: passkeys() });
+  assert.equal(await bare.passwordStatus(), null, "no password, or passwords off");
+});
+
 test("a mail for a key or a consent sends its details, and the key its proof", async () => {
   const s = server({
     "POST /auth/confirm/email": () => ({ state: "a.b", minutes: 10 }),

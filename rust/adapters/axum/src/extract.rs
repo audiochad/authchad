@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use auth_chad_api_key::{self as api_key, ApiKeys};
 use auth_chad_core::{
-    ActionProof, Authenticated, Code, Ctx, Draws, EmailProof, Error, Fresh, Level, Once, ProviderProof, Store, Subject,
-    Tenant, UnixTime, UserId, shared,
+    ActionProof, Authenticated, Code, Ctx, Draws, EmailProof, Error, Fresh, Level, Once, PasswordProof, ProviderProof,
+    Store, Subject, Tenant, UnixTime, UserId, shared,
 };
 use auth_chad_dpop::{Proof, Target};
 use auth_chad_email::Checked;
@@ -27,6 +27,9 @@ pub const LOCAL_COOKIE: &str = "session";
 
 /// `<state>:<code>` of an emailed proof.
 const EMAIL_PROOF: &str = "email-proof";
+/// The sealed proof of `confirm/password`.
+#[cfg(feature = "password")]
+const PASSWORD_PROOF: &str = "password-proof";
 
 /// A view as another user has its own cookie, beside the person's own.
 const VIEW_COOKIE: &str = "__Host-view";
@@ -169,6 +172,7 @@ pub struct Caller {
     audience: Arc<str>,
     proof: Option<Proof>,
     emailed: Option<Result<EmailProof, Refused>>,
+    passworded: Option<Result<PasswordProof, Refused>>,
     login: Option<Result<Login, Refused>>,
     ip: Option<String>,
 }
@@ -215,17 +219,20 @@ impl Caller {
             return Err(*e);
         }
         let by_login = self.login.as_ref().and_then(|l| l.as_ref().ok()?.proof.as_ref());
-        match (self.fresh::<SECS>(), &self.emailed) {
-            (Ok(fresh), _) => Ok(Confirmation::Passkey(fresh)),
-            (Err(Refused(Code::StepUp)), Some(Ok(proof))) if proof.action() == action => {
+        match (self.fresh::<SECS>(), &self.emailed, &self.passworded) {
+            (Ok(fresh), _, _) => Ok(Confirmation::Passkey(fresh)),
+            (Err(Refused(Code::StepUp)), Some(Ok(proof)), _) if proof.action() == action => {
                 Ok(Confirmation::Email(proof.clone()))
             }
-            (Err(Refused(Code::StepUp)), Some(Err(e))) => Err(*e),
-            (Err(Refused(Code::StepUp)), _) => match by_login.filter(|proof| proof.action() == action) {
+            (Err(Refused(Code::StepUp)), Some(Err(e)), _) | (Err(Refused(Code::StepUp)), _, Some(Err(e))) => Err(*e),
+            (Err(Refused(Code::StepUp)), _, Some(Ok(proof))) if proof.action() == action => {
+                Ok(Confirmation::Password(proof.clone()))
+            }
+            (Err(Refused(Code::StepUp)), _, _) => match by_login.filter(|proof| proof.action() == action) {
                 Some(proof) => Ok(Confirmation::Provider(proof.clone())),
                 None => Err(Refused(Code::StepUp)),
             },
-            (Err(e), _) => Err(e),
+            (Err(e), _, _) => Err(e),
         }
     }
 
@@ -235,10 +242,11 @@ impl Caller {
         if let Some(Err(e)) = &self.login {
             return Err(*e);
         }
-        match &self.emailed {
-            Some(Err(e)) => Err(*e),
-            Some(Ok(proof)) => Ok(Some(proof.into())),
-            None => Ok(self.login.as_ref().and_then(|l| l.as_ref().ok()?.proof.as_ref()).map(Into::into)),
+        match (&self.emailed, &self.passworded) {
+            (Some(Err(e)), _) | (_, Some(Err(e))) => Err(*e),
+            (Some(Ok(proof)), _) => Ok(Some(proof.into())),
+            (None, Some(Ok(proof))) => Ok(Some(proof.into())),
+            (None, None) => Ok(self.login.as_ref().and_then(|l| l.as_ref().ok()?.proof.as_ref()).map(Into::into)),
         }
     }
 
@@ -277,7 +285,8 @@ impl Caller {
         self.proof.as_ref()
     }
 
-    pub(crate) fn ip(&self) -> Option<&str> {
+    /// The client address, as the limits count it: also when rows keep none (`Auth::without_addresses`).
+    pub fn ip(&self) -> Option<&str> {
         self.ip.as_deref()
     }
 
@@ -300,6 +309,7 @@ async fn caller<A: Service>(auth: &A, parts: &Parts, here: Result<&Here, Refused
         audience: Arc::clone(&p.paths.audience),
         proof: None,
         emailed: None,
+        passworded: None,
         login: None,
         ip: ip.clone(),
     };
@@ -359,6 +369,10 @@ async fn caller<A: Service>(auth: &A, parts: &Parts, here: Result<&Here, Refused
         Ok(who) => emailed(&p, &ctx, parts, who).await,
         Err(_) => None,
     };
+    found.passworded = match &found.who {
+        Ok(who) => passworded(&p, &ctx, parts, who).await,
+        Err(_) => None,
+    };
     found.login = match &found.who {
         Ok(who) => crate::external::login_of(&p, &ctx, parts, who, found.proof.as_ref().map(|p| p.jkt)).await,
         Err(_) => None,
@@ -390,6 +404,38 @@ async fn emailed<A: Service>(
         Some((state, code)) => use_emailed(p.store, ctx, who, state, code).await,
         None => Err(Refused(Code::InvalidRequest)),
     })
+}
+
+/// The password proof of a request, if it has one, with the feature `password`. Its single-use mark is committed here, as
+/// for an emailed proof.
+#[cfg(feature = "password")]
+async fn passworded<A: Service>(
+    p: &crate::Parts<'_, A>,
+    ctx: &Ctx<'_>,
+    parts: &Parts,
+    who: &Authenticated,
+) -> Option<Result<PasswordProof, Refused>> {
+    p.passwords?;
+    let text = match single(&parts.headers, PASSWORD_PROOF) {
+        Ok(text) => text?,
+        Err(e) => return Some(Err(e)),
+    };
+    let checked = auth_chad_password::proof::check(ctx, p.store, who, text).await;
+    Some(match checked {
+        Ok(made) => p.store.commit(made.writes).await.map(|()| made.out).map_err(|_| Refused(Code::Ceremony)),
+        Err(e) => Err(e.into()),
+    })
+}
+
+#[cfg(not(feature = "password"))]
+#[allow(clippy::unused_async)]
+async fn passworded<A: Service>(
+    _: &crate::Parts<'_, A>,
+    _: &Ctx<'_>,
+    _: &Parts,
+    _: &Authenticated,
+) -> Option<Result<PasswordProof, Refused>> {
+    None
 }
 
 async fn use_emailed(
@@ -564,6 +610,8 @@ pub enum Confirmation<const SECS: u64> {
     Email(EmailProof),
     /// A person without a passkey and without an address logged in again at a linked provider for this action. Single use.
     Provider(ProviderProof),
+    /// A person without a passkey typed the password of the account for this action (`confirm/password`). Single use.
+    Password(PasswordProof),
 }
 
 impl<const SECS: u64> Confirmation<SECS> {
@@ -572,13 +620,15 @@ impl<const SECS: u64> Confirmation<SECS> {
             Self::Passkey(fresh) => fresh.user(),
             Self::Email(proof) => proof.user(),
             Self::Provider(proof) => proof.user(),
+            Self::Password(proof) => proof.user(),
         }
     }
 }
 
 /// A passkey use in the last `SECS` seconds, or, for a person without a passkey, an emailed proof of the action `A` in the
-/// header `email-proof`, or a new login at a provider that signs in, in the header `external-proof`. Otherwise the answer is `step_up_required`. It is weaker than [`FreshLogin`]: name it only for an
-/// action that the mailbox and the provider may confirm.
+/// header `email-proof`, a password proof in the header `password-proof` (feature `password`), or a new login at a provider
+/// that signs in, in the header `external-proof`. Otherwise the answer is `step_up_required`. It is weaker than
+/// [`FreshLogin`]: name it only for an action that the mailbox, the password and the provider may confirm.
 ///
 /// The proof is checked before the handler runs. The account can get its first passkey between the check and the handler's
 /// commit. If they must not decide the action then, read the passkeys again and require the user's version in that

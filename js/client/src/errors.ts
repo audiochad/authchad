@@ -37,6 +37,8 @@ export const SERVER_CODES = [
   "client_ip_missing",
   "not_ready",
   "moving",
+  "wrong_credentials",
+  "weak_password",
   "unavailable",
 ] as const;
 

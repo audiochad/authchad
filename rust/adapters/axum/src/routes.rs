@@ -68,6 +68,7 @@ async fn web_cors<A: Service>(
 ) -> Response {
     let p = auth.auth();
     let links = crate::email::links(&p).is_ok();
+    let passwords = p.config.passwords().is_some();
     let origin = req.headers().get(header::ORIGIN).cloned();
     let allowed = origin.filter(|o| p.web_origins.iter().any(|w| o.as_bytes() == w.as_bytes()));
     let Some(origin) = allowed else { return next.run(req).await };
@@ -82,10 +83,11 @@ async fn web_cors<A: Service>(
     headers.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE"));
     headers.insert(
         header::ACCESS_CONTROL_ALLOW_HEADERS,
-        HeaderValue::from_static(if links {
-            "authorization, content-type, dpop, email-proof, if-match"
-        } else {
-            "authorization, content-type, dpop, if-match"
+        HeaderValue::from_static(match (links, passwords) {
+            (true, true) => "authorization, content-type, dpop, email-proof, password-proof, if-match",
+            (true, false) => "authorization, content-type, dpop, email-proof, if-match",
+            (false, true) => "authorization, content-type, dpop, password-proof, if-match",
+            (false, false) => "authorization, content-type, dpop, if-match",
         }),
     );
     headers.insert(
@@ -98,9 +100,12 @@ async fn web_cors<A: Service>(
 
 fn account_routes<A: Service>(router: Router<Arc<A>>) -> Router<Arc<A>> {
     let router = crate::recover::routes(crate::oauth::account_routes(router));
-    crate::account::routes(crate::email::routes(crate::tenant::routes(crate::external::routes(
+    let router = crate::account::routes(crate::email::routes(crate::tenant::routes(crate::external::routes(
         crate::api_key::routes(router),
-    ))))
+    ))));
+    #[cfg(feature = "password")]
+    let router = crate::password::routes(router);
+    router
 }
 
 pub(crate) async fn nonce<A: Service>(
@@ -668,6 +673,7 @@ async fn add_start<A: Service>(
         }
         Confirmation::Email(proof) => signup::first_passkey_start(&ctx, p.store, &mut draws, &proof, names).await?,
         Confirmation::Provider(proof) => signup::first_passkey_start(&ctx, p.store, &mut draws, &proof, names).await?,
+        Confirmation::Password(proof) => signup::first_passkey_start(&ctx, p.store, &mut draws, &proof, names).await?,
     };
     let recovery_key = signup::needs_recovery_key(&ctx, p.store, user).await?;
     let namespace = p.config.namespace.as_ref().into();
@@ -690,8 +696,8 @@ struct AddFinish {
 
 /// Can an account be without a passkey?
 fn without_passkey<A: Service>(p: &Parts<'_, A>) -> Result<()> {
-    let providers = !p.config.provider_sign_in.is_empty();
-    if providers || crate::email::links(p).is_ok() { Ok(()) } else { Err(Refused(Code::NotFound)) }
+    let others = !p.config.provider_sign_in.is_empty() || p.config.passwords().is_some();
+    if others || crate::email::links(p).is_ok() { Ok(()) } else { Err(Refused(Code::NotFound)) }
 }
 
 /// The first passkey of an account: the ceremony carries the permission of the proof. The answer is a new session, as after
