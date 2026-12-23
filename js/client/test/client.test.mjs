@@ -451,13 +451,15 @@ test("an emailed proof goes in its header, for the first passkey and a deletion"
 });
 
 test("passwords: sign-in, signup, a proof in its header, and the change", async () => {
+  let ended = false;
   const s = server({
-    "POST /auth/sign-in/password": (r) => (r.body.password === "correct horse battery staple" ? opened("t1") : json(400, { error: "wrong_credentials" })),
+    "POST /auth/sign-in/password": (r) =>
+      r.body.password === "correct horse battery staple" ? { ...opened("t1"), device_token: `device-${r.body.identifier}` } : json(400, { error: "wrong_credentials" }),
     "POST /auth/signup/password": (r) => (r.body.password.length < 15 ? json(400, { error: "weak_password" }) : opened("t2")),
     "POST /auth/confirm/password": (r) => ({ proof: `sealed-${r.body.action}` }),
     "GET /auth/me/password": () => ({ created: 1, changed: 2 }),
     "PUT /auth/me/password": () => new Response(null, { status: 204 }),
-    "DELETE /auth/me/password": () => new Response(null, { status: 204 }),
+    "DELETE /auth/me/password": () => ({ session_ended: ended }),
     "GET /auth/session": () => ({ user: USER, tenant: "root", session: "s1", proved_at: null, method: "password" }),
   });
   const client = new AuthClient({ baseUrl: ORIGIN, binding: "dpop", fetch: s.fetch, passkeys: passkeys() });
@@ -467,6 +469,11 @@ test("passwords: sign-in, signup, a proof in its header, and the change", async 
   assert.ok(s.seen.at(-1).headers.has("dpop"), "the session is bound to the client's key");
   assert.deepEqual(s.seen.at(-1).body, { identifier: "jane", password: "correct horse battery staple" });
   assert.equal((await client.session()).method, "password");
+  await client.signInWithPassword({ identifier: "jane", password: "correct horse battery staple" });
+  assert.equal(s.seen.at(-1).body.device_token, "device-jane", "the device token of the identifier goes back");
+  await client.signInWithPassword({ identifier: "john", password: "correct horse battery staple" });
+  assert.equal(s.seen.at(-1).body.device_token, undefined, "no token of another identifier");
+  assert.deepEqual(await client.store.get(client.storageKey("device")), { jane: "device-jane", john: "device-john" });
   await assert.rejects(client.signUpWithPassword({ identifier: "jane", displayName: "Jane Doe", password: "short" }), { code: "weak_password" });
   await client.signUpWithPassword({ identifier: "jane", displayName: "Jane Doe", password: "a long enough passphrase", invite: "i" });
   assert.deepEqual(s.seen.at(-1).body, { identifier: "jane", display_name: "Jane Doe", password: "a long enough passphrase", invite: "i", app: null });
@@ -480,6 +487,11 @@ test("passwords: sign-in, signup, a proof in its header, and the change", async 
   await client.removePassword(await client.confirmWithPassword("remove_password", "a new and longer passphrase"));
   assert.equal(s.seen.at(-1).method, "DELETE");
   assert.equal(s.seen.at(-1).headers.get("password-proof"), "sealed-remove_password");
+  assert.equal(await client.hasSession(), true, "another session than one of the password stays");
+  ended = true;
+  await client.removePassword(await client.confirmWithPassword("remove_password", "a new and longer passphrase"));
+  assert.equal(await client.hasSession(), false, "the server ended this session: the client forgets it");
+  assert.equal(await client.store.get(client.storageKey("session")), undefined);
   const none = server({});
   const bare = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: none.fetch, passkeys: passkeys() });
   assert.equal(await bare.passwordStatus(), null, "no password, or passwords off");

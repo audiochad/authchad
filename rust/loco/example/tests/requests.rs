@@ -312,6 +312,11 @@ fn an_account_with_a_password_moves_to_a_passkey() {
             let ask = json!({ "email": email, "password": "correct horse" });
             assert_eq!(s.call("POST", "/api/legacy/start", "", ask).await.status, 401, "{email}: one answer, one hash");
         }
+        let long: String = std::iter::repeat_n('a', 257).collect();
+        let long = json!({ "email": "long@example.com", "password": long });
+        for _ in 0..=auth_chad::password::PER_IDENTIFIER_PER_HOUR {
+            assert_eq!(s.call("POST", "/api/legacy/start", "", long.clone()).await.status, 400, "before any count");
+        }
         let many = json!({ "email": "many@example.com", "password": "guess" });
         for _ in 0..auth_chad::password::PER_IDENTIFIER_PER_HOUR {
             assert_eq!(s.call("POST", "/api/legacy/start", "", many.clone()).await.status, 401);

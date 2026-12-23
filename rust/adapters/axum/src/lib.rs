@@ -851,8 +851,21 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
         Ok(self)
     }
 
+    /// Older costs of the password profile that the table still has, after a raise of `memory_kib` or `passes` (spec 22):
+    /// one call for each set. Every sign-in with a password then runs one Argon2id more for each, so that the time does not
+    /// show which accounts did not sign in since. Declare every older set until
+    /// `auth_chad_password::import::older_costs_remaining` is 0. Needs the `password` feature.
+    #[cfg(feature = "password")]
+    pub fn with_previous_password_costs(mut self, memory_kib: u32, passes: u32) -> Result<Self, Error> {
+        if let Some(p) = self.passwords.take() {
+            self.passwords = Some(Arc::new(Arc::unwrap_or_clone(p).with_previous_costs(memory_kib, passes)?));
+        }
+        Ok(self)
+    }
+
     /// How many password hashes run at once, at least 1. The default is the processors of the machine, at most 8. Each
-    /// takes the memory of the profile, 19 MiB by default, and more with imports. Needs the `password` feature.
+    /// takes the memory of the profile, 19 MiB by default, and more with imports and older costs. Needs the `password`
+    /// feature.
     #[cfg(feature = "password")]
     #[must_use]
     pub fn with_password_hashes(mut self, at_once: usize) -> Self {

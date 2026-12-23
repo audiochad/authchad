@@ -266,7 +266,12 @@ export interface SessionBody {
   expires_in: number;
   envelope?: Json;
   link?: string;
+  /** After a sign-in with a password, with the binding `dpop`: the device token for the next sign-ins of the identifier. */
+  device_token?: string;
 }
+
+/** The device tokens of the identifiers that signed in with a password here, at most this many. */
+const DEVICE_TOKENS = 8;
 
 /** A token is renewed when it ends within this many seconds. */
 const RENEW_MARGIN = 30;
@@ -349,7 +354,7 @@ export class AuthClient {
 
   /** The key of one kind of value in the store, for this server and mount, so that clients of two servers can share a
    * store. */
-  storageKey(kind: "session" | "identity"): string {
+  storageKey(kind: "session" | "identity" | "device"): string {
     return `auth-chad/${kind}/${this.origin}${this.mount}`;
   }
 
@@ -898,9 +903,25 @@ export class AuthClient {
 
   /** Signs in with an identifier and a password, if the server has turned passwords on (not recommended: passkeys stay
    * the default). A wrong password, an unknown identifier and an account that cannot sign in this way all answer
-   * `wrong_credentials`; too many tries answer `rate_limited`. */
+   * `wrong_credentials`; too many tries answer `rate_limited`. A good sign-in gives this device a device token of the
+   * identifier, so that tries of others for the same identifier do not block it: a page keeps it in a cookie, and with
+   * the binding `dpop` the client keeps it in its store. */
   async signInWithPassword(ask: { identifier: string; password: string }): Promise<Session> {
-    return this.adopt(await this.publicCall<SessionBody>("POST", "/sign-in/password", { identifier: ask.identifier, password: ask.password }));
+    const tokens = this.binding === "dpop" ? await this.#deviceTokens() : {};
+    const body = { identifier: ask.identifier, password: ask.password, device_token: tokens[ask.identifier] };
+    const opened = await this.publicCall<SessionBody>("POST", "/sign-in/password", body);
+    const token = opened.device_token;
+    if (token) {
+      const kept = Object.entries(tokens).filter(([identifier]) => identifier !== ask.identifier).slice(-(DEVICE_TOKENS - 1));
+      await this.store.set(this.storageKey("device"), Object.fromEntries([...kept, [ask.identifier, token]])).catch(() => undefined);
+    }
+    return this.adopt(opened);
+  }
+
+  async #deviceTokens(): Promise<Record<string, string>> {
+    const found = await this.store.get(this.storageKey("device")).catch(() => undefined);
+    if (typeof found !== "object" || found === null) return {};
+    return Object.fromEntries(Object.entries(found).filter((e): e is [string, string] => typeof e[1] === "string"));
   }
 
   /** A new account with a password, while the server lets new accounts choose one. A password that is too short, or
@@ -934,9 +955,10 @@ export class AuthClient {
   }
 
   /** Removes the password. Needs a fresh login, or a `proof` of the action `remove_password`. `last_sign_in`: it is the
-   * only way into the account. Every session that a password opened ends, this one too. */
+   * only way into the account. Every session that a password opened ends, this one too: then the client forgets it. */
   async removePassword(proof?: ActionProof): Promise<void> {
-    await this.call("DELETE", "/me/password", undefined, proofHeaders(proof));
+    const got = await this.call<{ session_ended: boolean }>("DELETE", "/me/password", undefined, proofHeaders(proof));
+    if (got.session_ended) await this.#forget();
   }
 
   // ---- other providers ----

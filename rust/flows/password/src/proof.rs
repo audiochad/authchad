@@ -10,20 +10,29 @@ use alloc::vec::Vec;
 use auth_chad_core::ceremony;
 use auth_chad_core::encoding::b64;
 use auth_chad_core::row::Field;
-use auth_chad_core::rows::{Passkey, Password as Row};
-use auth_chad_core::{Authenticated, Code, Ctx, Decision, Draws, Error, PasswordProof, Reader, SessionId, UserId};
+use auth_chad_core::rows::{Passkey, Password as Row, User};
+use auth_chad_core::{
+    Authenticated, Code, Ctx, Decision, Draws, Error, PasswordProof, Reader, SessionId, Stored, UserId,
+};
 use serde::{Deserialize, Serialize};
 
-use crate::{Check, Pending, Salt, Verified, settings, tries};
+use crate::{Check, PER_IDENTIFIER_PER_HOUR, Pending, Salt, Verified, client, identifier_place, settings, tries};
 
 const KIND: &str = "password_proof";
 
 /// The action and the session that a proof confirms.
 #[derive(Debug, Serialize, Deserialize)]
-pub struct Confirming {
+struct Confirming {
     user: UserId,
     session: SessionId,
     action: String,
+}
+
+/// A proof that waits for its hash, and the password row at the version that the commit of the proof requires.
+#[derive(Debug)]
+pub struct Asked {
+    confirming: Confirming,
+    row: Stored<Row>,
 }
 
 /// A name of 1 to 64 characters of `a-z`, `0-9` and `_`, as for an emailed proof.
@@ -33,43 +42,53 @@ fn named(action: &str) -> bool {
 }
 
 /// Starts a proof of `action` in the caller's session. An account with a passkey gets `step_up_required`, and one without a
-/// password `not_found`. Tries count for the account as for its identifier, so a thief of the session cannot guess more.
+/// password `not_found`. Without a client address the answer is `backend`. Tries count with those of sign-in: of the client
+/// address, and of the lookup key of the account's identifier (or of the account, if it has none) from all clients without
+/// a device token. So a thief of the session gets no more guesses than a sign-in gives.
 pub async fn start(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
     draws: &mut impl Draws,
-    client: Option<&str>,
+    address: Option<&str>,
     who: &Authenticated,
     action: &str,
-) -> Result<Decision<Pending<Confirming>>, Error> {
+) -> Result<Decision<Pending<Asked>>, Error> {
     settings(ctx)?;
+    let address = client(address)?;
     if !named(action) {
         return Err(Code::InvalidRequest.into());
     }
     let user = who.in_person()?;
     let session = who.session().ok_or(Code::Forbidden)?;
-    let writes = tries(ctx, reader, "password_proof", client, &b64(&user.0)).await?;
+    let account = reader.get::<User>(&[user.store()]).await?.ok_or(Code::NotFound)?;
+    let key = account.row.identifier.unwrap_or_else(|| b64(&user.0));
+    let place = identifier_place("password", &key);
+    let writes = tries(ctx, reader, "password", address, &place, PER_IDENTIFIER_PER_HOUR).await?;
     if !reader.find_by::<Passkey>("user", user.store()).await?.is_empty() {
         return Err(Code::StepUp.into());
     }
     let row = reader.get::<Row>(&[user.store()]).await?.ok_or(Code::NotFound)?;
-    let then = Confirming { user, session, action: action.into() };
-    let pending = Pending { check: Check::of(&row.row), salt: Salt(draws.bytes("password_salt")), then };
+    let confirming = Confirming { user, session, action: action.into() };
+    let check = Check::of(&row.row);
+    let pending = Pending { check, salt: Salt(draws.bytes("password_salt")), then: Asked { confirming, row } };
     Ok(Decision { out: pending, writes: writes.into() })
 }
 
 /// The sealed proof, which works for the time of a ceremony (5 minutes), once, in that session. A wrong password is
-/// `wrong_credentials`.
+/// `wrong_credentials`. The writes require the password row at the version of [`start`]: commit them before the proof goes
+/// out. A conflict is a change of the password at the same moment, so decide again.
 pub fn finish(
     ctx: &Ctx<'_>,
     draws: &mut impl Draws,
-    pending: Pending<Confirming>,
+    pending: Pending<Asked>,
     verified: &Verified,
-) -> Result<String, Error> {
+) -> Result<Decision<String>, Error> {
     if !verified.right {
         return Err(Code::WrongCredentials.into());
     }
-    Ok(ceremony::start(ctx, draws, KIND, pending.then)?.ceremony)
+    let Asked { confirming, row } = pending.then;
+    let proof = ceremony::start(ctx, draws, KIND, confirming)?.ceremony;
+    Ok(Decision { out: proof, writes: Vec::from([row.require()]) })
 }
 
 /// Takes a proof from a request of `who`. Commit the writes, the single-use mark, before the action runs. A proof of another

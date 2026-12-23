@@ -33,9 +33,7 @@ impl Legacy {
     /// hash? Exactly one Argon2 run in every case. More than 256 code points is `invalid_request`, before the hash.
     /// Takes tens of milliseconds: call it on a blocking thread, after [`tries`].
     pub fn verify(&self, old: Option<&str>, password: &str) -> Result<bool, Error> {
-        if password.len() > PASSWORD_MAX * 4 || password.chars().count() > PASSWORD_MAX {
-            return Err(Code::InvalidRequest.into());
-        }
+        check_length(password)?;
         let real = old.and_then(Phc::parse);
         let right = real.as_ref().unwrap_or(&self.dummy).verify(password.as_bytes(), None);
         Ok(right && real.is_some())
@@ -51,14 +49,27 @@ impl Legacy {
 }
 
 /// The limits of a sign-in with a password, for the check of an old one: 30 tries of one client address in an hour, and 10
-/// for one identifier. A full count is `rate_limited` for every identifier alike. Commit the writes before the hash.
+/// for one identifier. A full count is `rate_limited` for every identifier alike. Without a client address the answer is
+/// `backend`, before any read. Commit the writes before the hash.
 pub async fn tries(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
     client: Option<&str>,
     identifier: &str,
 ) -> Result<Decision<()>, Error> {
+    let client = crate::client(client)?;
     let key = crate::lookup_key(ctx, identifier)?;
-    let writes = crate::tries(ctx, reader, "legacy", client, &key).await?;
+    let place = crate::identifier_place("legacy", &key);
+    let writes = crate::tries(ctx, reader, "legacy", client, &place, crate::PER_IDENTIFIER_PER_HOUR).await?;
     Ok(Decision { out: (), writes: writes.into() })
+}
+
+/// More than 256 code points is `invalid_request`, before any read or hash. The same rule as [`Legacy::verify`], for the
+/// check before the account is found.
+pub fn check_length(password: &str) -> Result<(), Error> {
+    if password.len() > PASSWORD_MAX * 4 || password.chars().count() > PASSWORD_MAX {
+        Err(Code::InvalidRequest.into())
+    } else {
+        Ok(())
+    }
 }

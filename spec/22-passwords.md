@@ -4,7 +4,13 @@ An application MAY let a person sign in with an identifier and a password, witho
 a password can be phished, guessed and reused, and passkeys stay the default ([decision 012](../docs/decisions/012-passwords.md)).
 An implementation puts it behind a build option that is off by default, and behind a setting that is off by default.
 It is never on with end-to-end encryption ([12](12-e2ee.md)), or with a policy that needs device-bound passkeys. While
-the setting is off, its routes answer `not_found`, every session that it opened is refused, and nothing is written.
+the setting is off, its routes answer `not_found`, every session that it opened is refused, and nothing is written. An
+adapter whose setting is fixed when it builds its routes leaves them out; a request to their paths then uses up no proof
+of its headers.
+
+Every count of this spec needs the client address of the request ([10](10-storage.md#shared-state)). A server that has
+none (no connection address, or proxy settings that give none) answers `backend` at sign-in, signup, a password proof and
+the check of an old password, before any write or hash and for every identifier alike: it is set up wrong.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -41,14 +47,28 @@ the setting is off, its routes answer `not_found`, every session that it opened 
 - The comparison of the output is in constant time.
 - A stored hash whose costs are outside the bounds of the server, or that does not parse, verifies as a dummy and is
   wrong.
+- A right password whose hash has an older pepper, older costs or another scheme is rehashed with the profile and the
+  current pepper, in the commit of the session.
+
+### Older costs
+
+A server that raises the memory or the passes still has hashes of the older costs, and their verify takes another time.
+The server declares at start each older cost set that the table still has. Every verify then runs one Argon2id for the
+current costs and one for each declared older set: the stored hash in its place, a dummy of the same costs in the others.
+So an account of older costs takes the time of every other sign-in. A hash of older costs that are not declared verifies
+in the place of the current costs and takes another time: the operator who raises the costs MUST declare the old ones
+until a count of the hashes of other costs than the current ones is 0. The rehash at each good sign-in brings the count
+down.
 
 ## Signing in
 
 1. The client sends an identifier and a password. The identifier is the lookup key of [01](01-model.md); a longer one
    than 254 bytes, an empty one, or one with a control character is `invalid_request`.
-2. The try takes a place in two counts of an hour, before any hash: 30† for the client address and 10† for the
-   identifier, whether or not an account has it. A full count is `rate_limited`. There is no lockout: a place frees itself
-   after the hour. The places commit before the hash, so two tries at once cannot both take the last one.
+2. The try takes a place in two counts of an hour, before any hash: 30† for the client address, and 10† for the
+   identifier, whether or not an account has it. A try with a valid [device token](#device-tokens) of this identifier
+   counts 10† for the pair of the token and the identifier instead of the count of the identifier. A full count is
+   `rate_limited`. A place frees itself after the hour. The places commit before the hash, so two tries at once cannot
+   both take the last one.
 3. The server reads the account of the identifier, the password of that account, and its passkeys. For an unknown
    identifier it reads them for a user ID that no account has.
 4. The server verifies the password once. It verifies against the stored hash if the account is not disabled, has a
@@ -56,21 +76,43 @@ the setting is off, its routes answer `not_found`, every session that it opened 
    hash of a random password with the profile and the current pepper, made at start.
 5. A wrong password and every case of step 4 that used the dummy answer `wrong_credentials`, with no more writes.
 6. A right password opens a session in the same commit. The commit changes the version of the account, and requires the
-   password row at its version, or replaces it with a rehash. The event is `login`, with the target `password`.
+   password row at its version, or replaces it with a rehash. The event is `login`, with the target `password`. The
+   answer has a new device token of the identifier.
 
 Up to the answer, the reads, the writes and the work of the hash MUST be the same for every identifier. The hash runs on
 its own thread. A server MUST bound the hashes at once; a request that waits longer than 5 seconds† for its turn is
-`rate_limited`. A request without a key proof gets a cookie, so it needs an allowed `Origin` ([04](04-sessions.md#cookie-sessions)).
-A request with a key proof gets a key-bound session.
+`rate_limited`, with `Retry-After: 5`. A request without a key proof gets a cookie, so it needs an allowed `Origin`
+([04](04-sessions.md#cookie-sessions)). A request with a key proof gets a key-bound session.
+
+### Device tokens
+
+The count of an identifier lets anyone who knows the identifier use up its hour. Device tokens (OWASP "device
+cookies") keep that from the devices that signed in before:
+
+- A right password gets a device token: a sealed state ([00](00-conventions.md)) of its own kind, `password_device`,
+  with the SHA-256 of the lookup key of the identifier, for 180† days. It is not single use.
+- A page gets it in a cookie: `HttpOnly`, `Secure`, `SameSite=Strict`, for the path of the API only. A client with a key
+  proof gets it in the answer (`device_token`) and sends it back in the body of its next sign-ins.
+- A try with a token that is valid and of the same identifier counts for the pair. Any other token (of another
+  identifier, expired, forged) counts as none. The check is one MAC for every token, the same for every identifier, and a
+  token is only issued after a right password: it shows nothing that the person did not know.
+- A wrong password with a token counts for the pair: a stolen token gives no more than 10† guesses an hour.
+
+So a person who knows an identifier can block sign-ins with a password **from new devices** for that identifier, an hour
+at a time, renewed each hour. Devices that signed in before are not blocked. Passkeys and email links are not affected.
 
 ## Signing up
 
-With "new accounts" on, a person signs up with an identifier, a display name and a password, with the permission of
+With "new accounts" on (else `signup_closed`), a person signs up with an identifier, a display name and a password, with the permission of
 [05](05-signup.md): open, by the application, or an invite. In a tenant, only an invite of the tenant. With email
 identity ([17](17-email-identity.md)), only an invite that names the address gives the permission, because nobody proved
 the address otherwise. An identifier that exists is `taken`, as at every signup: without email identity, a signup can
 therefore show that an identifier exists ([THREATS](../THREATS.md#passwords)). The policy `recovery_key_required` does not
 apply. The event is `signup`, with the target `password`.
+
+Before the hash, the server checks "new accounts", the mode of the policy, the tenant and the invite, without writes,
+and takes a place in a count of an hour of the client address: 30†, else `rate_limited`. It commits that place, and only
+then hashes. The commit of the account checks again. A refused signup therefore costs no hash.
 
 ## The session
 
@@ -85,10 +127,13 @@ A person without a passkey confirms one named action with the password. It is no
 if the server names that action for it.
 
 1. In a session and in person, the client sends the action (1 to 64 characters of `a-z`, `0-9` and `_`) and the password.
-   The try takes a place in the counts of an hour of the client address and of the account (10†). An account with a
-   passkey gets `step_up_required`, and one without a password `not_found`.
+   The try takes a place in the counts of [signing in](#signing-in): of the client address, and of the lookup key of the
+   account's identifier (for an account without one, of the account), as a try without a device token. So a thief of a
+   session gets no more guesses than a sign-in gives. An account with a passkey gets `step_up_required`, and one without
+   a password `not_found`.
 2. A wrong password is `wrong_credentials`. A right one answers a sealed proof with the account, the session and the
-   action. It works for 5 minutes†, in that session only.
+   action. It works for 5 minutes†, in that session only. The commit that issues it requires the password row at the
+   version that was verified: a change at the same moment gives no proof.
 3. The client sends it in the header `password-proof` of the request for the action. The server commits its single-use
    mark before the action runs. A proof of another session, or used, is `ceremony_invalid`; of another action,
    `step_up_required`. If the account got a passkey since, the proof is refused with `step_up_required`.
@@ -98,7 +143,7 @@ if the server names that action for it.
 | Action | Needs | Effect |
 |---|---|---|
 | Add or change (`set_password`) | A passkey use in the last 15 minutes, or a proof of `set_password`: emailed, at a provider, or a password proof | The row is new or replaced. The other sessions with the method `password` end, with their tokens. The notice `password_changed` with `added` or `changed` |
-| Remove (`remove_password`) | The same, with the action `remove_password` | The row is deleted. Every session with the method `password` ends, the caller's too. The notice with `removed` |
+| Remove (`remove_password`) | The same, with the action `remove_password` | The row is deleted. Every session with the method `password` ends, the caller's too: the answer says if it did (`session_ended`), so that a client forgets it. The notice with `removed` |
 
 - A new password follows [the rules](#the-password).
 - An account with a passkey adds one only while "with passkey" is on (else `passkey_required`), and only with a passkey
@@ -134,7 +179,9 @@ code, like a carry-over ([21](21-carry-over.md)).
 An application that moves its own old login MAY check an old Argon2 hash once, and use the result as the permission to
 create an account or a passkey ([05](05-signup.md)). The check runs exactly one Argon2 for every request: against the
 stored hash, or against a dummy of the shape of a sample hash for an unknown person, a person without a hash and a text
-that does not parse. It has the counts of [signing in](#signing-in). Other schemes are not supported.
+that does not parse. It has the counts of [signing in](#signing-in), without device tokens. A password of more than 256†
+code points is `invalid_request` before any read. The hashes at once are bounded as at sign-in, with the same wait.
+Other schemes are not supported.
 
 ## Mail
 

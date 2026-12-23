@@ -52,9 +52,12 @@ pub(crate) fn router<A: Service, T>(auth: Arc<A>) -> Router<T> {
         .route("/view", post(view::<A>).delete(end_view::<A>))
         .route("/events", get(events::<A>));
     let mount = auth.auth().paths.mount.clone();
+    #[cfg(feature = "password")]
+    let routes = if crate::password::mounted(&auth.auth()) { crate::password::routes(routes) } else { routes };
     Router::new()
         .nest(&mount, account_routes(routes))
-        .layer(axum::middleware::from_fn_with_state(Arc::clone(&auth), authenticate::<A>))
+        // Only for a route: a request to an unknown path, such as the routes of a feature that is off, uses up no proof.
+        .route_layer(axum::middleware::from_fn_with_state(Arc::clone(&auth), authenticate::<A>))
         .layer(axum::middleware::from_fn_with_state(Arc::clone(&auth), nonce::<A>))
         .layer(axum::middleware::from_fn_with_state(Arc::clone(&auth), web_cors::<A>))
         .with_state(auth)
@@ -100,12 +103,9 @@ async fn web_cors<A: Service>(
 
 fn account_routes<A: Service>(router: Router<Arc<A>>) -> Router<Arc<A>> {
     let router = crate::recover::routes(crate::oauth::account_routes(router));
-    let router = crate::account::routes(crate::email::routes(crate::tenant::routes(crate::external::routes(
+    crate::account::routes(crate::email::routes(crate::tenant::routes(crate::external::routes(
         crate::api_key::routes(router),
-    ))));
-    #[cfg(feature = "password")]
-    let router = crate::password::routes(router);
-    router
+    ))))
 }
 
 pub(crate) async fn nonce<A: Service>(
@@ -151,6 +151,9 @@ pub(crate) struct SessionBody {
     /// After a sign-in by email link that should link a login at another provider: `linked`, or the code of the refusal.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) link: Option<&'static str>,
+    /// After a sign-in with a password, for a client with a key: the device token that it sends with its next sign-ins.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) device_token: Option<String>,
 }
 
 fn set_cookie(secure: bool, value: &str, max_age: u64) -> Option<HeaderValue> {
@@ -187,10 +190,36 @@ pub(crate) fn opened_with<A: Service>(
     envelope: Option<Envelope>,
     link: Option<&'static str>,
 ) -> Response {
+    respond(p, user, opened, bind, envelope, link, None)
+}
+
+/// [`opened`] after a sign-in with a password: with the device token in a cookie of the auth path for a page, else in the
+/// body.
+#[cfg(feature = "password")]
+pub(crate) fn opened_device<A: Service>(
+    p: &Parts<'_, A>,
+    user: UserId,
+    opened: Opened,
+    bind: Bind,
+    device: &str,
+) -> Response {
+    respond(p, user, opened, bind, None, None, Some(device))
+}
+
+fn respond<A: Service>(
+    p: &Parts<'_, A>,
+    user: UserId,
+    opened: Opened,
+    bind: Bind,
+    envelope: Option<Envelope>,
+    link: Option<&'static str>,
+    device: Option<&str>,
+) -> Response {
     let cookie = match bind {
         Bind::Cookie => set_cookie(p.secure, &opened.token, opened.expires_in),
         Bind::Key { .. } => None,
     };
+    let by_cookie = cookie.is_some();
     let body = SessionBody {
         user,
         session: opened.session,
@@ -198,10 +227,15 @@ pub(crate) fn opened_with<A: Service>(
         expires_in: opened.expires_in,
         envelope,
         link,
+        device_token: device.filter(|_| !by_cookie).map(Into::into),
     };
     let mut res = Json(body).into_response();
+    #[cfg(feature = "password")]
+    if let Some(value) = device.filter(|_| by_cookie).and_then(|d| crate::password::device_cookie(p, d)) {
+        res.headers_mut().append(header::SET_COOKIE, value);
+    }
     if let Some(value) = cookie {
-        res.headers_mut().insert(header::SET_COOKIE, value);
+        res.headers_mut().append(header::SET_COOKIE, value);
         // A new login is nobody's view.
         if let Some(value) = named_cookie(view_cookie_name(p.secure), p.secure, "", 0, "Strict") {
             res.headers_mut().append(header::SET_COOKIE, value);
@@ -415,6 +449,7 @@ async fn renew<A: Service>(State(auth): St<A>, req: axum::extract::Request) -> R
         expires_in: opened.expires_in,
         envelope: None,
         link: None,
+        device_token: None,
     }))
 }
 
@@ -465,6 +500,7 @@ async fn view<A: Service>(
         expires_in: done.out.expires_in,
         envelope: None,
         link: None,
+        device_token: None,
     };
     let mut res = Json(body).into_response();
     if let Some(value) = cookie {

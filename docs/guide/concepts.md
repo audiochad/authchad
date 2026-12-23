@@ -28,7 +28,8 @@ use auth_chad::password::{Hasher, Password, sign_in};
 
 async fn sign_in(ctx: &Ctx<'_>, store: &impl Store, draws: &mut impl Draws, hasher: &impl Hasher, who: &str, typed: &str) -> Result<bool, Error> {
     let password = Password::new(typed)?;
-    let made = sign_in::start(ctx, store, draws, ctx.ip, who).await?;
+    let device = None; // the device token of an earlier sign-in, if the client sent one
+    let made = sign_in::start(ctx, store, draws, ctx.ip, who, device).await?;
     store.commit(made.writes).await?; // the count, before the hash
     let pending = made.out;
     let verified = hasher.verify(pending.check(), &password, pending.salt()); // on a blocking thread in a server

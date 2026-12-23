@@ -11,10 +11,10 @@ use alloc::string::String;
 use auth_chad_core::row::{Field, Row as _};
 use auth_chad_core::rows::{Password as Row, User};
 use auth_chad_core::store::Query;
-use auth_chad_core::{Code, Ctx, Decision, Draws, Error, Reader, UserId, Write};
+use auth_chad_core::{Code, Ctx, Decision, Draws, Error, PasswordSignIn, Reader, UserId, Write};
 
-use crate::IMPORTED;
-use crate::hash::Phc;
+use crate::hash::{Phc, Shape};
+use crate::{IMPORTED, PROFILE};
 
 /// Stores the imported hash `hash` of `user`. A text that is no Argon2 PHC string, or one below 8 MiB or 1 pass, is
 /// `invalid_request`; an unknown user is `not_found`. The answer is `false`, without writes, if the user has a password
@@ -39,21 +39,35 @@ pub async fn import(
 }
 
 /// How many imported hashes wait for their rehash. At 0, remove the samples of [`Argon2id::with_imports`](crate::Argon2id::with_imports):
-/// each sign-in then does one Argon2 run.
+/// each sign-in then does one Argon2 run less for each.
 pub async fn imported_remaining(reader: &impl Reader) -> Result<u64, Error> {
+    count(reader, IMPORTED, |_| true).await
+}
+
+/// How many hashes of the profile have other costs than `settings` now, so that each waits for its rehash at the next good
+/// sign-in. Declare their costs with [`Argon2id::with_previous_costs`](crate::Argon2id::with_previous_costs) until this is
+/// 0. A hash of an older pepper with the current costs does not count: its time is the same.
+pub async fn older_costs_remaining(reader: &impl Reader, settings: &PasswordSignIn) -> Result<u64, Error> {
+    let settings = settings.bounded();
+    let now = Shape::profile(settings.memory_kib, settings.passes);
+    count(reader, PROFILE, |row| Phc::parse(&row.hash).is_none_or(|p| *p.shape() != now)).await
+}
+
+/// The rows of `scheme` that `with` takes, in pages of 1000.
+async fn count(reader: &impl Reader, scheme: &str, with: impl Fn(&Row) -> bool) -> Result<u64, Error> {
     let mut count = 0;
     let mut after = None;
     loop {
         let query = Query {
             table: Row::TABLE,
             column: "scheme",
-            value: String::from(IMPORTED).store(),
+            value: String::from(scheme).store(),
             descending: false,
             after: after.clone(),
             limit: 1000,
         };
         let page = reader.find::<Row>(query).await?;
-        count += page.len() as u64;
+        count += page.iter().filter(|r| with(&r.row)).count() as u64;
         match page.last() {
             Some(last) if page.len() == 1000 => after = Some(last.row.user.store()),
             _ => return Ok(count),

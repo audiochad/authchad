@@ -307,21 +307,19 @@ pub async fn finish(
     Ok(Decision { out: Created { user, display_name: data.display_name, proved, invite: used }, writes })
 }
 
-/// Creates a user without a passkey, for a method that opens a session at once, such as a password (spec 22). The same
-/// rules as [`start`] and [`finish`]: the policy allows the mode of `permission`, an invite of the tenant in a tenant, the
-/// identifier that an invite names, and a free identifier. `identifier` is required. With email identity, only an invite
-/// that names the identifier gives the permission: nobody proved the address otherwise. A login at another provider is
-/// `invalid_request`: it has its own signup. The policy `recovery_key_required` does not apply, as for the other methods
-/// without a passkey. Add the credential, a session and the application's rows to the same commit.
-pub async fn without_passkey(
+/// The permission of a signup without a passkey, and the invite that gives it.
+struct Allowed {
+    found: Option<Stored<Invite>>,
+    fixed: Option<String>,
+}
+
+async fn allowed(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
-    draws: &mut impl Draws,
     permission: Permission<'_>,
     identifier: Option<&str>,
     display_name: &str,
-    method: WithoutPasskey<'_>,
-) -> Result<Decision<Created>, Error> {
+) -> Result<Allowed, Error> {
     let (mode, hash) = match permission {
         Permission::Open => (SignupMode::Open, None),
         Permission::App => (SignupMode::App, None),
@@ -348,6 +346,42 @@ pub async fn without_passkey(
     if ctx.config.email_identity && fixed.is_none() {
         return Err(Code::SignupClosed.into());
     }
+    if fixed.is_none() && identifier.is_none() {
+        return Err(Code::InvalidRequest.into());
+    }
+    Ok(Allowed { found, fixed })
+}
+
+/// The checks of [`without_passkey`] before its work: the policy, the tenant, the names and the invite. It writes nothing,
+/// and [`without_passkey`] checks again. A method with costly work, such as a password hash, runs it only after this check.
+/// A taken identifier is found only by [`without_passkey`].
+pub async fn may_sign_up_without_passkey(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    permission: Permission<'_>,
+    identifier: Option<&str>,
+    display_name: &str,
+) -> Result<(), Error> {
+    allowed(ctx, reader, permission, identifier, display_name).await.map(|_| ())
+}
+
+/// Creates a user without a passkey, for a method that opens a session at once, such as a password (spec 22). The same
+/// rules as [`start`] and [`finish`]: the policy allows the mode of `permission`, an invite of the tenant in a tenant, the
+/// identifier that an invite names, and a free identifier. `identifier` is required. With email identity, only an invite
+/// that names the identifier gives the permission: nobody proved the address otherwise. A login at another provider is
+/// `invalid_request`: it has its own signup. The policy `recovery_key_required` does not apply, as for the other methods
+/// without a passkey. Add the credential, a session and the application's rows to the same commit.
+pub async fn without_passkey(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    permission: Permission<'_>,
+    identifier: Option<&str>,
+    display_name: &str,
+    method: WithoutPasskey<'_>,
+) -> Result<Decision<Created>, Error> {
+    let Allowed { found, fixed } = allowed(ctx, reader, permission, identifier, display_name).await?;
+    let form = |i: &str| ctx.config.identifier(i);
     let text = fixed.as_deref().or(identifier).ok_or(Code::InvalidRequest)?;
     free(ctx, reader, text).await?;
     let user = User {

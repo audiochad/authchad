@@ -109,7 +109,7 @@ impl Phc {
     /// One Argon2 run. The `argon2` crate compares the output in constant time.
     pub(crate) fn verify(&self, password: &[u8], secret: Option<&[u8]>) -> bool {
         #[cfg(test)]
-        runs::add();
+        runs::add(&self.shape);
         let argon = match secret {
             Some(secret) => Argon2::new_with_secret(secret, Algorithm::Argon2id, Version::V0x13, Params::DEFAULT),
             None => Ok(Argon2::default()),
@@ -130,22 +130,28 @@ pub(crate) fn new_hash(password: &[u8], salt: &[u8], secret: &[u8], shape: Shape
     Ok(Phc { hash, shape })
 }
 
-/// Counts the Argon2 runs of this thread, for the tests of equal work.
+/// Records the Argon2 runs of this thread with their memory and passes, for the tests of equal work.
 #[cfg(test)]
 pub(crate) mod runs {
-    use core::cell::Cell;
+    use alloc::vec::Vec;
+    use core::cell::RefCell;
 
     std::thread_local! {
-        static RUNS: Cell<usize> = const { Cell::new(0) };
+        static RUNS: RefCell<Vec<(u32, u32)>> = const { RefCell::new(Vec::new()) };
     }
 
-    pub(crate) fn add() {
-        RUNS.with(|r| r.set(r.get() + 1));
+    pub(crate) fn add(shape: &super::Shape) {
+        RUNS.with(|r| r.borrow_mut().push((shape.memory, shape.passes)));
     }
 
     /// The runs since the last call.
     pub(crate) fn take() -> usize {
-        RUNS.with(|r| r.replace(0))
+        shapes().len()
+    }
+
+    /// The memory and passes of the runs since the last call, in their order.
+    pub(crate) fn shapes() -> Vec<(u32, u32)> {
+        RUNS.with(|r| core::mem::take(&mut *r.borrow_mut()))
     }
 }
 

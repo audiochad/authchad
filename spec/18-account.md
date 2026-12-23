@@ -32,8 +32,9 @@ A person deletes their own account. It is optional for an application, and off u
 
 Optional, and off unless the application turns it on. A person in person, with a first-party client, gets what the
 library knows about their account: the identifier, the creation time, devices (name,
-kind, creation, revoked), passkeys (creation, last use, whether they sync) and the account's own events, newest first,
-at most 10 000. It has no key, hash, envelope or token. The application adds its own part.
+kind, creation, revoked), passkeys (creation, last use, whether they sync), the password if the account has one
+([22](22-passwords.md): the time it was set, of its last change, and its scheme) and the account's own events, newest
+first, at most 10 000. It has no key, hash, name of a pepper, envelope or token. The application adds its own part.
 
 ## Disabling
 

@@ -100,6 +100,41 @@ fn stronger_costs_rehash_an_older_profile() {
 }
 
 #[test]
+fn a_declared_older_cost_set_takes_the_time_of_every_check() {
+    let older = PasswordSignIn { passes: 2, ..PasswordSignIn::default() };
+    let before = Argon2id::new(&keys(1), &older, &mut Counting(0)).unwrap();
+    let old = before.hash(&password(RIGHT), &Salt([9; 16])).unwrap();
+    let raised = PasswordSignIn { passes: 3, ..PasswordSignIn::default() };
+    let h = Argon2id::new(&keys(1), &raised, &mut Counting(0)).unwrap().with_previous_costs(19_456, 2).unwrap();
+    let h = h.with_previous_costs(19_456, 2).unwrap().with_previous_costs(19_456, 3).unwrap();
+    assert_eq!(h.runs(), 2, "a set declared twice, and the current costs, add nothing");
+    let own = h.hash(&password(RIGHT), &Salt([8; 16])).unwrap();
+    let salt = Salt([4; 16]);
+    let checks = [
+        (Check::DUMMY, false),
+        (Check::stored(PROFILE, &own.hash, Some(&own.pepper)), true),
+        (Check::stored(PROFILE, &old.hash, Some(&old.pepper)), true),
+        (Check::stored(PROFILE, "not a hash", Some(&own.pepper)), false),
+    ];
+    for (check, right) in &checks {
+        runs::shapes();
+        assert!(!h.verify(check, &password(WRONG), &salt).is_right());
+        assert_eq!(runs::shapes(), [(19_456, 3), (19_456, 2)], "the same runs in the same order");
+        let got = h.verify(check, &password(RIGHT), &salt);
+        assert_eq!(got.is_right(), *right);
+        let mut shapes = runs::shapes();
+        shapes.sort_unstable();
+        assert_eq!(shapes, [(19_456, 2), (19_456, 3)]);
+    }
+    let rehash = h.verify(&checks[2].0, &password(RIGHT), &salt).rehash.unwrap();
+    assert!(rehash.hash.contains("m=19456,t=3,p=1"), "the older costs move to the current ones");
+    let undeclared = Argon2id::new(&keys(1), &raised, &mut Counting(0)).unwrap();
+    runs::shapes();
+    assert!(undeclared.verify(&checks[2].0, &password(RIGHT), &salt).is_right(), "an undeclared set still verifies");
+    assert_eq!(runs::shapes(), [(19_456, 2)], "in the slot of the profile, with its own time");
+}
+
+#[test]
 fn every_check_runs_the_same_argon2_with_a_declared_import() {
     let h = hasher().with_imports(&[CFFI]).unwrap();
     assert_eq!(h.runs(), 2);

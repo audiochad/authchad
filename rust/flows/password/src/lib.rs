@@ -13,6 +13,7 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+pub mod device;
 mod hash;
 pub mod import;
 pub mod legacy;
@@ -44,15 +45,26 @@ pub const IMPORTED: &str = "imported-argon2";
 pub const SALT_LEN: usize = 16;
 /// Tries of one client address in an hour, for all identifiers together.
 pub const PER_CLIENT_PER_HOUR: usize = 30;
-/// Tries for one identifier in an hour, from all clients together. No lockout: the place frees itself after the hour.
+/// Tries for one identifier in an hour, from all clients together without a device token of it. The count frees itself
+/// after the hour, and a device token of the identifier counts apart ([`device`]).
 pub const PER_IDENTIFIER_PER_HOUR: usize = 10;
+/// Tries for one identifier from one device in an hour: the client sent a device token of the identifier.
+pub const PER_DEVICE_PER_HOUR: usize = 10;
+/// Signups with a password of one client address in an hour.
+pub const SIGNUPS_PER_CLIENT_PER_HOUR: usize = 30;
 pub use auth_chad_core::outbox::PASSWORD_CHANGED;
 
-const HOUR: u64 = 60 * 60;
+pub(crate) const HOUR: u64 = 60 * 60;
 
 /// The settings, or `not_found` while sign-in with a password is off.
 pub fn settings(ctx: &Ctx<'_>) -> Result<PasswordSignIn, Error> {
     ctx.config.passwords().ok_or_else(|| Code::NotFound.into())
+}
+
+/// The client address, which every count of passwords needs. Without one the server is set up wrong (no `ConnectInfo`, or
+/// no proxy settings): `backend`, before any write or hash and for every identifier alike.
+pub fn client(client: Option<&str>) -> Result<&str, Error> {
+    client.filter(|c| c.parse::<core::net::IpAddr>().is_ok()).ok_or_else(|| Code::Backend.into())
 }
 
 /// A password that a person typed, as typed and in NFKC. The memory is wiped when it goes.
@@ -256,19 +268,23 @@ impl Pepper {
 /// The hasher of the library: Argon2id with one profile and a pepper, older peppers that still verify, and the import
 /// schemes that the application still has ([`Argon2id::with_imports`]).
 ///
-/// Each verify runs one Argon2id of the profile and one Argon2 for each declared import: the real hash in its slot, a
-/// dummy in the others. So an unknown identifier, an account of the profile and an imported account do the same work.
+/// Each verify runs one Argon2id of the profile, one Argon2 for each declared import and one Argon2id for each declared
+/// older cost set ([`Argon2id::with_previous_costs`]): the real hash in its slot, a dummy in the others. So an unknown
+/// identifier, an account of the profile, an account of older costs and an imported account do the same work. A hash of
+/// older costs that are not declared verifies in the slot of the profile, and takes another time.
 #[derive(Clone)]
 pub struct Argon2id {
     shape: Shape,
     peppers: Vec<Pepper>,
     dummy: Phc,
     imports: Vec<legacy::Legacy>,
+    older: Vec<Phc>,
 }
 
 impl core::fmt::Debug for Argon2id {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "Argon2id(m={}, t={}, imports={})", self.shape.memory(), self.shape.passes(), self.imports.len())
+        let (m, t) = (self.shape.memory(), self.shape.passes());
+        write!(f, "Argon2id(m={m}, t={t}, imports={}, older={})", self.imports.len(), self.older.len())
     }
 }
 
@@ -281,7 +297,7 @@ impl Argon2id {
         let secret: [u8; 32] = draws.bytes("password_dummy");
         let salt: [u8; SALT_LEN] = draws.bytes("password_dummy_salt");
         let dummy = hash::new_hash(b64(&secret).as_bytes(), &salt, pepper.key.as_ref(), shape)?;
-        Ok(Self { shape, peppers: Vec::from([pepper]), dummy, imports: Vec::new() })
+        Ok(Self { shape, peppers: Vec::from([pepper]), dummy, imports: Vec::new(), older: Vec::new() })
     }
 
     /// A pepper of an older master key: its hashes still verify, and the next good sign-in rehashes them with the current
@@ -308,9 +324,28 @@ impl Argon2id {
         Ok(self)
     }
 
+    /// Costs of the profile that the table still has after a raise of [`PasswordSignIn::memory_kib`] or
+    /// [`PasswordSignIn::passes`]: their hashes get a slot of their own, so they take the time of every other sign-in. Each
+    /// verify then runs one Argon2id more. Declare every older cost set until [`import::older_costs_remaining`] is 0. The numbers
+    /// are bounded as the settings are; the current costs, or a set declared before, change nothing. One Argon2id now, for
+    /// the dummy.
+    pub fn with_previous_costs(mut self, memory_kib: u32, passes: u32) -> Result<Self, Error> {
+        let bounded = PasswordSignIn { memory_kib, passes, ..PasswordSignIn::default() }.bounded();
+        let shape = Shape::profile(bounded.memory_kib, bounded.passes);
+        if shape == self.shape || self.older.iter().any(|o| *o.shape() == shape) {
+            return Ok(self);
+        }
+        let pepper = self.peppers.first().ok_or(Code::Backend)?;
+        let dummy = hash::new_hash(&[], &[0; SALT_LEN], pepper.key.as_ref(), shape)?.dummy()?;
+        self.older.push(dummy);
+        Ok(self)
+    }
+
     /// The largest memory of one verify, in KiB. A verify runs its hashes one after the other.
     pub fn memory_kib(&self) -> u32 {
-        self.imports.iter().map(|i| i.shape().memory()).fold(self.shape.memory(), u32::max)
+        let imports = self.imports.iter().map(|i| i.shape().memory());
+        let older = self.older.iter().map(|o| o.shape().memory());
+        imports.chain(older).fold(self.shape.memory(), u32::max)
     }
 
     /// The slot and the parsed hash of a check, with its pepper. `None` for a check that verifies nothing.
@@ -320,13 +355,26 @@ impl Argon2id {
         match stored.scheme.as_str() {
             PROFILE => {
                 let pepper = self.peppers.iter().find(|p| Some(p.id.as_str()) == stored.pepper.as_deref())?;
-                Some((0, phc, Some(pepper)))
+                let older = self.older.iter().position(|o| o.shape() == phc.shape());
+                Some((older.map_or(0, |at| 1 + self.imports.len() + at), phc, Some(pepper)))
             }
             IMPORTED => {
                 let same = self.imports.iter().position(|i| i.shape() == phc.shape());
                 Some((same.map_or(0, |at| at + 1), phc, None))
             }
             _ => None,
+        }
+    }
+
+    /// The dummy of a slot: 0 is the profile, then the imports, then the older costs.
+    fn dummy_of(&self, slot: usize) -> (&Phc, Scheme) {
+        let Some(after) = slot.checked_sub(1) else { return (&self.dummy, Scheme::Profile) };
+        match self.imports.get(after) {
+            Some(import) => (import.dummy(), Scheme::Imported),
+            None => (
+                after.checked_sub(self.imports.len()).and_then(|i| self.older.get(i)).unwrap_or(&self.dummy),
+                Scheme::Profile,
+            ),
         }
     }
 
@@ -348,12 +396,12 @@ impl Hasher for Argon2id {
                     let scheme = if pepper.is_some() { Scheme::Profile } else { Scheme::Imported };
                     right = phc.verify(password.input(scheme), pepper.map(|p| p.key.as_slice()));
                 }
-                _ => match slot.checked_sub(1).and_then(|i| self.imports.get(i)) {
-                    Some(import) => {
-                        import.dummy().verify(password.input(Scheme::Imported), None);
+                _ => match self.dummy_of(slot) {
+                    (dummy, Scheme::Imported) => {
+                        dummy.verify(password.input(Scheme::Imported), None);
                     }
-                    None => {
-                        self.dummy.verify(password.input(Scheme::Profile), current);
+                    (dummy, Scheme::Profile) => {
+                        dummy.verify(password.input(Scheme::Profile), current);
                     }
                 },
             }
@@ -374,25 +422,30 @@ impl Hasher for Argon2id {
     }
 
     fn runs(&self) -> usize {
-        1 + self.imports.len()
+        1 + self.imports.len() + self.older.len()
     }
 }
 
-/// Room for one more try of `client` and of `identifier` in their hours, else `rate_limited` for every identifier alike.
-/// `name` keeps the counts of sign-in, of a proof and of the legacy check apart. Commit the writes before the hash.
+/// Room for one more try of `client` and of `place` in their hours, else `rate_limited` for every identifier alike.
+/// `name` keeps the counts of sign-in and of the legacy check apart; `place` is [`identifier_place`] or a place of
+/// [`device`]. Commit the writes before the hash.
 pub(crate) async fn tries(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
     name: &str,
-    client: Option<&str>,
-    identifier: &str,
+    client: &str,
+    place_key: &str,
+    max: usize,
 ) -> Result<[Write; 2], Error> {
-    let by_client = format!("{name}_ip.{}", ip_bucket(client));
+    let by_client = format!("{name}_ip.{}", ip_bucket(Some(client)));
     let by_client = place(reader, &by_client, ctx.now, HOUR, PER_CLIENT_PER_HOUR).await?.ok_or(Code::RateLimited)?;
-    let by_identifier = format!("{name}_id.{}", b64(&sha256(identifier.as_bytes())));
-    let by_identifier =
-        place(reader, &by_identifier, ctx.now, HOUR, PER_IDENTIFIER_PER_HOUR).await?.ok_or(Code::RateLimited)?;
-    Ok([by_client, by_identifier])
+    let by_place = place(reader, place_key, ctx.now, HOUR, max).await?.ok_or(Code::RateLimited)?;
+    Ok([by_client, by_place])
+}
+
+/// The place of the count of one identifier, from all clients without a device token of it.
+pub(crate) fn identifier_place(name: &str, key: &str) -> String {
+    format!("{name}_id.{}", b64(&sha256(key.as_bytes())))
 }
 
 /// The lookup key of an identifier that a person typed: at most 254 bytes, without control characters. Otherwise

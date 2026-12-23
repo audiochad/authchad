@@ -741,6 +741,21 @@ async fn send(router: &Router, path: &str, cookie: &str, proof: &str, body: Valu
     (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
 }
 
+#[cfg(feature = "password")]
+#[tokio::test]
+async fn while_passwords_are_off_their_paths_use_up_no_proof() {
+    let s = links_site(auth_chad_core::EmailLinks { delete_account: true, ..NEW });
+    let cookie = by_mail(&s, "jane@example.com").await;
+    let proof = confirm(&s, &cookie, "delete_account").await;
+    for path in ["/auth/sign-in/password", "/auth/signup/password", "/auth/confirm/password", "/auth/me/password"] {
+        let (status, _) = send(&s.router, path, &cookie, &proof, json!("not an object")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+    }
+    let body = json!({ "confirm": "jane@example.com" });
+    let (status, got) = send(&s.router, "/auth/me/delete", &cookie, &proof, body).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "the proof is still unused: {got}");
+}
+
 #[tokio::test]
 async fn an_emailed_proof_deletes_the_account_only_with_the_setting() {
     for on in [false, true] {

@@ -27,7 +27,11 @@ refused.
 - **Equal work for every identifier.** A sign-in reads, writes and hashes the same for an unknown identifier, an account
   without a password, a disabled account, an account with a passkey while "with passkey" is off, and a wrong password.
   Each verifies one dummy hash and answers `wrong_credentials`. The tries count before the hash: 30 an hour for a client
-  address, 10 an hour for an identifier, no lockout.
+  address, 10 an hour for an identifier. A device that signed in before sends a device token, and its tries count for
+  the pair of the token and the identifier instead (OWASP "device cookies").
+- **Every count needs the client address.** Without one the routes answer `backend`: the server is set up wrong.
+- **A signup checks and counts before the hash**, so a refused signup costs no hash.
+- **Older costs get their own slot** when the server declares them, as imports do.
 - **The flow stays pure.** It decides what to verify, the adapter hashes on a blocking thread with a bound of hashes at
   once, and the flow decides with the result.
 - **The session has the limits of 007** and is never a fresh login.
@@ -58,10 +62,12 @@ on accepts that for its people.
 | One dummy hash with the same profile and pepper | An unknown identifier takes the time of a known one | One Argon2id at start |
 | One code, `wrong_credentials` | A different answer shows which identifiers exist | The page cannot say "no such account" |
 | Counts before the hash, for the address and the identifier | The count is the same for every identifier, and an attacker does not get the hash for free | A person who mistyped ten times waits up to an hour |
-| No lockout | A lockout lets anyone lock out anyone | Slow guessing stays possible: 10 an hour, 87,600 a year for one identifier |
+| A count of the identifier that frees itself after the hour, with device tokens (OWASP "device cookies") | A lockout until somebody acts lets anyone lock out anyone. The count alone is a lockout that renews each hour: device tokens keep it from the devices that signed in before | Anyone who knows an identifier can block password sign-ins **from new devices** for it, an hour at a time, renewed each hour. Devices that signed in before are not blocked; passkeys and email links are not affected. Slow guessing stays possible: 10 an hour, 87,600 a year for one identifier, and 10 an hour more for each stolen device token |
+| No client address is a setup error | A count of no address would put every client in one count | A server behind a proxy needs the proxy settings, and one without `ConnectInfo` gets `backend` |
 | A bound of hashes at once, and a wait of 5 seconds | Hashing is the cheapest way to make the server busy | Under load, sign-ins answer `rate_limited` |
 | A signup answers `taken` for an identifier that exists | The same as a signup with a passkey | Without email identity, the signup shows that an identifier exists. With email identity, only an invite for the address signs up |
 | Imports run one dummy of each set of parameters on every sign-in | The work of a sign-in does not show which accounts were imported | Each sign-in is slower while imports remain. A dummy whose parameters differ from a row shows that row, so declare one sample for each set |
+| Older costs run one dummy of each declared set on every sign-in | After a raise of the costs, the work does not show which accounts did not sign in since | Each sign-in is slower until the count of older costs is 0. An undeclared set shows its rows by their time |
 | Only Argon2 imports | One audited crate, and no other scheme of hashes to keep | Other people reset with an emailed proof |
 | No composition rules and no expiry | NIST SP 800-63B-4: they make passwords weaker in practice | None known |
 

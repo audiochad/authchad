@@ -1,7 +1,7 @@
 //! A new account with a password, and a password that a person adds, changes or removes.
 //!
 //! The adapter checks the rules of a new password ([`check_new`](crate::check_new)) and hashes it on a blocking thread
-//! first: these functions take the [`NewHash`]. Adding or changing needs a passkey use in the last minutes, or a proof of
+//! first: these functions take the [`NewHash`]. For a signup it calls [`may_sign_up`] and commits its count before the hash. Adding or changing needs a passkey use in the last minutes, or a proof of
 //! [`SET_ACTION`] by email, by another provider or by the current password. Removing needs one of [`REMOVE_ACTION`].
 
 use alloc::vec::Vec;
@@ -11,13 +11,14 @@ use auth_chad_core::outbox::queue;
 use auth_chad_core::owner;
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::{ExternalIdentity, Passkey, Password as Row, Session, Token, User};
+use auth_chad_core::shared::{ip_bucket, place};
 use auth_chad_core::{
     Approval, Code, Ctx, Decision, Draws, Error, Method, Reader, SessionId, Stored, UnixTime, UserId, WithoutPasskey,
     Write,
 };
 use auth_chad_signup::{Created, Permission};
 
-use crate::{NewHash, PASSWORD_CHANGED, settings};
+use crate::{HOUR, NewHash, PASSWORD_CHANGED, SIGNUPS_PER_CLIENT_PER_HOUR, client, settings};
 
 /// The action that a proof must name to add or change the password.
 pub const SET_ACTION: &str = "set_password";
@@ -142,6 +143,28 @@ pub async fn remove<const S: u64>(
     writes.push(Write::insert(ctx.event(draws, Some(user), "password_remove")));
     writes.extend(notify.map(|to| queue(ctx, draws, PASSWORD_CHANGED, to, "removed".into())));
     Ok(Decision { out: own, writes })
+}
+
+/// The checks of a signup with a password before its hash: "new accounts" on (else `signup_closed`), the rules of
+/// [`auth_chad_signup::may_sign_up_without_passkey`], and room for one more signup of the client address in its hour
+/// ([`SIGNUPS_PER_CLIENT_PER_HOUR`], else `rate_limited`). Without a client address the answer is `backend`, before any read.
+/// It reads nothing of an identifier, so a taken one is found only by [`signup`]. Commit the writes, then hash.
+pub async fn may_sign_up(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    address: Option<&str>,
+    permission: Permission<'_>,
+    identifier: Option<&str>,
+    display_name: &str,
+) -> Result<Decision<()>, Error> {
+    if !settings(ctx)?.new_accounts {
+        return Err(Code::SignupClosed.into());
+    }
+    let address = client(address)?;
+    auth_chad_signup::may_sign_up_without_passkey(ctx, reader, permission, identifier, display_name).await?;
+    let key = alloc::format!("password_signup_ip.{}", ip_bucket(Some(address)));
+    let count = place(reader, &key, ctx.now, HOUR, SIGNUPS_PER_CLIENT_PER_HOUR).await?.ok_or(Code::RateLimited)?;
+    Ok(Decision { out: (), writes: Vec::from([count]) })
 }
 
 /// A new account with a password, with "new accounts" on (else `signup_closed`) and the rules of

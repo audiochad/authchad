@@ -165,6 +165,15 @@ pub struct ExportEvent {
     pub ip: Option<String>,
 }
 
+/// The password of an account (spec 22), without its hash and the name of its pepper.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize)]
+pub struct ExportPassword {
+    pub created: UnixTime,
+    pub changed: UnixTime,
+    /// `argon2id`, or `imported-argon2` until the next sign-in rehashes it.
+    pub scheme: String,
+}
+
 /// What the library knows about an account, without keys, hashes or envelopes.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
 pub struct Export {
@@ -172,6 +181,8 @@ pub struct Export {
     pub created: UnixTime,
     pub devices: Vec<ExportDevice>,
     pub passkeys: Vec<ExportPasskey>,
+    /// The password, if the account has one, also while password sign-in is off.
+    pub password: Option<ExportPassword>,
     /// The account's own events, newest first, at most [`EXPORT_EVENTS`].
     pub events: Vec<ExportEvent>,
 }
@@ -206,6 +217,14 @@ pub async fn export(reader: &impl Reader, user: UserId) -> Result<Export, Error>
         }
     }
     events.truncate(EXPORT_EVENTS);
+    let password = match missing(reader, &[Feature::Passwords]).await? {
+        Some(_) => None,
+        None => reader.get::<auth_chad_core::rows::Password>(&[user.store()]).await?.map(|p| ExportPassword {
+            created: p.row.created,
+            changed: p.row.changed,
+            scheme: p.row.scheme,
+        }),
+    };
     Ok(Export {
         identifier: account.identifier,
         created: account.created,
@@ -222,6 +241,7 @@ pub async fn export(reader: &impl Reader, user: UserId) -> Result<Export, Error>
             .into_iter()
             .map(|p| ExportPasskey { created: p.row.created, last_used: p.row.last_used, syncs: p.row.backup_eligible })
             .collect(),
+        password,
         events,
     })
 }

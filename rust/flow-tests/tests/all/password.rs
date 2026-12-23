@@ -11,7 +11,9 @@ use auth_chad_core::{
 };
 use auth_chad_flow_tests::{NAMES, Person, RECOVERY, World, block_on, code, done, new_credential};
 use auth_chad_keys::SigningKey;
-use auth_chad_password::import::{import, imported_remaining};
+use auth_chad_password::device::DeviceToken;
+use auth_chad_password::import::{import, imported_remaining, older_costs_remaining};
+use auth_chad_password::legacy;
 use auth_chad_password::manage::{self, REMOVE_ACTION, SET_ACTION};
 use auth_chad_password::{Argon2id, Hasher as _, IMPORTED, NewHash, PROFILE, Password, Salt, proof, sign_in};
 use auth_chad_session::{self as session, Bind, Opened};
@@ -91,8 +93,21 @@ async fn join(w: &World, h: &Argon2id, name: &str) -> Signed {
 
 /// Signs in, as the adapter does: the counts commit before the hash.
 async fn sign_in(w: &World, h: &Argon2id, identifier: &str, typed: &str, seed: u8) -> Result<(Signed, bool), Code> {
+    let (signed, rehashed, _) = from_device(w, h, identifier, typed, seed, None).await?;
+    Ok((signed, rehashed))
+}
+
+/// [`sign_in`] with the device token of an earlier sign-in, and the new one of the answer.
+async fn from_device(
+    w: &World,
+    h: &Argon2id,
+    identifier: &str,
+    typed: &str,
+    seed: u8,
+    device: Option<&str>,
+) -> Result<(Signed, bool, DeviceToken), Code> {
     let mut draws = w.draws();
-    let made = sign_in::start(&w.ctx(), &w.store, &mut draws, CLIENT, identifier)
+    let made = sign_in::start(&w.ctx(), &w.store, &mut draws, CLIENT, identifier, device)
         .await
         .map_err(auth_chad_core::Error::code)?;
     let pending = done(w, made).await;
@@ -101,7 +116,7 @@ async fn sign_in(w: &World, h: &Argon2id, identifier: &str, typed: &str, seed: u
     let (key, bind) = bind(seed);
     let opened = session::open(&w.ctx(), &w.store, &mut draws, &made.out.proved, bind).await.unwrap();
     let opened = settle(&w.store, opened.and(made.writes)).await.unwrap();
-    Ok((Signed { user: made.out.user.id, opened, key }, made.out.rehashed))
+    Ok((Signed { user: made.out.user.id, opened, key }, made.out.rehashed, made.out.device))
 }
 
 /// A password proof of `action`, as `confirm/password` and the header `password-proof` give it.
@@ -111,7 +126,8 @@ async fn confirmed(w: &World, h: &Argon2id, who: &Authenticated, action: &str, t
         proof::start(&w.ctx(), &w.store, &mut draws, CLIENT, who, action).await.map_err(auth_chad_core::Error::code)?;
     let pending = done(w, made).await;
     let verified = h.verify(pending.check(), &password(typed), pending.salt());
-    proof::finish(&w.ctx(), &mut draws, pending, &verified).map_err(auth_chad_core::Error::code)
+    let made = proof::finish(&w.ctx(), &mut draws, pending, &verified).map_err(auth_chad_core::Error::code)?;
+    Ok(done(w, made).await)
 }
 
 async fn row(w: &World, user: UserId) -> Option<Row> {
@@ -211,7 +227,7 @@ fn trace(case: Case) -> (Vec<String>, Vec<String>, usize, bool, Option<Code>) {
         let typed = if matches!(case, Case::Wrong | Case::Imported) { WRONG } else { RIGHT };
         let recording = Recording { inner: &w.store, reads: Mutex::new(Vec::new()) };
         let mut draws = w.draws();
-        let made = sign_in::start(&w.ctx(), &recording, &mut draws, CLIENT, "jane").await.unwrap();
+        let made = sign_in::start(&w.ctx(), &recording, &mut draws, CLIENT, "jane", None).await.unwrap();
         let writes = shape(&made.writes);
         let pending = done(&w, made).await;
         let dummy = pending.check().is_dummy();
@@ -269,7 +285,7 @@ fn tries_are_counted_for_every_identifier_before_the_hash() {
             for _ in 0..auth_chad_password::PER_IDENTIFIER_PER_HOUR {
                 assert_eq!(sign_in(&w, &h, name, WRONG, 41).await.err(), Some(Code::WrongCredentials));
             }
-            let full = sign_in::start(&w.ctx(), &w.store, &mut w.draws(), CLIENT, name).await;
+            let full = sign_in::start(&w.ctx(), &w.store, &mut w.draws(), CLIENT, name, None).await;
             assert_eq!(code(full), Some(Code::RateLimited), "{name}: the same for an unknown identifier");
         }
         w.clock.advance(60 * 60);
@@ -287,7 +303,7 @@ fn while_off_nothing_answers_and_password_sessions_end() {
         w.config = World::default().config;
         let before = w.store.count("limits");
         assert_eq!(
-            code(sign_in::start(&w.ctx(), &w.store, &mut w.draws(), CLIENT, "jane").await),
+            code(sign_in::start(&w.ctx(), &w.store, &mut w.draws(), CLIENT, "jane", None).await),
             Some(Code::NotFound)
         );
         assert_eq!(w.store.count("limits"), before, "nothing is written");
@@ -500,5 +516,136 @@ fn deleting_the_account_deletes_the_password() {
         let made = auth_chad_account::delete_confirmed(&ctx, &w.store, &mut w.draws(), &right, "jane").await.unwrap();
         done(&w, made).await;
         assert_eq!((w.store.count("users"), w.store.count("passwords")), (0, 0));
+    });
+}
+
+#[test]
+fn a_known_device_signs_in_while_the_identifier_is_full() {
+    block_on(async {
+        let w = on();
+        let h = hasher(&w);
+        join(&w, &h, "jane").await;
+        join(&w, &h, "john").await;
+        let (_, _, jane_device) = from_device(&w, &h, "jane", RIGHT, 41, None).await.unwrap();
+        let (_, _, john_device) = from_device(&w, &h, "john", RIGHT, 41, None).await.unwrap();
+        for _ in 1..auth_chad_password::PER_IDENTIFIER_PER_HOUR {
+            assert_eq!(sign_in(&w, &h, "jane", WRONG, 41).await.err(), Some(Code::WrongCredentials));
+        }
+        assert_eq!(sign_in(&w, &h, "jane", RIGHT, 41).await.err(), Some(Code::RateLimited), "an unknown device");
+        let other = from_device(&w, &h, "jane", RIGHT, 41, Some(john_device.as_str())).await;
+        assert_eq!(other.err(), Some(Code::RateLimited), "a token of another identifier counts as none");
+        let forged = from_device(&w, &h, "jane", RIGHT, 41, Some("not.a-token")).await;
+        assert_eq!(forged.err(), Some(Code::RateLimited));
+        let (_, _, next) = from_device(&w, &h, "jane", RIGHT, 42, Some(jane_device.as_str())).await.unwrap();
+        assert_ne!(next, jane_device, "each good sign-in gives a new token");
+        let mut tries = 1;
+        while from_device(&w, &h, "jane", WRONG, 42, Some(jane_device.as_str())).await.err()
+            == Some(Code::WrongCredentials)
+        {
+            tries += 1;
+        }
+        assert_eq!(tries, auth_chad_password::PER_DEVICE_PER_HOUR, "a wrong password counts for the pair");
+        assert!(from_device(&w, &h, "jane", RIGHT, 43, Some(next.as_str())).await.is_ok(), "another device of jane");
+        w.clock.advance(auth_chad_password::device::DEVICE_SECS);
+        let old = from_device(&w, &h, "jane", RIGHT, 43, Some(next.as_str())).await;
+        assert!(old.is_ok(), "an expired token counts as none, and the hour of the identifier is over");
+    });
+}
+
+#[test]
+fn a_proof_counts_with_the_sign_ins_of_its_identifier() {
+    block_on(async {
+        let w = on();
+        let h = hasher(&w);
+        let jane = join(&w, &h, "jane").await;
+        let who = jane.who(&w).await.unwrap();
+        for _ in 0..auth_chad_password::PER_IDENTIFIER_PER_HOUR {
+            assert_eq!(sign_in(&w, &h, "jane", WRONG, 41).await.err(), Some(Code::WrongCredentials));
+        }
+        assert_eq!(confirmed(&w, &h, &who, SET_ACTION, RIGHT).await, Err(Code::RateLimited), "no more guesses");
+    });
+}
+
+#[test]
+fn a_proof_needs_the_password_of_its_start() {
+    block_on(async {
+        let w = on();
+        let h = hasher(&w);
+        let jane = join(&w, &h, "jane").await;
+        let who = jane.who(&w).await.unwrap();
+        let mut draws = w.draws();
+        let pending =
+            done(&w, proof::start(&w.ctx(), &w.store, &mut draws, CLIENT, &who, SET_ACTION).await.unwrap()).await;
+        let verified = h.verify(pending.check(), &password(RIGHT), pending.salt());
+        let changed = w.store.get::<Row>(&[jane.user.store()]).await.unwrap().unwrap();
+        let new = Row { changed: w.ctx().now.plus(1), ..changed.row.clone() };
+        w.store.commit(vec![changed.replace(new)]).await.unwrap();
+        let made = proof::finish(&w.ctx(), &mut draws, pending, &verified).unwrap();
+        assert_eq!(shape(&made.writes), ["require passwords"]);
+        assert!(w.store.commit(made.writes).await.is_err(), "the password changed: no proof goes out");
+    });
+}
+
+#[test]
+fn without_a_client_address_every_route_is_a_setup_error() {
+    block_on(async {
+        let w = on();
+        let h = hasher(&w);
+        let jane = join(&w, &h, "jane").await;
+        let who = jane.who(&w).await.unwrap();
+        let before = w.store.count("limits");
+        for name in ["jane", "nobody"] {
+            let started = sign_in::start(&w.ctx(), &w.store, &mut w.draws(), None, name, None).await;
+            assert_eq!(code(started), Some(Code::Backend), "{name}");
+            assert_eq!(code(legacy::tries(&w.ctx(), &w.store, None, name).await), Some(Code::Backend), "{name}");
+            let signup = manage::may_sign_up(&w.ctx(), &w.store, None, Permission::Open, Some(name), "Jane Doe").await;
+            assert_eq!(code(signup), Some(Code::Backend), "{name}");
+        }
+        let started = proof::start(&w.ctx(), &w.store, &mut w.draws(), None, &who, SET_ACTION).await;
+        assert_eq!(code(started), Some(Code::Backend));
+        assert_eq!(w.store.count("limits"), before, "nothing is written");
+    });
+}
+
+#[test]
+fn a_signup_checks_and_counts_before_its_hash() {
+    block_on(async {
+        let mut w = world(PasswordSignIn::default());
+        let (ctx, mut draws) = (w.ctx(), w.draws());
+        let made = done(&w, signup::create_invite(&ctx, &mut draws, None, None, "")).await;
+        let invite = Permission::Invite(&made.token);
+        let closed = manage::may_sign_up(&ctx, &w.store, CLIENT, invite, Some("jane"), "Jane Doe").await;
+        assert_eq!(code(closed), Some(Code::SignupClosed), "new accounts off");
+        w.config = on().config;
+        let ctx = w.ctx();
+        let wrong = manage::may_sign_up(&ctx, &w.store, CLIENT, Permission::Invite("nope"), None, "Jane Doe").await;
+        assert_eq!(code(wrong), Some(Code::NotFound), "an unknown invite, before any count");
+        assert_eq!(w.store.count("limits"), 0);
+        for _ in 0..auth_chad_password::SIGNUPS_PER_CLIENT_PER_HOUR {
+            done(&w, manage::may_sign_up(&ctx, &w.store, CLIENT, invite, Some("jane"), "Jane Doe").await.unwrap())
+                .await;
+        }
+        let full = manage::may_sign_up(&ctx, &w.store, CLIENT, invite, Some("jane"), "Jane Doe").await;
+        assert_eq!(code(full), Some(Code::RateLimited));
+        let elsewhere = Some("198.51.100.7");
+        assert!(manage::may_sign_up(&ctx, &w.store, elsewhere, invite, Some("jane"), "Jane Doe").await.is_ok());
+    });
+}
+
+#[test]
+fn older_costs_count_until_their_rehash() {
+    block_on(async {
+        let mut w = on();
+        let h = hasher(&w);
+        join(&w, &h, "jane").await;
+        let raised = PasswordSignIn { passes: 3, ..settings() };
+        assert_eq!(older_costs_remaining(&w.store, &raised).await.unwrap(), 1);
+        assert_eq!(older_costs_remaining(&w.store, &settings()).await.unwrap(), 0);
+        w.config = w.config.clone().with_password_sign_in(raised);
+        let h = hasher(&w).with_previous_costs(settings().memory_kib, settings().passes).unwrap();
+        assert_eq!(h.runs(), 2);
+        let (_, rehashed) = sign_in(&w, &h, "jane", RIGHT, 41).await.unwrap();
+        assert!(rehashed);
+        assert_eq!(older_costs_remaining(&w.store, &raised).await.unwrap(), 0, "the older costs can go");
     });
 }
