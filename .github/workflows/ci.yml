@@ -50,6 +50,8 @@ jobs:
           tool: cargo-nextest
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: clippy for the feature sets of applications
+        run: ../scripts/clippy-features.sh
       - run: cargo nextest run --workspace --all-features
       - run: cargo test --doc --workspace
       - name: the pure crates build without std

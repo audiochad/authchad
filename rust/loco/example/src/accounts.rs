@@ -4,7 +4,7 @@ use auth_chad::account::Deleted;
 use auth_chad::axum::{About, By, Hooks, Mail, Refusal, SignedIn, ViewMode};
 use auth_chad::core::config::SignupMode;
 use auth_chad::core::email::{self, Address};
-use auth_chad::core::{CommitError, EmailLinks};
+use auth_chad::core::{CommitError, EmailLinks, PasswordSignIn};
 use auth_chad::provider::{Provider, Scope};
 use auth_chad::sea_orm::{SeaOrmStore, apply};
 use auth_chad::signup::Created;
@@ -51,7 +51,9 @@ pub fn build(ctx: &AppContext) -> Result<AppAuth> {
     let auth = auth_chad_loco::build(ctx, accounts, |config| {
         let mut config = config.with_email_recovery();
         config.policy.signup = vec![SignupMode::Open, SignupMode::Invite, SignupMode::App];
-        config.with_email_links(EmailLinks { new_accounts: true, delete_account: true, ..EmailLinks::default() })
+        let config =
+            config.with_email_links(EmailLinks { new_accounts: true, delete_account: true, ..EmailLinks::default() });
+        config.with_password_sign_in(PasswordSignIn::default())
     })?;
     Ok(auth.with_provider(provider).with_email_identity().with_account_deletion().with_account_export())
 }
@@ -300,6 +302,8 @@ fn confirmed_text(action: &str, about: Option<About<'_>>) -> Option<String> {
         ("delete_account", None) => "delete your account".into(),
         ("add_passkey", None) => "add a passkey to your account".into(),
         ("approve_report", None) => "approve the report".into(),
+        ("set_password", None) => "set a password for your account".into(),
+        ("remove_password", None) => "remove the password of your account".into(),
         _ => return None,
     })
 }

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Runs every test: Rust, doctests, stores on SQLite and PostgreSQL, Loco, the TypeScript client, the browser flows, and
-# the docs gate. Needs cargo-nextest, node, wasm-bindgen, chromium, and docker for a throwaway PostgreSQL.
+# Runs every test: Rust, doctests, stores on SQLite and PostgreSQL, Loco, the TypeScript client, the browser flows,
+# clippy for the feature sets of applications, and the docs gate. Needs cargo-nextest, node, wasm-bindgen, chromium,
+# and docker for a throwaway PostgreSQL.
 # AUTH_CHAD_TEST_PG=<url> uses another disposable server, whose user may create databases. The logs are in
 # rust/target/test-logs.
 set -euo pipefail
@@ -44,6 +45,7 @@ start build-loco rust/loco cargo nextest run --no-run --workspace
 start build-js js/client js_build
 start build-example rust cargo build -p example-minimal --target-dir target/example
 start docs-gate . python3 -m unittest discover -s scripts -p '*_test.py'
+start clippy-features . scripts/clippy-features.sh
 finish
 export MINIMAL_BIN=$root/rust/target/example/debug/example-minimal
 

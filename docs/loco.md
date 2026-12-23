@@ -18,6 +18,7 @@ For example, when Alice signs up for the notes app, you want her profile and acc
 | Data of an organization, with Loco's tenant scope | [`src/controllers/notes.rs`](../rust/loco/example/src/controllers/notes.rs) |
 | A role and a recent passkey together | [`src/controllers/orgs.rs`](../rust/loco/example/src/controllers/orgs.rs) |
 | Connected apps (MCP) | [`src/controllers/apps.rs`](../rust/loco/example/src/controllers/apps.rs) |
+| Passwords as a sign-in method: the feature, the table migration and the client address | [`src/accounts.rs`](../rust/loco/example/src/accounts.rs), [`src/migration.rs`](../rust/loco/example/src/migration.rs), [passwords](#passwords-as-a-sign-in-method) |
 | Moving accounts with passwords: one check of the old hash with `password::legacy`, then a passkey | [`src/controllers/legacy.rs`](../rust/loco/example/src/controllers/legacy.rs), [moving old accounts](#moving-old-accounts-with-passwords) |
 | Operator tasks: invite, users, disable, enable, doctor, after-restore, suites | [`src/app.rs`](../rust/loco/example/src/app.rs), [operator tasks](#operator-tasks) |
 | Tests with Loco's test server | [`tests/requests.rs`](../rust/loco/example/tests/requests.rs) |
@@ -150,6 +151,27 @@ with a passkey and that invite, and `commit_signup` links the old row. It needs 
 
 Only Argon2 hashes are supported. Remove the endpoint when the move is done. To keep passwords as a sign-in method
 instead, read [Passwords](recipes/passwords.md).
+
+## Passwords as a sign-in method
+
+The example also turns on authchad's own passwords ([recipe](recipes/passwords.md), not recommended): a person without
+a passkey can add a password and then sign in with the address and the password.
+
+- **The feature.** `auth-chad` has the feature `password`.
+- **The table.** The migration `m20261223_000005_auth_chad_passwords` calls `upgrade` with `Feature::Passwords`, which
+  adds the missing table. The check of the tables at start fails without it.
+- **The setting.** `config.with_password_sign_in(PasswordSignIn::default())` in `accounts::build`. New accounts with a
+  password stay off: with email identity, only an invite for the address could make one.
+- **The first password.** A person who signed in by email asks `confirm/email` for `set_password` and sends the code
+  in `email-proof` to `PUT /auth/me/password`. The mail text of `set_password` and `remove_password` is in
+  `accounts.rs`.
+- **The client address.** Every password count needs it. Loco serves the app with `into_make_service_with_connect_info`,
+  and authchad's middleware takes Loco's `RemoteIP`, or the socket address while the `remote_ip` middleware is off.
+  Behind a proxy, turn on `remote_ip` with the proxy's header. Otherwise every client has the proxy's address and shares
+  its counts.
+
+The test `a_password_signs_in_and_its_proof_is_used_up_only_at_a_route` signs in with a password. It then sends a
+password proof to unknown paths, which answer `404`, and uses it once at `POST /approve`.
 
 ## Worker
 

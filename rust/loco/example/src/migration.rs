@@ -7,7 +7,7 @@ pub struct Migrator;
 #[async_trait::async_trait]
 impl MigratorTrait for Migrator {
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        vec![Box::new(Auth), Box::new(Tables), Box::new(AuthUpgrade), Box::new(AuthMethod)]
+        vec![Box::new(Auth), Box::new(Tables), Box::new(AuthUpgrade), Box::new(AuthMethod), Box::new(AuthPasswords)]
     }
 }
 
@@ -58,6 +58,26 @@ impl MigrationName for AuthMethod {
 impl MigrationTrait for AuthMethod {
     async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
         AuthUpgrade.up(m).await
+    }
+}
+
+/// Adds the table of the feature `passwords`: `upgrade` adds the missing tables of the features in its list.
+struct AuthPasswords;
+
+impl MigrationName for AuthPasswords {
+    fn name(&self) -> &'static str {
+        "m20261223_000005_auth_chad_passwords"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for AuthPasswords {
+    async fn up(&self, m: &SchemaManager) -> Result<(), DbErr> {
+        let prefix = Prefix::new("auth_").map_err(|e| DbErr::Custom(e.to_string()))?;
+        let features = [auth_chad::Feature::Passwords];
+        auth_chad::sea_orm::upgrade(m.get_connection(), &prefix, &features)
+            .await
+            .map_err(|e| DbErr::Custom(e.to_string()))
     }
 }
 
