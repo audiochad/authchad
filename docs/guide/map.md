@@ -65,6 +65,7 @@ Dependencies run from the adapters down to the flows and formats. You can test a
 | `auth-chad-signup` | flow | Open, invite-only and external signup; the first passkey of an account that has none |
 | `auth-chad-passkey` | flow | Register, log in, add and remove passkeys |
 | `auth-chad-password` | flow | Opt-in sign-in with a password (feature `password`): Argon2id with a pepper and a dummy hash, the password proof, adding and removing, imported hashes, and the `legacy` check of an old hash. Tests in `flow-tests/tests/all/password.rs` and `adapters/axum/tests/password.rs` |
+| `auth-chad-totp` | flow | Opt-in TOTP after a password (feature `totp`): the RFC 6238 profile, the encrypted secret, the second step of sign-in, enrolling and removing, and imported secrets. Tests in `flow-tests/tests/all/totp.rs` and `adapters/axum/tests/password.rs` |
 | `auth-chad-session` | flow | Cookie or key-bound sessions, renewal, fresh login, logout, entering a tenant |
 | `auth-chad-tenant` | flow | Tenants and memberships |
 | `auth-chad-place` | flow | The location of a tenant's or user's data |

@@ -37,7 +37,7 @@ A few deliberate boundaries in the design:
 
 - **Authentication, not authorization.** Your app owns its roles and sharing rules.
 - **Live database checks.** Session checks hit your users' database directly instead of trusting cached or stateless JWTs. That means logout and revocation take effect immediately across every process. Keep that in mind if you're planning a multi-region setup ([Scaling](scaling.md)).
-- **Opinionated cryptography.** authchad uses one fixed set of modern algorithms and skips SAML, older OAuth flows, SMS codes and TOTP codes because they can be phished. Passkeys are the default login. Passwords exist only as an opt-in crate feature, and we do not recommend them ([Passwords](../recipes/passwords.md)). During a migration, you can also check an old password once to help a user register a passkey.
+- **Opinionated cryptography.** authchad uses one fixed set of modern algorithms and skips SAML, older OAuth flows, SMS codes and TOTP as a login because they can be phished. Passkeys are the default login. Passwords exist only as an opt-in crate feature, and we do not recommend them ([Passwords](../recipes/passwords.md)). TOTP exists only as an opt-in second factor after a password ([TOTP](../recipes/totp.md)): it stops a thief who has only the password, not a phisher. During a migration, you can also check an old password once to help a user register a passkey.
 - **Opt-in convenience.** Email sign-in links, Apple/Google sign-in and passwords are supported, but off by default. Turning one on means trusting a mailbox, an external provider or a password to open an account.
 
 ## Where to go next

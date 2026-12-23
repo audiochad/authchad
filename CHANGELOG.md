@@ -10,6 +10,28 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.12.0", fe
 
 ## Unreleased
 
+- **TOTP, as an opt-in second factor after a password** ([decision 013](docs/decisions/013-totp.md),
+  [spec 23](spec/23-totp.md), [recipe](docs/recipes/totp.md)). It amends decision 001: TOTP as a login alone and SMS
+  codes stay refused. Passkeys stay the recommendation: TOTP adds little against phishing.
+  - The crate feature `totp` (crate `auth-chad-totp`, with `sha1`) turns on `password`, is off by default and not in
+    `axum`. `Config::with_totp(Totp { required })` turns it on while password sign-in is on; off, its routes are not
+    mounted. The optional table feature `totp` has the table `totp`.
+  - RFC 6238 with HMAC-SHA1, 30 seconds, 6 digits, one step either side, and the last accepted step of each account, so
+    a code works once. The secret is 20 random bytes, encrypted with XChaCha20-Poly1305 under a key from the master key;
+    `with_previous_masters` keeps old rows readable and the next code encrypts them again.
+  - A right password of an account with TOTP answers `{"totp_required": true, "state"}` and no session;
+    `POST sign-in/totp` with the state and the code opens a session with the new method `password_totp`. Codes count
+    3 for a state, 10 an hour for the account and 30 an hour for a client address. The new codes `wrong_totp` and
+    `second_factor_required`, and the extractor `SecondFactor`.
+  - `GET`, `POST`, `PUT` and `DELETE me/totp`, with the actions `set_totp` and `remove_totp`, the mail `Mail::Totp`, and
+    `Export::totp`. An emailed proof removes TOTP from a lost device. The password takes TOTP along.
+  - `totp::import::import` moves base32 secrets of another system in.
+  - The TypeScript client: `signInWithTotp`, `startTotp`, `confirmTotp`, `removeTotp`, `totpStatus`.
+    `signInWithPassword` answers `Session | TotpRequired`.
+  - Breaking: new variants of `Method`, `WithoutPasskey`, `Code`, `Mail` and `Feature`, and the new fields
+    `Config::totp` and `Export::totp`. `owner::forget_password` answers a list of writes.
+- **The Loco example turns TOTP on** ([Loco](docs/loco.md#totp-after-the-password)), with the migration
+  `m20261223_000006_auth_chad_totp` and a test of the two steps.
 - **The Loco example turns passwords on** ([Loco](docs/loco.md#passwords-as-a-sign-in-method)): the migration
   `m20261223_000005_auth_chad_passwords` adds the `passwords` table, and a person who signed in by email can set a
   password with an emailed proof of `set_password`. Its test sends a password proof to unknown paths and then uses it

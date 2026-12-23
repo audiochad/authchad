@@ -18,7 +18,7 @@ With decide-then-commit, your app commits both writes in a single database trans
 
 A human proves a **passkey**. A CLI or machine proves a **device key**. A client with a key-bound session signs each request with its **session key** (DPoP), so a stolen access token is useless on its own. Same-origin browsers can also use a locked-down session cookie. See [Sessions](sessions.md).
 
-If you opt in to [email links](../decisions/007-email-links.md), [provider sign-in](../decisions/008-provider-sign-in.md) or [passwords](../decisions/012-passwords.md), those sessions are tracked as non-passkey sessions and never count as a fresh login.
+If you opt in to [email links](../decisions/007-email-links.md), [provider sign-in](../decisions/008-provider-sign-in.md) or [passwords](../decisions/012-passwords.md) (with an optional [TOTP code](../decisions/013-totp.md) after the password), those sessions are tracked as non-passkey sessions and never count as a fresh login.
 
 A password sign-in shows how a flow stays pure around slow work. Argon2id takes tens of milliseconds, so the flow does not run it. `password::sign_in::start` reads the account, counts the try and answers a `Pending` with what to verify. The adapter commits the count, runs `Hasher::verify` on a blocking thread, and gives the result to `sign_in::finish`, which reads nothing and returns the writes of the session:
 

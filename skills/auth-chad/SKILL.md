@@ -15,7 +15,8 @@ An application without authchad: follow the [setup skill](../auth-chad-setup/SKI
    `auth-chad docs` lists every page.
 3. Never write your own password hashing, JWT sessions, CSRF tokens or login tables next to this library. It has what
    replaces them. Passwords exist only as the opt-in feature `password`, which we do not recommend: passkeys stay the
-   default. Use it only when the application must have passwords.
+   default. Use it only when the application must have passwords. Never write your own TOTP either: the opt-in feature
+   `totp` adds a code after a password.
 4. Never print or log the master key, tokens, invite links, recovery keys or the database. Tests use fake ones.
 
 | You need | Recipe | Feature |
@@ -31,6 +32,7 @@ An application without authchad: follow the [setup skill](../auth-chad-setup/SKI
 | A way back into an account | `recovery.md` | `axum` |
 | Sign in with Apple or Google, without a passkey | `provider-sign-in.md` | `axum`, `oidc-http` |
 | Sign in with a password, or move old password hashes in (not recommended; passkeys stay the default) | `passwords.md` | `axum`, `password` |
+| A TOTP code after a password, or move TOTP secrets in (adds little against phishing; passkeys stay the default) | `totp.md` | `axum`, `totp` |
 | A company login in addition to a passkey | `external-login.md` | `axum` |
 | Organizations or customers with members (tenants) | `tenants.md` | `axum` |
 | Data of each tenant or user in its own database (a separate directory) | `directory.md` | `axum`, `postgres` |
