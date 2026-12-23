@@ -510,6 +510,41 @@ test("passwords: sign-in, signup, a proof in its header, and the change", async 
   await assert.rejects(off.signInWithPassword({ identifier: "jane", password: "x" }), { code: "not_found" });
 });
 
+test("totp: a right password asks for a code, and the code opens the session", async () => {
+  const s = server({
+    "POST /auth/sign-in/password": () => ({ totp_required: true, state: "second", expires_in: 300, device_token: "device-jane" }),
+    "POST /auth/sign-in/totp": (r) => (r.body.code === "123456" ? opened("t1") : json(400, { error: "wrong_totp" })),
+    "GET /auth/me/totp": () => ({ created: 1, confirmed: null }),
+    "POST /auth/me/totp": () => json(201, { uri: "otpauth://totp/Example:jane?secret=AAAA", secret: "AAAA" }),
+    "PUT /auth/me/totp": (r) => (r.body.code === "123456" ? new Response(null, { status: 204 }) : json(400, { error: "wrong_totp" })),
+    "DELETE /auth/me/totp": () => new Response(null, { status: 204 }),
+    "GET /auth/session": () => ({ user: USER, tenant: "root", session: "s1", proved_at: null, method: "password_totp" }),
+  });
+  const client = new AuthClient({ baseUrl: ORIGIN, binding: "dpop", fetch: s.fetch, passkeys: passkeys() });
+  const first = await client.signInWithPassword({ identifier: "jane", password: "correct horse battery staple" });
+  assert.deepEqual(first, { totpRequired: true, state: "second", expiresIn: 300 });
+  assert.equal(await client.hasSession(), false, "no session after the password alone");
+  assert.deepEqual(Object.values(await client.store.get(client.storageKey("device"))), ["device-jane"], "the device token stays");
+  await assert.rejects(client.signInWithTotp("second", "000000"), { code: "wrong_totp" });
+  const session = await client.signInWithTotp("second", "123456");
+  assert.equal(session.user, USER);
+  assert.ok(s.seen.at(-1).headers.has("dpop"), "the session is bound to the client's key");
+  assert.deepEqual(s.seen.at(-1).body, { state: "second", code: "123456" });
+  assert.equal((await client.session()).method, "password_totp");
+  assert.deepEqual(await client.totpStatus(), { created: 1, confirmed: null });
+  const enrolled = await client.startTotp({ passwordProof: "sealed-set_totp" });
+  assert.deepEqual(enrolled, { uri: "otpauth://totp/Example:jane?secret=AAAA", secret: "AAAA" });
+  assert.equal(s.seen.at(-1).headers.get("password-proof"), "sealed-set_totp");
+  await assert.rejects(client.confirmTotp("000000"), { code: "wrong_totp" });
+  await client.confirmTotp("123456");
+  assert.deepEqual(s.seen.at(-1).body, { code: "123456" });
+  await client.removeTotp({ state: "a.b", code: "abcd-efgh" });
+  assert.equal(s.seen.at(-1).method, "DELETE");
+  assert.equal(s.seen.at(-1).headers.get("email-proof"), "a.b:abcdefgh");
+  const off = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: async () => new Response(null, { status: 404 }), passkeys: passkeys() });
+  assert.equal(await off.totpStatus(), null, "TOTP off: the routes are not there");
+});
+
 test("a mail for a key or a consent sends its details, and the key its proof", async () => {
   const s = server({
     "POST /auth/confirm/email": () => ({ state: "a.b", minutes: 10 }),
