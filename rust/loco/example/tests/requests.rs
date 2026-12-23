@@ -69,7 +69,7 @@ impl Site {
         let text = res.text();
         Answer {
             status: res.status_code(),
-            cookie: header("set-cookie").and_then(|c| c.split(';').next().map(ToOwned::to_owned)),
+            cookie: session_cookie(&res),
             body: serde_json::from_str(&text).unwrap_or(Value::String(text)),
             challenge: header("www-authenticate").unwrap_or_default(),
         }
@@ -98,6 +98,12 @@ impl Site {
         let body = json!({ "state": start.body["state"], "code": mailed_code(ctx).await });
         self.call("POST", "/auth/me/identifier", cookie, body).await
     }
+}
+
+/// The `name=value` of the session cookie that a response sets. A password sign-in sets a device cookie too.
+fn session_cookie(res: &axum_test::TestResponse) -> Option<String> {
+    let pairs = res.iter_headers_by_name("set-cookie").filter_map(|v| v.to_str().ok()?.split(';').next());
+    pairs.filter(|pair| !pair.contains("password-device=")).map(ToOwned::to_owned).next()
 }
 
 /// Runs `auth_work`, which sends the mails that wait through Loco's mailer, and reads the code of the last one.
@@ -678,6 +684,41 @@ fn a_path_without_a_route_uses_up_no_proof() {
         got.sort();
         assert_eq!(got[0], StatusCode::OK, "two at once: one uses it");
         assert!([StatusCode::BAD_REQUEST, StatusCode::CONFLICT].contains(&got[1]), "the other is refused: {got:?}");
+    });
+}
+
+#[test]
+fn a_password_signs_in_and_its_proof_is_used_up_only_at_a_route() {
+    with_app(|s, ctx| async move {
+        const PASSWORD: &str = "correct horse battery staple";
+        let cookie = by_mail(&s, &ctx, "Jane", "jane@example.com").await;
+        let proof = emailed_proof(&s, &ctx, &cookie, "set_password").await;
+        let header = Some(("email-proof", proof.as_str()));
+        let set = s.call_with("PUT", "/auth/me/password", &cookie, header, json!({ "password": PASSWORD })).await;
+        assert_eq!(set.status, StatusCode::NO_CONTENT, "{}", set.body);
+
+        let body = json!({ "identifier": "Jane@Example.com", "password": PASSWORD });
+        let signed_in = s.call("POST", "/auth/sign-in/password", "", body).await;
+        assert_eq!(signed_in.status, StatusCode::OK, "{}", signed_in.body);
+        let cookie = signed_in.cookie.unwrap();
+        assert_eq!(s.call("GET", "/secret", &cookie, Value::Null).await.body, "hello Jane");
+        let wrong = json!({ "identifier": "jane@example.com", "password": "not the password at all" });
+        let refused = s.call("POST", "/auth/sign-in/password", "", wrong).await;
+        assert_eq!(refused.body["error"], "wrong_credentials");
+
+        let ask = json!({ "action": "approve_report", "password": PASSWORD });
+        let asked = s.call("POST", "/auth/confirm/password", &cookie, ask).await;
+        assert_eq!(asked.status, StatusCode::OK, "{}", asked.body);
+        let proof = asked.body["proof"].as_str().unwrap().to_owned();
+        let header = Some(("password-proof", proof.as_str()));
+        for path in ["/nowhere", "/approve/more", "/api/nowhere"] {
+            let missed = s.call_with("POST", path, &cookie, header, Value::Null).await;
+            assert_eq!(missed.status, StatusCode::NOT_FOUND, "{path}");
+        }
+        let done = s.call_with("POST", "/approve", &cookie, header, Value::Null).await;
+        assert_eq!(done.status, StatusCode::OK, "still unused: {}", done.body);
+        let again = s.call_with("POST", "/approve", &cookie, header, Value::Null).await;
+        assert_eq!((again.status, &again.body["error"]), (StatusCode::BAD_REQUEST, &json!("ceremony_invalid")));
     });
 }
 

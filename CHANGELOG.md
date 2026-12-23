@@ -10,6 +10,11 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.12.0", fe
 
 ## Unreleased
 
+- **The Loco example turns passwords on** ([Loco](docs/loco.md#passwords-as-a-sign-in-method)): the migration
+  `m20261223_000005_auth_chad_passwords` adds the `passwords` table, and a person who signed in by email can set a
+  password with an emailed proof of `set_password`. Its test sends a password proof to unknown paths and then uses it
+  at `POST /approve`.
+
 ## 0.12.0 (2026-12-23)
 
 A breaking minor release before 1.0: new variants of public enums (`Method`, `WithoutPasskey`, `Code`, `Mail`,
