@@ -79,9 +79,9 @@ not guess.
 ## What the server does for you
 
 - Every sign-in counts the try before the hash: 30 an hour for a client address, 10 an hour for an identifier. A
-  password proof counts with the sign-ins of its identifier.
-- A signup checks the policy, the tenant and the invite, and counts 30 an hour for a client address, before the hash. A
-  refused signup costs no hash.
+  password proof counts 10 an hour for its account, so a full count of the identifier does not block it.
+- A signup checks the policy, the tenant, the invite and the new password, then counts 30 an hour for a client address,
+  before the hash. A refused signup costs no hash, and a weak password no place of the count.
 - An unknown identifier, an account without a password, a disabled account and an account with a passkey (while
   `with_passkey` is off) verify a dummy hash and answer `wrong_credentials`, as a wrong password does. The reads and the
   writes are the same too. Your page cannot say "no such account", and must not.
@@ -97,7 +97,10 @@ password for the rest of the hour. A **device token** keeps the devices that sig
   the API. A client with a key gets `device_token` in the answer, and sends it in the body of its next sign-ins. The
   TypeScript client does both for you.
 - A sign-in with a valid token of the same identifier counts 10 an hour for that device, not for the identifier.
-- The token lasts 180 days, and each good sign-in gives a new one.
+- The token lasts 180 days, and each good sign-in gives a new one. A change of the password, a deletion or a disable
+  of the account, and an identifier that another account has now, end the tokens.
+- A page has one cookie: a sign-in with another identifier in the same browser replaces it. The TypeScript client with
+  the binding `dpop` keeps up to 8 tokens, under a hash of the identifier, and `forgetDevice` drops them.
 
 For example: somebody types ten wrong passwords for `jane@example.com` from another country. Jane's laptop, where she
 signed in last week, still signs in. A new phone of Jane gets `rate_limited` until the hour is over, and a passkey or an

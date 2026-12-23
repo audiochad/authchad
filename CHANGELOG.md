@@ -29,7 +29,11 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.9.0", fea
   a password proof counts with the sign-ins of its identifier and requires the password row; a busy hasher answers
   `Retry-After: 5`; `DELETE me/password` answers `{"session_ended"}`, and `removePassword` then forgets the session; the
   account export has the password's times and scheme; the Loco legacy check refuses a long password before the read and
-  bounds its hashes.
+  bounds its hashes. Second review: a password proof counts 10 an hour for its account (`password_proof_user`), not for
+  the identifier; a device token holds the account and the change time of the password, so a change, a deletion, a
+  disable or a reuse of the identifier ends it; a signup checks the new password before it commits its count; the
+  TypeScript client reads an empty `404` as `not_found`, keys its device tokens by a hash of the identifier, and has
+  `forgetDevice`.
 - **The authenticate middleware of `Auth::router` runs only for its routes.** A request to an unknown path below the
   mount uses up no emailed proof of its header.
 - **The next release is 0.12.0**, a breaking minor release before 1.0: new variants of public enums (`Method`,
