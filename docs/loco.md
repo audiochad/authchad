@@ -134,8 +134,11 @@ The example has rows of Loco's own login: `users.password_hash`, made by `loco_r
 m=19456, t=2, p=1). `POST /api/legacy/start` checks the old password once and answers an invite; the browser signs up
 with a passkey and that invite, and `commit_signup` links the old row. It needs the feature `password` of `auth-chad`.
 
+- `legacy::check_length` refuses a password of more than 256 code points with `400`, before the database read.
 - `legacy::tries` counts the try before the hash: 30 an hour for the client address, 10 an hour for the typed address,
-  the same for every address. The writes commit first.
+  the same for every address. The writes commit first. Without the client address it answers `503`.
+- The hashes at once are bounded as in the adapter (the processors, at most 8). A request that waits 5 seconds for its
+  turn gets `429`.
 - `Legacy::new(SAMPLE)` copies the shape of Loco's hashes. `verify(hash, password)` runs exactly one Argon2 on a blocking
   thread: against the stored hash, or a dummy for an unknown address and for a row whose `password_hash` is `NULL`. So
   the time does not show which addresses have an old account.

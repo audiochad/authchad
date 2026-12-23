@@ -42,12 +42,15 @@ fn auth(config: Config, master: &[u8; 32], store: SqliteStore) -> Result<Arc<Aut
 
 | Route below `/auth` | Body | Answer |
 |---|---|---|
-| `POST sign-in/password` | `{"identifier", "password"}` | A session, as after a login. Every refusal is `wrong_credentials`; too many tries `rate_limited` |
+| `POST sign-in/password` | `{"identifier", "password"}`, and `device_token` from a client with a key | A session, as after a login, and a [device token](#device-tokens). Every refusal is `wrong_credentials`; too many tries `rate_limited` |
 | `POST signup/password` | `{"identifier", "display_name", "password"}`, and `invite`, `tenant`, `app` | A session, as after a signup |
 | `POST confirm/password` | `{"action", "password"}` | `{"proof"}` for the header `password-proof` |
 | `GET me/password` | | `{"created", "changed"}`, or `not_found` without a password |
 | `PUT me/password` | `{"password"}`, with a fresh login or a proof of `set_password` | `204` |
-| `DELETE me/password` | With a fresh login or a proof of `remove_password` | `204`; the caller's password session ends too |
+| `DELETE me/password` | With a fresh login or a proof of `remove_password` | `{"session_ended"}`: `true` if the caller's session was a password session, which ends too |
+
+The routes are there only while the setting is on when you build the router. A busy hasher answers `rate_limited` with
+`Retry-After: 5`.
 
 The [TypeScript client](../guide/js-client.md) has `signInWithPassword`, `signUpWithPassword`, `confirmWithPassword`,
 `passwordStatus`, `setPassword` and `removePassword`.
@@ -66,15 +69,58 @@ The [TypeScript client](../guide/js-client.md) has `signInWithPassword`, `signUp
 - `Auth::with_password_hashes(n)`: the hashes at once, by default the processors, at most 8. A request waits 5 seconds
   for a turn, then gets `rate_limited`. With the defaults, 8 hashes take 152 MiB.
 
+## The client address
+
+Every count of passwords needs the address of the client. Serve the app with `into_make_service_with_connect_info`, and
+behind a proxy set `with_proxies(n)` or `with_client_ip_header` ([load balancer](load-balancer.md)). Without an address
+the password routes answer `503` with `unavailable`, for every identifier alike: the server is set up wrong, and it does
+not guess.
+
 ## What the server does for you
 
-- Every sign-in counts the try before the hash: 30 an hour for a client address, 10 an hour for an identifier. There is
-  no lockout.
+- Every sign-in counts the try before the hash: 30 an hour for a client address, 10 an hour for an identifier. A
+  password proof counts with the sign-ins of its identifier.
+- A signup checks the policy, the tenant and the invite, and counts 30 an hour for a client address, before the hash. A
+  refused signup costs no hash.
 - An unknown identifier, an account without a password, a disabled account and an account with a passkey (while
   `with_passkey` is off) verify a dummy hash and answer `wrong_credentials`, as a wrong password does. The reads and the
   writes are the same too. Your page cannot say "no such account", and must not.
 - The hash is Argon2id with a pepper from the master key. A database copy alone cracks nothing.
 - A password session lasts 30 days without use and a year in all, and is never a fresh login.
+
+## Device tokens
+
+The count of an identifier lets anyone who knows the identifier use up its hour, and then nobody signs in with that
+password for the rest of the hour. A **device token** keeps the devices that signed in before out of that:
+
+- After a right password, a page gets the token in an `HttpOnly`, `Secure`, `SameSite=Strict` cookie for the path of
+  the API. A client with a key gets `device_token` in the answer, and sends it in the body of its next sign-ins. The
+  TypeScript client does both for you.
+- A sign-in with a valid token of the same identifier counts 10 an hour for that device, not for the identifier.
+- The token lasts 180 days, and each good sign-in gives a new one.
+
+For example: somebody types ten wrong passwords for `jane@example.com` from another country. Jane's laptop, where she
+signed in last week, still signs in. A new phone of Jane gets `rate_limited` until the hour is over, and a passkey or an
+email link still works there. So tell people who get `rate_limited` to wait an hour or to use another way in.
+
+## Raising the costs
+
+A higher `memory_kib` or `passes` makes new hashes stronger, and the next good sign-in rehashes each old one. Until then,
+an old hash takes less time to verify, so the time would show who did not sign in since. Declare the old costs:
+
+```rust
+use auth_chad::axum::Auth;
+use auth_chad::sqlite::SqliteStore;
+use auth_chad::Error;
+
+/// The costs went from the profile (19,456 KiB, 2 passes) to 3 passes.
+fn raised(auth: Auth<SqliteStore>) -> Result<Auth<SqliteStore>, Error> {
+    auth.with_previous_password_costs(19_456, 2)
+}
+```
+
+Every sign-in then runs one Argon2id more. Keep each older set until `password::import::older_costs_remaining` is 0. An
+older set that you do not declare still verifies, but its rows take another time.
 
 ## A new master key
 
@@ -152,5 +198,6 @@ each.
 An application that moves its own old login to passkeys can check an old Argon2 hash once, and give an invite for a
 passkey: the [Loco example](../loco.md) does this in `src/controllers/legacy.rs`. `legacy::Legacy::new(sample)` copies the
 shape of the old hashes; `verify(Option<&str>, password)` runs exactly one Argon2 also for an unknown person and a row
-without a hash, so the time shows nothing. Count the tries with `legacy::tries` and commit them before the hash, and run
-the hash on a blocking thread.
+without a hash, so the time shows nothing. Check the length with `legacy::check_length` before you read the row, count
+the tries with `legacy::tries` and commit them before the hash, and run the hash on a blocking thread with a bound of
+hashes at once.

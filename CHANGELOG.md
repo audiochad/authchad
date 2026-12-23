@@ -22,7 +22,19 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.9.0", fea
   and `weak_password`, `Mail::Password`, `Hooks::password_allowed`, `Caller::ip`, and the TypeScript calls
   `signInWithPassword`, `signUpWithPassword`, `confirmWithPassword`, `passwordStatus`, `setPassword` and
   `removePassword`. A `match` on `Mail`, `Method` or `Confirmation` needs the new variant. The Loco example's legacy
-  check no longer answers faster for a row without a password hash.
+  check no longer answers faster for a row without a password hash. After review: a signup checks and counts (30 an
+  hour for a client address) before its hash; a good sign-in gives a device token, so a full count of an identifier
+  blocks only new devices; `with_previous_password_costs` and `older_costs_remaining` keep the time equal after a raise of
+  the costs; the routes need the client address (`unavailable` without it) and are not mounted while the setting is off;
+  a password proof counts with the sign-ins of its identifier and requires the password row; a busy hasher answers
+  `Retry-After: 5`; `DELETE me/password` answers `{"session_ended"}`, and `removePassword` then forgets the session; the
+  account export has the password's times and scheme; the Loco legacy check refuses a long password before the read and
+  bounds its hashes.
+- **The authenticate middleware of `Auth::router` runs only for its routes.** A request to an unknown path below the
+  mount uses up no emailed proof of its header.
+- **The next release is 0.12.0**, a breaking minor release before 1.0: new variants of public enums (`Method`,
+  `WithoutPasskey`, `Code`, `Mail`, `Confirmation`, `ActionProof`), the new field `Export::password`, and
+  `device_token` in the answer of a password sign-in.
 
 ## 0.11.1 (2026-12-13)
 
