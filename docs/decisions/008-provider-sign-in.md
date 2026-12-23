@@ -5,14 +5,15 @@
 > **Related:** [001](001-authentication-only.md) · [007](007-email-links.md) · [spec 20](../../spec/20-provider-sign-in.md) · [recipe](../recipes/provider-sign-in.md) · [Threats](../../THREATS.md)
 
 **Date:** 2026-12-09. **State:** in force, amended by [011](011-link-by-email.md) (a link by the first email link,
-2026-12-10). It replaces one line of [001](001-authentication-only.md): "Sign-in at another
+2026-12-10) and [012](012-passwords.md) (passwords, 2026-12-23). It replaces one line of [001](001-authentication-only.md): "Sign-in at another
 provider alone" under "Refused". It also replaces the last paragraph of [007](007-email-links.md) before "Rules out".
 
 ## Decided
 
 - **An application can turn on sign-in for one provider at a time.** Passkeys are then optional for its people. While it
   is off, there is no new row, the new purposes and routes answer `not_found`, and every policy stays as it is.
-- **Passwords stay refused**, as do SMS codes and TOTP.
+- **SMS codes and TOTP stay refused.** Passwords were refused here too; [012](012-passwords.md) decided them as an
+  opt-in.
 - **Never with end-to-end encryption.** A provider cannot open the identity key.
 - **The account is found by issuer and subject, never by an email address.** An address from a provider opens, links and
   names no account. The application gets the claims and decides about its own rows in the same commit.

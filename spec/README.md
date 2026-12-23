@@ -43,3 +43,4 @@ Numbers or limits marked with `†` are working proposals that still need an ext
 | [19-email-links](19-email-links.md) | Email link sign-in without a passkey (optional) |
 | [20-provider-sign-in](20-provider-sign-in.md) | Apple/Google sign-in without a passkey (optional) |
 | [21-carry-over](21-carry-over.md) | Migrating sessions and grants from an older login system (optional) |
+| [22-passwords](22-passwords.md) | Password sign-in without a passkey, imported hashes, the check of an old password (optional, not recommended) |

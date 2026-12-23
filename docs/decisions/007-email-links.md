@@ -4,14 +4,15 @@
 > **Key terms:** email link, session without a passkey, opt-in, login CSRF, session method.\
 > **Related:** [001](001-authentication-only.md) · [spec 19](../../spec/19-email-links.md) · [recipe](../recipes/email-links.md) · [Threats](../../THREATS.md)
 
-**Date:** 2026-12-09. **State:** in force. It replaces two lines of [001](001-authentication-only.md): "Sign-in by email
+**Date:** 2026-12-09. **State:** in force, amended by [012](012-passwords.md) (passwords, 2026-12-23). It replaces two lines of [001](001-authentication-only.md): "Sign-in by email
 link alone" under "Refused", and "Email links as login" under "Not now".
 
 ## Decided
 
 - **An application can turn on sign-in by email link.** Passkeys are then optional for its people. Without the setting
   there is no route and no new row, and every policy stays as it is.
-- **Passwords stay refused**, as do SMS codes and TOTP.
+- **SMS codes and TOTP stay refused.** Passwords were refused here too; [012](012-passwords.md) decided them as an
+  opt-in.
 - **Never with end-to-end encryption.** A mailbox cannot open the identity key.
 - **A session records how it was opened.** One that was opened without a passkey has its own upper limits (30 days
   without use, one year in all) and is never a fresh login. A policy can only tighten them.

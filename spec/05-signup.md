@@ -1,6 +1,8 @@
 # 05 Signup
 
-Signup has two parts: **permission**, then **a passkey**. Permission alone creates nothing.
+Signup has two parts: **permission**, then **a passkey**. Permission alone creates nothing. Where the application turns
+on passwords with new accounts ([22](22-passwords.md#signing-up)), the second part can be a password in place of the
+passkey.
 
 ## Modes
 
@@ -9,7 +11,7 @@ Signup has two parts: **permission**, then **a passkey**. Permission alone creat
 | `open` | Anyone, with rate limits. With email identity, a proved address gets an invite for itself ([17](17-email-identity.md#open-signup-with-a-code)) |
 | `invite` | A single-use invite |
 | `external` | A verified claim from an external identity provider ([09](09-external-identity.md)), that matches an invite or a tenant's rule. Where the application turns it on, the claim alone makes an account without a passkey ([20](20-provider-sign-in.md)) |
-| `app` | The application says so, for example after it checked an old password |
+| `app` | The application says so, for example after it checked an old password ([22](22-passwords.md#checking-an-old-password)) |
 
 A tenant's policy gives the allowed set. The instance can allow fewer. The application chooses who may create invites.
 
