@@ -45,7 +45,8 @@ pub const fn status(code: Code) -> StatusCode {
         | Code::PasskeyRequired
         | Code::Viewing
         | Code::ViewEnded
-        | Code::AccessDenied => StatusCode::FORBIDDEN,
+        | Code::AccessDenied
+        | Code::SecondFactor => StatusCode::FORBIDDEN,
         Code::NotFound => StatusCode::NOT_FOUND,
         Code::Conflict | Code::Taken | Code::LastPasskey | Code::LastSignIn => StatusCode::CONFLICT,
         Code::RateLimited | Code::TooManyCodes => StatusCode::TOO_MANY_REQUESTS,

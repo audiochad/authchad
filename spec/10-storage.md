@@ -72,6 +72,7 @@ given, and records each in `<prefix>features` with its level. It never removes a
 | `tenants` | `tenants`, `memberships` | Tenants ([14](14-tenants.md)) |
 | `places` | `places` | A separate directory ([15](15-places.md)) |
 | `passwords` | `passwords` | Sign-in with a password ([22](22-passwords.md#storage)) |
+| `totp` | `totp` | A TOTP code after a password ([23](23-totp.md#storage)) |
 
 A server that is configured for a feature MUST refuse to start when the database does not have its tables. Columns
 named `tenant` in core tables exist in every database: without tenants they hold the root tenant.

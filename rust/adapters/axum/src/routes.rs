@@ -53,7 +53,10 @@ pub(crate) fn router<A: Service, T>(auth: Arc<A>) -> Router<T> {
         .route("/events", get(events::<A>));
     let mount = auth.auth().paths.mount.clone();
     #[cfg(feature = "password")]
-    let routes = if crate::password::mounted(&auth.auth()) { crate::password::routes(routes) } else { routes };
+    let routes = {
+        let p = auth.auth();
+        if crate::password::mounted(&p) { crate::password::routes(&p, routes) } else { routes }
+    };
     Router::new()
         .nest(&mount, account_routes(routes))
         // Only for a route: a request to an unknown path, such as the routes of a feature that is off, uses up no proof.

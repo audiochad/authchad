@@ -75,7 +75,7 @@ down.
    password, and has no passkey or has the setting "with passkey". Otherwise it verifies against a **dummy hash**: one
    hash of a random password with the profile and the current pepper, made at start.
 5. A wrong password and every case of step 4 that used the dummy answer `wrong_credentials`, with no more writes.
-6. A right password opens a session in the same commit. The commit changes the version of the account, and requires the
+6. A right password opens a session in the same commit, unless the account has TOTP ([23](23-totp.md#signing-in)). The commit changes the version of the account, and requires the
    password row at its version, or replaces it with a rehash. The event is `login`, with the target `password`. The
    answer has a new device token of the identifier.
 
@@ -159,7 +159,8 @@ if the server names that action for it.
   that signs in, the removal is `last_sign_in`. The commit requires that identity at its version.
 - The first passkey of an account ([19](19-email-links.md#the-first-passkey)) deletes the password in the same commit,
   unless "with passkey" is on for every method without a passkey. A password proof of `add_passkey` starts it.
-- A recovery ([06](06-recovery.md)) and a deletion ([18](18-account.md)) delete the password.
+- A recovery ([06](06-recovery.md)) and a deletion ([18](18-account.md)) delete the password. Every deletion of the
+  password deletes its TOTP ([23](23-totp.md)) in the same commit.
 - A person who forgot the password resets it with an emailed proof of `set_password` where the application has email
   identity and email links, and otherwise by recovery.
 

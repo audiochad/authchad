@@ -1,0 +1,153 @@
+# Ask for a TOTP code after a password
+
+TOTP is an opt-in second factor for an application with [passwords](passwords.md). After a right password, the person
+types the six digits of an authenticator app, and only then gets a session. Read
+[decision 013](../decisions/013-totp.md) and [the threats](../../THREATS.md#totp) before you turn it on.
+
+**Passkeys stay the recommendation.** TOTP stops a thief who has only the password, for example from a breach of another
+site. It adds little against phishing: a false page that relays the password and the code at once signs in. A passkey
+stops both. Offer TOTP to people who keep a password, and a passkey to everybody.
+
+## Turn it on
+
+TOTP needs two switches, as passwords do. The crate feature `totp` turns on `password` and brings in the crate
+`auth-chad-totp` and `sha1`; the bundle `axum` does not include it. The setting in `Config` turns the routes on, and
+works only while password sign-in is on:
+
+```toml
+auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.12.0", features = ["axum", "sqlite", "totp"] }
+```
+
+```rust
+use std::sync::Arc;
+
+use auth_chad::axum::Auth;
+use auth_chad::core::{PasswordSignIn, Totp};
+use auth_chad::sqlite::SqliteStore;
+use auth_chad::{Config, Error};
+
+fn auth(config: Config, master: &[u8; 32], store: SqliteStore) -> Result<Arc<Auth<SqliteStore>>, Error> {
+    let config = config.with_password_sign_in(PasswordSignIn::default()).with_totp(Totp::default());
+    Ok(Arc::new(Auth::new(config, master, store)?))
+}
+```
+
+TOTP is an optional table feature, next to `passwords`. Migrate with both
+(`SqliteStore::create(…, &[Feature::Passwords, Feature::Totp])`, `auth_chad::postgres::migrate` with them, or
+`auth-chad feature sqlite totp`), and call `check_tables` at start: it fails while the table is missing.
+
+| Route below `/auth` | Body | Answer |
+|---|---|---|
+| `POST sign-in/password` | As for [passwords](passwords.md) | For an account with TOTP: `{"totp_required": true, "state", "expires_in"}`, no session, and the device token |
+| `POST sign-in/totp` | `{"state", "code"}` | A session, as after a login. `wrong_totp`: try again with the same state. `ceremony_invalid`: the state is used up or expired, so sign in with the password again |
+| `GET me/totp` | | `{"created", "confirmed"}`; `confirmed` is `null` while pending. `not_found` without TOTP |
+| `POST me/totp` | With a fresh login or a proof of `set_totp` | `201` with `{"uri", "secret"}`, once |
+| `PUT me/totp` | `{"code"}` | `204`: the secret is confirmed. `wrong_totp` for a wrong code |
+| `DELETE me/totp` | With a fresh login or a proof of `remove_totp` | `204` |
+
+The [TypeScript client](../guide/js-client.md) has `signInWithTotp`, `startTotp`, `confirmTotp`, `removeTotp` and
+`totpStatus`, and `signInWithPassword` answers `{ totpRequired: true, state }` for the second step.
+
+## Enrol a person
+
+1. The person confirms the action `set_totp`: with the current password (`confirmWithPassword("set_totp", …)`), an
+   emailed proof, or a passkey use for an account with a passkey.
+2. `POST me/totp` with that proof answers the secret once. Show `uri` as a QR code, and `secret` as text for people who
+   type it. The server never shows it again.
+3. The person types the first code of the app. `PUT me/totp` with it confirms the secret. Until then, a password sign-in
+   asks for no code, and a new `POST me/totp` replaces the pending secret.
+
+A confirmation ends the other password sessions of the account and sends the mail `Mail::Totp { added: true }`. Write
+its text in your `Hooks::send`, as for the other notices ([recovery](recovery.md)).
+
+## Sign in in two steps
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant S as Server
+    C->>S: POST sign-in/password {identifier, password}
+    S-->>C: {totp_required, state} (no session)
+    C->>S: POST sign-in/totp {state, code}
+    S-->>C: session, method password_totp
+```
+
+A wrong password answers `wrong_credentials` as before, with the same work for every account. A state works for
+5 minutes, for 3 codes, once, and only for the client that typed the password: the same key, or a page. The codes of an
+account count 10 an hour, and those of a client address 30 an hour (`rate_limited`). A code works once: the server keeps
+the step of the last accepted code, and refuses it and older ones. So a person who signs in twice in 30 seconds waits for
+the next code.
+
+## Need TOTP on a route
+
+A session that a password alone opened has the method `password`; one with a code has `password_totp`. `GET session`
+shows it. The extractor `SecondFactor` accepts a session of a passkey or of a password with a code, and refuses others
+with `second_factor_required` (`403`):
+
+```rust
+use std::sync::Arc;
+
+use auth_chad::axum::{Auth, Refused, SecondFactor};
+use auth_chad::sqlite::SqliteStore;
+use axum::Router;
+use axum::routing::get;
+
+async fn admin(who: SecondFactor) -> Result<String, Refused> {
+    Ok(format!("admin page of {}", who.0.user()?))
+}
+
+fn app(auth: &Arc<Auth<SqliteStore>>) -> Router {
+    auth.layer(Router::new().route("/admin", get(admin))).merge(auth.router())
+}
+```
+
+The setting `Totp { required: true }` forces nothing in the library: a person without TOTP still signs in, and the
+session has the method `password`. Use it as your own flag: show the enrolment page after such a sign-in, and guard
+the routes that need it with `SecondFactor`.
+
+## A lost device
+
+The person signs in with an email link and sends an emailed proof of `remove_totp` to `DELETE me/totp`, then enrols
+again. Without email links, the person uses [recovery](recovery.md): a recovery deletes the password and its TOTP. There
+are no recovery codes. A removal ends the other password sessions and sends `Mail::Totp { added: false }`.
+
+The password takes TOTP along: removing the password, the first passkey that replaces it, a recovery and a deletion of
+the account delete TOTP too.
+
+## Moving users with TOTP
+
+Secrets of another system can move in, so that their people keep their app. Only the fixed profile imports: HMAC-SHA1,
+30 seconds, 6 digits. Give the base32 secret (16 to 64 bytes) and, if the old system kept it, the last step it accepted.
+The account needs a password first ([moving users with passwords](passwords.md#moving-users-with-passwords)).
+
+An import is server code: there is no route. It encrypts the secret at once and commits one account at a time. A second
+run changes nothing:
+
+```rust
+use auth_chad::core::{Ctx, Draws, Error, Store, UserId};
+use auth_chad::totp::import::import;
+
+async fn move_in(ctx: &Ctx<'_>, store: &impl Store, draws: &mut impl Draws, rows: &[(UserId, String, Option<u64>)]) -> Result<(), Error> {
+    for (user, base32, last_step) in rows {
+        // No previous master keys here: the rows are new.
+        let made = import(ctx, store, draws, &[], *user, base32, *last_step).await?;
+        store.commit(made.writes).await?;
+    }
+    Ok(())
+}
+```
+
+Delete the old secrets after the move. Recovery codes of the old system do not move: tell those people that the lost
+device path is an emailed proof.
+
+## A new master key
+
+The key of the secrets comes from the master key. Give the old master key to the server as a previous one
+(`with_previous_masters`, as for the [pepper](passwords.md#a-new-master-key)): old rows still decrypt, and the next
+accepted code encrypts each again under the new key. A row whose key the server does not have answers `unavailable`:
+that person removes TOTP with an emailed proof.
+
+## What this shows you
+
+TOTP is a second check after the password, not a new way in. Turn it on for an application that must keep passwords, and
+check the method on the routes that need it. If phishing is the risk you care about, a passkey is the answer.

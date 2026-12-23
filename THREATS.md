@@ -210,9 +210,32 @@ turns it on accepts that a password is the credential of an account without a pa
 | The setting is turned off | Its routes answer `not_found`, and its sessions are refused at once. Connected apps stay until the application ends them |
 | The check of an old password (`legacy`) shows which addresses have an old account | One Argon2 for every request, against the stored hash or a dummy of the shape of the sample, with the same counts. **Not stopped** for an old hash with other parameters than the sample |
 
+## TOTP
+
+Off by default, behind a crate feature and a setting, and only after a password ([spec 23](spec/23-totp.md),
+[decision 013](docs/decisions/013-totp.md)). Passkeys stay the recommendation: TOTP stops a thief who has only the
+password, and adds little against phishing.
+
+| Case | Result |
+|---|---|
+| A phisher relays the password and the code in real time | **Not stopped.** The person types both into the false page, which sends them on within the 90 seconds of the window. A passkey stops it |
+| A phisher keeps a code for later | A code works only in the window of one step either side, and only once: the step of each accepted code becomes the last step, and an older or equal step is refused |
+| Two uses of one code at once | The commit replaces the TOTP row at its version: one opens a session, the other gets `conflict` |
+| A thief of the password, without the device | Gets the second-step state, then guesses codes. Each code counts before its check: 3 for a state, 10 an hour for the account, 30 an hour for a client address. With one step either side, each guess is right for 3 of 1,000,000 values: about 1 chance in 4 in a year of guessing without a stop. **Not stopped** as such a slow guess; the events `password_right` show it. **Not stopped** for a thief who also has the mailbox: an emailed proof removes TOTP |
+| Somebody fills the code count of an account | Only a client that typed the right password gets a state, so the count of the account fills only for a person who has the password |
+| The second step shows which accounts exist or have TOTP | A wrong password answers as for every account, with the same reads, writes and hash. The second step exists only after a right password, which proves the account exists anyway. A disabled account, a changed password and a removed TOTP make the state `ceremony_invalid` |
+| A stolen second-step state | It is bound to the key of the client or to the page, works for 5 minutes, takes 3 codes and is single use. Another client cannot use it |
+| A thief of a database copy | The secrets are encrypted with XChaCha20-Poly1305 under a key from the master key, which is not in the database. The user ID is in the associated data, so a row moved to another account does not decrypt. Without the master key, the copy gives no secret |
+| A thief of the master key and a database copy | Has every secret, and makes codes for any time. Rotate the master key and ask people to enrol again: the rows move to the new key at the next accepted code, but the secrets stay the same |
+| A lost device | The person signs in with an email link and removes TOTP with an emailed proof of `remove_totp`, or recovers the account with a recovery key. There are no recovery codes |
+| A thief of a session adds or removes TOTP | Both need a confirmation of the action: a passkey use, or a proof of `set_totp` or `remove_totp`. Both send a notice mail and end the other password sessions |
+| An application needs TOTP on admin routes | A session without it has the method `password`. The extractor `SecondFactor` accepts only `passkey` and `password_totp`, and refuses others with `second_factor_required`. **Not stopped** where the application forgets the check: the setting `required` forces nothing |
+| The secret in a log or an answer | The server answers it once, at the start of an enrolment, with `Cache-Control: no-store`. It is zeroized in memory after use |
+
 ## Weakest links, in order
 
-1. Passwords, where an application turns them on.
+1. Passwords, where an application turns them on. TOTP after the password raises this link against a thief of the
+   password, but not against phishing.
 2. Sign-in by email link or with another provider, and sessions of an old login, where an application turns them on.
 3. Recovery by email, where an application enables it.
 4. Device approval by a careless user, above all with the device flow of connected apps, where an application turns it on.

@@ -71,6 +71,8 @@ The server holds one 32-byte master key. Six keys are derived from it with HKDF-
 | `/external-token` | The encryption of a token of another provider that waits to be revoked ([20](20-provider-sign-in.md#revoking-the-permission)) |
 | `/password-pepper` | The Argon2 secret of password hashes ([22](22-passwords.md#the-hash)). Never stored |
 | `/password-pepper-id` | The name of that pepper, which each hash keeps: the first 8 bytes, base64url ([22](22-passwords.md#the-hash)) |
+| `/totp-secret` | The XChaCha20-Poly1305 key of TOTP secrets ([23](23-totp.md#the-secret)). Never stored |
+| `/totp-secret-id` | The name of that key, which each TOTP row keeps: the first 8 bytes, base64url ([23](23-totp.md#the-secret)) |
 
 Cookies and tokens are random and stored as hashes, so no key signs them. Provider signing keys are separate, have a
 `kid`, and rotate with an overlap that is longer than the longest token.

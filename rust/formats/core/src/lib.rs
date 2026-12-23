@@ -32,7 +32,7 @@ pub mod sql;
 pub mod store;
 pub mod time;
 
-pub use config::{Config, EmailLinks, Limits, PasswordSignIn, ProviderSignIn, SignupMode};
+pub use config::{Config, EmailLinks, Limits, PasswordSignIn, ProviderSignIn, SignupMode, Totp};
 pub use crypto::{Keys, token_hash};
 pub use error::{Code, Error};
 pub use id::{DeviceId, GrantId, KeyId, SessionId, Tenant, UserId};

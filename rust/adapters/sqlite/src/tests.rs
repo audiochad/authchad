@@ -105,6 +105,7 @@ fn the_reference_schema_is_current() {
         ("sqlite.tenants.sql", sql.add_feature(Feature::Tenants)),
         ("sqlite.places.sql", sql.add_feature(Feature::Places)),
         ("sqlite.passwords.sql", sql.add_feature(Feature::Passwords)),
+        ("sqlite.totp.sql", sql.add_feature(Feature::Totp)),
     ];
     for (name, want) in files {
         let path = format!("{dir}{name}");

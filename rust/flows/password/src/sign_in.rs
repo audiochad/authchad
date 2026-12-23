@@ -72,6 +72,19 @@ pub async fn start(
     Ok(Decision { out: Pending { check, salt, then: found }, writes: writes.into() })
 }
 
+impl Pending<Option<Found>> {
+    /// The account that the password opens, if it is right: then the adapter can ask whether a TOTP code must follow
+    /// (spec 23). A wrong password reads nothing more, so its work stays the same for every identifier.
+    pub fn opens(&self, verified: &Verified) -> Option<UserId> {
+        self.then.as_ref().filter(|_| verified.right).map(|f| f.user.row.id)
+    }
+
+    /// The time of the last change of the password that it verifies, for the state of a second step.
+    pub fn changed(&self) -> Option<auth_chad_core::UnixTime> {
+        self.then.as_ref().map(|f| f.password.row.changed)
+    }
+}
+
 /// Decides with the result of the hash. Every refusal is `wrong_credentials`. A right password touches the account, so a
 /// first passkey or a deletion at the same moment conflicts, and requires the password row at its version, or replaces it
 /// with the rehash. The answer has a new device token of the identifier. Add a session to the commit.
@@ -80,6 +93,27 @@ pub fn finish(
     draws: &mut impl Draws,
     pending: Pending<Option<Found>>,
     verified: Verified,
+) -> Result<Decision<SignedIn>, Error> {
+    decide(ctx, draws, pending, verified, "login")
+}
+
+/// As [`finish`], for an account with TOTP (spec 23): its event is `password_right`, and the adapter opens no session but
+/// the state of the second step. The device token works as after a sign-in.
+pub fn finish_before_totp(
+    ctx: &Ctx<'_>,
+    draws: &mut impl Draws,
+    pending: Pending<Option<Found>>,
+    verified: Verified,
+) -> Result<Decision<SignedIn>, Error> {
+    decide(ctx, draws, pending, verified, "password_right")
+}
+
+fn decide(
+    ctx: &Ctx<'_>,
+    draws: &mut impl Draws,
+    pending: Pending<Option<Found>>,
+    verified: Verified,
+    action: &'static str,
 ) -> Result<Decision<SignedIn>, Error> {
     let Some(Found { user, password, key }) = pending.then.filter(|_| verified.right) else {
         return Err(Code::WrongCredentials.into());
@@ -92,7 +126,7 @@ pub fn finish(
         Some(new) => password.replace(new.row(user.row.id, password.row.created, password.row.changed)),
         None => password.require(),
     });
-    let mut event = ctx.event(draws, Some(user.row.id), "login");
+    let mut event = ctx.event(draws, Some(user.row.id), action);
     event.target = Some("password".into());
     writes.push(Write::insert(event));
     let proved = Proved::without_passkey(user.row.id, WithoutPasskey::Password);

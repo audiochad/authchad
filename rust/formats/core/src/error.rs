@@ -79,6 +79,11 @@ codes! {
     /// A new password is too short, or the application refused it, for example because it is in a list of breached
     /// passwords.
     WeakPassword => "weak_password",
+    /// The TOTP code is not right for the account, or its time step was used (spec 23). The sign-in state stays for a few
+    /// more codes.
+    WrongTotp => "wrong_totp",
+    /// The route needs a second factor: a session that a passkey or a password with a TOTP code opened (spec 23).
+    SecondFactor => "second_factor_required",
     Backend => "unavailable",
 }
 

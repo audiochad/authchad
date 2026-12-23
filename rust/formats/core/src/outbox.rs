@@ -13,6 +13,8 @@ pub const IDENTITY_CHANGED: &str = "identity_changed";
 /// A notice that the password of the account was added, changed or removed: `data` is `added`, `changed` or `removed`
 /// (spec 22). It has no link.
 pub const PASSWORD_CHANGED: &str = "password_changed";
+/// A notice that TOTP of the account was added or removed: `data` is `added` or `removed` (spec 23). It has no link.
+pub const TOTP_CHANGED: &str = "totp_changed";
 
 /// An outbox entry, for the commit of the change that sends it. `data` can be a secret: the entry is removed when it is
 /// sent.

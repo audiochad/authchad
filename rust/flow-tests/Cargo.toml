@@ -31,6 +31,7 @@ auth-chad-password.workspace = true
 auth-chad-provider.workspace = true
 auth-chad-sqlite.workspace = true
 auth-chad-tenant.workspace = true
+auth-chad-totp.workspace = true
 auth-chad-place.workspace = true
 serde_json = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["rt", "macros"] }

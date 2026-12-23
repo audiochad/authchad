@@ -4,9 +4,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/../rust"
 
-for features in "--no-default-features" "--features axum" "--features axum,password"; do
+for features in "--no-default-features" "--features axum" "--features axum,password" "--features axum,password,totp"; do
   cargo clippy --quiet -p auth-chad --all-targets $features -- -D warnings
 done
-for features in "" "--features password" "--features e2ee"; do
+for features in "" "--features password" "--features totp" "--features e2ee"; do
   cargo clippy --quiet -p auth-chad-axum --all-targets $features -- -D warnings
 done

@@ -10,7 +10,7 @@ publish.workspace = true
 
 # Only the doctests use them.
 [dev-dependencies]
-auth-chad = { workspace = true, features = ["axum", "client", "recovery", "oidc", "oidc-http", "e2ee", "password", "smtp", "sqlite", "postgres", "sea-orm"] }
+auth-chad = { workspace = true, features = ["axum", "client", "recovery", "oidc", "oidc-http", "e2ee", "password", "totp", "smtp", "sqlite", "postgres", "sea-orm"] }
 auth-chad-testing.workspace = true
 axum.workspace = true
 tokio = { workspace = true, features = ["rt", "time"] }

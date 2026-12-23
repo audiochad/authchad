@@ -12,7 +12,7 @@ link alone" under "Refused", and "Email links as login" under "Not now".
 - **An application can turn on sign-in by email link.** Passkeys are then optional for its people. Without the setting
   there is no route and no new row, and every policy stays as it is.
 - **SMS codes and TOTP stay refused.** Passwords were refused here too; [012](012-passwords.md) decided them as an
-  opt-in.
+  opt-in. [013](013-totp.md) later decided TOTP as a second factor after a password, not after this sign-in.
 - **Never with end-to-end encryption.** A mailbox cannot open the identity key.
 - **A session records how it was opened.** One that was opened without a passkey has its own upper limits (30 days
   without use, one year in all) and is never a fresh login. A policy can only tighten them.

@@ -176,12 +176,17 @@ pub(crate) fn mounted<A: Service>(p: &Parts<'_, A>) -> bool {
     on(p).is_ok()
 }
 
-pub(crate) fn routes<A: Service>(router: Router<Arc<A>>) -> Router<Arc<A>> {
-    router
+pub(crate) fn routes<A: Service>(p: &Parts<'_, A>, router: Router<Arc<A>>) -> Router<Arc<A>> {
+    #[cfg(not(feature = "totp"))]
+    let _ = p;
+    let router = router
         .route("/sign-in/password", post(sign_in::<A>))
         .route("/signup/password", post(signup::<A>))
         .route("/confirm/password", post(confirm::<A>))
-        .route("/me/password", get(status::<A>).put(set::<A>).delete(remove::<A>))
+        .route("/me/password", get(status::<A>).put(set::<A>).delete(remove::<A>));
+    #[cfg(feature = "totp")]
+    let router = if crate::totp::mounted(p) { crate::totp::routes(router) } else { router };
+    router
 }
 
 /// The hasher, or `not_found` while sign-in with a password is off.
@@ -218,6 +223,15 @@ async fn sign_in<A: Service>(
         let verified = hasher.verify(pending.check().clone(), password.clone(), *pending.salt()).await?;
         let p = auth.auth();
         let ctx = p.ctx(Tenant::ROOT, ip.as_deref());
+        #[cfg(feature = "totp")]
+        if let (Some(user), Some(changed)) = (pending.opens(&verified), pending.changed())
+            && crate::totp::needed(&p, user).await?
+        {
+            let done = sign_in::finish_before_totp(&ctx, &mut draws, pending, verified)?;
+            let second = crate::totp::start_second(&p, &mut draws, ip.as_deref(), user, changed, bind)?;
+            p.store.commit(done.writes).await?;
+            return Ok(crate::totp::required(&p, &second, bind, done.out.device.as_str()));
+        }
         let done = sign_in::finish(&ctx, &mut draws, pending, verified)?;
         let (user, device) = (done.out.user.id, done.out.device);
         let next = session::open(&ctx, p.store, &mut draws, &done.out.proved, bind).await?.and(done.writes);
@@ -361,7 +375,7 @@ struct SetBody {
     password: String,
 }
 
-fn approval<const S: u64>(confirmation: &crate::Confirmation<S>) -> Approval<'_, S> {
+pub(crate) fn approval<const S: u64>(confirmation: &crate::Confirmation<S>) -> Approval<'_, S> {
     match confirmation {
         crate::Confirmation::Passkey(fresh) => Approval::Passkey(*fresh),
         crate::Confirmation::Email(proof) => Approval::Proof(proof.into()),

@@ -27,6 +27,9 @@ email = ["recovery", "dep:auth-chad-email"]
 # Sign-in with a password: Argon2id with a pepper. Off by default, and not in `axum`: it brings in `argon2` and
 # `unicode-normalization`. The configuration must turn it on too (`Config::with_password_sign_in`).
 password = ["session", "dep:auth-chad-password", "auth-chad-axum?/password"]
+# TOTP as a second factor after a password (RFC 6238). Off by default, and not in `axum`: it brings in `sha1`. The
+# configuration must turn it on too (`Config::with_totp`).
+totp = ["password", "dep:auth-chad-totp", "auth-chad-axum?/totp"]
 account = ["dep:auth-chad-account"]
 client = ["dep:auth-chad-client"]
 sqlite = ["dep:auth-chad-sqlite"]
@@ -61,6 +64,7 @@ auth-chad-signup = { workspace = true, optional = true }
 auth-chad-sea-orm = { workspace = true, optional = true }
 auth-chad-sqlite = { workspace = true, optional = true }
 auth-chad-tenant = { workspace = true, optional = true }
+auth-chad-totp = { workspace = true, optional = true }
 
 [lints]
 workspace = true

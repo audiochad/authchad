@@ -2,11 +2,12 @@
 
 > **Summary:** why authchad logs people in with keys only, leaves authorization to the application, and has no weaker settings.\
 > **Key terms:** passkey, device key, profile, policy, refused, not now.\
-> **Related:** [Concepts](../guide/concepts.md) · [007](007-email-links.md) · [008](008-provider-sign-in.md) · [012](012-passwords.md) · [Threats](../../THREATS.md)
+> **Related:** [Concepts](../guide/concepts.md) · [007](007-email-links.md) · [008](008-provider-sign-in.md) · [012](012-passwords.md) · [013](013-totp.md) · [Threats](../../THREATS.md)
 
 **Date:** 2026-11-24. **State:** in force, amended by [007](007-email-links.md) (sign-in by email link,
-2026-12-09), [008](008-provider-sign-in.md) (sign-in with another provider, 2026-12-09) and
-[012](012-passwords.md) (passwords, as an opt-in, 2026-12-23).
+2026-12-09), [008](008-provider-sign-in.md) (sign-in with another provider, 2026-12-09),
+[012](012-passwords.md) (passwords, as an opt-in, 2026-12-23) and [013](013-totp.md) (TOTP, as a second factor after
+a password, 2026-12-23).
 
 ## Decided
 
@@ -24,7 +25,7 @@
 
 | Refused | Reason |
 |---|---|
-| SMS codes, TOTP as login | They can be phished or copied. Passwords were here too: [012](012-passwords.md) decided them as an opt-in |
+| SMS codes, TOTP as login | They can be phished or copied. Passwords were here too: [012](012-passwords.md) decided them as an opt-in. TOTP as a second factor after a password is an opt-in of [013](013-totp.md); as a login alone it stays refused |
 | OAuth implicit and password grants, PKCE `plain` | Replaced by RFC 9700 |
 | SAML | XML signatures are a large attack surface |
 | Algorithm negotiation, `alg: none` | Downgrade attacks |

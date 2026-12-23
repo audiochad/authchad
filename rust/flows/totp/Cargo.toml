@@ -1,0 +1,21 @@
+[package]
+name = "auth-chad-totp"
+description = "TOTP (RFC 6238) as a second factor after a password, as an opt-in, with secrets encrypted at rest"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+auth-chad-core.workspace = true
+auth-chad-password.workspace = true
+chacha20poly1305.workspace = true
+hmac.workspace = true
+serde.workspace = true
+sha1.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true

@@ -13,6 +13,8 @@ publish.workspace = true
 e2ee = ["dep:auth-chad-e2ee"]
 # Sign-in with a password (spec 22): its routes, the hasher and the bound of hashes at once.
 password = ["dep:auth-chad-password"]
+# TOTP after a password (spec 23): its routes, the second step of a sign-in and the extractor `SecondFactor`.
+totp = ["password", "dep:auth-chad-totp"]
 
 [dependencies]
 auth-chad-account.workspace = true
@@ -27,6 +29,7 @@ auth-chad-oidc.workspace = true
 auth-chad-place.workspace = true
 auth-chad-passkey.workspace = true
 auth-chad-password = { workspace = true, optional = true }
+auth-chad-totp = { workspace = true, optional = true }
 auth-chad-provider.workspace = true
 auth-chad-recovery.workspace = true
 auth-chad-session.workspace = true

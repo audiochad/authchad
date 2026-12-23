@@ -22,6 +22,8 @@ mod place;
 mod recover;
 mod routes;
 mod tenant;
+#[cfg(feature = "totp")]
+mod totp;
 
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -52,13 +54,15 @@ pub use carry::carry_over_session;
 pub use error::{Refusal, Refused, RefusedApp, status};
 pub use external::{External, ExternalEvents};
 pub use extract::{
-    Action, ApiKey, Caller, Confirmation, Confirmed, ConnectedApp, FirstParty, FreshLogin, InPerson, authenticate,
-    header_ip,
+    Action, ApiKey, Caller, Confirmation, Confirmed, ConnectedApp, FirstParty, FreshLogin, InPerson, SecondFactor,
+    authenticate, header_ip,
 };
 #[cfg(feature = "password")]
 pub use password::{RemovePassword, SetPassword, WAIT as PASSWORD_WAIT};
 pub use place::{At, NoPlaces, PlaceBy, Placement, run_places};
 pub use tenant::{Here, Member, Tenancy};
+#[cfg(feature = "totp")]
+pub use totp::{RemoveTotp, SetTotp};
 
 #[cfg(feature = "password")]
 type Passwords = password::Passwords;
@@ -548,6 +552,9 @@ pub struct Auth<S, H = NoHooks, C = SystemClock, D = OsDraws, M = (), P = NoPlac
     pub(crate) ip_header: Option<axum::http::HeaderName>,
     pub(crate) e2ee: bool,
     pub(crate) passwords: Option<Arc<Passwords>>,
+    /// The keys of the master keys before the current one, which still decrypt TOTP secrets.
+    #[cfg(feature = "totp")]
+    pub(crate) previous_keys: Vec<Keys>,
     pub(crate) email: Option<EmailIdentity>,
     pub(crate) deletion: Deletion,
     pub(crate) export: Export,
@@ -604,6 +611,8 @@ impl<S: Store> Auth<S> {
             ip_header: None,
             e2ee: false,
             passwords,
+            #[cfg(feature = "totp")]
+            previous_keys: Vec::new(),
             email: None,
             deletion: Deletion::Off,
             export: Export::Off,
@@ -636,6 +645,8 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             ip_header: self.ip_header,
             e2ee: self.e2ee,
             passwords: self.passwords,
+            #[cfg(feature = "totp")]
+            previous_keys: self.previous_keys,
             email: self.email,
             deletion: self.deletion,
             export: self.export,
@@ -667,6 +678,8 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             ip_header: self.ip_header,
             e2ee: self.e2ee,
             passwords: self.passwords,
+            #[cfg(feature = "totp")]
+            previous_keys: self.previous_keys,
             email: self.email,
             deletion: self.deletion,
             export: self.export,
@@ -698,6 +711,8 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             ip_header: self.ip_header,
             e2ee: self.e2ee,
             passwords: self.passwords,
+            #[cfg(feature = "totp")]
+            previous_keys: self.previous_keys,
             email: self.email,
             deletion: self.deletion,
             export: self.export,
@@ -730,6 +745,8 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             ip_header: self.ip_header,
             e2ee: self.e2ee,
             passwords: self.passwords,
+            #[cfg(feature = "totp")]
+            previous_keys: self.previous_keys,
             email: self.email,
             deletion: self.deletion,
             export: self.export,
@@ -829,12 +846,15 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
     }
 
     /// The master keys that were current before `master`: a password hash with the pepper of one still verifies, and the
-    /// next good sign-in rehashes it with the current pepper. Needs the `password` feature.
+    /// next good sign-in rehashes it with the current pepper. With the feature `totp`, a TOTP secret under the key of one
+    /// still decrypts, and its next accepted code encrypts it again under the current key. Needs the `password` feature.
     #[cfg(feature = "password")]
     pub fn with_previous_masters(mut self, masters: &[[u8; 32]]) -> Result<Self, Error> {
         for master in masters {
             let keys = Keys::new(master, &self.config.namespace)?;
             self.passwords = self.passwords.map(|p| Arc::new(Arc::unwrap_or_clone(p).with_previous(&keys)));
+            #[cfg(feature = "totp")]
+            self.previous_keys.push(keys);
         }
         Ok(self)
     }
@@ -977,7 +997,8 @@ pub fn features<A: Service>(auth: &A) -> Vec<Feature> {
     let tenants = (*auth.auth().tenancy != Tenancy::None).then_some(Feature::Tenants);
     let places = A::Placement::BY.map(|_| Feature::Places);
     let passwords = auth.auth().config.passwords().map(|_| Feature::Passwords);
-    tenants.into_iter().chain(places).chain(passwords).collect()
+    let totp = auth.auth().config.totp().map(|_| Feature::Totp);
+    tenants.into_iter().chain(places).chain(passwords).chain(totp).collect()
 }
 
 /// Fails when the database does not have the tables of a feature that the configuration uses. Call it at start.
@@ -1021,6 +1042,8 @@ pub struct Parts<'a, T: Service + ?Sized> {
     pub(crate) e2ee: bool,
     #[cfg_attr(not(feature = "password"), allow(dead_code))]
     pub(crate) passwords: Option<&'a Arc<Passwords>>,
+    #[cfg(feature = "totp")]
+    pub(crate) previous_keys: &'a [Keys],
     pub(crate) email: Option<&'a EmailIdentity>,
     pub(crate) deletion: Deletion,
     pub(crate) export: Export,
@@ -1077,6 +1100,8 @@ where
             ip_header: self.ip_header.as_ref(),
             e2ee: self.e2ee,
             passwords: self.passwords.as_ref(),
+            #[cfg(feature = "totp")]
+            previous_keys: &self.previous_keys,
             email: self.email.as_ref(),
             deletion: self.deletion,
             export: self.export,

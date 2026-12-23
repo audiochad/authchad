@@ -6,7 +6,7 @@ use crate::row::Row as _;
 use crate::row::{Kind, Table};
 use crate::rows::{
     CORE, DeviceRequest, Envelope, ExternalIdentity, FeatureRow, Lease, Limit, Membership, Password, Place,
-    RecoveryKey, Session, TenantRow, Token,
+    RecoveryKey, Session, TenantRow, Token, Totp,
 };
 
 /// Version of the core schema.
@@ -101,16 +101,19 @@ pub enum Feature {
     Places,
     /// `passwords`, for sign-in with a password (spec 22).
     Passwords,
+    /// `totp`, for a second factor after a password (spec 23).
+    Totp,
 }
 
 impl Feature {
-    pub const ALL: [Self; 3] = [Self::Tenants, Self::Places, Self::Passwords];
+    pub const ALL: [Self; 4] = [Self::Tenants, Self::Places, Self::Passwords, Self::Totp];
 
     pub const fn name(self) -> &'static str {
         match self {
             Self::Tenants => "tenants",
             Self::Places => "places",
             Self::Passwords => "passwords",
+            Self::Totp => "totp",
         }
     }
 
@@ -128,6 +131,7 @@ impl Feature {
             Self::Tenants => &[TenantRow::TABLE, Membership::TABLE],
             Self::Places => &[Place::TABLE],
             Self::Passwords => &[Password::TABLE],
+            Self::Totp => &[Totp::TABLE],
         }
     }
 }

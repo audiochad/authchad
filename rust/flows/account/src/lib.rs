@@ -174,7 +174,15 @@ pub struct ExportPassword {
     pub scheme: String,
 }
 
-/// What the library knows about an account, without keys, hashes or envelopes.
+/// The TOTP of an account (spec 23), without its secret.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize)]
+pub struct ExportTotp {
+    pub created: UnixTime,
+    /// `None` while the secret waits for its first code.
+    pub confirmed: Option<UnixTime>,
+}
+
+/// What the library knows about an account, without keys, hashes, secrets or envelopes.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
 pub struct Export {
     pub identifier: Option<String>,
@@ -183,6 +191,8 @@ pub struct Export {
     pub passkeys: Vec<ExportPasskey>,
     /// The password, if the account has one, also while password sign-in is off.
     pub password: Option<ExportPassword>,
+    /// The TOTP, if the account has one, also while TOTP is off.
+    pub totp: Option<ExportTotp>,
     /// The account's own events, newest first, at most [`EXPORT_EVENTS`].
     pub events: Vec<ExportEvent>,
 }
@@ -225,6 +235,13 @@ pub async fn export(reader: &impl Reader, user: UserId) -> Result<Export, Error>
             scheme: p.row.scheme,
         }),
     };
+    let totp = match missing(reader, &[Feature::Totp]).await? {
+        Some(_) => None,
+        None => reader
+            .get::<auth_chad_core::rows::Totp>(&[user.store()])
+            .await?
+            .map(|t| ExportTotp { created: t.row.created, confirmed: t.row.confirmed }),
+    };
     Ok(Export {
         identifier: account.identifier,
         created: account.created,
@@ -242,6 +259,7 @@ pub async fn export(reader: &impl Reader, user: UserId) -> Result<Export, Error>
             .map(|p| ExportPasskey { created: p.row.created, last_used: p.row.last_used, syncs: p.row.backup_eligible })
             .collect(),
         password,
+        totp,
         events,
     })
 }

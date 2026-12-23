@@ -64,7 +64,8 @@ that are open. Fresh logins, native sessions and views do not change.
 ## Fresh login
 
 A session that was opened without a passkey ([19](19-email-links.md), [20](20-provider-sign-in.md),
-[22](22-passwords.md)) has no passkey use, so it is not fresh.
+[22](22-passwords.md), [23](23-totp.md)) has no passkey use, so it is not fresh. A TOTP code is a second factor, not
+a fresh login.
 
 A fresh login is a new passkey assertion, bound to the session and to the action's name. It satisfies `Fresh<n>` for at
 most `n` seconds. Sensitive actions include: credentials, recovery, sessions of others, account deletion, approving a

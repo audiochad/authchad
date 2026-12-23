@@ -37,7 +37,7 @@ pub const EMAIL_CHANGED: &str = "email_changed";
 pub const EMAIL_SIGN_IN: &str = "email_sign_in";
 /// A code that confirms an action: `data` is `<action> <code> <minutes>`, and a secret.
 pub const EMAIL_CONFIRM: &str = "email_confirm";
-pub use auth_chad_core::outbox::{IDENTITY_CHANGED, PASSKEY_CHANGED, PASSWORD_CHANGED};
+pub use auth_chad_core::outbox::{IDENTITY_CHANGED, PASSKEY_CHANGED, PASSWORD_CHANGED, TOTP_CHANGED};
 
 async fn active(reader: &impl Reader, user: UserId) -> Result<Stored<User>, Error> {
     reader.get::<User>(&[user.store()]).await?.filter(|u| !u.row.disabled).ok_or_else(|| Code::Forbidden.into())
@@ -78,6 +78,8 @@ pub enum Mail<'a> {
     Identity { to: &'a str, issuer: &'a str, added: bool },
     /// The password of the account of `to` was `added`, `changed` or `removed` (spec 22). No link.
     Password { to: &'a str, change: &'a str },
+    /// TOTP of the account of `to` was `added`, or removed (spec 23). No link.
+    Totp { to: &'a str, added: bool },
     /// An entry that the application queued with [`queue`], of its own kind.
     App { kind: &'a str, to: &'a str, data: &'a str },
 }
@@ -187,6 +189,7 @@ fn read(row: &Outbox) -> Option<Mail<'_>> {
         }
         PASSKEY_CHANGED => Some(Mail::Passkey { to: &row.to, added: row.data == "added" }),
         PASSWORD_CHANGED => Some(Mail::Password { to: &row.to, change: &row.data }),
+        TOTP_CHANGED => Some(Mail::Totp { to: &row.to, added: row.data == "added" }),
         kind => Some(Mail::App { kind, to: &row.to, data: &row.data }),
     }
 }
