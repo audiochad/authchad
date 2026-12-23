@@ -984,9 +984,11 @@ export class AuthClient {
   }
 
   /** Confirms the secret of {@link startTotp} with a code of the app. From then on a password sign-in asks for a code,
-   * and the other sessions that a password opened end. */
+   * and the other sessions that a password opened end. A session that a password opened is replaced by a session of the
+   * method `password_totp`, which this client adopts. */
   async confirmTotp(code: string): Promise<void> {
-    await this.call("PUT", "/me/totp", { code });
+    const opened = await this.call<SessionBody | null>("PUT", "/me/totp", { code });
+    if (opened) await this.adopt(opened);
   }
 
   /** Removes TOTP. Needs a fresh login, or a `proof` of the action `remove_totp`: an emailed proof works without the

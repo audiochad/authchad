@@ -516,7 +516,7 @@ test("totp: a right password asks for a code, and the code opens the session", a
     "POST /auth/sign-in/totp": (r) => (r.body.code === "123456" ? opened("t1") : json(400, { error: "wrong_totp" })),
     "GET /auth/me/totp": () => ({ created: 1, confirmed: null }),
     "POST /auth/me/totp": () => json(201, { uri: "otpauth://totp/Example:jane?secret=AAAA", secret: "AAAA" }),
-    "PUT /auth/me/totp": (r) => (r.body.code === "123456" ? new Response(null, { status: 204 }) : json(400, { error: "wrong_totp" })),
+    "PUT /auth/me/totp": (r) => (r.body.code === "123456" ? opened("t2") : json(400, { error: "wrong_totp" })),
     "DELETE /auth/me/totp": () => new Response(null, { status: 204 }),
     "GET /auth/session": () => ({ user: USER, tenant: "root", session: "s1", proved_at: null, method: "password_totp" }),
   });
@@ -538,6 +538,8 @@ test("totp: a right password asks for a code, and the code opens the session", a
   await assert.rejects(client.confirmTotp("000000"), { code: "wrong_totp" });
   await client.confirmTotp("123456");
   assert.deepEqual(s.seen.at(-1).body, { code: "123456" });
+  await client.totpStatus();
+  assert.equal(s.seen.at(-1).headers.get("authorization"), "DPoP t2", "the new session replaced the password session");
   await client.removeTotp({ state: "a.b", code: "abcd-efgh" });
   assert.equal(s.seen.at(-1).method, "DELETE");
   assert.equal(s.seen.at(-1).headers.get("email-proof"), "a.b:abcdefgh");
