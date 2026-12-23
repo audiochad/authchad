@@ -43,6 +43,7 @@ The handler specifies who can reach it. The hook supplies the team’s invitatio
 | `Transport` | Nothing with SMTP; implement it for another mail service | `smtp::Smtp` (feature `smtp`) |
 | `Columns` | Declare with `member_columns!` for your membership columns | `()` |
 | `Http`, `Passkeys` | Implement them only in a client on a new platform | `browser::Fetch`, `browser::Passkey` |
+| `Hasher` | Nothing, except in tests, with the `password` feature: it runs Argon2 on a blocking thread | `Argon2id` |
 | `Service` | Nothing: `Auth` implements it | — |
 | `Row`, `Field`, `Worker` | Nothing: used inside the library | — |
 
