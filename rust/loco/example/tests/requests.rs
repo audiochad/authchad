@@ -301,6 +301,22 @@ fn an_account_with_a_password_moves_to_a_passkey() {
         assert_eq!(s.call("POST", "/api/legacy/start", "", ask("correct horse")).await.status, 401);
         let open = s.call("POST", "/auth/signup/start", "", json!({ "display_name": "x", "invite": "made up" })).await;
         assert!(!open.status.is_success());
+        let bare = users::ActiveModel {
+            name: Set("Bare".into()),
+            email: Set(Some("bare@example.com".into())),
+            password_hash: Set(None),
+            ..Default::default()
+        };
+        bare.insert(&ctx.db).await.unwrap();
+        for email in ["bare@example.com", "nobody@example.com"] {
+            let ask = json!({ "email": email, "password": "correct horse" });
+            assert_eq!(s.call("POST", "/api/legacy/start", "", ask).await.status, 401, "{email}: one answer, one hash");
+        }
+        let many = json!({ "email": "many@example.com", "password": "guess" });
+        for _ in 0..auth_chad::password::PER_IDENTIFIER_PER_HOUR {
+            assert_eq!(s.call("POST", "/api/legacy/start", "", many.clone()).await.status, 401);
+        }
+        assert_eq!(s.call("POST", "/api/legacy/start", "", many).await.status, 429, "counted before the hash");
     });
 }
 

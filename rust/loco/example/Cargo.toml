@@ -14,7 +14,7 @@ name = "example-loco"
 path = "src/bin/main.rs"
 
 [dependencies]
-auth-chad = { workspace = true, features = ["axum", "sea-orm"] }
+auth-chad = { workspace = true, features = ["axum", "password", "sea-orm"] }
 auth-chad-loco = { workspace = true, features = ["sqlite", "postgres"] }
 async-trait.workspace = true
 axum.workspace = true
