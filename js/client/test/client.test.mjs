@@ -543,6 +543,10 @@ test("totp: a right password asks for a code, and the code opens the session", a
   assert.equal(s.seen.at(-1).headers.get("email-proof"), "a.b:abcdefgh");
   const off = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: async () => new Response(null, { status: 404 }), passkeys: passkeys() });
   assert.equal(await off.totpStatus(), null, "TOTP off: the routes are not there");
+  const asked = server({ "GET /auth/session": () => ({ user: USER, tenant: "root", session: "s1", proved_at: null, method: "password", totp_missing: true }) });
+  const marked = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: asked.fetch, passkeys: passkeys() });
+  assert.equal((await marked.session()).totpMissing, true, "required, and the account has none");
+  assert.equal("totpMissing" in (await client.session()), false, "absent otherwise");
 });
 
 test("a mail for a key or a consent sends its details, and the key its proof", async () => {

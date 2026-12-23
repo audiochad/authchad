@@ -51,6 +51,8 @@ export interface Me {
   method: SessionMethod | null;
   /** Someone views as this user: show it on every page. */
   view?: { by: string; readOnly: boolean };
+  /** A password session of an account without TOTP, while the server requires TOTP: show the enrolment. */
+  totpMissing?: boolean;
 }
 
 export interface SignupAsk {
@@ -689,9 +691,10 @@ export class AuthClient {
   async session(): Promise<Me | null> {
     if (!(await this.hasSession())) return null;
     try {
-      const me = await this.call<{ user: string; tenant: string; session: string | null; proved_at: number | null; method?: SessionMethod | null; view?: { by: string; read_only: boolean } }>("GET", "/session");
+      const me = await this.call<{ user: string; tenant: string; session: string | null; proved_at: number | null; method?: SessionMethod | null; view?: { by: string; read_only: boolean }; totp_missing?: boolean }>("GET", "/session");
       const out: Me = { user: me.user, tenant: me.tenant, session: me.session, provedAt: me.proved_at, method: me.method ?? null };
       if (me.view) out.view = { by: me.view.by, readOnly: me.view.read_only };
+      if (me.totp_missing === true) out.totpMissing = true;
       return out;
     } catch (e) {
       if (e instanceof AuthError && e.code === "unauthenticated") return null;
