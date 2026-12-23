@@ -110,6 +110,7 @@ impl Hooks<SqliteStore> for Rules {
 | `InPerson` | The user in person: not a machine, not someone who views as the user | `forbidden` |
 | `FreshLogin<SECS>` | A passkey use in the last `SECS` seconds | `step_up_required` |
 | `Confirmed<A, SECS>` | The same, or the code of a mail, a password proof or a new login at a provider for the action `A`, from a person without a passkey. `A` implements `Action`, which has the action's `NAME`. It commits the proof's single-use mark before the handler runs | `step_up_required`, `wrong_code` |
+| `SecondFactor` | A session of a passkey, or of a password with a TOTP code (method `password_totp`) | `second_factor_required` |
 | `ConnectedApp` | A token of an app that the user allowed, for this API. Check its scopes | `unauthenticated`, `forbidden` |
 | `ApiKey` | An API key (only if turned on) | `unauthenticated` |
 | `Here` | The tenant of the request (the root tenant outside one) | — |

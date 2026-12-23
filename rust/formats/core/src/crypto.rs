@@ -31,6 +31,8 @@ pub struct Keys {
     external: Zeroizing<[u8; 32]>,
     pepper: Zeroizing<[u8; 32]>,
     pepper_id: [u8; 32],
+    totp: Zeroizing<[u8; 32]>,
+    totp_id: [u8; 32],
 }
 
 impl core::fmt::Debug for Keys {
@@ -49,6 +51,8 @@ impl Keys {
             external: key("/external-token")?,
             pepper: key("/password-pepper")?,
             pepper_id: *key("/password-pepper-id")?,
+            totp: key("/totp-secret")?,
+            totp_id: *key("/totp-secret-id")?,
         })
     }
 
@@ -67,6 +71,17 @@ impl Keys {
     /// key gives a new pepper with a new name, and hashes with the old name verify with a pepper of the old master key.
     pub fn password_pepper_id(&self) -> alloc::string::String {
         crate::encoding::b64(self.pepper_id.get(..8).unwrap_or_default())
+    }
+
+    /// The key that encrypts the TOTP secrets of accounts (spec 23). The database has only their ciphertexts, so it alone
+    /// does not give a secret.
+    pub fn totp_secret(&self) -> &[u8; 32] {
+        &self.totp
+    }
+
+    /// The name of [`Keys::totp_secret`], stored with each ciphertext: 11 characters, as [`Keys::password_pepper_id`].
+    pub fn totp_secret_id(&self) -> alloc::string::String {
+        crate::encoding::b64(self.totp_id.get(..8).unwrap_or_default())
     }
 
     pub fn ceremony_mac(&self, parts: &[&[u8]]) -> Result<[u8; 32], Error> {
@@ -103,6 +118,10 @@ mod tests {
         assert_ne!(a.password_pepper(), b.password_pepper());
         assert_ne!(a.password_pepper_id(), b.password_pepper_id());
         assert_eq!(a.password_pepper_id().len(), 11);
+        assert_ne!(a.totp_secret(), b.totp_secret());
+        assert_ne!(a.totp_secret(), a.password_pepper());
+        assert_ne!(a.totp_secret_id(), a.password_pepper_id());
+        assert_eq!(a.totp_secret_id().len(), 11);
         for (i, m) in macs.iter().enumerate() {
             assert!(macs.iter().skip(i + 1).all(|n| n != m));
         }

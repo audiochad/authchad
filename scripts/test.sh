@@ -50,6 +50,7 @@ finish
 export MINIMAL_BIN=$root/rust/target/example/debug/example-minimal
 
 start rust rust cargo nextest run --workspace --all-features
+start axum-without-totp rust cargo nextest run -p auth-chad-axum --features password --test password
 start doctests rust cargo test --doc --workspace --all-features
 start loco-sqlite rust/loco env -u DATABASE_URL cargo nextest run --workspace
 start loco-postgres rust/loco env DATABASE_URL="$AUTH_CHAD_TEST_PG" DB_IDLE_MS=500 cargo nextest run --workspace

@@ -20,6 +20,7 @@
 //! | `account` | Deleting and exporting an account, disabling it |
 //! | `email` | Email addresses as identifiers, emailed codes |
 //! | `password` | Sign-in with a password, as an opt-in, and the check of old password hashes. Not recommended. With `axum`: its routes |
+//! | `totp` | `password`, and TOTP as a second factor after it, as an opt-in. With `axum`: its routes and `SecondFactor` |
 //! | `mail` | Branded mail from templates, for the outbox |
 //! | `smtp` | `mail`, and an SMTP sender with TLS |
 //! | `sqlite`, `postgres`, `sea-orm` | Storage |
@@ -78,3 +79,5 @@ pub use auth_chad_signup as signup;
 pub use auth_chad_sqlite as sqlite;
 #[cfg(feature = "tenant")]
 pub use auth_chad_tenant as tenant;
+#[cfg(feature = "totp")]
+pub use auth_chad_totp as totp;

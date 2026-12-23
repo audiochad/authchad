@@ -4,7 +4,7 @@ use auth_chad::account::Deleted;
 use auth_chad::axum::{About, By, Hooks, Mail, Refusal, SignedIn, ViewMode};
 use auth_chad::core::config::SignupMode;
 use auth_chad::core::email::{self, Address};
-use auth_chad::core::{CommitError, EmailLinks, PasswordSignIn};
+use auth_chad::core::{CommitError, EmailLinks, PasswordSignIn, Totp};
 use auth_chad::provider::{Provider, Scope};
 use auth_chad::sea_orm::{SeaOrmStore, apply};
 use auth_chad::signup::Created;
@@ -53,7 +53,7 @@ pub fn build(ctx: &AppContext) -> Result<AppAuth> {
         config.policy.signup = vec![SignupMode::Open, SignupMode::Invite, SignupMode::App];
         let config =
             config.with_email_links(EmailLinks { new_accounts: true, delete_account: true, ..EmailLinks::default() });
-        config.with_password_sign_in(PasswordSignIn::default())
+        config.with_password_sign_in(PasswordSignIn::default()).with_totp(Totp::default())
     })?;
     Ok(auth.with_provider(provider).with_email_identity().with_account_deletion().with_account_export())
 }
@@ -276,6 +276,16 @@ impl Hooks<SeaOrmStore> for Accounts {
                 let text = format!("The password of your account was {change}. If you did not do this, reset it.");
                 (to, "Your password changed", text)
             }
+            Mail::Totp { to, added } => {
+                let change = if added { "added to" } else { "removed from" };
+                let text = format!("TOTP was {change} your account. If you did not do this, reset your password.");
+                (to, "Your second factor changed", text)
+            }
+            Mail::TotpFailed { to } => (
+                to,
+                "Someone has your password",
+                "Your password was entered, then wrong codes. If this was not you, change your password.".into(),
+            ),
             Mail::App { kind: auth_chad_loco::tasks::INVITE_MAIL, to, data } => {
                 let link = format!("http://localhost:5150/signup?invite={data}");
                 (to, "You are invited", format!("Make your account with a passkey: {link}"))
@@ -304,6 +314,8 @@ fn confirmed_text(action: &str, about: Option<About<'_>>) -> Option<String> {
         ("approve_report", None) => "approve the report".into(),
         ("set_password", None) => "set a password for your account".into(),
         ("remove_password", None) => "remove the password of your account".into(),
+        ("set_totp", None) => "add TOTP to your account".into(),
+        ("remove_totp", None) => "remove TOTP from your account".into(),
         _ => return None,
     })
 }

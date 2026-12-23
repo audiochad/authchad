@@ -37,6 +37,8 @@ struct Site {
     router: Router,
     store: MemStore,
     checked: Arc<AtomicUsize>,
+    #[cfg_attr(not(feature = "totp"), allow(dead_code))]
+    clock: FakeClock,
 }
 
 fn site(passwords: Option<PasswordSignIn>) -> Router {
@@ -49,6 +51,16 @@ fn site_with(passwords: Option<PasswordSignIn>, hashes: Option<usize>) -> Site {
 
 /// The site with the application's own `routes` in [`Auth::layer`].
 fn site_around(passwords: Option<PasswordSignIn>, hashes: Option<usize>, routes: Router) -> Site {
+    site_of(passwords, hashes, routes, |c| c)
+}
+
+/// [`site_around`] with a last change of the configuration.
+fn site_of(
+    passwords: Option<PasswordSignIn>,
+    hashes: Option<usize>,
+    routes: Router,
+    edit: impl FnOnce(Config) -> Config,
+) -> Site {
     let mut config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap();
     config.policy.recovery_key_required = false;
     config.policy.signup = vec![SignupMode::Open];
@@ -56,14 +68,14 @@ fn site_around(passwords: Option<PasswordSignIn>, hashes: Option<usize>, routes:
         Some(settings) => config.with_password_sign_in(settings),
         None => config,
     };
-    let (store, app) = (MemStore::default(), App::default());
-    let auth = Auth::new(config, &[1; 32], store.clone()).unwrap();
-    let auth = auth.with_hooks(app.clone()).with_sources(FakeClock::default(), SeqDraws::default()).with_limit(None);
+    let (store, app, clock) = (MemStore::default(), App::default(), FakeClock::default());
+    let auth = Auth::new(edit(config), &[1; 32], store.clone()).unwrap();
+    let auth = auth.with_hooks(app.clone()).with_sources(clock.clone(), SeqDraws::default()).with_limit(None);
     let auth = Arc::new(match hashes {
         Some(n) => auth.with_password_hashes(n),
         None => auth,
     });
-    Site { router: auth.layer(routes).merge(auth.router()), store, checked: app.checked }
+    Site { router: auth.layer(routes).merge(auth.router()), store, checked: app.checked, clock }
 }
 
 /// The status, the body, and the `name=value` of every cookie that it sets, joined as a request sends them back.
@@ -346,4 +358,192 @@ async fn around_the_apps_routes_a_path_without_a_route_uses_up_no_password_proof
     let mut got = [a, b];
     got.sort();
     assert_eq!(got, [StatusCode::OK, StatusCode::BAD_REQUEST], "two at once: one uses it");
+}
+
+/// A request with one more header, such as a proof.
+#[cfg(feature = "totp")]
+async fn call_with(
+    router: &Router,
+    method: &str,
+    path: &str,
+    cookie: &str,
+    header: (&str, &str),
+    body: Value,
+) -> (StatusCode, Value) {
+    let mut req = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("origin", ORIGIN)
+        .header("sec-fetch-site", "same-origin")
+        .header("content-type", "application/json")
+        .header("cookie", cookie)
+        .header(header.0, header.1)
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    req.extensions_mut().insert(CLIENT.unwrap());
+    let res = router.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+#[cfg(feature = "totp")]
+fn totp_code(clock: &FakeClock, secret: &[u8]) -> String {
+    use auth_chad_core::Clock as _;
+    let digits = auth_chad_totp::code(secret, auth_chad_totp::step(clock.now())).unwrap();
+    String::from_utf8(digits.to_vec()).unwrap()
+}
+
+#[cfg(feature = "totp")]
+#[tokio::test]
+async fn the_totp_routes_are_not_found_while_totp_is_off() {
+    let s = site(Some(open()));
+    let body = json!({ "identifier": "jane", "display_name": "Jane Doe", "password": RIGHT });
+    let (_, _, cookie) = call(&s, "POST", "/auth/signup/password", "", body).await;
+    let (status, _, _) = call(&s, "POST", "/auth/sign-in/totp", "", json!({ "state": "x", "code": "123456" })).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    for method in ["GET", "POST", "PUT", "DELETE"] {
+        assert_eq!(call(&s, method, "/auth/me/totp", &cookie, json!({})).await.0, StatusCode::NOT_FOUND, "{method}");
+    }
+}
+
+#[cfg(feature = "totp")]
+#[tokio::test]
+async fn totp_after_a_password_opens_a_second_factor_session() {
+    let admin = Router::new().route("/admin", axum::routing::get(async |_: auth_chad_axum::SecondFactor| "admin"));
+    let s = site_of(Some(open()), None, admin, |c| c.with_totp(auth_chad_core::Totp::default()));
+    let app = &s.router;
+    let body = json!({ "identifier": "jane", "display_name": "Jane Doe", "password": RIGHT });
+    let (_, _, cookie) = call(app, "POST", "/auth/signup/password", "", body).await;
+    let (status, got, _) = call(app, "GET", "/admin", &cookie, Value::Null).await;
+    assert_eq!((status, &got["error"]), (StatusCode::FORBIDDEN, &json!("second_factor_required")));
+
+    let (status, got, _) = call(app, "POST", "/auth/me/totp", &cookie, Value::Null).await;
+    assert_eq!((status, &got["error"]), (StatusCode::UNAUTHORIZED, &json!("step_up_required")), "it needs a proof");
+    let ask = json!({ "action": "set_totp", "password": RIGHT });
+    let (_, got, _) = call(app, "POST", "/auth/confirm/password", &cookie, ask).await;
+    let proof = got["proof"].as_str().unwrap().to_owned();
+    let (status, got) = call_with(app, "POST", "/auth/me/totp", &cookie, ("password-proof", &proof), json!({})).await;
+    assert_eq!(status, StatusCode::CREATED, "{got}");
+    assert!(got["uri"].as_str().unwrap().starts_with("otpauth://totp/Example:jane?secret="));
+    let secret = auth_chad_totp::unbase32(got["secret"].as_str().unwrap()).unwrap();
+    let (status, got, _) = call(app, "PUT", "/auth/me/totp", &cookie, json!({ "code": "000000" })).await;
+    assert_eq!((status, &got["error"]), (StatusCode::BAD_REQUEST, &json!("wrong_totp")));
+    let right = json!({ "code": totp_code(&s.clock, &secret) });
+    let (status, got, replaced) = call(app, "PUT", "/auth/me/totp", &cookie, right).await;
+    assert_eq!(status, StatusCode::OK, "the password session is replaced: {got}");
+    assert_eq!(call(app, "GET", "/auth/session", &cookie, Value::Null).await.0, StatusCode::UNAUTHORIZED, "it ended");
+    let (_, me, _) = call(app, "GET", "/auth/session", &replaced, Value::Null).await;
+    assert_eq!(me["method"], json!("password_totp"));
+    assert_eq!(call(app, "GET", "/admin", &replaced, Value::Null).await.0, StatusCode::OK, "a second factor now");
+    let (_, got, _) = call(app, "GET", "/auth/me/totp", &replaced, Value::Null).await;
+    assert!(got["confirmed"].is_number(), "{got}");
+
+    let sign_in = json!({ "identifier": "jane", "password": RIGHT });
+    let (status, got, set) = call(app, "POST", "/auth/sign-in/password", "", sign_in).await;
+    assert_eq!((status, &got["totp_required"]), (StatusCode::OK, &json!(true)), "{got}");
+    assert!(got["session"].is_null() && got["access_token"].is_null(), "no session yet: {got}");
+    assert!(set.contains("password-device=") && set.contains("totp-state=") && !set.contains("session="), "{set}");
+    let state = got["state"].as_str().unwrap().to_owned();
+    let used = json!({ "state": state, "code": totp_code(&s.clock, &secret) });
+    let (status, got, _) = call(app, "POST", "/auth/sign-in/totp", "", used.clone()).await;
+    assert_eq!((status, &got["error"]), (StatusCode::BAD_REQUEST, &json!("ceremony_invalid")), "not this browser");
+    let (status, got, _) = call(app, "POST", "/auth/sign-in/totp", &set, used).await;
+    assert_eq!((status, &got["error"]), (StatusCode::BAD_REQUEST, &json!("wrong_totp")), "its step confirmed it");
+    s.clock.advance(auth_chad_totp::STEP_SECS);
+    let next = json!({ "state": state, "code": totp_code(&s.clock, &secret) });
+    let (status, got, totp_cookie) = call(app, "POST", "/auth/sign-in/totp", &set, next.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{got}");
+    let (_, me, _) = call(app, "GET", "/auth/session", &totp_cookie, Value::Null).await;
+    assert_eq!(me["method"], json!("password_totp"));
+    assert_eq!(call(app, "GET", "/admin", &totp_cookie, Value::Null).await.0, StatusCode::OK);
+    let (status, got, _) = call(app, "POST", "/auth/sign-in/totp", &set, next).await;
+    assert_eq!((status, &got["error"]), (StatusCode::BAD_REQUEST, &json!("ceremony_invalid")), "once");
+    let wrong = json!({ "identifier": "jane", "password": "not the password at all" });
+    let (_, got, _) = call(app, "POST", "/auth/sign-in/password", "", wrong).await;
+    assert_eq!(got, json!({ "error": "wrong_credentials" }), "a wrong password, as for any account");
+}
+
+/// A site with TOTP, and the cookie and the secret of an account with a confirmed TOTP.
+#[cfg(feature = "totp")]
+async fn with_totp(required: bool) -> (Site, String, Vec<u8>) {
+    let s = site_of(Some(open()), None, Router::new(), |c| c.with_totp(auth_chad_core::Totp { required }));
+    let app = &s.router;
+    let body = json!({ "identifier": "jane", "display_name": "Jane Doe", "password": RIGHT });
+    let (_, _, cookie) = call(app, "POST", "/auth/signup/password", "", body).await;
+    let ask = json!({ "action": "set_totp", "password": RIGHT });
+    let (_, got, _) = call(app, "POST", "/auth/confirm/password", &cookie, ask).await;
+    let proof = got["proof"].as_str().unwrap().to_owned();
+    let (_, got) = call_with(app, "POST", "/auth/me/totp", &cookie, ("password-proof", &proof), json!({})).await;
+    let secret = auth_chad_totp::unbase32(got["secret"].as_str().unwrap()).unwrap().to_vec();
+    let right = json!({ "code": totp_code(&s.clock, &secret) });
+    let (status, _, replaced) = call(app, "PUT", "/auth/me/totp", &cookie, right).await;
+    assert_eq!(status, StatusCode::OK);
+    s.clock.advance(auth_chad_totp::STEP_SECS);
+    (s, replaced, secret)
+}
+
+/// The state of the second step, after the right password, and the cookies of the browser.
+#[cfg(feature = "totp")]
+async fn second_step(s: &Site) -> (String, String) {
+    let sign_in = json!({ "identifier": "jane", "password": RIGHT });
+    let (_, got, set) = call(&s.router, "POST", "/auth/sign-in/password", "", sign_in).await;
+    (got["state"].as_str().unwrap().to_owned(), set)
+}
+
+#[cfg(feature = "totp")]
+#[tokio::test]
+async fn a_password_session_says_that_totp_is_missing_while_it_is_required() {
+    let s = site_of(Some(open()), None, Router::new(), |c| c.with_totp(auth_chad_core::Totp { required: true }));
+    let body = json!({ "identifier": "jane", "display_name": "Jane Doe", "password": RIGHT });
+    let (_, _, cookie) = call(&s.router, "POST", "/auth/signup/password", "", body).await;
+    let (_, me, _) = call(&s.router, "GET", "/auth/session", &cookie, Value::Null).await;
+    assert_eq!(me["totp_missing"], json!(true), "{me}");
+
+    let (s, cookie, _) = with_totp(true).await;
+    let (_, me, _) = call(&s.router, "GET", "/auth/session", &cookie, Value::Null).await;
+    assert!(me.get("totp_missing").is_none(), "confirmed: {me}");
+    let (s, cookie, _) = with_totp(false).await;
+    drop(cookie);
+    let body = json!({ "identifier": "john", "display_name": "John Doe", "password": RIGHT });
+    let (_, _, john) = call(&s.router, "POST", "/auth/signup/password", "", body).await;
+    let (_, me, _) = call(&s.router, "GET", "/auth/session", &john, Value::Null).await;
+    assert!(me.get("totp_missing").is_none(), "not required: {me}");
+}
+
+#[cfg(feature = "totp")]
+#[tokio::test]
+async fn the_second_step_decides_again_after_a_conflict() {
+    use auth_chad_core::Reader as _;
+    use auth_chad_core::row::Field as _;
+    let (s, cookie, secret) = with_totp(false).await;
+    let (_, me, _) = call(&s.router, "GET", "/auth/session", &cookie, Value::Null).await;
+    let id: auth_chad_core::UserId = serde_json::from_value(me["user"].clone()).unwrap();
+
+    // A change of the account at the same moment, which has nothing to do with the code: a session all the same.
+    let (state, set) = second_step(&s).await;
+    let user = s.store.get::<auth_chad_core::rows::User>(&[id.store()]).await.unwrap().unwrap();
+    s.store.race(user.replace(user.row.clone()));
+    let typed = json!({ "state": state, "code": totp_code(&s.clock, &secret) });
+    let (status, got, _) = call(&s.router, "POST", "/auth/sign-in/totp", &set, typed.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{got}");
+
+    // The same code at the same moment in another state: the other use commits first, and this one sees its step.
+    s.clock.advance(auth_chad_totp::STEP_SECS);
+    let (state, set) = second_step(&s).await;
+    let found = s.store.get::<auth_chad_core::rows::Totp>(&[id.store()]).await.unwrap().unwrap();
+    let used = auth_chad_totp::step(auth_chad_core::Clock::now(&s.clock));
+    s.store.race(found.replace(auth_chad_core::rows::Totp { last_step: Some(used), ..found.row.clone() }));
+    let typed = json!({ "state": state, "code": totp_code(&s.clock, &secret) });
+    let (status, got, _) = call(&s.router, "POST", "/auth/sign-in/totp", &set, typed).await;
+    assert_eq!((status, &got["error"]), (StatusCode::BAD_REQUEST, &json!("wrong_totp")), "{got}");
+}
+
+#[cfg(not(feature = "totp"))]
+#[test]
+fn totp_without_its_feature_does_not_start() {
+    let config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap();
+    let config = config.with_password_sign_in(open()).with_totp(auth_chad_core::Totp::default());
+    let got = Auth::new(config, &[1; 32], MemStore::default()).err().map(auth_chad_core::Error::code);
+    assert_eq!(got, Some(Code::InvalidRequest), "an account with TOTP would sign in without its code");
 }

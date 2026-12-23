@@ -626,6 +626,25 @@ impl<S: Sync> FromRequestParts<S> for FirstParty {
     }
 }
 
+/// A user of the application whose session passed a second factor (spec 23,
+/// [`Authenticated::second_factor`](auth_chad_core::Authenticated::second_factor)): a passkey opened it, a password with
+/// a TOTP code opened it, or a passkey was used in it since. A session of a password alone, of an email link or of another
+/// provider, without a passkey use, is `second_factor_required` (`403`). An application takes it for its admin routes,
+/// for example while [`auth_chad_core::Totp::required`] is on.
+#[derive(Clone, Debug)]
+pub struct SecondFactor(pub Authenticated);
+
+impl<S: Sync> FromRequestParts<S> for SecondFactor {
+    type Rejection = Refused;
+
+    fn from_request_parts(parts: &mut Parts, _: &S) -> impl Future<Output = Result<Self, Refused>> + Send {
+        let found = Caller::of(parts)
+            .and_then(|c| c.first_party().cloned())
+            .and_then(|who| if who.second_factor() { Ok(Self(who)) } else { Err(Refused(Code::SecondFactor)) });
+        std::future::ready(found)
+    }
+}
+
 impl<S: Sync> OptionalFromRequestParts<S> for FirstParty {
     type Rejection = Refused;
 

@@ -39,7 +39,7 @@ async fn passkeys(reader: &impl Reader, user: UserId) -> Result<bool, Error> {
 }
 
 /// The session and the sessions above it, which stay.
-async fn chain(reader: &impl Reader, session: Option<SessionId>) -> Result<Vec<SessionId>, Error> {
+pub async fn chain(reader: &impl Reader, session: Option<SessionId>) -> Result<Vec<SessionId>, Error> {
     let mut out = Vec::new();
     let mut next = session;
     while let Some(id) = next {
@@ -49,12 +49,17 @@ async fn chain(reader: &impl Reader, session: Option<SessionId>) -> Result<Vec<S
     Ok(out)
 }
 
+/// A session that a password opened, with a TOTP code or without.
+pub(crate) const fn by_password(method: Method) -> bool {
+    matches!(method, Method::Password | Method::PasswordTotp)
+}
+
 /// Ends the sessions that a password opened, with their tokens, except those in `keep` and their sessions in tenants.
-async fn end_sessions(reader: &impl Reader, user: UserId, keep: &[SessionId]) -> Result<Vec<Write>, Error> {
+pub async fn end_sessions(reader: &impl Reader, user: UserId, keep: &[SessionId]) -> Result<Vec<Write>, Error> {
     let mut writes = Vec::new();
     for s in reader.find_by::<Session>("user", user.store()).await? {
         let kept = keep.contains(&s.row.id) || s.row.parent.is_some_and(|p| keep.contains(&p));
-        if s.row.method == Method::Password && s.row.actor.is_none() && !kept {
+        if by_password(s.row.method) && s.row.actor.is_none() && !kept {
             writes.push(Write::delete_where::<Token>("session", s.row.id.store()));
             writes.push(s.delete());
         }
@@ -134,9 +139,11 @@ pub async fn remove<const S: u64>(
     let other = other_way(ctx, reader, &owner.row).await?.ok_or(Code::LastSignIn)?;
     let mut writes = Vec::from([owner.touch(), row.delete()]);
     writes.extend(other);
+    // TOTP goes with the password (spec 23).
+    writes.extend(auth_chad_core::owner::forget_totp(reader, user).await?);
     let ended = end_sessions(reader, user, &[]).await?;
     let own = match session {
-        Some(id) => reader.get::<Session>(&[id.store()]).await?.is_some_and(|s| s.row.method == Method::Password),
+        Some(id) => reader.get::<Session>(&[id.store()]).await?.is_some_and(|s| by_password(s.row.method)),
         None => false,
     };
     writes.extend(ended);

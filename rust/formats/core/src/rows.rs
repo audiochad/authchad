@@ -431,6 +431,26 @@ table! {
     }
 }
 
+table! {
+    /// The TOTP secret of an account (spec 23), with the optional table feature `totp`: a second factor after its password.
+    /// One row for each account at most.
+    Totp = "totp", unique(), index() {
+        key { user: UserId }
+        /// The secret, encrypted with XChaCha20-Poly1305 under [`crate::Keys::totp_secret`], with the user ID as associated
+        /// data: 20 bytes and the tag of 16.
+        secret: Vec<u8>,
+        /// The random nonce of `secret`, 24 bytes.
+        nonce: Vec<u8>,
+        /// The name of the key ([`crate::Keys::totp_secret_id`]).
+        key: String,
+        /// The last time step whose code was accepted. A code of this step or of an earlier one is refused.
+        last_step: Option<u64>,
+        /// When a right code confirmed it. Until then it is pending and does not sign in.
+        confirmed: Option<UnixTime>,
+        created: UnixTime,
+    }
+}
+
 /// The tables that every database has.
 pub const CORE: &[&Table] = &[
     User::TABLE,
@@ -483,4 +503,5 @@ pub const TABLES: &[&Table] = &[
     Membership::TABLE,
     Place::TABLE,
     Password::TABLE,
+    Totp::TABLE,
 ];

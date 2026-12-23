@@ -82,6 +82,8 @@ If you're new here, start with [Core principles](principles.md) and [Primitives]
 | **Legacy check** | One check of an old Argon2 hash of the application's own login, with exactly one Argon2 for every request | `password::legacy::Legacy` |
 | **Password** | An opt-in sign-in method behind the feature `password` and a setting, not recommended. At least 15 code points after NFKC, hashed with Argon2id and a pepper | `PasswordSignIn`, `auth_chad::password` |
 | **Password proof** | A password typed again, with which a person without a passkey confirms one named action of one session, once, in the header `password-proof` | `PasswordProof`, `confirm/password` |
+| **Second factor** | A second proof after the first one, of another kind: in authchad a TOTP code after a password. A session of a passkey needs none. A session passed one when a passkey opened it, when a password with a code opened it, or after a passkey use in it. The extractor `SecondFactor` accepts only those | `SecondFactor`, `Authenticated::second_factor`, `second_factor_required`, `password_totp` |
+| **Second-step state** | After a right password of an account with TOTP, a sealed state for 5 minutes and 3 codes, bound to the client's key or to a page's cookie, that the code turns into a session | `totp::sign_in::Second`, `password::sign_in::CodeNeeded`, `totp_required` |
 | **Pepper** | A secret key from the master key that every password hash takes as its Argon2 secret. It is never stored, so a database copy alone cracks no password. Each hash names its pepper, so an older master key still verifies | `Keys::password_pepper`, `with_previous_masters` |
 | **Place** | The location of a tenant's or user's data when it is outside the users' database | `Place`, `Placement` |
 | **Policy** | Extra requirements; the strictest value wins | `Policy` |
@@ -99,11 +101,13 @@ If you're new here, start with [Core principles](principles.md) and [Primitives]
 | Term | Meaning | In the code |
 |---|---|---|
 | **Sealed data** | The application's own data, sealed with a key that the client derives from the identity secret for one purpose. Only the user's clients open it | `DataContext`, `seal_data`, `Identity.seal` |
+| **Step (TOTP)** | A window of 30 seconds since the Unix epoch; each has its own code. The server accepts the step of now and one either side, and only after the last accepted step of the account, so a code works once | `totp::step`, `last_step` |
 | **Session key** | The key pair that a client makes for one session and signs DPoP proofs with. The server stores its thumbprint | `jkt` |
-| **Session method** | How a person opened a session, in the column `method`: with a passkey, an email link, another provider or a password, or in exchange for a session of an old login. A session without a passkey has its own limits and is never fresh until a passkey is used in it | `Method`, `Authenticated::method` |
+| **Session method** | How a person opened a session, in the column `method`: with a passkey, an email link, another provider, a password, or a password and a TOTP code, or in exchange for a session of an old login. A session without a passkey has its own limits and is never fresh until a passkey is used in it | `Method`, `Authenticated::method` |
 | **Session** | A lasting login: a cookie for page loads, or a key-bound token | `Session` |
 | **Suite (device)** | The HPKE KEM of a device encryption key and its envelope: `xwing` or `x25519`. A reader opens both; a writer makes `xwing` | `DeviceSuite`, `enc_suite` |
 | **Synced passkey** | A passkey that a password manager copies to the person's other devices. The backup eligible (BE) flag marks it | `backup_eligible`, `Policy::device_bound_passkeys` |
+| **TOTP** | A time-based one-time code (RFC 6238): six digits that an authenticator app makes from a shared secret and the time. In authchad an opt-in second factor after a password, never a login alone | `Totp`, `auth_chad::totp`, `Config::with_totp` |
 | **Tenant** | An organization or customer inside a realm. Each session belongs to one tenant. Without tenants, everything is in the root tenant | `Tenant`, `Tenant::ROOT` |
 | **User verification** | The device checks the person (face, fingerprint, PIN) before it signs. authchad requires it | `require_user_verification` |
 | **Verifier** | The public keys that the client derives from the recovery key: Ed25519 and ML-DSA-65. The server stores only these | `RecoveryKey.verifier`, `RecoveryKey.mldsa`, `recovery_signer` |

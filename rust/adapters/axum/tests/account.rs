@@ -103,6 +103,8 @@ impl Hooks<MemStore> for App {
             Mail::Passkey { to, added } => format!("passkey {to} {added}"),
             Mail::Identity { to, issuer, added } => format!("identity {to} {issuer} {added}"),
             Mail::Password { to, change } => format!("password {to} {change}"),
+            Mail::Totp { to, added } => format!("totp {to} {added}"),
+            Mail::TotpFailed { to } => format!("totp failed {to}"),
             Mail::Link { to, .. } | Mail::Notice { to, .. } | Mail::App { to, .. } => format!("other {to}"),
         };
         self.mails.lock().unwrap().push(text);
@@ -163,6 +165,9 @@ struct Answer {
     status: StatusCode,
     body: Value,
     cookie: Option<String>,
+    /// Every cookie that the answer sets, as a `cookie` header sends them back. Only the TOTP tests read it.
+    #[cfg_attr(not(feature = "totp"), allow(dead_code))]
+    cookies: String,
 }
 
 impl Site {
@@ -179,9 +184,11 @@ impl Site {
         let res = self.router.clone().oneshot(req).await.unwrap();
         let status = res.status();
         let cookie = res.headers().get("set-cookie").map(|v| v.to_str().unwrap().split(';').next().unwrap().to_owned());
+        let all = res.headers().get_all("set-cookie").iter();
+        let cookies = all.map(|v| v.to_str().unwrap().split(';').next().unwrap()).collect::<Vec<_>>().join("; ");
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
         let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-        Answer { status, body, cookie }
+        Answer { status, body, cookie, cookies }
     }
 
     async fn mails(&self) -> Vec<String> {
@@ -1160,4 +1167,66 @@ async fn a_mail_for_a_key_or_a_consent_needs_what_the_action_needs() {
     let asked = s.call("POST", "/auth/confirm/email", &cookie, read).await;
     assert_eq!(asked.body["error"], "invalid_request", "reading needs no proof, so no mail");
     assert!(s.mails().await.iter().all(|m| !m.starts_with("confirm ")));
+}
+
+/// [`send`] with another method and header.
+#[cfg(feature = "totp")]
+async fn send_as(s: &Site, method: &str, path: &str, cookie: &str, header: (&str, &str), body: Value) -> Answer {
+    let mut req = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("origin", ORIGIN)
+        .header("content-type", "application/json")
+        .header("cookie", cookie)
+        .header(header.0, header.1)
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    req.extensions_mut().insert(std::net::IpAddr::from([192, 0, 2, 1]));
+    let res = s.router.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    Answer { status, body: serde_json::from_slice(&bytes).unwrap_or(Value::Null), cookie: None, cookies: String::new() }
+}
+
+#[cfg(feature = "totp")]
+#[tokio::test]
+async fn a_lost_totp_device_is_removed_with_an_emailed_proof() {
+    use auth_chad_core::Clock as _;
+    let config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap().with_email_links(NEW);
+    let config = config
+        .with_password_sign_in(auth_chad_core::PasswordSignIn::default())
+        .with_totp(auth_chad_core::Totp::default());
+    let s = site_of(config, false, true, None, false);
+    let cookie = by_mail(&s, "jane@example.com").await;
+    let proof = confirm(&s, &cookie, "set_password").await;
+    let password = json!({ "password": "correct horse battery staple" });
+    let set = send_as(&s, "PUT", "/auth/me/password", &cookie, ("email-proof", &proof), password).await;
+    assert_eq!(set.status, StatusCode::NO_CONTENT, "{}", set.body);
+    let proof = confirm(&s, &cookie, "set_totp").await;
+    let made = send_as(&s, "POST", "/auth/me/totp", &cookie, ("email-proof", &proof), json!({})).await;
+    assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
+    let secret = auth_chad_totp::unbase32(made.body["secret"].as_str().unwrap()).unwrap();
+    let digits = auth_chad_totp::code(&secret, auth_chad_totp::step(s.clock.now())).unwrap();
+    let typed = json!({ "code": String::from_utf8(digits.to_vec()).unwrap() });
+    assert_eq!(s.call("PUT", "/auth/me/totp", &cookie, typed).await.status, StatusCode::NO_CONTENT);
+    assert!(s.mails().await.contains(&"totp jane@example.com true".to_owned()));
+
+    // The right password, then three wrong codes: the owner learns that the password is known.
+    let password = json!({ "identifier": "jane@example.com", "password": "correct horse battery staple" });
+    let first = s.call("POST", "/auth/sign-in/password", "", password).await;
+    assert_eq!(first.body["totp_required"], json!(true), "{}", first.body);
+    for _ in 0..auth_chad_totp::sign_in::CODES_PER_STATE {
+        let wrong = json!({ "state": first.body["state"], "code": "000000" });
+        let got = s.call("POST", "/auth/sign-in/totp", &first.cookies, wrong).await;
+        assert_eq!(got.body["error"], json!("wrong_totp"));
+    }
+    assert!(s.mails().await.contains(&"totp failed jane@example.com".to_owned()));
+
+    // The device is lost: an email link still signs in, and its proof removes TOTP.
+    let cookie = by_mail(&s, "jane@example.com").await;
+    let proof = confirm(&s, &cookie, "remove_totp").await;
+    let removed = send_as(&s, "DELETE", "/auth/me/totp", &cookie, ("email-proof", &proof), json!({})).await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT, "{}", removed.body);
+    assert_eq!(s.call("GET", "/auth/me/totp", &cookie, Value::Null).await.status, StatusCode::NOT_FOUND);
+    assert!(s.mails().await.contains(&"totp jane@example.com false".to_owned()));
 }

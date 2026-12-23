@@ -53,6 +53,7 @@ pub struct Authenticated {
     method: Option<Method>,
     scopes: Vec<String>,
     view: Option<View>,
+    totp_missing: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -84,7 +85,16 @@ impl Authenticated {
             method: c.method,
             scopes: c.scopes,
             view: c.view,
+            totp_missing: false,
         }
+    }
+
+    /// For authentication code and tests: see [`Self::totp_missing`].
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn with_totp_missing(mut self, missing: bool) -> Self {
+        self.totp_missing = missing;
+        self
     }
 
     pub const fn subject(&self) -> Subject {
@@ -119,6 +129,18 @@ impl Authenticated {
     /// How the person opened this session. `None` without a session, and for someone who views as the user.
     pub const fn method(&self) -> Option<Method> {
         self.method
+    }
+
+    /// A password alone opened this session, while the setting [`crate::Totp::required`] is on and the account has no
+    /// confirmed TOTP (spec 23). The application decides what such a session may do, for example ask for an enrolment.
+    pub const fn totp_missing(&self) -> bool {
+        self.totp_missing
+    }
+
+    /// The session passed a second factor (spec 23): a passkey opened it, a password with a TOTP code opened it, or a
+    /// passkey was used in it since (a step-up).
+    pub const fn second_factor(&self) -> bool {
+        matches!(self.method, Some(Method::Passkey | Method::PasswordTotp)) || self.proved_at.is_some()
     }
 
     pub fn has_scope(&self, scope: &str) -> bool {

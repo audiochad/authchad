@@ -17,7 +17,7 @@ A person deletes their own account. It is optional for an application, and off u
   `step_up_required`.
 - One commit deletes the library's rows of the account: sessions, tokens, user devices and their tokens, passkeys,
   envelopes ([12](12-e2ee.md)) and the recovery key where they exist, recoveries, grants and codes of connected apps,
-  API keys, outside identities, the password ([22](22-passwords.md)), the open invites that the user made, memberships ([14](14-tenants.md)), the user's
+  API keys, outside identities, the password and its TOTP ([22](22-passwords.md), [23](23-totp.md)), the open invites that the user made, memberships ([14](14-tenants.md)), the user's
   events and the user. The user's own place ([15](15-places.md)) goes to `removing` in the same commit, with the work
   that removes its data, as any removal of a place. It writes one event `account_delete` for the user, without an address or device.
 - If the request has a token of another provider to revoke, the commit queues it
@@ -33,8 +33,9 @@ A person deletes their own account. It is optional for an application, and off u
 Optional, and off unless the application turns it on. A person in person, with a first-party client, gets what the
 library knows about their account: the identifier, the creation time, devices (name,
 kind, creation, revoked), passkeys (creation, last use, whether they sync), the password if the account has one
-([22](22-passwords.md): the time it was set, of its last change, and its scheme) and the account's own events, newest
-first, at most 10 000. It has no key, hash, name of a pepper, envelope or token. The application adds its own part.
+([22](22-passwords.md): the time it was set, of its last change, and its scheme), TOTP if the account has one
+([23](23-totp.md): the time of the enrolment and of the confirmation) and the account's own events, newest
+first, at most 10 000. It has no key, hash, name of a pepper, TOTP secret, envelope or token. The application adds its own part.
 
 ## Disabling
 

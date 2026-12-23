@@ -51,6 +51,8 @@ export interface Me {
   method: SessionMethod | null;
   /** Someone views as this user: show it on every page. */
   view?: { by: string; readOnly: boolean };
+  /** A password session of an account without TOTP, while the server requires TOTP: show the enrolment. */
+  totpMissing?: boolean;
 }
 
 export interface SignupAsk {
@@ -254,7 +256,7 @@ export interface ExternalRow {
 }
 
 /** How a person opened a session. */
-export type SessionMethod = "passkey" | "email_link" | "external" | "carried_over" | "password";
+export type SessionMethod = "passkey" | "email_link" | "external" | "carried_over" | "password" | "password_totp";
 
 export type Json = Record<string, unknown>;
 
@@ -269,6 +271,28 @@ export interface SessionBody {
   /** After a sign-in with a password, with the binding `dpop`: the device token for the next sign-ins of the identifier. */
   device_token?: string;
 }
+
+/** A right password of an account with TOTP: no session yet. Send a code of the authenticator app with `state` to
+ * {@link AuthClient.signInWithTotp} within `expiresIn` seconds. */
+export interface TotpRequired {
+  totpRequired: true;
+  state: string;
+  expiresIn: number;
+}
+
+/** The TOTP of the account: `confirmed` is `null` while it waits for its first code. */
+export interface TotpStatus {
+  created: number;
+  confirmed: number | null;
+}
+
+/** A new TOTP secret, once: show `uri` as a QR code, and `secret` for the people who type it. */
+export interface TotpEnrolment {
+  uri: string;
+  secret: string;
+}
+
+type PasswordAnswer = SessionBody | { totp_required: true; state: string; expires_in: number; device_token?: string };
 
 /** The device tokens of the identifiers that signed in with a password here, at most this many. */
 const DEVICE_TOKENS = 8;
@@ -667,9 +691,10 @@ export class AuthClient {
   async session(): Promise<Me | null> {
     if (!(await this.hasSession())) return null;
     try {
-      const me = await this.call<{ user: string; tenant: string; session: string | null; proved_at: number | null; method?: SessionMethod | null; view?: { by: string; read_only: boolean } }>("GET", "/session");
+      const me = await this.call<{ user: string; tenant: string; session: string | null; proved_at: number | null; method?: SessionMethod | null; view?: { by: string; read_only: boolean }; totp_missing?: boolean }>("GET", "/session");
       const out: Me = { user: me.user, tenant: me.tenant, session: me.session, provedAt: me.proved_at, method: me.method ?? null };
       if (me.view) out.view = { by: me.view.by, readOnly: me.view.read_only };
+      if (me.totp_missing === true) out.totpMissing = true;
       return out;
     } catch (e) {
       if (e instanceof AuthError && e.code === "unauthenticated") return null;
@@ -917,17 +942,59 @@ export class AuthClient {
    * `wrong_credentials`; too many tries answer `rate_limited`. A good sign-in gives this device a device token of the
    * identifier, so that tries of others for the same identifier do not block it: a page keeps it in a cookie, and with
    * the binding `dpop` the client keeps it in its store. */
-  async signInWithPassword(ask: { identifier: string; password: string }): Promise<Session> {
+  async signInWithPassword(ask: { identifier: string; password: string }): Promise<Session | TotpRequired> {
     const tokens = this.binding === "dpop" ? await this.#deviceTokens() : {};
     const key = await deviceKey(ask.identifier);
     const body = { identifier: ask.identifier, password: ask.password, device_token: tokens[key] };
-    const opened = await this.publicCall<SessionBody>("POST", "/sign-in/password", body);
+    const opened = await this.publicCall<PasswordAnswer>("POST", "/sign-in/password", body);
     const token = opened.device_token;
     if (token) {
       const kept = Object.entries(tokens).filter(([other]) => other !== key).slice(-(DEVICE_TOKENS - 1));
       await this.store.set(this.storageKey("device"), Object.fromEntries([...kept, [key, token]])).catch(() => undefined);
     }
+    if ("totp_required" in opened) {
+      if (opened.totp_required !== true || typeof opened.state !== "string") throw new AuthError("malformed");
+      return { totpRequired: true, state: opened.state, expiresIn: opened.expires_in };
+    }
     return this.adopt(opened);
+  }
+
+  /** The second step after {@link signInWithPassword} answered {@link TotpRequired}: the six digits of the authenticator
+   * app open the session. `wrong_totp`: try again with the same `state`, a few times; `ceremony_invalid`: sign in with
+   * the password again. */
+  async signInWithTotp(state: string, code: string): Promise<Session> {
+    return this.adopt(await this.publicCall<SessionBody>("POST", "/sign-in/totp", { state, code }));
+  }
+
+  /** The TOTP of the account, or `null` without one or while TOTP is off. */
+  async totpStatus(): Promise<TotpStatus | null> {
+    try {
+      return await this.call("GET", "/me/totp");
+    } catch (e) {
+      if (e instanceof AuthError && e.code === "not_found") return null;
+      throw e;
+    }
+  }
+
+  /** Starts TOTP for an account with a password: a new secret, shown once. Needs a fresh login, or a `proof` of the action
+   * `set_totp`. It takes effect after {@link confirmTotp}; until then a new start replaces it. */
+  async startTotp(proof?: ActionProof): Promise<TotpEnrolment> {
+    const got = await this.call<{ uri: string; secret: string }>("POST", "/me/totp", undefined, proofHeaders(proof));
+    return { uri: got.uri, secret: got.secret };
+  }
+
+  /** Confirms the secret of {@link startTotp} with a code of the app. From then on a password sign-in asks for a code,
+   * and the other sessions that a password opened end. A session that a password opened is replaced by a session of the
+   * method `password_totp`, which this client adopts. */
+  async confirmTotp(code: string): Promise<void> {
+    const opened = await this.call<SessionBody | null>("PUT", "/me/totp", { code });
+    if (opened) await this.adopt(opened);
+  }
+
+  /** Removes TOTP. Needs a fresh login, or a `proof` of the action `remove_totp`: an emailed proof works without the
+   * device. The other sessions that a password opened end. */
+  async removeTotp(proof?: ActionProof): Promise<void> {
+    await this.call("DELETE", "/me/totp", undefined, proofHeaders(proof));
   }
 
   /** Forgets the device token of `identifier` in the store, or every device token without one: the next sign-in with a

@@ -172,6 +172,16 @@ pub const PASSWORD_MEMORY_MAX_KIB: u32 = 1 << 20;
 /// The most passes that a setting can ask for.
 pub const PASSWORD_PASSES_MAX: u32 = 16;
 
+/// TOTP as a second factor after a password ([`Config::with_totp`], spec 23). Passkeys stay the recommendation: a person
+/// who types a code into a false site gives it away.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Totp {
+    /// The application asks every account with a password to add TOTP. A sign-in without it still works, and its session
+    /// has the method `password`: the application decides what it may do, for example with the axum extractor
+    /// `SecondFactor`. The library forces no enrolment.
+    pub required: bool,
+}
+
 /// Sign-in with an identifier and a password ([`Config::with_password_sign_in`], spec 22). Not recommended: a password can
 /// be phished and guessed. Every switch is off by default, and the numbers only grow.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -253,6 +263,8 @@ pub struct Config {
     /// Sign-in with a password is off unless the application turns it on. Read it with [`Config::passwords`], which also
     /// looks at the policy. Off also ends the sessions that it opened.
     pub password_sign_in: Option<PasswordSignIn>,
+    /// TOTP after a password ([`Config::with_totp`]). Off by default.
+    pub totp: Option<Totp>,
     /// Web sessions with a passkey have the limits of sessions without one. [`Config::with_long_passkey_sessions`] sets it.
     /// Read it with [`Config::passkey_sessions_are_long`], which also looks at the other settings.
     pub long_passkey_sessions: bool,
@@ -327,6 +339,7 @@ impl Config {
             carry_over: false,
             provider_sign_in: Vec::new(),
             password_sign_in: None,
+            totp: None,
             long_passkey_sessions: false,
             ed25519_verifier_until: None,
         })
@@ -389,6 +402,19 @@ impl Config {
     pub fn with_password_sign_in(mut self, settings: PasswordSignIn) -> Self {
         self.password_sign_in = Some(settings.bounded());
         self
+    }
+
+    /// TOTP as a second factor after a password (spec 23). It needs the crate feature `totp` for its routes, and has an
+    /// effect only while passwords are on ([`Config::totp`]).
+    #[must_use]
+    pub const fn with_totp(mut self, settings: Totp) -> Self {
+        self.totp = Some(settings);
+        self
+    }
+
+    /// The TOTP settings now: `None` while TOTP or passwords are off.
+    pub fn totp(&self) -> Option<Totp> {
+        self.passwords().and(self.totp)
     }
 
     /// The password settings now. `None` while they are off, and while the policy needs device-bound passkeys.

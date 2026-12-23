@@ -241,6 +241,45 @@ sequenceDiagram
 
 See the [recipe](../recipes/passwords.md) and [spec 22](../../spec/22-passwords.md).
 
+## A TOTP code after a password
+
+Off by default, behind the feature `totp` and a setting, and only after a password. A right password of an account with
+a confirmed TOTP opens no session: the password flow answers `Outcome::CodeNeeded`, which holds no proof, and the
+adapter answers a second-step state. The code with that state opens the session. A page's state works only with its
+`HttpOnly` cookie. A wrong password answers as before, with the same work.
+
+```mermaid
+sequenceDiagram
+    participant P as Person's browser
+    participant S as Server
+    participant D as Database
+    P->>S: POST sign-in/password {identifier, password}
+    S->>D: the password step, as above, and the event password_right
+    S-->>P: {totp_required, state} and a device token, no session
+    P->>S: POST sign-in/totp {state, code}
+    S->>D: count the code: the state (3), the account (5/h), the client address (30/h)
+    S->>D: read the account, the password, the TOTP row; decrypt the secret
+    alt the code of a step in the window, after the last step
+        S->>D: mark the state used, touch the account, require the password, replace the TOTP row (last step)
+        S-->>P: session (method password_totp)
+    else a wrong code
+        S->>D: commit the counts, and a warning mail if this was the last code of the state (1/h)
+        S-->>P: wrong_totp
+    end
+```
+
+- The state lasts 5 minutes, takes 3 codes and works once, only for the client that typed the password.
+- A code works once: the step of each accepted code becomes the last step. A conflict is decided again, so of two uses
+  at once the second gets `wrong_totp`.
+- While `Totp::required` is on, a password session of an account without TOTP is marked `totp_missing`.
+- `POST me/totp` (with a confirmation of `set_totp`) answers a pending secret once; `PUT me/totp` with a right code
+  confirms it. `DELETE me/totp` needs a confirmation of `remove_totp`; an emailed proof does, for a lost device.
+- Adding and removing TOTP end the other password sessions and send `Mail::Totp`. A confirmation from a password
+  session replaces it with a `password_totp` session. The password takes TOTP along.
+- `totp::import::import` moves a base32 secret of another system in, from server code.
+
+See the [recipe](../recipes/totp.md) and [spec 23](../../spec/23-totp.md).
+
 ## Deleting and exporting an account
 
 With `with_account_deletion`, `me/delete` deletes the caller's account after a passkey use in the last 15 minutes and

@@ -53,7 +53,10 @@ pub(crate) fn router<A: Service, T>(auth: Arc<A>) -> Router<T> {
         .route("/events", get(events::<A>));
     let mount = auth.auth().paths.mount.clone();
     #[cfg(feature = "password")]
-    let routes = if crate::password::mounted(&auth.auth()) { crate::password::routes(routes) } else { routes };
+    let routes = {
+        let p = auth.auth();
+        if crate::password::mounted(&p) { crate::password::routes(&p, routes) } else { routes }
+    };
     Router::new()
         .nest(&mount, account_routes(routes))
         // Only for a route: a request to an unknown path, such as the routes of a feature that is off, uses up no proof.
@@ -404,6 +407,9 @@ struct Me {
     /// Someone views as this user. Show it on every page.
     #[serde(skip_serializing_if = "Option::is_none")]
     view: Option<ViewBody>,
+    /// A password session of an account without TOTP, while TOTP is required (spec 23).
+    #[serde(skip_serializing_if = "core::ops::Not::not")]
+    totp_missing: bool,
 }
 
 #[derive(Serialize)]
@@ -422,6 +428,7 @@ async fn me<A: Service>(who: FirstParty, State(_): St<A>) -> Result<Json<Me>> {
         proved_at: w.proved_at(),
         method: w.method(),
         view,
+        totp_missing: w.totp_missing(),
     }))
 }
 

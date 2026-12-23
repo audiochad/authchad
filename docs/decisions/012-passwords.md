@@ -7,7 +7,7 @@
 **Date:** 2026-12-23. **State:** in force. It replaces three lines of [001](001-authentication-only.md): "Passwords" in
 "Passwords, SMS codes, TOTP as login" under "Refused", and "Passwords" under "Not now". It also replaces the bullet
 "Passwords stay refused" of [007](007-email-links.md) and of [008](008-provider-sign-in.md). SMS codes and TOTP stay
-refused.
+refused. [013](013-totp.md) later amended this for TOTP as a second factor after a password.
 
 ## Decided
 
@@ -79,4 +79,5 @@ on accepts that for its people.
 - A hash without a pepper, other than an import until its first sign-in.
 - A setting that makes the hash weaker than the profile, or a shorter minimum length than 15.
 - A password session that counts as a fresh login, or that a policy of passkey use accepts.
-- SMS codes and TOTP as login.
+- SMS codes and TOTP as login. [013](013-totp.md) later decided TOTP as an opt-in second factor after a password;
+  as a login alone it stays refused.

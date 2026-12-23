@@ -405,6 +405,7 @@ dependencies = [
  "auth-chad-session",
  "auth-chad-signup",
  "auth-chad-tenant",
+ "auth-chad-totp",
 ]
 
 [[package]]
@@ -446,6 +447,7 @@ dependencies = [
  "auth-chad-session",
  "auth-chad-signup",
  "auth-chad-tenant",
+ "auth-chad-totp",
  "axum",
  "getrandom 0.4.3",
  "serde",
@@ -663,6 +665,20 @@ version = "0.12.0"
 dependencies = [
  "auth-chad-core",
  "auth-chad-webauthn",
+]
+
+[[package]]
+name = "auth-chad-totp"
+version = "0.12.0"
+dependencies = [
+ "auth-chad-core",
+ "auth-chad-password",
+ "auth-chad-session",
+ "chacha20poly1305",
+ "hmac 0.13.0",
+ "serde",
+ "sha1",
+ "zeroize",
 ]
 
 [[package]]

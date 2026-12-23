@@ -20,10 +20,10 @@ use auth_chad_session::{self as session, Bind, Opened};
 use auth_chad_signup::{self as signup, FIRST_PASSKEY, Permission, first_passkey_finish, first_passkey_start};
 use auth_chad_testing::MemStore;
 
-const RIGHT: &str = "correct horse battery staple";
-const WRONG: &str = "correct horse battery stapler";
+pub(crate) const RIGHT: &str = "correct horse battery staple";
+pub(crate) const WRONG: &str = "correct horse battery stapler";
 const NEW: &str = "a new and longer passphrase";
-const CLIENT: Option<&str> = Some("192.0.2.1");
+pub(crate) const CLIENT: Option<&str> = Some("192.0.2.1");
 
 /// The parameters of argon2-cffi, with a zero salt and output: the sample of the import set.
 const CFFI: &str = "$argon2id$v=19$m=65536,t=3,p=4$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
@@ -33,11 +33,11 @@ const CFFI_RIGHT: &str =
     "$argon2id$v=19$m=65536,t=3,p=4$bWFkZXVwc2FsdGJ5dGVzIQ$3qrXad/UWJp+brLV3tQZkXVDud/NUm5Yz2TuuGqAJAg";
 
 /// New accounts may sign up with a password: an invite gives the permission.
-fn settings() -> PasswordSignIn {
+pub(crate) fn settings() -> PasswordSignIn {
     PasswordSignIn { new_accounts: true, ..PasswordSignIn::default() }
 }
 
-fn world(settings: PasswordSignIn) -> World {
+pub(crate) fn world(settings: PasswordSignIn) -> World {
     let mut w = World::default();
     w.config = w.config.clone().with_password_sign_in(settings);
     w
@@ -47,40 +47,40 @@ fn on() -> World {
     world(settings())
 }
 
-fn hasher(w: &World) -> Argon2id {
+pub(crate) fn hasher(w: &World) -> Argon2id {
     Argon2id::new(&w.keys, &w.config.passwords().unwrap(), &mut w.draws()).unwrap()
 }
 
-fn password(text: &str) -> Password {
+pub(crate) fn password(text: &str) -> Password {
     Password::new(text).unwrap()
 }
 
-fn hashed(h: &Argon2id, text: &str) -> NewHash {
+pub(crate) fn hashed(h: &Argon2id, text: &str) -> NewHash {
     h.hash(&password(text), &Salt::new([5; 16])).unwrap()
 }
 
 /// A session and the key that it is bound to.
-struct Signed {
-    user: UserId,
-    opened: Opened,
-    key: SigningKey,
+pub(crate) struct Signed {
+    pub(crate) user: UserId,
+    pub(crate) opened: Opened,
+    pub(crate) key: SigningKey,
 }
 
 impl Signed {
-    async fn who(&self, w: &World) -> Result<Authenticated, auth_chad_core::Error> {
+    pub(crate) async fn who(&self, w: &World) -> Result<Authenticated, auth_chad_core::Error> {
         let proof = auth_chad_flow_tests::proof(w, &self.key, Some(&self.opened.token));
         session::authenticate_key(&w.ctx(), &w.store, &self.opened.token, &proof).await
     }
 }
 
-fn bind(seed: u8) -> (SigningKey, Bind) {
+pub(crate) fn bind(seed: u8) -> (SigningKey, Bind) {
     let key = SigningKey::ed25519(&[seed; 32]);
     let bind = Bind::Key { jkt: key.public().thumbprint(), native: false };
     (key, bind)
 }
 
 /// A new account with a password, without a passkey, and its session.
-async fn join(w: &World, h: &Argon2id, name: &str) -> Signed {
+pub(crate) async fn join(w: &World, h: &Argon2id, name: &str) -> Signed {
     let (ctx, mut draws) = (w.ctx(), w.draws());
     let invite = done(w, signup::create_invite(&ctx, &mut draws, None, None, "")).await;
     let new = hashed(h, RIGHT);
@@ -92,7 +92,13 @@ async fn join(w: &World, h: &Argon2id, name: &str) -> Signed {
 }
 
 /// Signs in, as the adapter does: the counts commit before the hash.
-async fn sign_in(w: &World, h: &Argon2id, identifier: &str, typed: &str, seed: u8) -> Result<(Signed, bool), Code> {
+pub(crate) async fn sign_in(
+    w: &World,
+    h: &Argon2id,
+    identifier: &str,
+    typed: &str,
+    seed: u8,
+) -> Result<(Signed, bool), Code> {
     let (signed, rehashed, _) = from_device(w, h, identifier, typed, seed, None).await?;
     Ok((signed, rehashed))
 }
@@ -113,14 +119,29 @@ async fn from_device(
     let pending = done(w, made).await;
     let verified = h.verify(pending.check(), &password(typed), pending.salt());
     let made = sign_in::finish(&w.ctx(), &mut draws, pending, verified).map_err(auth_chad_core::Error::code)?;
+    let out = signed_in(made.out);
     let (key, bind) = bind(seed);
-    let opened = session::open(&w.ctx(), &w.store, &mut draws, &made.out.proved, bind).await.unwrap();
+    let opened = session::open(&w.ctx(), &w.store, &mut draws, &out.proved, bind).await.unwrap();
     let opened = settle(&w.store, opened.and(made.writes)).await.unwrap();
-    Ok((Signed { user: made.out.user.id, opened, key }, made.out.rehashed, made.out.device))
+    Ok((Signed { user: out.user.id, opened, key }, out.rehashed, out.device))
+}
+
+/// The session of a right password, for an account without TOTP.
+pub(crate) fn signed_in(outcome: sign_in::Outcome) -> sign_in::SignedIn {
+    match outcome {
+        sign_in::Outcome::SignedIn(out) => out,
+        sign_in::Outcome::CodeNeeded(_) => unreachable!("an account without TOTP"),
+    }
 }
 
 /// A password proof of `action`, as `confirm/password` and the header `password-proof` give it.
-async fn confirmed(w: &World, h: &Argon2id, who: &Authenticated, action: &str, typed: &str) -> Result<String, Code> {
+pub(crate) async fn confirmed(
+    w: &World,
+    h: &Argon2id,
+    who: &Authenticated,
+    action: &str,
+    typed: &str,
+) -> Result<String, Code> {
     let mut draws = w.draws();
     let made =
         proof::start(&w.ctx(), &w.store, &mut draws, CLIENT, who, action).await.map_err(auth_chad_core::Error::code)?;
@@ -135,9 +156,9 @@ async fn row(w: &World, user: UserId) -> Option<Row> {
 }
 
 /// A reader that writes down which tables and columns a flow reads, without the values.
-struct Recording<'a> {
-    inner: &'a MemStore,
-    reads: Mutex<Vec<String>>,
+pub(crate) struct Recording<'a> {
+    pub(crate) inner: &'a MemStore,
+    pub(crate) reads: Mutex<Vec<String>>,
 }
 
 impl Reader for Recording<'_> {
@@ -168,7 +189,7 @@ fn shape(writes: &[Write]) -> Vec<String> {
 }
 
 /// An account with a passkey and a password, added while "with passkey" was on. It is off again then.
-async fn with_passkey_password(w: &mut World, h: &Argon2id) -> Person {
+pub(crate) async fn with_passkey_password(w: &mut World, h: &Argon2id) -> Person {
     w.config = w.config.clone().with_password_sign_in(PasswordSignIn { with_passkey: true, ..settings() });
     let person = Person::join(w, 1, "jane").await;
     let fresh = person.fresh(w).await;
@@ -188,6 +209,7 @@ enum Case {
     PasskeyToo,
     Imported,
     Wrong,
+    WrongWithTotp,
 }
 
 /// One sign-in of `case` in a world of its own, with a declared import: what it read, what it wrote before the hash,
@@ -196,6 +218,7 @@ fn trace(case: Case) -> (Vec<String>, Vec<String>, usize, bool, Option<Code>) {
     block_on(async {
         let with_passkey = matches!(case, Case::NoPassword);
         let mut w = world(PasswordSignIn { with_passkey, ..settings() });
+        w.config = w.config.clone().with_totp(auth_chad_core::Totp::default());
         let h = hasher(&w).with_imports(&[CFFI]).unwrap();
         match case {
             Case::Unknown => {}
@@ -223,8 +246,12 @@ fn trace(case: Case) -> (Vec<String>, Vec<String>, usize, bool, Option<Code>) {
             Case::Wrong => {
                 join(&w, &h, "jane").await;
             }
+            Case::WrongWithTotp => {
+                let id = join(&w, &h, "jane").await.user;
+                crate::totp::with_totp(&w, id).await;
+            }
         }
-        let typed = if matches!(case, Case::Wrong | Case::Imported) { WRONG } else { RIGHT };
+        let typed = if matches!(case, Case::Wrong | Case::Imported | Case::WrongWithTotp) { WRONG } else { RIGHT };
         let recording = Recording { inner: &w.store, reads: Mutex::new(Vec::new()) };
         let mut draws = w.draws();
         let made = sign_in::start(&w.ctx(), &recording, &mut draws, CLIENT, "jane", None).await.unwrap();
@@ -239,11 +266,27 @@ fn trace(case: Case) -> (Vec<String>, Vec<String>, usize, bool, Option<Code>) {
 
 #[test]
 fn every_refusal_reads_writes_and_hashes_the_same() {
-    let cases = [Case::Unknown, Case::NoPassword, Case::Disabled, Case::PasskeyToo, Case::Imported, Case::Wrong];
+    let cases = [
+        Case::Unknown,
+        Case::NoPassword,
+        Case::Disabled,
+        Case::PasskeyToo,
+        Case::Imported,
+        Case::Wrong,
+        Case::WrongWithTotp,
+    ];
     let traces: Vec<_> = cases.iter().map(|c| trace(*c)).collect();
     let (reads, writes, _, _, _) = &traces[0];
-    let expected =
-        ["find users.identifier", "get passwords", "find passkeys.user", "find limits.hash", "find limits.hash"];
+    // TOTP is on in every case: its row is read for the user ID of nobody too.
+    let expected = [
+        "find users.identifier",
+        "get passwords",
+        "find passkeys.user",
+        "get features",
+        "get totp",
+        "find limits.hash",
+        "find limits.hash",
+    ];
     assert_eq!(reads, &expected);
     assert_eq!(writes, &["insert limits", "insert limits"]);
     for ((r, wr, runs, dummy, answer), case) in traces.iter().zip(cases) {
@@ -251,7 +294,7 @@ fn every_refusal_reads_writes_and_hashes_the_same() {
         assert_eq!(wr, writes, "{case:?} counts the same, before the hash");
         assert_eq!(*runs, 2, "{case:?}: one run of the profile, one of the import");
         assert_eq!(*answer, Some(Code::WrongCredentials), "{case:?} has one code");
-        assert_eq!(*dummy, !matches!(case, Case::Wrong | Case::Imported), "{case:?}");
+        assert_eq!(*dummy, !matches!(case, Case::Wrong | Case::Imported | Case::WrongWithTotp), "{case:?}");
     }
 }
 

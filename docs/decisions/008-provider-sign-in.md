@@ -13,7 +13,7 @@ provider alone" under "Refused". It also replaces the last paragraph of [007](00
 - **An application can turn on sign-in for one provider at a time.** Passkeys are then optional for its people. While it
   is off, there is no new row, the new purposes and routes answer `not_found`, and every policy stays as it is.
 - **SMS codes and TOTP stay refused.** Passwords were refused here too; [012](012-passwords.md) decided them as an
-  opt-in.
+  opt-in. [013](013-totp.md) later decided TOTP as a second factor after a password, not after this sign-in.
 - **Never with end-to-end encryption.** A provider cannot open the identity key.
 - **The account is found by issuer and subject, never by an email address.** An address from a provider opens, links and
   names no account. The application gets the claims and decides about its own rows in the same commit.

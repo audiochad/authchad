@@ -30,6 +30,7 @@ auth-chad-provider = { path = "flows/provider" }
 auth-chad-oidc = { path = "flows/oidc" }
 auth-chad-e2ee = { path = "flows/e2ee" }
 auth-chad-password = { path = "flows/password" }
+auth-chad-totp = { path = "flows/totp" }
 auth-chad-sqlite = { path = "adapters/sqlite" }
 auth-chad-postgres = { path = "adapters/postgres" }
 auth-chad-sea-orm = { path = "adapters/sea-orm" }
@@ -56,6 +57,8 @@ rand_core = { version = "0.10", default-features = false }
 rsa = { version = "0.10", default-features = false, features = ["pkcs1v15"] }
 serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
 serde_json = { version = "1", default-features = false, features = ["alloc"] }
+# HMAC-SHA1 of TOTP codes (RFC 6238), only with the feature `totp`: the fixed profile that authenticator apps use.
+sha1 = { version = "0.11", default-features = false }
 sha2 = { version = "0.11", default-features = false }
 thiserror = { version = "2", default-features = false }
 # NFKC of passwords (NIST SP 800-63B-4), only with the feature `password`.

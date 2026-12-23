@@ -11,7 +11,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use auth_chad_core::{Approval, Code, Ctx, Draws as _, Error, Keys, PasswordSignIn, Store as _, Tenant};
+use auth_chad_core::{Approval, Code, Ctx, Decision, Draws as _, Error, Keys, PasswordSignIn, Store as _, Tenant};
 use auth_chad_password::device::DEVICE_SECS;
 use auth_chad_password::manage::{self, REMOVE_ACTION, SET_ACTION};
 use auth_chad_password::{Argon2id, Check, Hasher as _, NewHash, Password, Salt, Verified, proof, sign_in};
@@ -176,12 +176,17 @@ pub(crate) fn mounted<A: Service>(p: &Parts<'_, A>) -> bool {
     on(p).is_ok()
 }
 
-pub(crate) fn routes<A: Service>(router: Router<Arc<A>>) -> Router<Arc<A>> {
-    router
+pub(crate) fn routes<A: Service>(p: &Parts<'_, A>, router: Router<Arc<A>>) -> Router<Arc<A>> {
+    #[cfg(not(feature = "totp"))]
+    let _ = p;
+    let router = router
         .route("/sign-in/password", post(sign_in::<A>))
         .route("/signup/password", post(signup::<A>))
         .route("/confirm/password", post(confirm::<A>))
-        .route("/me/password", get(status::<A>).put(set::<A>).delete(remove::<A>))
+        .route("/me/password", get(status::<A>).put(set::<A>).delete(remove::<A>));
+    #[cfg(feature = "totp")]
+    let router = if crate::totp::mounted(p) { crate::totp::routes(router) } else { router };
+    router
 }
 
 /// The hasher, or `not_found` while sign-in with a password is off.
@@ -218,9 +223,21 @@ async fn sign_in<A: Service>(
         let verified = hasher.verify(pending.check().clone(), password.clone(), *pending.salt()).await?;
         let p = auth.auth();
         let ctx = p.ctx(Tenant::ROOT, ip.as_deref());
-        let done = sign_in::finish(&ctx, &mut draws, pending, verified)?;
-        let (user, device) = (done.out.user.id, done.out.device);
-        let next = session::open(&ctx, p.store, &mut draws, &done.out.proved, bind).await?.and(done.writes);
+        let Decision { out, writes } = sign_in::finish(&ctx, &mut draws, pending, verified)?;
+        let done = match out {
+            sign_in::Outcome::SignedIn(done) => done,
+            #[cfg(feature = "totp")]
+            sign_in::Outcome::CodeNeeded(needed) => {
+                let answer = crate::totp::second_step(&p, &ctx, &mut draws, &needed, bind)?;
+                p.store.commit(writes).await?;
+                return Ok(answer);
+            }
+            // `Auth::new` refuses TOTP without the feature.
+            #[cfg(not(feature = "totp"))]
+            sign_in::Outcome::CodeNeeded(_) => return Err(Code::Backend.into()),
+        };
+        let (user, device) = (done.user.id, done.device);
+        let next = session::open(&ctx, p.store, &mut draws, &done.proved, bind).await?.and(writes);
         p.store.commit(next.writes).await?;
         return Ok(opened_device(&p, user, next.out, bind, device.as_str()));
     }
@@ -361,7 +378,7 @@ struct SetBody {
     password: String,
 }
 
-fn approval<const S: u64>(confirmation: &crate::Confirmation<S>) -> Approval<'_, S> {
+pub(crate) fn approval<const S: u64>(confirmation: &crate::Confirmation<S>) -> Approval<'_, S> {
     match confirmation {
         crate::Confirmation::Passkey(fresh) => Approval::Passkey(*fresh),
         crate::Confirmation::Email(proof) => Approval::Proof(proof.into()),

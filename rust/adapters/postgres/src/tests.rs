@@ -71,6 +71,7 @@ fn the_reference_schema_is_current() {
         ("postgres.tenants.sql".to_owned(), sql.add_feature(Feature::Tenants)),
         ("postgres.places.sql".to_owned(), sql.add_feature(Feature::Places)),
         ("postgres.passwords.sql".to_owned(), sql.add_feature(Feature::Passwords)),
+        ("postgres.totp.sql".to_owned(), sql.add_feature(Feature::Totp)),
     ];
     for (name, want) in files {
         let path = format!("{dir}{name}");
