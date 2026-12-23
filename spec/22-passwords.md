@@ -64,13 +64,13 @@ down.
 
 1. The client sends an identifier and a password. The identifier is the lookup key of [01](01-model.md); a longer one
    than 254 bytes, an empty one, or one with a control character is `invalid_request`.
-2. The try takes a place in two counts of an hour, before any hash: 30† for the client address, and 10† for the
-   identifier, whether or not an account has it. A try with a valid [device token](#device-tokens) of this identifier
+2. The server reads the account of the identifier, the password of that account, and its passkeys. For an unknown
+   identifier it reads them for a user ID that no account has.
+3. The try takes a place in two counts of an hour, before any hash: 30† for the client address, and 10† for the
+   identifier, whether or not an account has it. A try with a valid [device token](#device-tokens) of this account
    counts 10† for the pair of the token and the identifier instead of the count of the identifier. A full count is
    `rate_limited`. A place frees itself after the hour. The places commit before the hash, so two tries at once cannot
    both take the last one.
-3. The server reads the account of the identifier, the password of that account, and its passkeys. For an unknown
-   identifier it reads them for a user ID that no account has.
 4. The server verifies the password once. It verifies against the stored hash if the account is not disabled, has a
    password, and has no passkey or has the setting "with passkey". Otherwise it verifies against a **dummy hash**: one
    hash of a random password with the profile and the current pepper, made at start.
@@ -90,12 +90,16 @@ The count of an identifier lets anyone who knows the identifier use up its hour.
 cookies") keep that from the devices that signed in before:
 
 - A right password gets a device token: a sealed state ([00](00-conventions.md)) of its own kind, `password_device`,
-  with the SHA-256 of the lookup key of the identifier, for 180† days. It is not single use.
+  with the SHA-256 of the lookup key of the identifier, the user ID and the time of the last change of the password, for
+  180† days. It is not single use.
 - A page gets it in a cookie: `HttpOnly`, `Secure`, `SameSite=Strict`, for the path of the API only. A client with a key
   proof gets it in the answer (`device_token`) and sends it back in the body of its next sign-ins.
-- A try with a token that is valid and of the same identifier counts for the pair. Any other token (of another
-  identifier, expired, forged) counts as none. The check is one MAC for every token, the same for every identifier, and a
-  token is only issued after a right password: it shows nothing that the person did not know.
+- A try with a token counts for the pair only if its seal is valid, it names the same identifier, and the lookup of
+  step 2 finds the same account, not disabled, with a password of the same change time. Any other token (of another
+  identifier, expired, forged, or of an account whose password changed, that was deleted or disabled, or whose
+  identifier another account has now) counts as none. The check is one MAC and the same comparisons for every
+  identifier, an unknown one against the user ID of nobody and no password. A token is only issued after a right
+  password: it shows nothing that the person did not know. A rehash does not change the change time.
 - A wrong password with a token counts for the pair: a stolen token gives no more than 10† guesses an hour.
 
 So a person who knows an identifier can block sign-ins with a password **from new devices** for that identifier, an hour
@@ -111,8 +115,9 @@ therefore show that an identifier exists ([THREATS](../THREATS.md#passwords)). T
 apply. The event is `signup`, with the target `password`.
 
 Before the hash, the server checks "new accounts", the mode of the policy, the tenant and the invite, without writes,
-and takes a place in a count of an hour of the client address: 30†, else `rate_limited`. It commits that place, and only
-then hashes. The commit of the account checks again. A refused signup therefore costs no hash.
+and decides a place in a count of an hour of the client address: 30†, else `rate_limited`. Then it checks the new
+password ([the rules](#the-password) and the application's check). It commits the place only then, and only then hashes.
+The commit of the account checks again. A refused signup therefore costs no hash, and a refused password no place.
 
 ## The session
 
@@ -127,10 +132,11 @@ A person without a passkey confirms one named action with the password. It is no
 if the server names that action for it.
 
 1. In a session and in person, the client sends the action (1 to 64 characters of `a-z`, `0-9` and `_`) and the password.
-   The try takes a place in the counts of [signing in](#signing-in): of the client address, and of the lookup key of the
-   account's identifier (for an account without one, of the account), as a try without a device token. So a thief of a
-   session gets no more guesses than a sign-in gives. An account with a passkey gets `step_up_required`, and one without
-   a password `not_found`.
+   The try takes a place in two counts of an hour: 30† for the client address, and 10† for the account
+   (`password_proof_user`), apart from the counts of [signing in](#signing-in). Only a session of the account fills its
+   count, so nobody outside can block the owner's proofs by filling the count of the identifier. The cost: a thief of a
+   session gets 10† guesses an hour through proofs, beside the guesses of sign-in. An account with a passkey gets
+   `step_up_required`, and one without a password `not_found`.
 2. A wrong password is `wrong_credentials`. A right one answers a sealed proof with the account, the session and the
    action. It works for 5 minutes†, in that session only. The commit that issues it requires the password row at the
    version that was verified: a change at the same moment gives no proof.

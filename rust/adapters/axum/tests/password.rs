@@ -155,13 +155,19 @@ async fn a_signup_checks_and_counts_before_its_hash() {
     assert_eq!(s.checked.load(Ordering::SeqCst), 0, "new accounts off: no check of the password, no hash");
     let s = site_with(Some(open()), None);
     let short = json!({ "identifier": "jane", "display_name": "Jane Doe", "password": "too short" });
-    for _ in 0..30 {
+    for _ in 0..40 {
         let (_, got, _) = call(&s.router, "POST", "/auth/signup/password", "", short.clone()).await;
         assert_eq!(got["error"], json!("weak_password"));
     }
-    let (status, got, _) = call(&s.router, "POST", "/auth/signup/password", "", signup("jane")).await;
+    assert_eq!(s.store.count("limits"), 0, "a weak password uses no place of the count");
+    for n in 0..30 {
+        let (_, got, _) = call(&s.router, "POST", "/auth/signup/password", "", signup("jane")).await;
+        assert_eq!(got["error"].is_null(), n == 0, "then taken: {got}");
+    }
+    let checked = s.checked.load(Ordering::SeqCst);
+    let (status, got, _) = call(&s.router, "POST", "/auth/signup/password", "", signup("john")).await;
     assert_eq!((status, &got["error"]), (StatusCode::TOO_MANY_REQUESTS, &json!("rate_limited")));
-    assert_eq!(s.checked.load(Ordering::SeqCst), 0, "the 31st try of the hour: no hash");
+    assert_eq!(s.checked.load(Ordering::SeqCst), checked, "the 31st try of the hour: no check and no hash");
 }
 
 #[tokio::test]

@@ -1,5 +1,5 @@
 import { prove, newSessionKey } from "./dpop.js";
-import { type Bytes, random } from "./encoding.js";
+import { type Bytes, b64, random } from "./encoding.js";
 import { AuthError, refusal } from "./errors.js";
 import { type DeviceSuite, deviceFingerprint } from "./fingerprint.js";
 import { browserPasskeys, type CreationOptions, type Passkeys, type RequestOptions } from "./passkeys.js";
@@ -272,6 +272,17 @@ export interface SessionBody {
 
 /** The device tokens of the identifiers that signed in with a password here, at most this many. */
 const DEVICE_TOKENS = 8;
+
+/** The key of an identifier in the map of device tokens: SHA-256 of the form of a lookup. An address (ASCII, one `@`, a
+ * dot in the domain) is trimmed and in lower case, as a server with email identity looks it up; other text stays as
+ * typed. The store keeps no identifier. */
+async function deviceKey(identifier: string): Promise<string> {
+  const trimmed = identifier.trim();
+  const at = trimmed.indexOf("@");
+  const address = at > 0 && at === trimmed.lastIndexOf("@") && trimmed.slice(at + 1).includes(".") && /^[\x21-\x7e]+$/.test(trimmed);
+  const form = address ? trimmed.toLowerCase() : identifier;
+  return b64(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(form)));
+}
 
 /** A token is renewed when it ends within this many seconds. */
 const RENEW_MARGIN = 30;
@@ -908,14 +919,29 @@ export class AuthClient {
    * the binding `dpop` the client keeps it in its store. */
   async signInWithPassword(ask: { identifier: string; password: string }): Promise<Session> {
     const tokens = this.binding === "dpop" ? await this.#deviceTokens() : {};
-    const body = { identifier: ask.identifier, password: ask.password, device_token: tokens[ask.identifier] };
+    const key = await deviceKey(ask.identifier);
+    const body = { identifier: ask.identifier, password: ask.password, device_token: tokens[key] };
     const opened = await this.publicCall<SessionBody>("POST", "/sign-in/password", body);
     const token = opened.device_token;
     if (token) {
-      const kept = Object.entries(tokens).filter(([identifier]) => identifier !== ask.identifier).slice(-(DEVICE_TOKENS - 1));
-      await this.store.set(this.storageKey("device"), Object.fromEntries([...kept, [ask.identifier, token]])).catch(() => undefined);
+      const kept = Object.entries(tokens).filter(([other]) => other !== key).slice(-(DEVICE_TOKENS - 1));
+      await this.store.set(this.storageKey("device"), Object.fromEntries([...kept, [key, token]])).catch(() => undefined);
     }
     return this.adopt(opened);
+  }
+
+  /** Forgets the device token of `identifier` in the store, or every device token without one: the next sign-in with a
+   * password from here counts as one from a new device. A logout keeps them, because that is their purpose. With the
+   * binding `cookie` the browser keeps its `HttpOnly` cookie until it ends or the site data is cleared. */
+  async forgetDevice(identifier?: string): Promise<void> {
+    const place = this.storageKey("device");
+    if (identifier === undefined) {
+      await this.store.delete(place).catch(() => undefined);
+      return;
+    }
+    const key = await deviceKey(identifier);
+    const kept = Object.entries(await this.#deviceTokens()).filter(([other]) => other !== key);
+    await this.store.set(place, Object.fromEntries(kept)).catch(() => undefined);
   }
 
   async #deviceTokens(): Promise<Record<string, string>> {

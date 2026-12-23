@@ -148,7 +148,8 @@ pub async fn remove<const S: u64>(
 /// The checks of a signup with a password before its hash: "new accounts" on (else `signup_closed`), the rules of
 /// [`auth_chad_signup::may_sign_up_without_passkey`], and room for one more signup of the client address in its hour
 /// ([`SIGNUPS_PER_CLIENT_PER_HOUR`], else `rate_limited`). Without a client address the answer is `backend`, before any read.
-/// It reads nothing of an identifier, so a taken one is found only by [`signup`]. Commit the writes, then hash.
+/// It reads nothing of an identifier, so a taken one is found only by [`signup`]. Check the new password, commit the
+/// writes, then hash.
 pub async fn may_sign_up(
     ctx: &Ctx<'_>,
     reader: &impl Reader,

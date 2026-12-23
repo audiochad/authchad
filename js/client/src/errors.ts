@@ -98,7 +98,9 @@ export function isAuthError(e: unknown, code?: ErrorCode | (string & {})): e is 
 /** The refusal in a server's answer. */
 export async function refusal(res: Response): Promise<AuthError> {
   const body = (await res.json().catch(() => null)) as { error?: unknown; message?: unknown } | null;
-  const code = typeof body?.error === "string" ? body.error : res.status >= 500 ? "unavailable" : "malformed";
+  // A route that is not there, such as one of a feature that is off, answers an empty 404.
+  const bare = res.status === 404 ? "not_found" : res.status >= 500 ? "unavailable" : "malformed";
+  const code = typeof body?.error === "string" ? body.error : bare;
   const message = typeof body?.message === "string" ? body.message : undefined;
   return new AuthError(code, res.status, message);
 }

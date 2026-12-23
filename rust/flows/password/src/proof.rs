@@ -4,19 +4,23 @@
 //! [`start`] counts the try and answers what to verify, [`finish`] answers the sealed proof, and the client sends it in the
 //! header `password-proof` of the request for the action, where [`check`] uses it up.
 
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use auth_chad_core::ceremony;
 use auth_chad_core::encoding::b64;
 use auth_chad_core::row::Field;
-use auth_chad_core::rows::{Passkey, Password as Row, User};
+use auth_chad_core::rows::{Passkey, Password as Row};
 use auth_chad_core::{
     Authenticated, Code, Ctx, Decision, Draws, Error, PasswordProof, Reader, SessionId, Stored, UserId,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{Check, PER_IDENTIFIER_PER_HOUR, Pending, Salt, Verified, client, identifier_place, settings, tries};
+use crate::{Check, Pending, Salt, Verified, client, settings, tries};
+
+/// Password proofs of one account in an hour, from all its sessions together.
+pub const PER_ACCOUNT_PER_HOUR: usize = 10;
 
 const KIND: &str = "password_proof";
 
@@ -42,9 +46,9 @@ fn named(action: &str) -> bool {
 }
 
 /// Starts a proof of `action` in the caller's session. An account with a passkey gets `step_up_required`, and one without a
-/// password `not_found`. Without a client address the answer is `backend`. Tries count with those of sign-in: of the client
-/// address, and of the lookup key of the account's identifier (or of the account, if it has none) from all clients without
-/// a device token. So a thief of the session gets no more guesses than a sign-in gives.
+/// password `not_found`. Without a client address the answer is `backend`. Tries count for the client address and for the
+/// account ([`PER_ACCOUNT_PER_HOUR`]), apart from the count of its identifier: only a session of the account fills it, so
+/// nobody outside can block the proofs of the owner. A thief of a session gets those guesses as well.
 pub async fn start(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
@@ -60,10 +64,8 @@ pub async fn start(
     }
     let user = who.in_person()?;
     let session = who.session().ok_or(Code::Forbidden)?;
-    let account = reader.get::<User>(&[user.store()]).await?.ok_or(Code::NotFound)?;
-    let key = account.row.identifier.unwrap_or_else(|| b64(&user.0));
-    let place = identifier_place("password", &key);
-    let writes = tries(ctx, reader, "password", address, &place, PER_IDENTIFIER_PER_HOUR).await?;
+    let place = format!("password_proof_user.{}", b64(&user.0));
+    let writes = tries(ctx, reader, "password_proof", address, &place, PER_ACCOUNT_PER_HOUR).await?;
     if !reader.find_by::<Passkey>("user", user.store()).await?.is_empty() {
         return Err(Code::StepUp.into());
     }

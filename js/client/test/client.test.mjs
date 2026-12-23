@@ -473,7 +473,17 @@ test("passwords: sign-in, signup, a proof in its header, and the change", async 
   assert.equal(s.seen.at(-1).body.device_token, "device-jane", "the device token of the identifier goes back");
   await client.signInWithPassword({ identifier: "john", password: "correct horse battery staple" });
   assert.equal(s.seen.at(-1).body.device_token, undefined, "no token of another identifier");
-  assert.deepEqual(await client.store.get(client.storageKey("device")), { jane: "device-jane", john: "device-john" });
+  const stored = await client.store.get(client.storageKey("device"));
+  assert.deepEqual(Object.values(stored), ["device-jane", "device-john"]);
+  assert.ok(Object.keys(stored).every((k) => /^[A-Za-z0-9_-]{43}$/.test(k)), "the store keeps a hash, not the identifier");
+  await client.signInWithPassword({ identifier: " Jane@Example.com", password: "correct horse battery staple" });
+  await client.signInWithPassword({ identifier: "jane@example.com", password: "correct horse battery staple" });
+  assert.equal(s.seen.at(-1).body.device_token, "device- Jane@Example.com", "an address as its lookup key");
+  await client.forgetDevice("JANE@example.com");
+  await client.signInWithPassword({ identifier: "jane@example.com", password: "correct horse battery staple" });
+  assert.equal(s.seen.at(-1).body.device_token, undefined, "forgotten");
+  await client.forgetDevice();
+  assert.equal(await client.store.get(client.storageKey("device")), undefined);
   await assert.rejects(client.signUpWithPassword({ identifier: "jane", displayName: "Jane Doe", password: "short" }), { code: "weak_password" });
   await client.signUpWithPassword({ identifier: "jane", displayName: "Jane Doe", password: "a long enough passphrase", invite: "i" });
   assert.deepEqual(s.seen.at(-1).body, { identifier: "jane", display_name: "Jane Doe", password: "a long enough passphrase", invite: "i", app: null });
@@ -495,6 +505,9 @@ test("passwords: sign-in, signup, a proof in its header, and the change", async 
   const none = server({});
   const bare = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: none.fetch, passkeys: passkeys() });
   assert.equal(await bare.passwordStatus(), null, "no password, or passwords off");
+  const off = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: async () => new Response(null, { status: 404 }), passkeys: passkeys() });
+  assert.equal(await off.passwordStatus(), null, "an empty 404: the routes are not there");
+  await assert.rejects(off.signInWithPassword({ identifier: "jane", password: "x" }), { code: "not_found" });
 });
 
 test("a mail for a key or a consent sends its details, and the key its proof", async () => {

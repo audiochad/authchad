@@ -259,7 +259,7 @@ fn salt<A: Service>(p: &Parts<'_, A>) -> Salt {
     Salt::new(p.draws().bytes("password_salt"))
 }
 
-/// The checks and the count come first, and their commit; only then the hash.
+/// The checks of the signup and of the new password come first, then the commit of the count, and only then the hash.
 async fn signup<A: Service>(
     State(auth): St<A>,
     Public(ip): Public,
@@ -279,8 +279,9 @@ async fn signup<A: Service>(
     let permission = || b.invite.as_deref().map_or(Permission::Open, Permission::Invite);
     let (identifier, name) = (b.identifier.as_deref(), b.display_name.as_str());
     let may = manage::may_sign_up(&ctx, p.store, ip.as_deref(), permission(), identifier, name).await?;
-    p.store.commit(may.writes).await?;
+    // A refused password uses no place of the count.
     let password = new_password(&p, identifier, &b.password).await?;
+    p.store.commit(may.writes).await?;
     let new = hasher.hash(password, salt(&p)).await?;
     let p = auth.auth();
     let ctx = p.ctx(tenant, ip.as_deref());

@@ -1,11 +1,12 @@
 //! Sign-in with an identifier and a password, in two steps around the hash.
 //!
-//! [`start`] needs the client address, counts the try (for the identifier, or with a device token of it for the pair of
-//! token and identifier, see [`crate::device`]) and reads the same rows for every identifier: the account, its password and its passkeys, with
-//! a user ID that no account has when the identifier is unknown. It answers what to verify. The adapter commits its writes,
-//! runs [`Hasher::verify`](crate::Hasher::verify) on a blocking thread, and gives the result to [`finish`], which reads
-//! nothing. Every refusal after the count is `wrong_credentials`: a wrong password, an unknown identifier, an account
-//! without a password, a disabled account, and an account with a passkey while "with passkey" is off.
+//! [`start`] needs the client address and reads the same rows for every identifier: the account, its password and its
+//! passkeys, with a user ID that no account has when the identifier is unknown. Then it counts the try: for the
+//! identifier, or with a valid device token of this account for the pair of token and identifier ([`crate::device`]).
+//! It answers what to verify. The adapter commits its writes, runs [`Hasher::verify`](crate::Hasher::verify) on a
+//! blocking thread, and gives the result to [`finish`], which reads nothing. Every refusal after the count is
+//! `wrong_credentials`: a wrong password, an unknown identifier, an account without a password, a disabled account, and
+//! an account with a passkey while "with passkey" is off.
 
 use alloc::vec::Vec;
 
@@ -52,12 +53,18 @@ pub async fn start(
     let settings = settings(ctx)?;
     let address = client(address)?;
     let key = lookup_key(ctx, identifier)?;
-    let (place, max) = device::place(ctx, "password", &key, device);
-    let writes = tries(ctx, reader, "password", address, &place, max).await?;
+    let token = device::opened(ctx, device);
     let user = reader.find_by::<User>("identifier", key.clone().store()).await?.into_iter().next();
     let id = user.as_ref().map_or(NOBODY, |u| u.row.id);
     let password = reader.get::<Row>(&[id.store()]).await?;
     let passkeys = reader.find_by::<Passkey>("user", id.store()).await?;
+    let looked = device::Looked {
+        user: id,
+        disabled: user.as_ref().is_some_and(|u| u.row.disabled),
+        changed: password.as_ref().map(|p| p.row.changed),
+    };
+    let (place, max) = device::place("password", &key, token.as_ref(), &looked);
+    let writes = tries(ctx, reader, "password", address, &place, max).await?;
     let may = |u: &Stored<User>| !u.row.disabled && (settings.with_passkey || passkeys.is_empty());
     let found = user.filter(may).zip(password).map(|(user, password)| Found { user, password, key });
     let check = found.as_ref().map_or(Check::DUMMY, |f| Check::of(&f.password.row));
@@ -78,6 +85,7 @@ pub fn finish(
         return Err(Code::WrongCredentials.into());
     };
     let rehashed = verified.rehash.is_some();
+    let (id, changed) = (user.row.id, password.row.changed);
     // Not `require`: a first passkey at the same moment ends the sessions that it sees.
     let mut writes = Vec::from([user.touch()]);
     writes.push(match verified.rehash {
@@ -88,6 +96,6 @@ pub fn finish(
     event.target = Some("password".into());
     writes.push(Write::insert(event));
     let proved = Proved::without_passkey(user.row.id, WithoutPasskey::Password);
-    let device = device::issue(ctx, draws, &key)?;
+    let device = device::issue(ctx, draws, &key, id, changed)?;
     Ok(Decision { out: SignedIn { user: user.row, proved, rehashed, device }, writes })
 }

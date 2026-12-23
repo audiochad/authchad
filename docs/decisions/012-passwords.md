@@ -28,7 +28,8 @@ refused.
   without a password, a disabled account, an account with a passkey while "with passkey" is off, and a wrong password.
   Each verifies one dummy hash and answers `wrong_credentials`. The tries count before the hash: 30 an hour for a client
   address, 10 an hour for an identifier. A device that signed in before sends a device token, and its tries count for
-  the pair of the token and the identifier instead (OWASP "device cookies").
+  the pair of the token and the identifier instead (OWASP "device cookies"). The token is bound to the account and to
+  the change time of its password. A password proof counts for its account (10 an hour), apart from the identifier.
 - **Every count needs the client address.** Without one the routes answer `backend`: the server is set up wrong.
 - **A signup checks and counts before the hash**, so a refused signup costs no hash.
 - **Older costs get their own slot** when the server declares them, as imports do.
@@ -63,6 +64,7 @@ on accepts that for its people.
 | One code, `wrong_credentials` | A different answer shows which identifiers exist | The page cannot say "no such account" |
 | Counts before the hash, for the address and the identifier | The count is the same for every identifier, and an attacker does not get the hash for free | A person who mistyped ten times waits up to an hour |
 | A count of the identifier that frees itself after the hour, with device tokens (OWASP "device cookies") | A lockout until somebody acts lets anyone lock out anyone. The count alone is a lockout that renews each hour: device tokens keep it from the devices that signed in before | Anyone who knows an identifier can block password sign-ins **from new devices** for it, an hour at a time, renewed each hour. Devices that signed in before are not blocked; passkeys and email links are not affected. Slow guessing stays possible: 10 an hour, 87,600 a year for one identifier, and 10 an hour more for each stolen device token |
+| A password proof counts for its account, not for the identifier | Only a session of the account fills that count, so nobody outside blocks the owner's proofs. It replaces the earlier rule of one count with sign-in | A thief of a session gets 10 guesses an hour through proofs |
 | No client address is a setup error | A count of no address would put every client in one count | A server behind a proxy needs the proxy settings, and one without `ConnectInfo` gets `backend` |
 | A bound of hashes at once, and a wait of 5 seconds | Hashing is the cheapest way to make the server busy | Under load, sign-ins answer `rate_limited` |
 | A signup answers `taken` for an identifier that exists | The same as a signup with a passkey | Without email identity, the signup shows that an identifier exists. With email identity, only an invite for the address signs up |

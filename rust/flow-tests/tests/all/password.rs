@@ -243,7 +243,7 @@ fn every_refusal_reads_writes_and_hashes_the_same() {
     let traces: Vec<_> = cases.iter().map(|c| trace(*c)).collect();
     let (reads, writes, _, _, _) = &traces[0];
     let expected =
-        ["find limits.hash", "find limits.hash", "find users.identifier", "get passwords", "find passkeys.user"];
+        ["find users.identifier", "get passwords", "find passkeys.user", "find limits.hash", "find limits.hash"];
     assert_eq!(reads, &expected);
     assert_eq!(writes, &["insert limits", "insert limits"]);
     for ((r, wr, runs, dummy, answer), case) in traces.iter().zip(cases) {
@@ -553,7 +553,7 @@ fn a_known_device_signs_in_while_the_identifier_is_full() {
 }
 
 #[test]
-fn a_proof_counts_with_the_sign_ins_of_its_identifier() {
+fn a_proof_counts_for_its_account_and_not_for_the_identifier() {
     block_on(async {
         let w = on();
         let h = hasher(&w);
@@ -562,7 +562,12 @@ fn a_proof_counts_with_the_sign_ins_of_its_identifier() {
         for _ in 0..auth_chad_password::PER_IDENTIFIER_PER_HOUR {
             assert_eq!(sign_in(&w, &h, "jane", WRONG, 41).await.err(), Some(Code::WrongCredentials));
         }
-        assert_eq!(confirmed(&w, &h, &who, SET_ACTION, RIGHT).await, Err(Code::RateLimited), "no more guesses");
+        assert_eq!(sign_in(&w, &h, "jane", RIGHT, 41).await.err(), Some(Code::RateLimited), "the identifier is full");
+        assert!(confirmed(&w, &h, &who, SET_ACTION, RIGHT).await.is_ok(), "the owner's proof still works");
+        for _ in 1..proof::PER_ACCOUNT_PER_HOUR {
+            assert_eq!(confirmed(&w, &h, &who, SET_ACTION, WRONG).await, Err(Code::WrongCredentials));
+        }
+        assert_eq!(confirmed(&w, &h, &who, SET_ACTION, RIGHT).await, Err(Code::RateLimited), "10 an hour");
     });
 }
 
@@ -648,4 +653,41 @@ fn older_costs_count_until_their_rehash() {
         assert!(rehashed);
         assert_eq!(older_costs_remaining(&w.store, &raised).await.unwrap(), 0, "the older costs can go");
     });
+}
+
+#[test]
+fn a_device_token_ends_with_a_change_of_the_password_or_of_the_account() {
+    block_on(async {
+        let w = on();
+        let h = hasher(&w);
+        let jane = join(&w, &h, "jane").await;
+        let (_, _, token) = from_device(&w, &h, "jane", RIGHT, 41, None).await.unwrap();
+        let (_, _, kept) = from_device(&w, &h, "jane", RIGHT, 41, Some(token.as_str())).await.unwrap();
+        fill(&w, "jane").await;
+        assert!(from_device(&w, &h, "jane", RIGHT, 42, Some(kept.as_str())).await.is_ok(), "the same password");
+        let stored = w.store.get::<Row>(&[jane.user.store()]).await.unwrap().unwrap();
+        let changed = Row { changed: w.ctx().now.plus(1), ..stored.row.clone() };
+        w.store.commit(vec![stored.replace(changed)]).await.unwrap();
+        let after = from_device(&w, &h, "jane", RIGHT, 42, Some(kept.as_str())).await;
+        assert_eq!(after.err(), Some(Code::RateLimited), "after a change of the password: the count of the identifier");
+
+        let w = on();
+        let first = join(&w, &h, "jane").await;
+        let (_, _, old) = from_device(&w, &h, "jane", RIGHT, 41, None).await.unwrap();
+        let user = w.store.get::<User>(&[first.user.store()]).await.unwrap().unwrap();
+        let renamed = User { identifier: Some("jane-old".into()), ..user.row.clone() };
+        w.store.commit(vec![user.replace(renamed)]).await.unwrap();
+        join(&w, &h, "jane").await;
+        fill(&w, "jane").await;
+        let reused = from_device(&w, &h, "jane", RIGHT, 42, Some(old.as_str())).await;
+        assert_eq!(reused.err(), Some(Code::RateLimited), "another account has the identifier now");
+    });
+}
+
+/// Uses up the count of `identifier` from another client, without a device token.
+async fn fill(w: &World, identifier: &str) {
+    let mut draws = w.draws();
+    while let Ok(made) = sign_in::start(&w.ctx(), &w.store, &mut draws, Some("198.51.100.7"), identifier, None).await {
+        done(w, made).await;
+    }
 }
