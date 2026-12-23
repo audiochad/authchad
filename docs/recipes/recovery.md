@@ -36,6 +36,8 @@ impl Hooks<SqliteStore> for App {
             // to `Hooks::notice_address`: by default the identifier with email identity.
             Mail::Passkey { to, added } => false,
             Mail::Identity { to, issuer, added } => false,
+            // With the feature `password`: "The password of your account was changed. Not you? Reset it." No link.
+            Mail::Password { to, change } => false,
             // Emailed codes: see the email-identity recipe.
             Mail::Code { .. } | Mail::SignIn { .. } | Mail::Confirm { .. } | Mail::Known { .. } | Mail::Changed { .. } => false,
         }

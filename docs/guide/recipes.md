@@ -34,6 +34,7 @@ If you're integrating authchad for the first time, these four pages get you up a
 | Email sign-in links (opt-in) | [Email sign-in](../recipes/email-links.md) | `axum`, `email` |
 | Outbound branded mail over SMTP | [Send account email](../recipes/mail.md) | `axum`, `smtp` |
 | Apple or Google sign-in (opt-in) | [Apple and Google sign-in](../recipes/provider-sign-in.md) | `axum`, `oidc-http` |
+| Password sign-in (opt-in, not recommended) | [Passwords](../recipes/passwords.md) | `axum`, `password` |
 | Check a corporate login alongside a passkey | [External identity check](../recipes/external-login.md) | `axum` |
 | Configure recovery keys, owners or email | [Configure recovery](../recipes/recovery.md) | `axum` |
 | Account export and deletion | [Export or delete an account](../recipes/delete-account.md) | `axum` |

@@ -12,6 +12,17 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.9.0", fea
 
 - The documentation now opens with [a guide to authentication](docs/guide/index.md). The Starlight site includes
   searchable guides, Markdown exports and an index at `/llms.txt`. The CLI also lists the specification and threat model.
+- **Passwords, as an opt-in** ([decision 012](docs/decisions/012-passwords.md), [spec 22](spec/22-passwords.md),
+  [recipe](docs/recipes/passwords.md)). Not recommended: passkeys stay the default. The new crate feature `password`
+  (crate `auth-chad-password`, with `argon2` and `unicode-normalization`) is off by default and not in `axum`;
+  `Config::with_password_sign_in` turns the routes on. Argon2id with a pepper from the master key, the same work and one
+  code (`wrong_credentials`) for every identifier, counts before the hash, a bound of hashes at once, a password proof
+  (`password-proof`), imported Argon2 hashes with a rehash at sign-in, and `legacy::Legacy`, one check of an old hash with
+  exactly one Argon2. New: the table feature `passwords`, the session method `password`, the codes `wrong_credentials`
+  and `weak_password`, `Mail::Password`, `Hooks::password_allowed`, `Caller::ip`, and the TypeScript calls
+  `signInWithPassword`, `signUpWithPassword`, `confirmWithPassword`, `passwordStatus`, `setPassword` and
+  `removePassword`. A `match` on `Mail`, `Method` or `Confirmation` needs the new variant. The Loco example's legacy
+  check no longer answers faster for a row without a password hash.
 
 ## 0.11.1 (2026-12-13)
 

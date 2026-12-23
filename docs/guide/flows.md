@@ -201,6 +201,41 @@ sequenceDiagram
 
 See the [recipe](../recipes/provider-sign-in.md) and [spec 20](../../spec/20-provider-sign-in.md).
 
+## Sign-in with a password
+
+Off by default, behind the feature `password` and a setting, and not recommended. The flow does the same work for every
+identifier, so that neither the answer nor its time shows if an account exists. Argon2id runs outside the flow, on a
+blocking thread, with a bound of hashes at once.
+
+```mermaid
+sequenceDiagram
+    participant P as Person's browser
+    participant S as Server
+    participant D as Database
+    participant H as Hash thread
+    P->>S: POST sign-in/password {identifier, password}
+    S->>D: count the try: client address (30/h), identifier (10/h)
+    S->>D: read the account, its password, its passkeys (a user ID of nobody if unknown)
+    S->>D: commit the counts
+    S->>H: verify once: the stored hash, or the dummy hash
+    H-->>S: right or wrong, and a rehash if the hash is old
+    alt right, and the account may sign in this way
+        S->>D: touch the account, require or replace the password, open the session
+        S-->>P: session (method password)
+    else anything else
+        S-->>P: wrong_credentials
+    end
+```
+
+- An unknown identifier, an account without a password, a disabled account and an account with a passkey (while
+  "with passkey" is off) verify the dummy hash: one Argon2id with the profile and the pepper.
+- A hash with an older pepper, older costs or an imported scheme is rehashed in the commit of the session.
+- `confirm/password` gives a password proof of one action, for the header `password-proof`. `PUT me/password` and
+  `DELETE me/password` need a fresh login or such a proof.
+- The first passkey deletes the password and ends the other sessions, unless "with passkey" is on.
+
+See the [recipe](../recipes/passwords.md) and [spec 22](../../spec/22-passwords.md).
+
 ## Deleting and exporting an account
 
 With `with_account_deletion`, `me/delete` deletes the caller's account after a passkey use in the last 15 minutes and
@@ -238,8 +273,8 @@ Not committing is a dry run. Your application decides who may call it: authchad 
 
 ## Approval without a passkey
 
-A person who signed in with an email link or another provider has no passkey, so has no fresh login. With
-`EmailLinks::approve_access` or `ProviderSignIn::approve_access`, a proof without a passkey approves one new API key or one
+A person who signed in with an email link, another provider or a password has no passkey, so has no fresh login. With
+`EmailLinks::approve_access`, `ProviderSignIn::approve_access` or `PasswordSignIn::approve_access`, a proof without a passkey approves one new API key or one
 consent with write scopes ([spec 04](../../spec/04-sessions.md#approval-without-a-passkey)). The proof names an **action
 digest**: the kind, `api_key` or `connect_app`, and a hash of the details. A proof for other details, another request or
 another scope set is `step_up_required`. An account that has a passkey uses it.

@@ -52,8 +52,10 @@ Every time you let another party open an account, you expand your attack surface
 
 - Turn on [email sign-in links](../recipes/email-links.md), and whoever controls the user's mailbox can sign in.
 - Turn on [Apple or Google sign-in](../recipes/provider-sign-in.md), and you trust that provider's account checks.
+- Turn on [passwords](../recipes/passwords.md), and anyone who phishes, guesses or reuses the password can sign in. We do
+  not recommend them; they exist for applications that must keep them, behind a crate feature.
 
-Both are supported when your product needs them, and both are **off by default**. Even when enabled, sessions started without a passkey can't perform sensitive account changes without an extra confirmation step.
+All are supported when your product needs them, and all are **off by default**. Even when enabled, sessions started without a passkey can't perform sensitive account changes without an extra confirmation step.
 
 ## 6. Rules only get stricter
 

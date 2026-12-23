@@ -31,6 +31,8 @@ pub mod load_balancer {}
 pub mod mail {}
 #[doc = include_str!("../../../docs/recipes/own-tables.md")]
 pub mod own_tables {}
+#[doc = include_str!("../../../docs/recipes/passwords.md")]
+pub mod passwords {}
 #[doc = include_str!("../../../docs/recipes/protect-a-route.md")]
 pub mod protect_a_route {}
 #[doc = include_str!("../../../docs/recipes/provider-sign-in.md")]

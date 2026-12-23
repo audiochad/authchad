@@ -148,6 +148,9 @@ await auth.logout();
 | Identities at other providers | `externals()`, `linkExternal({ identity?, proof?, link? })`, `unlinkExternal(issuer, subject, proof?)` |
 | Confirm an action with another provider | `confirmWithProvider(provider, action)`, go to `redirect`, then the proof `{ external: true }` |
 | Confirm an action without a passkey | `confirmByEmail(action)`, then `proofHeaders({ state, code })` in `fetch`, or `proof` in `addPasskey` and `deleteAccount` |
+| Sign-in with a password (opt-in, not recommended) | `signInWithPassword({ identifier, password })`, `signUpWithPassword({ identifier?, displayName, password, invite?, tenant?, app? })`. Every refusal is `wrong_credentials` |
+| Confirm an action with the password | `confirmWithPassword(action, password)`: a `PasswordProof` for `proofHeaders` or a `proof` argument |
+| The password of the account | `passwordStatus()`, `setPassword(password, proof?)`, `removePassword(proof?)` |
 | Approve a key or a consent without a passkey | `confirmApiKey(ask)`, then `newApiKey(ask, proof)`; `confirmConsent({ request or userCode, scopes })`, then the proof in the consent's `fetch`. With a provider: `apiKeyAction(ask)`, `consentAction(request, scopes)` or `deviceConsentAction(userCode, scopes)` as the action of `confirmWithProvider` |
 | Invites | `invites()`, `createInvite({ identifier?, data? })`, `checkInvite(token)`, `cancelInvite(id)` |
 | The account | `deleteAccount(confirm, app?, proof?)`, `exportAccount()`, `events()` |

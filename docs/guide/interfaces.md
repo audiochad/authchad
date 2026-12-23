@@ -85,6 +85,7 @@ impl Hooks<SqliteStore> for Rules {
 | Devices | `may_request_device`, `may_approve`, `device_kind`, `commit_approve`, `commit_revoke`, `commit_rename` | Which devices, who approves, your rows |
 | Email identity | `commit_identifier`, `open_invite_data` | Your rows for a new address |
 | Email links | `may_join`, `commit_sign_in` | Which new addresses get a mail, your row of a person who signed in |
+| Passwords | `password_allowed` | Refuse a new password, for example a breached one |
 | Account | `commit_delete`, `export_data` | Your rows of a deleted account, refusals (last admin, only owner), your part of an export |
 | Recovery | `commit_recovery`, `commit_undo`, `may_recover`, `verified_address`, `find_account` | Notices, your clean-up |
 | Notices | `notice_address` | The address of a user for notices such as a passkey change, or none. The default is the identifier with email identity |

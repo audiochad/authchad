@@ -33,6 +33,7 @@ If you're new here, start with [Core principles](principles.md) and [Primitives]
 | **Connected app** | Another company's app that a user allowed | `Level::Connected`, `ConnectedApp` |
 | **Cross-device login** | Login on a computer with a passkey on a phone, through a QR code and a Bluetooth proximity check | browser and platform |
 | **Decision** | What a flow returns: an output and writes | `Decision { out, writes }` |
+| **Dummy hash** | A password hash of a random password with the profile and the current pepper, made at start. A sign-in for an unknown identifier, or an account that cannot sign in with a password, verifies against it, so every refusal takes the time of a wrong password | `Check::DUMMY`, `Argon2id::new` |
 | **Details of a mail** | What the code of a confirm mail approves: the key with its scopes, or the app's name and the scopes. The names are untrusted text, and the scopes are never cut | `About`, `Mail::Confirm` |
 | **Device encryption key** | The key pair that a user device makes when it needs the identity secret: X-Wing for new devices, X25519 for devices from before. Its public key and suite go with the device request | `enc_key`, `DeviceKey` |
 | **Device envelope** | The end-to-end encryption secret sealed with HPKE to the encryption key of one approved user device, with the key's suite | `DeviceEnvelope`, `seal_to_device` |
@@ -44,6 +45,7 @@ If you're new here, start with [Core principles](principles.md) and [Primitives]
 
 | Term | Meaning | In the code |
 |---|---|---|
+| **Equal work** | The rule that a refusal does the same reads, writes and hashes for every identifier, so that neither its answer nor its time shows if an account exists | `password::sign_in::start`, `wrong_credentials` |
 | **Email identity** | An optional mode where the identifier is an email address, with an ASCII lower-case lookup key | `with_email_identity`, `core::email` |
 | **Email link** | A mail with a link and a code that signs a person in without a passkey, once, for 10 minutes. Off by default | `EmailLinks`, `email::sign_in` |
 | **Emailed code** | Six digits that prove an address once, for 10 minutes; a wrong code uses its state up | `email` flow, `wrong_code` |
@@ -75,6 +77,11 @@ If you're new here, start with [Core principles](principles.md) and [Primitives]
 | **ML-DSA-44** | A post-quantum signature algorithm (FIPS 204), with a 1,312-byte public key and a 2,420-byte signature. authchad accepts it for device keys only; its JWK has `kty` `AKP` | `Algorithm::MlDsa44`, `SigningKey::mldsa44`, `Jwk::device_key` |
 | **Outbox** | Work that runs after a commit, such as sending mail, at least once | `Outbox`, `work` |
 | **Passkey** | A key on a person's device, checked with WebAuthn | `Passkey` row, `passkey` flow |
+| **Imported hash** | An Argon2 hash of another system, stored without a pepper until the first sign-in rehashes it. A declared sample of each set of parameters keeps the work of a sign-in equal | `password::import`, `imported-argon2`, `with_password_imports` |
+| **Legacy check** | One check of an old Argon2 hash of the application's own login, with exactly one Argon2 for every request | `password::legacy::Legacy` |
+| **Password** | An opt-in sign-in method behind the feature `password` and a setting, not recommended. At least 15 code points after NFKC, hashed with Argon2id and a pepper | `PasswordSignIn`, `auth_chad::password` |
+| **Password proof** | A password typed again, with which a person without a passkey confirms one named action of one session, once, in the header `password-proof` | `PasswordProof`, `confirm/password` |
+| **Pepper** | A secret key from the master key that every password hash takes as its Argon2 secret. It is never stored, so a database copy alone cracks no password. Each hash names its pepper, so an older master key still verifies | `Keys::password_pepper`, `with_previous_masters` |
 | **Place** | The location of a tenant's or user's data when it is outside the users' database | `Place`, `Placement` |
 | **Policy** | Extra requirements; the strictest value wins | `Policy` |
 | **PRF output** | A secret that a passkey gives the client during a prompt (WebAuthn PRF extension). With `e2ee` only, it opens the passkey's envelope | `e2ee::prf_input` |
@@ -92,7 +99,7 @@ If you're new here, start with [Core principles](principles.md) and [Primitives]
 |---|---|---|
 | **Sealed data** | The application's own data, sealed with a key that the client derives from the identity secret for one purpose. Only the user's clients open it | `DataContext`, `seal_data`, `Identity.seal` |
 | **Session key** | The key pair that a client makes for one session and signs DPoP proofs with. The server stores its thumbprint | `jkt` |
-| **Session method** | How a person opened a session, in the column `method`: with a passkey, an email link or another provider, or in exchange for a session of an old login. A session without a passkey has its own limits and is never fresh until a passkey is used in it | `Method`, `Authenticated::method` |
+| **Session method** | How a person opened a session, in the column `method`: with a passkey, an email link, another provider or a password, or in exchange for a session of an old login. A session without a passkey has its own limits and is never fresh until a passkey is used in it | `Method`, `Authenticated::method` |
 | **Session** | A lasting login: a cookie for page loads, or a key-bound token | `Session` |
 | **Suite (device)** | The HPKE KEM of a device encryption key and its envelope: `xwing` or `x25519`. A reader opens both; a writer makes `xwing` | `DeviceSuite`, `enc_suite` |
 | **Synced passkey** | A passkey that a password manager copies to the person's other devices. The backup eligible (BE) flag marks it | `backup_eligible`, `Policy::device_bound_passkeys` |

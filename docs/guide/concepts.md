@@ -18,7 +18,25 @@ With decide-then-commit, your app commits both writes in a single database trans
 
 A human proves a **passkey**. A CLI or machine proves a **device key**. A client with a key-bound session signs each request with its **session key** (DPoP), so a stolen access token is useless on its own. Same-origin browsers can also use a locked-down session cookie. See [Sessions](sessions.md).
 
-If you opt in to [email links](../decisions/007-email-links.md) or [provider sign-in](../decisions/008-provider-sign-in.md), those sessions are tracked as non-passkey sessions and never count as a fresh login.
+If you opt in to [email links](../decisions/007-email-links.md), [provider sign-in](../decisions/008-provider-sign-in.md) or [passwords](../decisions/012-passwords.md), those sessions are tracked as non-passkey sessions and never count as a fresh login.
+
+A password sign-in shows how a flow stays pure around slow work. Argon2id takes tens of milliseconds, so the flow does not run it. `password::sign_in::start` reads the account, counts the try and answers a `Pending` with what to verify. The adapter commits the count, runs `Hasher::verify` on a blocking thread, and gives the result to `sign_in::finish`, which reads nothing and returns the writes of the session:
+
+```rust
+use auth_chad::core::{Ctx, Draws, Error, Store};
+use auth_chad::password::{Hasher, Password, sign_in};
+
+async fn sign_in(ctx: &Ctx<'_>, store: &impl Store, draws: &mut impl Draws, hasher: &impl Hasher, who: &str, typed: &str) -> Result<bool, Error> {
+    let password = Password::new(typed)?;
+    let made = sign_in::start(ctx, store, draws, ctx.ip, who).await?;
+    store.commit(made.writes).await?; // the count, before the hash
+    let pending = made.out;
+    let verified = hasher.verify(pending.check(), &password, pending.salt()); // on a blocking thread in a server
+    Ok(sign_in::finish(ctx, draws, pending, verified).is_ok())
+}
+```
+
+The example shows why the two steps matter: `start` does the same reads and writes for every identifier, and an unknown one gets a dummy check, so the hash and the answer take the same time. When you add slow work of your own to a flow, split it the same way.
 
 See [Passkeys](passkeys.md) for the user-facing walkthrough and [Keys and secrets](keys.md) for every key in the system.
 

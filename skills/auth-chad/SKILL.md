@@ -13,8 +13,9 @@ An application without authchad: follow the [setup skill](../auth-chad-setup/SKI
    `auth-chad docs <page>` (for example `auth-chad docs start`) from the CLI of the pinned version.
 2. For the mental model, read `concepts`, `glossary`, and `interfaces` (hooks, extractors, traits) the same way.
    `auth-chad docs` lists every page.
-3. Never write passwords, JWT sessions, CSRF tokens or your own login tables next to this library. It has what replaces
-   them.
+3. Never write your own password hashing, JWT sessions, CSRF tokens or login tables next to this library. It has what
+   replaces them. Passwords exist only as the opt-in feature `password`, which we do not recommend: passkeys stay the
+   default. Use it only when the application must have passwords.
 4. Never print or log the master key, tokens, invite links, recovery keys or the database. Tests use fake ones.
 
 | You need | Recipe | Feature |
@@ -29,6 +30,7 @@ An application without authchad: follow the [setup skill](../auth-chad-setup/SKI
 | An API key for a program that can send only a header (not recommended; offer a device first) | `api-keys.md` | `axum` |
 | A way back into an account | `recovery.md` | `axum` |
 | Sign in with Apple or Google, without a passkey | `provider-sign-in.md` | `axum`, `oidc-http` |
+| Sign in with a password, or move old password hashes in (not recommended; passkeys stay the default) | `passwords.md` | `axum`, `password` |
 | A company login in addition to a passkey | `external-login.md` | `axum` |
 | Organizations or customers with members (tenants) | `tenants.md` | `axum` |
 | Data of each tenant or user in its own database (a separate directory) | `directory.md` | `axum`, `postgres` |
