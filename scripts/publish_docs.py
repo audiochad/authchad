@@ -10,7 +10,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 APP = ROOT / "docs"
-STAGED = ["docs", "spec", "THREATS.md"]
 RELEASE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$")
 
 
@@ -41,10 +40,9 @@ def releases():
 
 
 def export(tag, into):
+    """The whole tree of the tag: its pages link to files outside docs/, such as LICENSE and the examples."""
     into.mkdir(parents=True)
-    paths = [p for p in STAGED if subprocess.run(["git", "-C", str(ROOT), "cat-file", "-e", f"{tag}:{p}"],
-                                                  capture_output=True).returncode == 0]
-    archive = subprocess.run(["git", "-C", str(ROOT), "archive", tag, *paths], check=True, capture_output=True).stdout
+    archive = subprocess.run(["git", "-C", str(ROOT), "archive", tag], check=True, capture_output=True).stdout
     subprocess.run(["tar", "-x", "-C", str(into)], input=archive, check=True)
 
 
