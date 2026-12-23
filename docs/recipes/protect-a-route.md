@@ -58,5 +58,6 @@ The snippet above accepts every first-party user until you add your database loo
 
 - Both cookies and DPoP tokens work with these extractors. A cookie `POST` must originate from one of your `Config.origins`.
 - `Auth::layer` runs once per request and doesn't reject anonymous requests on its own. Without the layer, extractors return `503`.
+- The layer checks a proof header (`email-proof`, `password-proof`, `external-proof`) but doesn't use it up. `Confirmed<A>` or `Caller::action_proof()` commits its single-use mark before your handler runs. A request to a path without a route answers `404` and leaves the proof unused.
 - Other middleware can read `Caller` (for example, to attach a user ID to request logs) as long as it runs inside `Auth::layer`.
 - authchad tells you *who* called; your app decides *what* they're allowed to do.

@@ -781,6 +781,61 @@ impl auth_chad_axum::Action for CloseShop {
     const NAME: &'static str = "close_shop";
 }
 
+/// Holds a request until the other request of the pair arrives, so that both checked the proof before either uses it.
+struct Gate;
+
+impl<S: Sync> axum::extract::FromRequestParts<S> for Gate {
+    type Rejection = StatusCode;
+
+    async fn from_request_parts(parts: &mut axum::http::request::Parts, _: &S) -> Result<Self, StatusCode> {
+        if let Some(both) = parts.extensions.get::<Arc<tokio::sync::Barrier>>().cloned() {
+            both.wait().await;
+        }
+        Ok(Self)
+    }
+}
+
+/// [`send`] with a barrier that [`Gate`] waits at.
+async fn send_held(router: &Router, both: &Arc<tokio::sync::Barrier>, cookie: &str, proof: &str) -> StatusCode {
+    let mut req = Request::post("/close")
+        .header("origin", ORIGIN)
+        .header("cookie", cookie)
+        .header("email-proof", proof)
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(std::net::IpAddr::from([192, 0, 2, 1]));
+    req.extensions_mut().insert(Arc::clone(both));
+    router.clone().oneshot(req).await.unwrap().status()
+}
+
+#[tokio::test]
+async fn around_the_apps_routes_a_path_without_a_route_uses_up_no_proof() {
+    let s = links_site(NEW);
+    let routes = Router::new()
+        .route("/close", axum::routing::post(async |_: Gate, _: auth_chad_axum::Confirmed<CloseShop>| "closed"))
+        .route("/plain", axum::routing::post(async || "plain"));
+    let app: Router = s.auth.layer(routes);
+    let cookie = by_mail(&s, "jane@example.com").await;
+    let proof = confirm(&s, &cookie, "close_shop").await;
+    for path in ["/nowhere", "/close/more", "/auth/me/delete"] {
+        assert_eq!(send(&app, path, &cookie, &proof, json!({})).await.0, StatusCode::NOT_FOUND, "{path}");
+    }
+    assert_eq!(send(&app, "/plain", &cookie, &proof, json!({})).await.0, StatusCode::OK, "a route that takes none");
+    let (state, _) = proof.rsplit_once(':').unwrap();
+    let wrong = format!("{state}:00000000");
+    assert_eq!(send(&app, "/nowhere", &cookie, &wrong, json!({})).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(send(&app, "/close", &cookie, &proof, json!({})).await.0, StatusCode::OK, "still unused");
+    let (status, refused) = send(&app, "/close", &cookie, &proof, json!({})).await;
+    assert_eq!((status, &refused["error"]), (StatusCode::BAD_REQUEST, &json!("ceremony_invalid")), "once");
+
+    let proof = confirm(&s, &cookie, "close_shop").await;
+    let both = Arc::new(tokio::sync::Barrier::new(2));
+    let (a, b) = tokio::join!(send_held(&app, &both, &cookie, &proof), send_held(&app, &both, &cookie, &proof));
+    let mut got = [a, b];
+    got.sort();
+    assert_eq!(got, [StatusCode::OK, StatusCode::CONFLICT], "two at once: one uses it");
+}
+
 #[tokio::test]
 async fn a_handler_names_the_action_that_a_mail_can_confirm() {
     let s = links_site(NEW);
@@ -792,6 +847,7 @@ async fn a_handler_names_the_action_that_a_mail_can_confirm() {
     let proof = confirm(&s, &cookie, "close_shop").await;
     let (status, refused) = send(&app, "/strict", &cookie, &proof, json!({})).await;
     assert_eq!((status, &refused["error"]), (StatusCode::UNAUTHORIZED, &json!("step_up_required")));
+    assert_eq!(send(&app, "/close", &cookie, &proof, json!({})).await.0, StatusCode::OK, "a route without it left it");
     let (status, refused) = send(&app, "/close", &cookie, &proof, json!({})).await;
     assert_eq!((status, &refused["error"]), (StatusCode::BAD_REQUEST, &json!("ceremony_invalid")), "used");
     s.clock.advance(60);

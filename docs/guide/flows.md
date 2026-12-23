@@ -156,7 +156,8 @@ sequenceDiagram
   method, `Config::with_long_passkey_sessions` can give web sessions with a passkey the same limits.
 
 A second mail confirms a sensitive action: `confirm/email` mails a code for one action of this session, and the request
-for the action carries it. `Confirmed<A>` accepts it; `FreshLogin` does not. It also starts the first passkey of the
+for the action carries it. `Confirmed<A>` accepts it and uses it up before the handler runs; `FreshLogin` does not. The
+middleware only checks it, so a request to a path without a route leaves it unused. It also starts the first passkey of the
 account. The answer is a new session with that passkey. The passkey also replaces the email link, unless
 `EmailLinks::with_passkey` is on: the other sessions and the connected apps of the account end in the same commit.
 

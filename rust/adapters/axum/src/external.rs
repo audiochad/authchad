@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::extract::{
-    Action, Caller, Confirmation, Confirmed, InPerson, MaybeProof, Public, Seen, cookie, same_origin, single,
+    Action, Caller, Confirmation, Confirmed, InPerson, MaybeProof, Public, Seen, Waiting, cookie, same_origin, single,
 };
 use crate::place::{PlaceBy, new_place};
 use crate::routes::{SENSITIVE, notice_address, opened, page};
@@ -281,38 +281,40 @@ fn taken<A: Service>(
     Ok((done.out, done.writes))
 }
 
-/// The login at a provider that a request has for its action. Its single-use mark is committed here, before any handler
-/// runs.
+/// The login at a provider that a request has for its action. It is checked here; its writes, the single-use mark among
+/// them, wait for a route that takes it.
 pub(crate) async fn login_of<A: Service>(
     p: &Parts<'_, A>,
     ctx: &Ctx<'_>,
     parts: &request::Parts,
     who: &Authenticated,
     jkt: Option<[u8; 32]>,
-) -> Option<Result<sign_in::Confirmed>> {
+) -> Option<Waiting<sign_in::Confirmed>> {
     if p.external.is_empty() {
         return None;
     }
     let text = match single(&parts.headers, PROOF) {
         Ok(text) => text?,
-        Err(e) => return Some(Err(e)),
+        Err(e) => return Some(Waiting::refused(e)),
     };
-    Some(use_login(p, ctx, &parts.headers, who, jkt, Some(text).filter(|t| *t != "cookie")).await)
+    Some(match check_login(p, ctx, &parts.headers, who, jkt, Some(text).filter(|t| *t != "cookie")).await {
+        Ok((out, writes)) => Waiting { out: Ok(out), writes, used: Refused::from },
+        Err(e) => Waiting::refused(e),
+    })
 }
 
-async fn use_login<A: Service>(
+async fn check_login<A: Service>(
     p: &Parts<'_, A>,
     ctx: &Ctx<'_>,
     headers: &HeaderMap,
     who: &Authenticated,
     jkt: Option<[u8; 32]>,
     text: Option<&str>,
-) -> Result<sign_in::Confirmed> {
+) -> Result<(sign_in::Confirmed, Vec<Write>)> {
     let (identity, mut writes) = taken(p, headers, jkt, text, &[CONFIRM])?;
     let done = sign_in::confirm(ctx, p.store, who, &identity).await?;
     writes.extend(done.writes);
-    p.store.commit(writes).await?;
-    Ok(done.out)
+    Ok((done.out, writes))
 }
 
 fn slot<'a, A: Service>(p: &Parts<'a, A>, found: &External) -> Option<&'a KeySlot> {

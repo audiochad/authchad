@@ -1,11 +1,13 @@
 use std::marker::PhantomData;
 use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin;
 use std::sync::Arc;
 
 use auth_chad_api_key::{self as api_key, ApiKeys};
+use auth_chad_core::store::CommitError;
 use auth_chad_core::{
     ActionProof, Authenticated, Code, Ctx, Draws, EmailProof, Error, Fresh, Level, Once, PasswordProof, ProviderProof,
-    Store, Subject, Tenant, UnixTime, UserId, shared,
+    Store, Subject, Tenant, UnixTime, UserId, Write, shared,
 };
 use auth_chad_dpop::{Proof, Target};
 use auth_chad_email::Checked;
@@ -171,10 +173,78 @@ pub struct Caller {
     now: UnixTime,
     audience: Arc<str>,
     proof: Option<Proof>,
+    proofs: Arc<Proofs>,
+    ip: Option<String>,
+}
+
+/// A proof of a request that the middleware checked. Its writes, the single-use mark among them, wait for a route that
+/// takes the proof: a request to a path without a route uses up nothing.
+#[derive(Clone)]
+pub(crate) struct Waiting<T> {
+    pub(crate) out: Result<T, Refused>,
+    pub(crate) writes: Vec<Write>,
+    /// The refusal when the commit fails, for example because the proof was used.
+    pub(crate) used: fn(CommitError) -> Refused,
+}
+
+impl<T> Waiting<T> {
+    pub(crate) fn refused(e: Refused) -> Self {
+        Self { out: Err(e), writes: Vec::new(), used: Refused::from }
+    }
+}
+
+/// The proofs of a request after the commit of their writes.
+#[derive(Clone, Debug, Default)]
+struct Used {
     emailed: Option<Result<EmailProof, Refused>>,
     passworded: Option<Result<PasswordProof, Refused>>,
     login: Option<Result<Login, Refused>>,
-    ip: Option<String>,
+}
+
+/// The commit of the store, for an extractor that does not know the type of the application's state.
+type Commit = Arc<dyn Fn(Vec<Write>) -> Pin<Box<dyn Future<Output = Result<(), CommitError>> + Send>> + Send + Sync>;
+
+/// The proofs of a request: checked by the middleware, used up once by the first extractor or call that takes them.
+#[derive(Default)]
+struct Proofs {
+    emailed: Option<Waiting<EmailProof>>,
+    passworded: Option<Waiting<PasswordProof>>,
+    login: Option<Waiting<Login>>,
+    commit: Option<Commit>,
+    used: tokio::sync::OnceCell<Used>,
+}
+
+impl core::fmt::Debug for Proofs {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let (e, p, l) = (self.emailed.is_some(), self.passworded.is_some(), self.login.is_some());
+        write!(f, "Proofs(emailed: {e}, password: {p}, login: {l}, used: {})", self.used.initialized())
+    }
+}
+
+impl Proofs {
+    /// Commits the writes of each proof, in the order of the checks, once for the request.
+    async fn used(&self) -> &Used {
+        self.used
+            .get_or_init(|| async {
+                Used {
+                    emailed: self.finish(self.emailed.as_ref()).await,
+                    passworded: self.finish(self.passworded.as_ref()).await,
+                    login: self.finish(self.login.as_ref()).await,
+                }
+            })
+            .await
+    }
+
+    async fn finish<T: Clone>(&self, waiting: Option<&Waiting<T>>) -> Option<Result<T, Refused>> {
+        let waiting = waiting?;
+        if !waiting.writes.is_empty() {
+            let Some(commit) = &self.commit else { return Some(Err(Refused(Code::Backend))) };
+            if let Err(e) = commit(waiting.writes.clone()).await {
+                return Some(Err((waiting.used)(e)));
+            }
+        }
+        Some(waiting.out.clone())
+    }
 }
 
 impl Caller {
@@ -211,15 +281,17 @@ impl Caller {
         Ok(self.first_party()?.fresh::<SECS>(self.now)?)
     }
 
-    /// A passkey use in the last `SECS` seconds, or a proof of `action` by email or by another provider. [`Confirmed`] is the
-    /// extractor.
-    pub fn confirmed<const SECS: u64>(&self, action: &str) -> Result<Confirmation<SECS>, Refused> {
+    /// A passkey use in the last `SECS` seconds, or a proof of `action` by email, by password or by another provider.
+    /// [`Confirmed`] is the extractor. The first call of this or of [`Caller::action_proof`] uses up the proofs of the
+    /// request: it commits their single-use marks, so call it before the action runs.
+    pub async fn confirmed<const SECS: u64>(&self, action: &str) -> Result<Confirmation<SECS>, Refused> {
+        let used = self.proofs.used().await;
         // Also with a passkey: the action would leave the token that the client wants to revoke.
-        if let Some(Err(e)) = &self.login {
+        if let Some(Err(e)) = &used.login {
             return Err(*e);
         }
-        let by_login = self.login.as_ref().and_then(|l| l.as_ref().ok()?.proof.as_ref());
-        match (self.fresh::<SECS>(), &self.emailed, &self.passworded) {
+        let by_login = used.login.as_ref().and_then(|l| l.as_ref().ok()?.proof.as_ref());
+        match (self.fresh::<SECS>(), &used.emailed, &used.passworded) {
             (Ok(fresh), _, _) => Ok(Confirmation::Passkey(fresh)),
             (Err(Refused(Code::StepUp)), Some(Ok(proof)), _) if proof.action() == action => {
                 Ok(Confirmation::Email(proof.clone()))
@@ -237,23 +309,24 @@ impl Caller {
     }
 
     /// A proof without a passkey in the request, of any action: the flow that takes it checks the action. A proof that
-    /// did not check is an error.
-    pub fn action_proof(&self) -> Result<Option<ActionProof<'_>>, Refused> {
-        if let Some(Err(e)) = &self.login {
+    /// did not check is an error. It uses up the proofs of the request, as [`Caller::confirmed`] does.
+    pub async fn action_proof(&self) -> Result<Option<ActionProof<'_>>, Refused> {
+        let used = self.proofs.used().await;
+        if let Some(Err(e)) = &used.login {
             return Err(*e);
         }
-        match (&self.emailed, &self.passworded) {
+        match (&used.emailed, &used.passworded) {
             (Some(Err(e)), _) | (_, Some(Err(e))) => Err(*e),
             (Some(Ok(proof)), _) => Ok(Some(proof.into())),
             (None, Some(Ok(proof))) => Ok(Some(proof.into())),
-            (None, None) => Ok(self.login.as_ref().and_then(|l| l.as_ref().ok()?.proof.as_ref()).map(Into::into)),
+            (None, None) => Ok(used.login.as_ref().and_then(|l| l.as_ref().ok()?.proof.as_ref()).map(Into::into)),
         }
     }
 
     /// The token of another provider that the request wants to revoke with its action. Add
-    /// [`Revocation::queue`] to the commit of the action.
+    /// [`Revocation::queue`] to the commit of the action, after [`Caller::confirmed`].
     pub fn revocation(&self) -> Option<&Revocation> {
-        self.login.as_ref()?.as_ref().ok()?.revocation.as_ref()
+        self.proofs.login.as_ref()?.out.as_ref().ok()?.revocation.as_ref()
     }
 
     pub fn connected(&self) -> Result<&Authenticated, Refused> {
@@ -296,7 +369,7 @@ impl Caller {
     }
 }
 
-async fn caller<A: Service>(auth: &A, parts: &Parts, here: Result<&Here, Refused>) -> Caller {
+async fn caller<A: Service>(auth: &Arc<A>, parts: &Parts, here: Result<&Here, Refused>) -> Caller {
     let p = auth.auth();
     let tenant = here.map_or(Tenant::ROOT, |h| h.tenant);
     let ip = client_ip(parts, p.proxies, p.ip_header);
@@ -308,9 +381,7 @@ async fn caller<A: Service>(auth: &A, parts: &Parts, here: Result<&Here, Refused
         now: p.now,
         audience: Arc::clone(&p.paths.audience),
         proof: None,
-        emailed: None,
-        passworded: None,
-        login: None,
+        proofs: Arc::default(),
         ip: ip.clone(),
     };
     let here = match here {
@@ -328,7 +399,7 @@ async fn caller<A: Service>(auth: &A, parts: &Parts, here: Result<&Here, Refused
         Ok(Some(text)) => {
             if let Some(token) = text.strip_prefix("DPoP ") {
                 found.via = Via::Key;
-                match proof(auth, parts, Some(token)) {
+                match proof(auth.as_ref(), parts, Some(token)) {
                     Err(e) => found.who = Err(e),
                     Ok(once) => match once.first_use(p.store).await {
                         Err(e) => found.who = Err(e.into()),
@@ -365,18 +436,21 @@ async fn caller<A: Service>(auth: &A, parts: &Parts, here: Result<&Here, Refused
             }
         }
     }
-    found.emailed = match &found.who {
-        Ok(who) => emailed(&p, &ctx, parts, who).await,
-        Err(_) => None,
-    };
-    found.passworded = match &found.who {
-        Ok(who) => passworded(&p, &ctx, parts, who).await,
-        Err(_) => None,
-    };
-    found.login = match &found.who {
-        Ok(who) => crate::external::login_of(&p, &ctx, parts, who, found.proof.as_ref().map(|p| p.jkt)).await,
-        Err(_) => None,
-    };
+    if let Ok(who) = &found.who {
+        let jkt = found.proof.as_ref().map(|p| p.jkt);
+        let store = Arc::clone(auth);
+        let commit: Commit = Arc::new(move |writes| {
+            let store = Arc::clone(&store);
+            Box::pin(async move { store.auth().store.commit(writes).await })
+        });
+        found.proofs = Arc::new(Proofs {
+            emailed: emailed(&p, &ctx, parts, who).await,
+            passworded: passworded(&p, &ctx, parts, who).await,
+            login: crate::external::login_of(&p, &ctx, parts, who, jkt).await,
+            commit: Some(commit),
+            used: tokio::sync::OnceCell::new(),
+        });
+    }
     if let Ok(who) = &found.who
         && let Some(view) = who.view()
     {
@@ -388,42 +462,40 @@ async fn caller<A: Service>(auth: &A, parts: &Parts, here: Result<&Here, Refused
     found
 }
 
-/// The emailed proof of a request, if it has one. Its single-use mark is committed here, before any handler runs.
+/// The emailed proof of a request, if it has one. It is checked here; its writes wait for a route that takes it.
 async fn emailed<A: Service>(
     p: &crate::Parts<'_, A>,
     ctx: &Ctx<'_>,
     parts: &Parts,
     who: &Authenticated,
-) -> Option<Result<EmailProof, Refused>> {
+) -> Option<Waiting<EmailProof>> {
     crate::email::links(p).ok()?;
     let text = match single(&parts.headers, EMAIL_PROOF) {
         Ok(text) => text?,
-        Err(e) => return Some(Err(e)),
+        Err(e) => return Some(Waiting::refused(e)),
     };
     Some(match text.rsplit_once(':') {
-        Some((state, code)) => use_emailed(p.store, ctx, who, state, code).await,
-        None => Err(Refused(Code::InvalidRequest)),
+        Some((state, code)) => check_emailed(p.store, ctx, who, state, code).await,
+        None => Waiting::refused(Refused(Code::InvalidRequest)),
     })
 }
 
-/// The password proof of a request, if it has one, with the feature `password`. Its single-use mark is committed here, as
-/// for an emailed proof.
+/// The password proof of a request, if it has one, with the feature `password`. It waits as an emailed proof does.
 #[cfg(feature = "password")]
 async fn passworded<A: Service>(
     p: &crate::Parts<'_, A>,
     ctx: &Ctx<'_>,
     parts: &Parts,
     who: &Authenticated,
-) -> Option<Result<PasswordProof, Refused>> {
+) -> Option<Waiting<PasswordProof>> {
     p.passwords?;
     let text = match single(&parts.headers, PASSWORD_PROOF) {
         Ok(text) => text?,
-        Err(e) => return Some(Err(e)),
+        Err(e) => return Some(Waiting::refused(e)),
     };
-    let checked = auth_chad_password::proof::check(ctx, p.store, who, text).await;
-    Some(match checked {
-        Ok(made) => p.store.commit(made.writes).await.map(|()| made.out).map_err(|_| Refused(Code::Ceremony)),
-        Err(e) => Err(e.into()),
+    Some(match auth_chad_password::proof::check(ctx, p.store, who, text).await {
+        Ok(made) => Waiting { out: Ok(made.out), writes: made.writes, used: |_| Refused(Code::Ceremony) },
+        Err(e) => Waiting::refused(e.into()),
     })
 }
 
@@ -434,22 +506,27 @@ async fn passworded<A: Service>(
     _: &Ctx<'_>,
     _: &Parts,
     _: &Authenticated,
-) -> Option<Result<PasswordProof, Refused>> {
+) -> Option<Waiting<PasswordProof>> {
     None
 }
 
-async fn use_emailed(
+/// A wrong code is `wrong_code`, and its count is among the writes.
+async fn check_emailed(
     store: &impl Store,
     ctx: &Ctx<'_>,
     who: &Authenticated,
     state: &str,
     code: &str,
-) -> Result<EmailProof, Refused> {
-    let checked = auth_chad_email::confirm::check(ctx, store, who, state, code).await?;
-    store.commit(checked.writes).await?;
-    match checked.out {
-        Checked::Right(proof) => Ok(proof),
-        Checked::Wrong => Err(Refused(Code::WrongCode)),
+) -> Waiting<EmailProof> {
+    match auth_chad_email::confirm::check(ctx, store, who, state, code).await {
+        Err(e) => Waiting::refused(e.into()),
+        Ok(checked) => {
+            let out = match checked.out {
+                Checked::Right(proof) => Ok(proof),
+                Checked::Wrong => Err(Refused(Code::WrongCode)),
+            };
+            Waiting { out, writes: checked.writes, used: Refused::from }
+        }
     }
 }
 
@@ -487,6 +564,8 @@ async fn viewed(store: &impl Store, ctx: &Ctx<'_>, own: &Authenticated, value: &
 }
 
 /// Middleware: finds the [`Caller`], once per request. It refuses nothing: the extractors do.
+/// It checks the proofs of the request, but writes nothing for them: [`Confirmed`] and [`Caller::action_proof`] use them
+/// up.
 ///
 /// Use [`Auth::layer`](crate::Auth::layer), or `axum::middleware::from_fn_with_state(auth, authenticate)`.
 pub async fn authenticate<A: Service>(State(auth): State<Arc<A>>, req: Request, next: Next) -> Response {
@@ -498,7 +577,7 @@ pub async fn authenticate<A: Service>(State(auth): State<Arc<A>>, req: Request, 
         if let Ok(here) = &here {
             parts.extensions.insert(here.clone());
         }
-        let found = caller(auth.as_ref(), &parts, here.as_ref().map_err(|e| *e)).await;
+        let found = caller(&auth, &parts, here.as_ref().map_err(|e| *e)).await;
         let who = found.who.as_ref().ok();
         if let Some(member) = match who {
             Some(who) => crate::tenant::membership(&p, who).await,
@@ -630,9 +709,10 @@ impl<const SECS: u64> Confirmation<SECS> {
 /// that signs in, in the header `external-proof`. Otherwise the answer is `step_up_required`. It is weaker than
 /// [`FreshLogin`]: name it only for an action that the mailbox, the password and the provider may confirm.
 ///
-/// The proof is checked before the handler runs. The account can get its first passkey between the check and the handler's
-/// commit. If they must not decide the action then, read the passkeys again and require the user's version in that
-/// commit, as `auth_chad_account::delete_confirmed` does.
+/// The middleware checks the proof, and this extractor uses it up: it commits the single-use mark before the handler runs.
+/// So a request to a path without a route uses up no proof. The account can get its first passkey between the check and
+/// the handler's commit. If they must not decide the action then, read the passkeys again and require the user's version
+/// in that commit, as `auth_chad_account::delete_confirmed` does.
 #[derive(Clone, Debug)]
 pub struct Confirmed<A, const SECS: u64 = 900>(pub Confirmation<SECS>, PhantomData<fn() -> A>);
 
@@ -640,8 +720,8 @@ impl<S: Sync, A: Action, const SECS: u64> FromRequestParts<S> for Confirmed<A, S
     type Rejection = Refused;
 
     fn from_request_parts(parts: &mut Parts, _: &S) -> impl Future<Output = Result<Self, Refused>> + Send {
-        let found = Caller::of(parts).and_then(|c| c.confirmed::<SECS>(A::NAME));
-        std::future::ready(found.map(|c| Self(c, PhantomData)))
+        let caller = Caller::of(parts).cloned();
+        async move { Ok(Self(caller?.confirmed::<SECS>(A::NAME).await?, PhantomData)) }
     }
 }
 

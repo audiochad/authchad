@@ -44,6 +44,11 @@ fn site(passwords: Option<PasswordSignIn>) -> Router {
 }
 
 fn site_with(passwords: Option<PasswordSignIn>, hashes: Option<usize>) -> Site {
+    site_around(passwords, hashes, Router::new())
+}
+
+/// The site with the application's own `routes` in [`Auth::layer`].
+fn site_around(passwords: Option<PasswordSignIn>, hashes: Option<usize>, routes: Router) -> Site {
     let mut config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap();
     config.policy.recovery_key_required = false;
     config.policy.signup = vec![SignupMode::Open];
@@ -58,7 +63,7 @@ fn site_with(passwords: Option<PasswordSignIn>, hashes: Option<usize>) -> Site {
         Some(n) => auth.with_password_hashes(n),
         None => auth,
     });
-    Site { router: auth.layer(Router::new()).merge(auth.router()), store, checked: app.checked }
+    Site { router: auth.layer(routes).merge(auth.router()), store, checked: app.checked }
 }
 
 /// The status, the body, and the `name=value` of every cookie that it sets, joined as a request sends them back.
@@ -269,4 +274,76 @@ async fn a_password_proof_in_its_header_confirms_a_change() {
     assert_eq!(got["error"], json!("wrong_credentials"));
     let new = json!({ "identifier": "jane", "password": "a new and longer passphrase" });
     assert_eq!(call(&s, "POST", "/auth/sign-in/password", "", new).await.0, StatusCode::OK);
+}
+
+struct CloseShop;
+
+impl auth_chad_axum::Action for CloseShop {
+    const NAME: &'static str = "close_shop";
+}
+
+/// Holds a request until the other request of the pair arrives, so that both checked the proof before either uses it.
+struct Gate;
+
+impl<S: Sync> axum::extract::FromRequestParts<S> for Gate {
+    type Rejection = StatusCode;
+
+    async fn from_request_parts(parts: &mut axum::http::request::Parts, _: &S) -> Result<Self, StatusCode> {
+        if let Some(both) = parts.extensions.get::<Arc<tokio::sync::Barrier>>().cloned() {
+            both.wait().await;
+        }
+        Ok(Self)
+    }
+}
+
+async fn with_proof(
+    router: &Router,
+    path: &str,
+    cookie: &str,
+    proof: &str,
+    both: Option<&Arc<tokio::sync::Barrier>>,
+) -> StatusCode {
+    let mut req = Request::post(path)
+        .header("origin", ORIGIN)
+        .header("sec-fetch-site", "same-origin")
+        .header("cookie", cookie)
+        .header("password-proof", proof)
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(CLIENT.unwrap());
+    if let Some(both) = both {
+        req.extensions_mut().insert(Arc::clone(both));
+    }
+    router.clone().oneshot(req).await.unwrap().status()
+}
+
+#[tokio::test]
+async fn around_the_apps_routes_a_path_without_a_route_uses_up_no_password_proof() {
+    let routes = Router::new()
+        .route("/close", axum::routing::post(async |_: Gate, _: auth_chad_axum::Confirmed<CloseShop>| "closed"));
+    let app = site_around(Some(open()), None, routes).router;
+    let body = json!({ "identifier": "jane", "display_name": "Jane Doe", "password": RIGHT });
+    let (_, _, cookie) = call(&app, "POST", "/auth/signup/password", "", body).await;
+    let proof = async || {
+        let ask = json!({ "action": "close_shop", "password": RIGHT });
+        let (status, got, _) = call(&app, "POST", "/auth/confirm/password", &cookie, ask).await;
+        assert_eq!(status, StatusCode::OK, "{got}");
+        got["proof"].as_str().unwrap().to_owned()
+    };
+    let first = proof().await;
+    for path in ["/nowhere", "/close/more"] {
+        assert_eq!(with_proof(&app, path, &cookie, &first, None).await, StatusCode::NOT_FOUND, "{path}");
+    }
+    assert_eq!(with_proof(&app, "/close", &cookie, &first, None).await, StatusCode::OK, "still unused");
+    assert_eq!(with_proof(&app, "/close", &cookie, &first, None).await, StatusCode::BAD_REQUEST, "once");
+
+    let second = proof().await;
+    let both = Arc::new(tokio::sync::Barrier::new(2));
+    let (a, b) = tokio::join!(
+        with_proof(&app, "/close", &cookie, &second, Some(&both)),
+        with_proof(&app, "/close", &cookie, &second, Some(&both))
+    );
+    let mut got = [a, b];
+    got.sort();
+    assert_eq!(got, [StatusCode::OK, StatusCode::BAD_REQUEST], "two at once: one uses it");
 }

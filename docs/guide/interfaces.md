@@ -109,13 +109,13 @@ impl Hooks<SqliteStore> for Rules {
 | `FirstParty` | A session of your own client, or a user device | `unauthenticated` |
 | `InPerson` | The user in person: not a machine, not someone who views as the user | `forbidden` |
 | `FreshLogin<SECS>` | A passkey use in the last `SECS` seconds | `step_up_required` |
-| `Confirmed<A, SECS>` | The same, or the code of a mail or a new login at a provider for the action `A`, from a person without a passkey. `A` implements `Action`, which has the action's `NAME` | `step_up_required`, `wrong_code` |
+| `Confirmed<A, SECS>` | The same, or the code of a mail, a password proof or a new login at a provider for the action `A`, from a person without a passkey. `A` implements `Action`, which has the action's `NAME`. It commits the proof's single-use mark before the handler runs | `step_up_required`, `wrong_code` |
 | `ConnectedApp` | A token of an app that the user allowed, for this API. Check its scopes | `unauthenticated`, `forbidden` |
 | `ApiKey` | An API key (only if turned on) | `unauthenticated` |
 | `Here` | The tenant of the request (the root tenant outside one) | — |
 | `Member<C>` | A membership in the request's tenant, with your columns | `not_found` |
 | `At<P>` | The place of the request's tenant or user | `503` `not_ready` or `moving` |
-| `Caller` | The result of the layer's check, for your own extractors and middleware. Also an extractor. `action_proof()` gives a proof without a passkey of the request, for a flow that checks its action | — |
+| `Caller` | The result of the layer's check, for your own extractors and middleware. Also an extractor. `action_proof().await` gives a proof without a passkey of the request, for a flow that checks its action, and uses it up, as `confirmed::<SECS>(action).await` does | — |
 
 ```rust
 use auth_chad::axum::{Caller, Refused};

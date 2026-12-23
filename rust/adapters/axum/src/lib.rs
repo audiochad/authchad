@@ -1202,7 +1202,8 @@ where
         oauth::router(Arc::clone(self))
     }
 
-    /// Adds [`authenticate`] to the routes that `router` has now. Their handlers can use the extractors.
+    /// Adds [`authenticate`] to `router`. Its handlers can use the extractors. A request to a path without a route uses up
+    /// no proof: only an extractor that takes it, such as [`Confirmed`], commits its single-use mark.
     pub fn layer<T: Clone + Send + Sync + 'static>(self: &Arc<Self>, router: axum::Router<T>) -> axum::Router<T> {
         router.layer(axum::middleware::from_fn_with_state(Arc::clone(self), authenticate::<Self>))
     }

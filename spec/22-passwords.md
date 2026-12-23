@@ -6,7 +6,7 @@ An implementation puts it behind a build option that is off by default, and behi
 It is never on with end-to-end encryption ([12](12-e2ee.md)), or with a policy that needs device-bound passkeys. While
 the setting is off, its routes answer `not_found`, every session that it opened is refused, and nothing is written. An
 adapter whose setting is fixed when it builds its routes leaves them out; a request to their paths then uses up no proof
-of its headers.
+of its headers, as any path without a route.
 
 Every count of this spec needs the client address of the request ([10](10-storage.md#shared-state)). A server that has
 none (no connection address, or proxy settings that give none) answers `backend` at sign-in, signup, a password proof and
@@ -141,7 +141,8 @@ if the server names that action for it.
    action. It works for 5 minutes†, in that session only. The commit that issues it requires the password row at the
    version that was verified: a change at the same moment gives no proof.
 3. The client sends it in the header `password-proof` of the request for the action. The server commits its single-use
-   mark before the action runs. A proof of another session, or used, is `ceremony_invalid`; of another action,
+   mark when a route that takes the proof runs, before the action runs: a path without a route uses up nothing. Of two
+   uses at once, one is refused. A proof of another session, or used, is `ceremony_invalid`; of another action,
    `step_up_required`. If the account got a passkey since, the proof is refused with `step_up_required`.
 
 ## Adding, changing and removing

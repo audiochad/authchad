@@ -14,7 +14,7 @@ For example, when Alice signs up for the notes app, you want her profile and acc
 | The migrations | [`src/migration.rs`](../rust/loco/example/src/migration.rs): `auth_chad::sea_orm::create(conn, &prefix, &[])`, with features such as `Feature::Tenants` if you use them; a later migration calls `auth_chad::sea_orm::upgrade` for a new release or a new feature ([upgrading](#upgrading)) |
 | Extractors for the user's row and the organization | [`src/extractors/mod.rs`](../rust/loco/example/src/extractors/mod.rs) |
 | Middleware that knows the caller, and who views (audit) | [`src/middleware/mod.rs`](../rust/loco/example/src/middleware/mod.rs) |
-| Routes with a user, a visitor, a recent passkey | [`src/controllers/home.rs`](../rust/loco/example/src/controllers/home.rs) |
+| Routes with a user, a visitor, a recent passkey, and an action that a mailed code may confirm (`Confirmed<A>`) | [`src/controllers/home.rs`](../rust/loco/example/src/controllers/home.rs) |
 | Data of an organization, with Loco's tenant scope | [`src/controllers/notes.rs`](../rust/loco/example/src/controllers/notes.rs) |
 | A role and a recent passkey together | [`src/controllers/orgs.rs`](../rust/loco/example/src/controllers/orgs.rs) |
 | Connected apps (MCP) | [`src/controllers/apps.rs`](../rust/loco/example/src/controllers/apps.rs) |
@@ -81,6 +81,10 @@ authchad need it too; `db migrate` and other commands do not.
   runs once, when the server starts (`Tables`) or when a task needs it.
 - **The middleware is innermost.** It runs after Loco knows the remote IP, and not for static files. Your middleware that
   reads the caller goes to index 0.
+- **The middleware wraps the whole app, also paths without a route.** So it checks the proofs of a request
+  (`email-proof`, `password-proof`, `external-proof`) but writes nothing for them. The extractor that takes a proof,
+  such as `Confirmed<A>`, commits its single-use mark before the handler runs. A request to an unknown path answers `404`
+  and the proof still works.
 - **Extractors read the request, not the state.** Loco's state is always `AppContext`, a type of Loco.
 - **`users.pid` is the authchad user ID.** Both are 16 bytes. Your integer keys stay.
 - **An organization is data of the application.** Use one authchad tenant (the root) and memberships in your tables, as

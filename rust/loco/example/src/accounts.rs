@@ -299,6 +299,7 @@ fn confirmed_text(action: &str, about: Option<About<'_>>) -> Option<String> {
         }
         ("delete_account", None) => "delete your account".into(),
         ("add_passkey", None) => "add a passkey to your account".into(),
+        ("approve_report", None) => "approve the report".into(),
         _ => return None,
     })
 }

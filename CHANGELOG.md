@@ -36,9 +36,15 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.9.0", fea
   `forgetDevice`.
 - **The authenticate middleware of `Auth::router` runs only for its routes.** A request to an unknown path below the
   mount uses up no emailed proof of its header.
+- **A proof is used up only by a route that takes it.** Fixes #82: around the application's own routes (`Auth::layer`)
+  and in the Loco adapter, a request to a path without a route used up the single-use mark of its `email-proof`,
+  `external-proof` or `password-proof` header and then answered `404`. The middleware now checks the proofs and writes
+  nothing for them; `Confirmed<A>` and `Caller::action_proof` commit the mark before the handler runs. Breaking:
+  `Caller::confirmed` and `Caller::action_proof` are now `async`. The Loco example has the route `POST /approve`
+  (`Confirmed<ApproveReport>`).
 - **The next release is 0.12.0**, a breaking minor release before 1.0: new variants of public enums (`Method`,
-  `WithoutPasskey`, `Code`, `Mail`, `Confirmation`, `ActionProof`), the new field `Export::password`, and
-  `device_token` in the answer of a password sign-in.
+  `WithoutPasskey`, `Code`, `Mail`, `Confirmation`, `ActionProof`), the new field `Export::password`,
+  `device_token` in the answer of a password sign-in, and `async` `Caller::confirmed` and `Caller::action_proof`.
 
 ## 0.11.1 (2026-12-13)
 
