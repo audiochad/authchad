@@ -5,12 +5,14 @@ version (0.x) may change the API. The spec has its own draft number and profile 
 a git tag `vX.Y.Z`. Depend on a tag:
 
 ```toml
-auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.12.0", features = ["axum", "sqlite"] }
+auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.13.0", features = ["axum", "sqlite"] }
 ```
 
 ## Unreleased
 
-The next release is 0.13.0, a breaking minor release before 1.0: new variants of public enums (`Method`,
+## 0.13.0 (2026-12-23)
+
+A breaking minor release before 1.0: new variants of public enums (`Method`,
 `WithoutPasskey`, `Code`, `Mail`, `Feature`), the new fields `Config::totp` and `Export::totp`, `owner::forget_password`
 that answers a list of writes, `password::sign_in::finish` that answers an `Outcome` (`SignedIn` or `CodeNeeded`), and
 the TypeScript `signInWithPassword` that answers `Session | TotpRequired`. A `match` on these enums needs the new
@@ -46,8 +48,7 @@ variants.
     emailed proof removes TOTP from a lost device. The password takes TOTP along.
   - `totp::import::import` moves base32 secrets of another system in. Its base32 is strict RFC 4648.
   - The TypeScript client: `signInWithTotp`, `startTotp`, `confirmTotp` (which adopts a new session), `removeTotp`,
-    `totpStatus`.
-    `signInWithPassword` answers `Session | TotpRequired`.
+    `totpStatus`. `signInWithPassword` answers `Session | TotpRequired`.
 - **The Loco example turns TOTP on** ([Loco](docs/loco.md#totp-after-the-password)), with the migration
   `m20261223_000006_auth_chad_totp` and a test of the two steps.
 - **The Loco example turns passwords on** ([Loco](docs/loco.md#passwords-as-a-sign-in-method)): the migration

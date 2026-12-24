@@ -107,7 +107,7 @@ Dependencies run from the adapters down to the flows and formats. You can test a
 ## Features of the `auth-chad` crate
 
 ```toml
-auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.12.0", features = ["axum", "postgres"] }
+auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.13.0", features = ["axum", "postgres"] }
 ```
 
 | Feature | Adds |
