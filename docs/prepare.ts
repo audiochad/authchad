@@ -63,7 +63,8 @@ const output = new Map();
 for (const [label, entries] of Object.entries(groups)) {
   const items = [];
   for (const [slug, title, description] of entries) {
-    if (legacy && !pages.has(slug)) continue;
+    // A release tag can lack pages that main added later.
+    if ((legacy || ref !== 'main') && !pages.has(slug)) continue;
     if (!pending.delete(slug)) throw Error('Missing or duplicate page: ' + slug);
     const file = bySlug.get(slug)!;
     let body = pages.get(slug)!.replace(/^# .*\n/, '').trim();
