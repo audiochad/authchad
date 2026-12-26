@@ -65,6 +65,7 @@ A key of a person ends when that person leaves. A key of a [tenant](tenants.md) 
 use auth_chad::api_key::ApiKeys;
 use auth_chad::axum::{Auth, Hooks, Refused, TenantKey};
 use auth_chad::core::member;
+use auth_chad::core::rows::MemberState;
 use auth_chad::{Authenticated, Code, Error, Store, Tenant};
 
 auth_chad::core::member_columns! {
@@ -77,7 +78,7 @@ impl<S: Store> Hooks<S> for Owners {
     async fn may_manage_keys(&self, store: &S, who: &Authenticated, tenant: Tenant, _scopes: &[&str]) -> bool {
         let Ok(user) = who.user() else { return false };
         let found = member::read::<Role>(store, tenant, user).await;
-        matches!(found, Ok(Some(m)) if m.columns.role == "owner")
+        matches!(found, Ok(Some(m)) if m.state == MemberState::Active && m.columns.role == "owner")
     }
 }
 

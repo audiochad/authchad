@@ -446,9 +446,21 @@ async fn managers_suspend_and_remove_members_and_invites_make_new_ones() {
         s.call("POST", "/auth/tenants/acme/enter", &jane.cookie, json!(null)).await.status,
         StatusCode::NOT_FOUND
     );
-    for (method, body) in [("GET", json!(null)), ("POST", sync())] {
-        let refused = s.call(method, KEYS, &jane.cookie, body).await;
-        assert_eq!(refused.status, StatusCode::NOT_FOUND, "{method}: a suspended manager, though the hook says yes");
+    let (members, invites) = ("/auth/tenants/acme/members", "/auth/tenants/acme/invites");
+    let ownership = format!("{members}/{}", owner.user);
+    for (method, path, body) in [
+        ("PATCH", path.as_str(), json!({ "state": "active" })),
+        ("PATCH", &ownership, json!({ "state": "suspended" })),
+        ("DELETE", &ownership, json!(null)),
+        ("GET", members, json!(null)),
+        ("GET", invites, json!(null)),
+        ("POST", invites, json!({})),
+        ("GET", KEYS, json!(null)),
+        ("POST", KEYS, sync()),
+    ] {
+        let refused = s.call(method, path, &jane.cookie, body).await;
+        let why = "a suspended manager, though the hook says yes";
+        assert_eq!(refused.status, StatusCode::NOT_FOUND, "{method} {path}: {why}");
     }
     s.call("PATCH", &path, &owner.cookie, json!({ "state": "active" })).await;
     assert_eq!(s.call("GET", KEYS, &jane.cookie, json!(null)).await.status, StatusCode::OK);

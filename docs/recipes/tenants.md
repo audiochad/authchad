@@ -9,6 +9,7 @@ use std::sync::Arc;
 use auth_chad::{Authenticated, Store, Tenant};
 use auth_chad::axum::{Auth, FirstParty, Here, Hooks, Member, Tenancy};
 use auth_chad::core::member;
+use auth_chad::core::rows::MemberState;
 
 auth_chad::core::member_columns! {
     pub struct Membership { role: String }   // your columns; `auth-chad memberships` writes their migration
@@ -25,7 +26,7 @@ impl<S: Store> Hooks<S> for App {
     async fn may_manage(&self, store: &S, who: &Authenticated, tenant: Tenant) -> bool {
         let Ok(user) = who.user() else { return false };
         let found = member::read::<Membership>(store, tenant, user).await;
-        matches!(found, Ok(Some(m)) if m.columns.role == "owner")
+        matches!(found, Ok(Some(m)) if m.state == MemberState::Active && m.columns.role == "owner")
     }
 
     async fn may_invite(&self, store: &S, who: &Authenticated, tenant: Tenant) -> bool {
@@ -49,6 +50,8 @@ The handler reads the role from `Member<Membership>` in the active tenant. When 
   tenant). The hosts of your configured origins are the root.
 - **Tables:** tenants are an optional feature. Migrate with it (`SqliteStore::create(…, &[auth_chad::Feature::Tenants])`, or
   `auth-chad feature sqlite tenants`), and call `auth.check_tables()` at start: it fails if they are missing.
+- **A suspended member** keeps the root session. The library refuses a suspended member before `may_manage`, `may_invite` and
+  `may_manage_keys`. `member::read` also gives suspended rows, so check `state` where you call it yourself, as above.
 - **Members:** the table is in the database of the users. Your columns need a default:
   `auth-chad memberships sqlite role:text=member` prints the migration and the declaration. `Member<Membership>` reads
   them with each request in a tenant.

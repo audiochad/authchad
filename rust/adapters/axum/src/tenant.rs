@@ -376,9 +376,15 @@ async fn enter_finish<A: Service>(
     Ok(res)
 }
 
-/// The manager's own membership must not change before the commit: the decision of the hook can depend on it.
-async fn unchanged<A: Service>(p: &Parts<'_, A>, tenant: Tenant, user: UserId) -> Result<Option<Write>> {
+/// The guard of the person's own membership, read before a hook decides who may do something in the tenant: the decision can
+/// depend on the membership, so a change after this read, also during the hook, stops the commit. A suspended member is
+/// refused whatever the hook says, because the root session of a suspended member stays open. Without a membership, the
+/// hook decides alone.
+pub(crate) async fn guard<A: Service>(p: &Parts<'_, A>, tenant: Tenant, user: UserId) -> Result<Option<Write>> {
     let found = p.store.get::<Membership>(&[tenant.store(), user.store()]).await?;
+    if found.as_ref().is_some_and(|m| m.row.state != MemberState::Active) {
+        return Err(Refused(Code::NotFound));
+    }
     Ok(found.map(|m| m.require()))
 }
 
@@ -389,10 +395,10 @@ async fn manager<A: Service>(
 ) -> Result<(UserId, TenantRow, Option<Write>)> {
     let user = root(who)?;
     let t = named(p, name).await?;
+    let guard = guard(p, t.id, user).await?;
     if !p.hooks.may_manage(p.store, &who.0, t.id).await {
         return Err(Refused(Code::NotFound));
     }
-    let guard = unchanged(p, t.id, user).await?;
     Ok((user, t, guard))
 }
 
@@ -484,10 +490,10 @@ async fn inviter<A: Service>(
 ) -> Result<(UserId, TenantRow, Option<Write>)> {
     let user = root(who)?;
     let t = named(p, name).await?;
+    let guard = guard(p, t.id, user).await?;
     if !p.hooks.may_invite(p.store, &who.0, t.id).await {
         return Err(Refused(Code::NotFound));
     }
-    let guard = unchanged(p, t.id, user).await?;
     Ok((user, t, guard))
 }
 

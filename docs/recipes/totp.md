@@ -15,7 +15,7 @@ TOTP needs two switches, as passwords do. The crate feature `totp` turns on `pas
 works only while password sign-in is on:
 
 ```toml
-auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.14.0", features = ["axum", "sqlite", "totp"] }
+auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.14.1", features = ["axum", "sqlite", "totp"] }
 ```
 
 ```rust
