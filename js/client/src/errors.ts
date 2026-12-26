@@ -39,6 +39,7 @@ export const SERVER_CODES = [
   "moving",
   "wrong_credentials",
   "weak_password",
+  "captcha_failed",
   "wrong_totp",
   "second_factor_required",
   "unavailable",

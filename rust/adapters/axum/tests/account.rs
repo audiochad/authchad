@@ -61,6 +61,29 @@ impl Hooks<MemStore> for App {
         Ok(())
     }
 
+    async fn may_manage_keys(
+        &self,
+        _: &MemStore,
+        _: &auth_chad_core::Authenticated,
+        _: auth_chad_core::Tenant,
+        scopes: &[&str],
+    ) -> bool {
+        scopes != ["read"]
+    }
+
+    async fn commit_tenant_key(
+        &self,
+        store: &MemStore,
+        _: auth_chad_axum::By<'_>,
+        tenant: auth_chad_core::Tenant,
+        key: &auth_chad_axum::NewKey<'_>,
+        writes: Vec<auth_chad_core::Write>,
+    ) -> Result<(), auth_chad_axum::Refusal> {
+        auth_chad_core::Store::commit(store, writes).await?;
+        self.activity.lock().unwrap().push(format!("tenant_key {tenant} {} {}", key.name, key.scopes.join(" ")));
+        Ok(())
+    }
+
     async fn may_join(&self, _: &MemStore, address: &auth_chad_core::email::Address) -> bool {
         address.domain() != "example.org"
     }
@@ -1031,7 +1054,8 @@ fn access_site(approve_access: bool, keys: bool) -> Site {
         .with_email_identity()
         .with_provider(offers);
     let auth = if keys {
-        auth.with_api_keys(auth_chad_api_key::ApiKeys::new("test_", &["read", "write"]).unwrap())
+        let offered = |prefix| auth_chad_api_key::ApiKeys::new(prefix, &["read", "write"]).unwrap();
+        auth.with_api_keys(offered("test_")).with_tenant_keys(offered("team_")).unwrap()
     } else {
         auth
     };
@@ -1110,6 +1134,40 @@ async fn without_a_passkey_a_mail_approves_a_key_and_write_scopes() {
     assert!(out["redirect"].as_str().unwrap().starts_with("https://app.example.org/cb?code="));
     let log = s.app.activity.lock().unwrap().clone();
     assert_eq!(log, ["api_key deploy write", "consent https://app.example.org/client.json write Some(\"192.0.2.1\")"]);
+}
+
+#[tokio::test]
+async fn without_a_passkey_a_mail_approves_a_key_of_a_tenant() {
+    use auth_chad_core::{Tenant, UnixTime, Write, rows::TenantRow};
+    let s = access_site(true, true);
+    let cookie = by_mail(&s, "jane@example.com").await;
+    let row =
+        |id, name: &str| Write::insert(TenantRow { id: Tenant([id; 16]), name: name.into(), created: UnixTime(1) });
+    auth_chad_core::Store::commit(&s.store, vec![row(1, "acme"), row(2, "other")]).await.unwrap();
+    s.clock.advance(auth_chad_core::owner::SIGN_IN_APPROVES_SECS + 1);
+
+    let body = json!({ "name": "deploy", "scopes": ["write"], "lifetime": 3600 });
+    let of = |tenant: &str| json!({ "tenant_key": { "tenant": tenant, "name": " deploy ", "scopes": ["write"], "lifetime": 3600 } });
+    let hidden = json!({ "tenant_key": { "tenant": "acme", "name": "deploy", "scopes": ["read"], "lifetime": 3600 } });
+    for (ask, error) in [(hidden, "not_found"), (of("nope"), "not_found")] {
+        assert_eq!(s.call("POST", "/auth/confirm/email", &cookie, ask).await.body["error"], error);
+    }
+    let mut both = of("acme");
+    both["api_key"] = body.clone();
+    assert_eq!(s.call("POST", "/auth/confirm/email", &cookie, both).await.body["error"], "invalid_request");
+
+    let (proof, mail) = confirm_with(&s, &cookie, of("acme")).await;
+    let about = r#"Some(TenantKey { tenant: "acme", name: "deploy", scopes: "write", lifetime: 3600 })"#;
+    assert!(mail.ends_with(about), "{mail}");
+    let (status, _) = send(&s.router, "/auth/tenants/other/keys", &cookie, &proof, body.clone()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "a proof for another tenant");
+    s.clock.advance(60);
+    let (proof, _) = confirm_with(&s, &cookie, of("acme")).await;
+    let (status, made) = send(&s.router, "/auth/tenants/acme/keys", &cookie, &proof, body).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    assert!(made["secret"].as_str().unwrap().starts_with("team_"));
+    let log = s.app.activity.lock().unwrap().clone();
+    assert_eq!(log, [format!("tenant_key {} deploy write", Tenant([1; 16]))]);
 }
 
 /// Right after a sign-in by mail, the sign-in approves a key and write scopes: the consent page asks for no code.

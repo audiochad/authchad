@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use auth_chad_core::row::Table;
-use auth_chad_core::rows::TABLES;
+use auth_chad_core::rows::CORE;
 use auth_chad_core::store::{Query, RawRow};
 use auth_chad_core::{
     Clock, CommitError, Config, Ctx, Draws, Keys, Reader, Store, StoreError, Tenant, UnixTime, Value, Write, Writes,
@@ -158,7 +158,7 @@ impl Store for MemStore {
         let mut tables = self.tables.lock().unwrap();
         let mut removed = 0;
         let mut ended = Vec::new();
-        for table in TABLES {
+        for table in CORE {
             let Some(at) = table.position("expires") else { continue };
             let over = |v: &[Value]| matches!(v[at], Value::Int(e) if e <= i64::try_from(now.0).unwrap());
             // `sessions` comes before `tokens`, so the ones that are left live.

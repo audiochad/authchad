@@ -17,7 +17,7 @@ const USAGE: &str = "usage:
   auth-chad schema sqlite|postgres --from <version> [--prefix auth_] [--schema public]
   auth-chad feature sqlite|postgres tenants|places [--prefix auth_] [--schema public]
   auth-chad memberships sqlite|postgres [--prefix auth_] [--schema public] role:text=member seat:int? …
-  auth-chad after-restore sqlite|postgres [--prefix auth_] [--schema public]
+  auth-chad after-restore sqlite|postgres [--with tenant_keys] [--prefix auth_] [--schema public]
   auth-chad suites sqlite|postgres [--prefix auth_] [--schema public]
   auth-chad suites sqlite --db <file> [--prefix auth_]
   auth-chad doctor https://app.example.com [--api https://api.example.com] [--json]
@@ -99,7 +99,16 @@ fn run(args: &[String]) -> Result<(String, bool), String> {
             Ok((sql(dialect, args)?.add_feature(feature), true))
         }
         ["memberships", dialect, ..] => Ok((members::scaffold(&sql(dialect, args)?, &plain(args))?, true)),
-        ["after-restore", dialect, ..] => Ok((sql(dialect, args)?.after_restore(), true)),
+        ["after-restore", dialect, ..] => {
+            let with = features(option(args, "--with").unwrap_or(""))?;
+            let mut out = sql(dialect, args)?.after_restore(&with);
+            if !with.contains(&Feature::TenantKeys) {
+                out.push_str(
+                    "-- API keys of tenants stay valid: with the feature tenant_keys, add --with tenant_keys\n",
+                );
+            }
+            Ok((out, true))
+        }
         ["suites", dialect, ..] => match (*dialect, option(args, "--db")) {
             ("sqlite", Some(file)) => Ok((suites(&sql(dialect, args)?, std::path::Path::new(file))?, true)),
             (_, Some(_)) => Err(USAGE.into()),
@@ -248,5 +257,9 @@ mod tests {
             assert!(out.contains(&format!("DELETE FROM \"auth_{table}\";")), "{table}");
         }
         assert!(!out.contains("users") && !out.contains("passkeys"));
+        let table = "DELETE FROM \"auth_tenant_api_keys\";";
+        assert!(!out.contains(table) && out.contains("--with tenant_keys"), "a script without the table still runs");
+        let all = run(&args("after-restore sqlite --with tenant_keys")).unwrap().0;
+        assert!(all.contains(table) && !all.contains("--"), "{all}");
     }
 }

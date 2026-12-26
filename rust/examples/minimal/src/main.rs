@@ -47,6 +47,9 @@ impl Hooks<SqliteStore> for Terminal {
             Mail::Confirm { to, action, about, code, minutes } => {
                 let what = match about {
                     Some(About::ApiKey { name, scopes, .. }) => format!("the API key {name:?} with {scopes}"),
+                    Some(About::TenantKey { tenant, name, scopes, .. }) => {
+                        format!("the API key {name:?} of {tenant} with {scopes}")
+                    }
                     Some(About::ConnectApp { app, scopes }) => format!("the app {app:?} with {scopes}"),
                     None => action.into(),
                 };

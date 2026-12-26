@@ -15,5 +15,6 @@ mod session;
 mod shared;
 mod sign_in;
 mod tenant;
+mod tenant_key;
 mod totp;
 mod view;

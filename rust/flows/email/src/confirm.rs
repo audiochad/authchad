@@ -41,10 +41,10 @@ async fn session_of(reader: &impl Reader, who: &Authenticated) -> Result<(UserId
     if has_passkey(reader, user).await? { Err(Code::StepUp.into()) } else { Ok((user, session)) }
 }
 
-/// The kind of an action with details (`api_key_` or `connect_app_` and 32 hexadecimal digits), if it is one.
+/// The kind of an action with details (`api_key_`, `tenant_key_` or `connect_app_` and 32 hexadecimal digits), if it is one.
 fn detailed(action: &str) -> Option<&'static str> {
     let digest = |rest: &str| rest.len() == 32 && rest.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-    ["api_key", "connect_app"]
+    ["api_key", "tenant_key", "connect_app"]
         .into_iter()
         .find(|kind| action.strip_prefix(kind).and_then(|r| r.strip_prefix('_')).is_some_and(digest))
 }

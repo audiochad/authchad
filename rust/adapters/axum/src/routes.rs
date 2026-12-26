@@ -20,7 +20,7 @@ use crate::extract::{
 };
 use crate::place::{PlaceBy, new_place};
 use crate::tenant::{Here, cookie_for, signup_tenant};
-use crate::{DECISIONS, Hooks, Parts, Refusal, Refused, Service, ViewMode, committed};
+use crate::{CaptchaFor, DECISIONS, Hooks, Parts, Refusal, Refused, Service, ViewMode, committed};
 
 type St<A> = State<Arc<A>>;
 type Result<T> = core::result::Result<T, Refused>;
@@ -107,7 +107,7 @@ async fn web_cors<A: Service>(
 fn account_routes<A: Service>(router: Router<Arc<A>>) -> Router<Arc<A>> {
     let router = crate::recover::routes(crate::oauth::account_routes(router));
     crate::account::routes(crate::email::routes(crate::tenant::routes(crate::external::routes(
-        crate::api_key::routes(router),
+        crate::api_key::routes(crate::tenant_key::routes(router)),
     ))))
 }
 
@@ -266,6 +266,9 @@ struct SignupStart {
     /// The name of the tenant whose invite this is. The new user becomes its member.
     #[serde(default)]
     tenant: Option<String>,
+    /// For [`Hooks::captcha`].
+    #[serde(default)]
+    captcha: Option<String>,
 }
 
 async fn signup_start<A: Service>(
@@ -275,6 +278,7 @@ async fn signup_start<A: Service>(
     Json(body): Json<SignupStart>,
 ) -> Result<Json<SignupOptions>> {
     let p = auth.auth();
+    p.captcha(CaptchaFor::Signup, body.captcha.as_deref(), ip.as_deref(), &headers).await?;
     // Creating the user uses the identity up: it can belong to one user only.
     let who = if body.external { Some(crate::external::checked(&p, &headers, &["signup"])?.0) } else { None };
     let permission = match (&who, body.invite.as_deref()) {

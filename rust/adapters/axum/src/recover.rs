@@ -18,7 +18,7 @@ use crate::e2ee;
 use crate::e2ee::Envelope;
 use crate::extract::{FreshLogin, InPerson, MaybeProof, Public, Seen};
 use crate::routes::{Finish, SENSITIVE, opened, page};
-use crate::{By, Hooks, Parts, Refusal, Refused, Service, deliver};
+use crate::{By, CaptchaFor, Hooks, Parts, Refusal, Refused, Service, deliver};
 
 type St<A> = State<Arc<A>>;
 type Result<T> = core::result::Result<T, Refused>;
@@ -60,6 +60,9 @@ async fn status<A: Service>(who: InPerson, State(auth): St<A>) -> Result<Json<St
 #[derive(Deserialize)]
 struct Address {
     address: String,
+    /// For [`Hooks::captcha`].
+    #[serde(default)]
+    captcha: Option<String>,
 }
 
 async fn start_email<A: Service>(auth: &A, ip: Option<&str>, address: &str) -> Result<()> {
@@ -88,11 +91,17 @@ async fn start_email<A: Service>(auth: &A, ip: Option<&str>, address: &str) -> R
 }
 
 /// Answers before the work, so that neither the answer nor its time shows if there is an account.
-async fn email<A: Service>(State(auth): St<A>, Public(ip): Public, Json(b): Json<Address>) -> Result<StatusCode> {
+async fn email<A: Service>(
+    State(auth): St<A>,
+    Public(ip): Public,
+    headers: HeaderMap,
+    Json(b): Json<Address>,
+) -> Result<StatusCode> {
     let p = auth.auth();
     if !p.config.email_recovery || p.e2ee {
         return Err(Refused(Code::Forbidden));
     }
+    p.captcha(CaptchaFor::EmailRecovery, b.captcha.as_deref(), ip.as_deref(), &headers).await?;
     let worker = Arc::clone(&auth);
     tokio::spawn(async move { start_email(worker.as_ref(), ip.as_deref(), &b.address).await.ok() });
     Ok(StatusCode::ACCEPTED)

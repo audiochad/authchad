@@ -6,7 +6,7 @@ use crate::row::Row as _;
 use crate::row::{Kind, Table};
 use crate::rows::{
     CORE, DeviceRequest, Envelope, ExternalIdentity, FeatureRow, Lease, Limit, Membership, Password, Place,
-    RecoveryKey, Session, TenantRow, Token, Totp,
+    RecoveryKey, Session, TenantKey, TenantRow, Token, Totp,
 };
 
 /// Version of the core schema.
@@ -103,10 +103,12 @@ pub enum Feature {
     Passwords,
     /// `totp`, for a second factor after a password (spec 23).
     Totp,
+    /// `tenant_api_keys`, for API keys of a tenant (spec 13). It also needs `tenants`.
+    TenantKeys,
 }
 
 impl Feature {
-    pub const ALL: [Self; 4] = [Self::Tenants, Self::Places, Self::Passwords, Self::Totp];
+    pub const ALL: [Self; 5] = [Self::Tenants, Self::Places, Self::Passwords, Self::Totp, Self::TenantKeys];
 
     pub const fn name(self) -> &'static str {
         match self {
@@ -114,6 +116,7 @@ impl Feature {
             Self::Places => "places",
             Self::Passwords => "passwords",
             Self::Totp => "totp",
+            Self::TenantKeys => "tenant_keys",
         }
     }
 
@@ -132,6 +135,7 @@ impl Feature {
             Self::Places => &[Place::TABLE],
             Self::Passwords => &[Password::TABLE],
             Self::Totp => &[Totp::TABLE],
+            Self::TenantKeys => &[TenantKey::TABLE],
         }
     }
 }

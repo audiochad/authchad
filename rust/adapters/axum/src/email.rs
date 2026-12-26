@@ -23,7 +23,7 @@ use crate::extract::{FreshLogin, InPerson, MaybeProof, Public, Seen};
 use crate::oauth::per_user;
 use crate::place::{PlaceBy, new_place};
 use crate::routes::{SENSITIVE, opened_with, page};
-use crate::{DECISIONS, Hooks, Parts, Refusal, Refused, Service, committed, deliver};
+use crate::{CaptchaFor, DECISIONS, Hooks, Parts, Refusal, Refused, Service, committed, deliver};
 
 type St<A> = State<Arc<A>>;
 type Result<T> = core::result::Result<T, Refused>;
@@ -60,6 +60,9 @@ struct SignInStart {
     /// The login to link, if the person wants that.
     #[serde(flatten)]
     login: Login,
+    /// For [`Hooks::captcha`].
+    #[serde(default)]
+    captcha: Option<String>,
 }
 
 async fn start<A: Service>(
@@ -117,9 +120,23 @@ async fn finish<A: Service>(
     }
 }
 
-async fn signup_start<A: Service>(ip: Public, State(auth): St<A>, Json(b): Json<StartBody>) -> Result<Json<Started>> {
+#[derive(Deserialize)]
+struct SignupStart {
+    address: String,
+    /// For [`Hooks::captcha`].
+    #[serde(default)]
+    captcha: Option<String>,
+}
+
+async fn signup_start<A: Service>(
+    ip: Public,
+    State(auth): St<A>,
+    headers: HeaderMap,
+    Json(b): Json<SignupStart>,
+) -> Result<Json<Started>> {
     let p = auth.auth();
     let settings = p.email.and_then(|e| e.signup.as_ref()).ok_or(Code::SignupClosed)?;
+    p.captcha(CaptchaFor::SignupCode, b.captcha.as_deref(), ip.0.as_deref(), &headers).await?;
     let ctx = p.ctx(Tenant::ROOT, ip.0.as_deref());
     let made =
         email::signup_start(&ctx, p.store, &mut p.draws(), &Outbox, settings, ip.0.as_deref(), &b.address).await?;
@@ -183,6 +200,7 @@ async fn sign_in_start<A: Service>(
 ) -> Result<Response> {
     let p = auth.auth();
     links(&p)?;
+    p.captcha(CaptchaFor::EmailSignIn, b.captcha.as_deref(), ip.as_deref(), &headers).await?;
     let ctx = p.ctx(Tenant::ROOT, ip.as_deref());
     let waits = external::wait(&p, &ctx, &headers, proof, &b.login).await?;
     let name = waits.as_ref().map(|w| w.name);
@@ -295,6 +313,8 @@ struct ConfirmBody {
     #[serde(default)]
     api_key: Option<KeyAsk>,
     #[serde(default)]
+    tenant_key: Option<TenantKeyAsk>,
+    #[serde(default)]
     connect_app: Option<AppAsk>,
 }
 
@@ -304,6 +324,15 @@ struct KeyAsk {
     name: String,
     scopes: Vec<String>,
     lifetime: u64,
+}
+
+/// The details of a new API key of a tenant, as `POST /tenants/{name}/keys` gets them.
+#[derive(Deserialize)]
+struct TenantKeyAsk {
+    /// The name of the tenant.
+    tenant: String,
+    #[serde(flatten)]
+    key: KeyAsk,
 }
 
 /// The details of a consent: the request of the consent page or a user code, and the scopes that the person grants.
@@ -319,6 +348,7 @@ struct AppAsk {
 /// What a confirmed action approves, as the mail shows it.
 enum Details {
     Key { name: String, scopes: String, lifetime: u64 },
+    TenantKey { tenant: String, name: String, scopes: String, lifetime: u64 },
     App { app: String, scopes: String },
 }
 
@@ -326,6 +356,9 @@ impl Details {
     fn about(&self) -> About<'_> {
         match self {
             Self::Key { name, scopes, lifetime } => About::ApiKey { name, scopes, lifetime: *lifetime },
+            Self::TenantKey { tenant, name, scopes, lifetime } => {
+                About::TenantKey { tenant, name, scopes, lifetime: *lifetime }
+            }
             Self::App { app, scopes } => About::ConnectApp { app, scopes },
         }
     }
@@ -347,13 +380,13 @@ async fn details<A: Service>(
     b: &ConfirmBody,
 ) -> Result<(String, Option<Details>)> {
     let ctx = seen.ctx(p, Tenant::ROOT);
-    let detailed = b.api_key.is_some() || b.connect_app.is_some();
+    let detailed = b.api_key.is_some() || b.tenant_key.is_some() || b.connect_app.is_some();
     if detailed && !ctx.config.email_links.is_some_and(|l| l.approve_access) {
         return Err(Refused(Code::Forbidden));
     }
-    let (action, details) = match (&b.api_key, &b.connect_app) {
-        (None, None) => return b.action.clone().map(|a| (a, None)).ok_or(Refused(Code::InvalidRequest)),
-        (Some(k), None) => {
+    let (action, details) = match (&b.api_key, &b.tenant_key, &b.connect_app) {
+        (None, None, None) => return b.action.clone().map(|a| (a, None)).ok_or(Refused(Code::InvalidRequest)),
+        (Some(k), None, None) => {
             let keys = p.api_keys.ok_or(Code::NotFound)?;
             let asked: Vec<&str> = k.scopes.iter().map(String::as_str).collect();
             let request = api_key::Request { name: &k.name, scopes: &asked, lifetime: k.lifetime };
@@ -365,7 +398,17 @@ async fn details<A: Service>(
             let name = k.name.trim_ascii().into();
             (action, Details::Key { name, scopes: scopes.join(" "), lifetime: k.lifetime })
         }
-        (None, Some(a)) => {
+        (None, Some(TenantKeyAsk { tenant, key }), None) => {
+            let keys = p.tenant_keys.ok_or(Code::NotFound)?;
+            let asked: Vec<&str> = key.scopes.iter().map(String::as_str).collect();
+            let (_, t, _) = crate::tenant_key::manager(p, who, tenant, &asked).await?;
+            let request = api_key::Request { name: &key.name, scopes: &asked, lifetime: key.lifetime };
+            let scopes = api_key::tenant::check(&ctx, keys, &request)?.join(" ");
+            let action = api_key::tenant::action(t.id, &request);
+            let name = key.name.trim_ascii().into();
+            (action, Details::TenantKey { tenant: t.name, name, scopes, lifetime: key.lifetime })
+        }
+        (None, None, Some(a)) => {
             let scopes = sorted(&a.scopes);
             let (action, app, asked) = match (&a.request, &a.user_code) {
                 (Some(id), None) => {
@@ -389,7 +432,7 @@ async fn details<A: Service>(
             }
             (action, Details::App { app, scopes: scopes.join(" ") })
         }
-        (Some(_), Some(_)) => return Err(Refused(Code::InvalidRequest)),
+        _ => return Err(Refused(Code::InvalidRequest)),
     };
     match &b.action {
         Some(named) if *named != action => Err(Refused(Code::InvalidRequest)),

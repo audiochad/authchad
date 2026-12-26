@@ -71,6 +71,29 @@
         ],
         "user_code": "BCDF　GHJK"
       }
+    ],
+    "tenant_key": [
+      {
+        "action": "tenant_key_cf527e2606fcb3ec2bc4d2448d3b7fea",
+        "lifetime": 86400,
+        "name": " deploy ",
+        "scopes": [
+          "write",
+          "read",
+          "read"
+        ],
+        "tenant": "EBESExQVFhcYGRobHB0eHw"
+      },
+      {
+        "action": "tenant_key_9c650a39d56833b4c888f0418b6b706f",
+        "lifetime": 31622400,
+        "name": "déploy",
+        "scopes": [
+          "😀",
+          "｡"
+        ],
+        "tenant": "EBESExQVFhcYGRobHB0eHw"
+      }
     ]
   },
   "device_key_mldsa44": {

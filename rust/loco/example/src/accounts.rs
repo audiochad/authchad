@@ -306,6 +306,9 @@ fn confirmed_text(action: &str, about: Option<About<'_>>) -> Option<String> {
         (_, Some(About::ApiKey { name, scopes, .. })) => {
             format!("create the API key {name:?} with the scopes {scopes}")
         }
+        (_, Some(About::TenantKey { tenant, name, scopes, .. })) => {
+            format!("create the API key {name:?} of the organization {tenant:?} with the scopes {scopes}")
+        }
         (_, Some(About::ConnectApp { app, scopes })) => {
             format!("let the app that calls itself {app:?} use the scopes {scopes}")
         }

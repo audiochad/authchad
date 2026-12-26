@@ -125,6 +125,24 @@ test("the script mails the details of a key or a consent", async () => {
   assert.deepEqual(seen["POST confirm/email"], { connect_app: { request: "r1", scopes: ["write"] } });
 });
 
+test("the script manages keys of a tenant and sends a CAPTCHA answer", async () => {
+  const seen = serve({
+    "POST confirm/email": { state: "a.b", minutes: 10 },
+    "POST tenants/acme/keys": { id: "k", secret: "team_x" },
+    "POST sign-in/email": { state: "a.b", minutes: 10 },
+    "POST recovery/email": {},
+  });
+  const ask = { name: "sync", scopes: ["read"], days: 1 };
+  await script.confirmTenantKey("acme", ask);
+  assert.deepEqual(seen["POST confirm/email"], { tenant_key: { tenant: "acme", name: "sync", scopes: ["read"], lifetime: 86400 } });
+  await script.newTenantKey("acme", ask);
+  assert.deepEqual(seen["POST tenants/acme/keys"], { name: "sync", scopes: ["read"], lifetime: 86400 });
+  await script.signInByEmail("jane@example.com", { captcha: "c" });
+  assert.deepEqual(seen["POST sign-in/email"], { address: "jane@example.com", captcha: "c" });
+  await script.recoverByEmail("jane@example.com", "c");
+  assert.deepEqual(seen["POST recovery/email"], { address: "jane@example.com", captcha: "c" });
+});
+
 test("the script warns before a link as the client does", () => {
   for (const [email, relay, address] of [["a@example.com", false, "A@example.com "], ["a@example.com", false, "b@example.com"], [null, false, "a@example.com"], ["x@privaterelay.appleid.com", true, "a@example.com"]]) {
     const ours = linkWarning({ provider: "apple", email, privateRelay: relay, link: "n" }, address);

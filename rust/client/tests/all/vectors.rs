@@ -106,14 +106,20 @@ fn check_mldsa44(v: &Value) {
 /// The actions of an API key and of consents (spec 04), with the cases where a careless client differs: whitespace that
 /// is not ASCII, and scopes above U+FFFF, whose UTF-16 order is not their UTF-8 order.
 fn actions() -> Value {
-    use auth_chad_core::proof::{api_key_action, consent_action, device_consent_action};
+    use auth_chad_core::proof::{api_key_action, consent_action, device_consent_action, tenant_key_action};
     let key = |name: &str, scopes: &[&str], lifetime| json!({ "name": name, "scopes": scopes, "lifetime": lifetime, "action": api_key_action(name, scopes, lifetime) });
+    let tenant = auth_chad_core::Tenant(seq(0x10));
+    let of_tenant = |name: &str, scopes: &[&str], lifetime| json!({ "tenant": tenant, "name": name, "scopes": scopes, "lifetime": lifetime, "action": tenant_key_action(tenant, name, scopes, lifetime) });
     let device = |code: &str, scopes: &[&str]| json!({ "user_code": code, "scopes": scopes, "action": device_consent_action(code, scopes) });
     json!({
         "api_key": [
             key(" deploy ", &["write", "read", "read"], 86400),
             key("\t\u{feff}deploy\u{a0}\r\n", &["read"], 172_800),
             key("deploy", &["\u{1f600}", "\u{ff61}", "a"], 604_800),
+        ],
+        "tenant_key": [
+            of_tenant(" deploy ", &["write", "read", "read"], 86400),
+            of_tenant("d\u{e9}ploy", &["\u{1f600}", "\u{ff61}"], 31_622_400),
         ],
         "consent": [{ "request": "r1", "scopes": ["write", "read"], "action": consent_action("r1", &["write", "read"]) }],
         "device_consent": [
