@@ -8,7 +8,7 @@ When you hand authentication to a managed service, you get a quick start, right 
 
 - **Design principles and a specification:** Clear rules for passkeys, sessions, recovery, devices, OAuth, organizations and end-to-end encryption. The [specification](../../spec/README.md) defines the contract so you can audit it or implement it in any language.
 - **Composable primitives:** Small building blocks ([passkeys](passkeys.md), [sessions](sessions.md), [recovery](recovery.md), [delegation](delegation.md), [organizations](organizations.md)) that fit together cleanly without forcing a rigid user model.
-- **A Rust reference implementation:** Ready-to-use crates (`auth-chad`) that plug directly into Axum, Loco, SQLite, PostgreSQL and SeaORM, plus a TypeScript browser client (`@auth-chad/client`). More languages are coming soon.
+- **A Rust reference implementation:** Ready-to-use crates (`auth-chad`) that plug directly into Axum, Loco, SQLite, PostgreSQL and SeaORM, plus a TypeScript browser client (`@auth-chad/client`) and a Python client for machines (`auth-chad-client`). More languages are coming soon.
 - **Working recipes:** Copy-and-adapt guides for common tasks, backed by Rust code that compiles in CI.
 
 :::tip[Built for humans and coding agents]

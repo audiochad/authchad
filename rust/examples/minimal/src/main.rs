@@ -158,7 +158,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         app = app
             .route("/js/{*path}", get(move |UrlPath(path): UrlPath<String>| async move { file(&root, &path).await }));
     }
-    let app = auth.layer(app).merge(auth.router());
+    let app = auth.layer(app).merge(auth.router()).merge(auth.oauth_router());
     axum::serve(tokio::net::TcpListener::bind(("127.0.0.1", port)).await?, app).await?;
     Ok(())
 }

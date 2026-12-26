@@ -47,6 +47,7 @@ RULES = (
          lines=r"^\s*pub trait \w|impl\b.*\bFromRequestParts\b"),
     Rule("new-crate", ("rust/**/Cargo.toml",), ("docs/guide/map.md",), added=True),
     Rule("js-client", ("js/client/src/**", "rust/adapters/axum/js/auth-chad.js"), ("docs/guide/js-client.md",)),
+    Rule("python-client", ("python/client/src/**",), ("python/client/README.md | docs/recipes/devices.md",)),
     Rule("loco", ("rust/loco/adapter/src/**",), ("docs/loco.md",)),
 )
 

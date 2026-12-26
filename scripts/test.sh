@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Runs every test: Rust, doctests, stores on SQLite and PostgreSQL, Loco, the TypeScript client, the browser flows,
-# clippy for the feature sets of applications, and the docs gate. Needs cargo-nextest, node, wasm-bindgen, chromium,
-# and docker for a throwaway PostgreSQL.
+# Runs every test: Rust, doctests, stores on SQLite and PostgreSQL, Loco, the TypeScript client, the Python client,
+# the browser flows, clippy for the feature sets of applications, and the docs gate. Needs cargo-nextest, node,
+# wasm-bindgen, uv, chromium, and docker for a throwaway PostgreSQL.
 # AUTH_CHAD_TEST_PG=<url> uses another disposable server, whose user may create databases. The logs are in
 # rust/target/test-logs.
 set -euo pipefail
@@ -43,6 +43,7 @@ js_build() { [ -d node_modules ] || npm ci && npm run build; }
 start build-rust rust cargo nextest run --no-run --workspace --all-features
 start build-loco rust/loco cargo nextest run --no-run --workspace
 start build-js js/client js_build
+start build-python python/client uv sync --locked
 start build-example rust cargo build -p example-minimal --target-dir target/example
 start docs-gate . python3 -m unittest discover -s scripts -p '*_test.py'
 start clippy-features . scripts/clippy-features.sh
@@ -55,6 +56,8 @@ start doctests rust cargo test --doc --workspace --all-features
 start loco-sqlite rust/loco env -u DATABASE_URL cargo nextest run --workspace
 start loco-postgres rust/loco env DATABASE_URL="$AUTH_CHAD_TEST_PG" DB_IDLE_MS=500 cargo nextest run --workspace
 start js js/client npm test
+start python python/client uv run --no-sync pytest
+start python-types python/client uv run --no-sync mypy
 start browser-axum rust node "$e2e"
 start browser-js rust node "$e2e" js
 start browser-links rust node "$e2e" links
