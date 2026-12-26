@@ -61,3 +61,32 @@ Here the requested scope distinguishes a user’s device from a machine. A reque
   application can show a fingerprint of its own.
 
 A user device acts as the user. A machine acts as itself (`Subject::Machine`). Neither is ever fresh.
+
+## A machine in Python
+
+The package `auth-chad-client` in `python/client` does the steps of the device: the request, the wait, the tokens and the proofs. It has no session, no passkey and no end-to-end encryption.
+
+Suppose a render agent runs on a Windows computer. Alice approves it once in her browser, and it then calls your API as itself.
+
+```python
+import httpx
+from auth_chad_client import DeviceClient
+from auth_chad_client.httpx import DeviceAuth, HttpxTransport
+
+http = httpx.Client()
+device = DeviceClient("https://api.example.com", HttpxTransport(http), store)  # `store` keeps the key: yours
+
+if not device.approved:
+    waiting = device.pending or device.request_device("render box 1", scope="machine")
+    print(f"Open {waiting.verification_uri} and enter {waiting.user_code}")
+    print(f"Check that the page shows {waiting.fingerprint}")
+    device.wait()
+
+jobs = http.get("https://api.example.com/api/jobs", auth=DeviceAuth(device, http))
+```
+
+The agent needs no password and no API key. After a restart it reads its key from `store` and asks nobody. When Alice revokes this computer, the next call that needs the server raises `DeviceRevoked`, and her other computers continue.
+
+- **The key:** `store` has the only credential. A plain file is a secret that can be copied: on Windows, encrypt it with DPAPI. The [README](../../python/client/README.md) has an example.
+- **The hook:** the agent asks for the scope `machine`, so `may_approve` must accept this scope, and `device_kind` must make it a machine.
+- **Other HTTP libraries:** `device.headers(method, url)` gives the two headers of one request. Do not follow redirects with them.

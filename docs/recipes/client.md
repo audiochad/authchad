@@ -2,7 +2,7 @@
 
 The Rust client calls the account API from a CLI or a browser. You provide the HTTP transport. The client signs requests with DPoP and renews its token. On a page served from the API’s own origin, it can use a session cookie. With end-to-end encryption enabled, it also seals and opens the identity key.
 
-Suppose Alice runs your CLI on a new laptop. The CLI shows a link and code, then waits while she approves the laptop in her browser. For a JavaScript page, see [the TypeScript client](../guide/js-client.md).
+Suppose Alice runs your CLI on a new laptop. The CLI shows a link and code, then waits while she approves the laptop in her browser. For a JavaScript page, see [the TypeScript client](../guide/js-client.md). For a machine in Python, see [the Python client](devices.md#a-machine-in-python).
 
 ```rust
 use auth_chad::client::{Client, Error, Http, Request, Response, Signup};

@@ -25,6 +25,7 @@ If you're integrating authchad for the first time, these four pages get you up a
 | Auth in a Loco or SeaORM app | [Loco and SeaORM](../loco.md) | `auth-chad-loco` or `sea-orm` |
 | Browser pages in TypeScript or JS | [Browser client](js-client.md) | `@auth-chad/client` |
 | A CLI or Rust/Wasm client | [Rust client](../recipes/client.md) | `client` |
+| A machine in Python | [CLIs and machines](../recipes/devices.md#a-machine-in-python) | `auth-chad-client` (Python) |
 | Require a signed-in user on a handler | [Protect a route](../recipes/protect-a-route.md) | `axum` |
 | Re-check a passkey before a risky action | [Sensitive actions](../recipes/sensitive-action.md) | `axum` |
 | Commit your own tables with auth changes | [Save your own rows](../recipes/own-tables.md) | `sqlite`, `postgres` |

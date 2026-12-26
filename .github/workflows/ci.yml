@@ -123,6 +123,26 @@ jobs:
       - run: cargo build -p example-minimal
       - run: CHROMIUM=google-chrome node examples/minimal/e2e/run.mjs js
 
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: cargo build -p example-minimal
+      - run: uv run --locked mypy
+        working-directory: python/client
+      - name: the oldest and a recent Python
+        run: |
+          uv run --locked --isolated --python 3.11 pytest
+          uv run --locked --isolated --python 3.13 pytest
+        working-directory: python/client
+
   vendor:
     runs-on: ubuntu-latest
     defaults:
