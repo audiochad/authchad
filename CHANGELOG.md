@@ -5,10 +5,38 @@ version (0.x) may change the API. The spec has its own draft number and profile 
 a git tag `vX.Y.Z`. Depend on a tag:
 
 ```toml
-auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.13.0", features = ["axum", "sqlite"] }
+auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.14.0", features = ["axum", "sqlite"] }
 ```
 
 ## Unreleased
+
+## 0.14.0 (2026-12-26)
+
+A breaking minor release before 1.0: new variants of public enums (`Subject::Tenant`, `Code::Captcha`,
+`Feature::TenantKeys`, `About::TenantKey`), the new field `Limits::tenant_key`, and `after_restore` and
+`after_restore_steps` of `Sql`, which now take the features of the database. A `match` on these enums needs the new
+variants. A database needs a migration only for API keys of tenants.
+
+- **API keys of a tenant, as an opt-in** ([decision 014](docs/decisions/014-tenant-keys-and-captcha.md),
+  [spec 13](spec/13-api-keys.md#keys-of-a-tenant), [recipe](docs/recipes/api-keys.md#keys-of-a-tenant)). Such a key acts
+  as the tenant (`Subject::Tenant`) and as no person, so it stays when the person who made it leaves. It lives at most
+  366 days (`Limits::tenant_key`) and has no renewal.
+  - `Auth::with_tenant_keys(ApiKeys)` turns them on, with a prefix of their own. They need the table features `tenants`
+    and `tenant_keys` (table `tenant_api_keys`). The extractor is `TenantKey`.
+  - The routes `GET` and `POST tenants/{name}/keys` and `DELETE tenants/{name}/keys/{id}`. `Hooks::may_manage_keys` says who
+    may use them (nobody by default), and `Hooks::commit_tenant_key` commits a new key with the application's rows.
+  - A new key needs the same approval as a key of a person. Its action is `tenant_key_action`; `confirm/email` takes
+    `tenant_key`, and the mail gets `About::TenantKey`.
+  - Removing a tenant deletes its keys. `auth-chad after-restore --with tenant_keys` ends them after a restore; the
+    SeaORM and Loco function finds the feature itself.
+  - TypeScript: `tenantKeys`, `newTenantKey`, `endTenantKey`, `confirmTenantKey` and `tenantKeyAction`.
+- **A CAPTCHA hook** ([spec 05](spec/05-signup.md#captcha), [recipe](docs/recipes/captcha.md)). `Hooks::captcha` decides
+  before a signup, a signup code, a sign-in link and a recovery link, and before any read about the address. `false`
+  answers `403 captcha_failed`. The default asks for nothing. The browser clients send the answer as `captcha`.
+- **A Python client for devices and machines**, `auth-chad-client` in `python/client`
+  ([recipe](docs/recipes/devices.md#a-machine-in-python)): approval in a browser, tokens from the device key, DPoP
+  headers for the application's own requests, and parts for `httpx.Client`. `client.json` has vectors of an Ed25519 device
+  key and of the action `tenant_key`.
 
 ## 0.13.0 (2026-12-23)
 

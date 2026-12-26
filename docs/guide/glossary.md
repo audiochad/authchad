@@ -20,11 +20,13 @@ If you're new here, start with [Core principles](principles.md) and [Primitives]
 | Term | Meaning | In the code |
 |---|---|---|
 | **Account deletion** | One commit that removes the library's rows of an account and the application's rows, after a fresh login and the typed identifier | `account::delete`, `commit_delete` |
-| **Action digest** | The name of an action with details: the kind (`api_key` or `connect_app`), `_`, and 32 hexadecimal digits of SHA-256 over the kind and the details. A proof of it approves these details only | `proof::action_for`, `api_key_action`, `consent_action`, `device_consent_action` |
+| **Action digest** | The name of an action with details: the kind (`api_key`, `tenant_key` or `connect_app`), `_`, and 32 hexadecimal digits of SHA-256 over the kind and the details. A proof of it approves these details only | `proof::action_for`, `api_key_action`, `tenant_key_action`, `consent_action`, `device_consent_action` |
 | **API key** | A secret for a program that can only send a header. Off by default and discouraged | `ApiKey` |
+| **API key of a tenant** | An API key that belongs to an organization and acts as it, not as a person. It stays when the person who made it leaves. Off by default | `TenantKey`, `Subject::Tenant` |
 | **Approval again** | A new device request of an approved user device, with a new encryption key; its approval replaces the device's envelope. It is no new device: the event is `device_approve_again`, and a new-device notice is wrong for it | `device::request_again`, `again` |
 | **Approval without a passkey** | An emailed proof or a provider proof that approves one new API key or one consent with write scopes, for a person without a passkey, or a recent sign-in by the same methods. Off by default, for each method. An account with a passkey uses it | `approve_access`, `Approval`, `owner::approving` |
 | **Binding** | How a client's session is bound: `cookie`, the server's `HttpOnly` cookie, for a page on the server's origin; or `dpop`, a token and the client's session key, for another origin, a native application or a CLI | `binding` (TypeScript), `Binding` (Rust client) |
+| **CAPTCHA** | A check that a person, and not a bot, sends a request. The application has it from a service; the library only asks for the result | `Hooks::captcha`, `CaptchaFor` |
 | **Carry-over** | A session or a connected app of the login that the application had before, for which the application vouches. It works once for each old one, and the session ends when the old one would have | `with_carry_over`, `CheckedOldSession`, `OldGrant` |
 | **Ceremony** | A two-request step (start, finish) whose state travels in a sealed token | `ceremony_invalid` |
 | **Commit** | Storing a list of writes, all or nothing | `Store::commit` |

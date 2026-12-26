@@ -37,13 +37,14 @@ If you're integrating authchad for the first time, these four pages get you up a
 | Apple or Google sign-in (opt-in) | [Apple and Google sign-in](../recipes/provider-sign-in.md) | `axum`, `oidc-http` |
 | Password sign-in (opt-in, not recommended) | [Passwords](../recipes/passwords.md) | `axum`, `password` |
 | Check a corporate login alongside a passkey | [External identity check](../recipes/external-login.md) | `axum` |
+| A CAPTCHA before signup and account mail | [CAPTCHA](../recipes/captcha.md) | `axum` |
 | Configure recovery keys, owners or email | [Configure recovery](../recipes/recovery.md) | `axum` |
 | Account export and deletion | [Export or delete an account](../recipes/delete-account.md) | `axum` |
 | Keep old sessions during a migration | [Migrate existing logins](../recipes/carry-over.md) | `axum` |
 | Support staff viewing an account | [Support access](../recipes/view-as.md) | `axum` |
 | CLIs, native apps and machine keys | [Devices and CLIs](../recipes/devices.md) | `axum` |
 | OAuth and MCP connected apps | [OAuth and MCP](../recipes/connected-apps.md) | `axum` |
-| Static API keys (opt-in, discouraged) | [API keys](../recipes/api-keys.md) | `axum` |
+| Static API keys, of a person or a tenant (opt-in, discouraged) | [API keys](../recipes/api-keys.md) | `axum` |
 | End-to-end encryption for user data | [End-to-end encryption](../recipes/e2ee.md) | `e2ee` |
 | Multi-tenant organizations | [Organizations](../recipes/tenants.md) | `axum` |
 | Multiple processes behind a load balancer | [Load balancing](../recipes/load-balancer.md) | `axum` |

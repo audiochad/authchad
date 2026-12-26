@@ -72,7 +72,7 @@ Dependencies run from the adapters down to the flows and formats. You can test a
 | `auth-chad-place` | flow | The location of a tenant's or user's data |
 | `auth-chad-recovery` | flow | Recovery key, tenant owners, email |
 | `auth-chad-device` | flow | Device login (RFC 8628) and machine keys |
-| `auth-chad-api-key` | flow | API keys (optional, discouraged) |
+| `auth-chad-api-key` | flow | API keys of people and of tenants (optional, discouraged) |
 | `auth-chad-oidc` | flow | Identity proof from another provider, sign-in with it, its keys and its notifications; the special rules of Apple (`apple`) |
 | `auth-chad-provider` | flow | OAuth for first-party and connected apps |
 | `auth-chad-account` | flow | The account as a whole: deletion, export, disable and enable |
@@ -108,7 +108,7 @@ Dependencies run from the adapters down to the flows and formats. You can test a
 ## Features of the `auth-chad` crate
 
 ```toml
-auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.13.0", features = ["axum", "postgres"] }
+auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.14.0", features = ["axum", "postgres"] }
 ```
 
 | Feature | Adds |

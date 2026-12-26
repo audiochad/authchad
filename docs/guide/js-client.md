@@ -13,16 +13,16 @@ If your app uses [end-to-end encryption](#end-to-end-encryption), import `@auth-
 Install the package from GitHub. Each release has the built tarball as an asset (`auth-chad-client-<version>.tgz`):
 
 ```sh
-bun add https://github.com/audiochad/authchad/releases/download/v0.13.0/auth-chad-client-0.13.0.tgz
+bun add https://github.com/audiochad/authchad/releases/download/v0.14.0/auth-chad-client-0.14.0.tgz
 ```
 
 To build it from a release tag instead:
 
 ```sh
-git clone --depth 1 --branch v0.13.0 https://github.com/audiochad/authchad
+git clone --depth 1 --branch v0.14.0 https://github.com/audiochad/authchad
 cd auth-chad/js/client
-npm ci && npm run build && npm pack        # writes auth-chad-client-0.13.0.tgz
-cd /path/to/app && npm install /path/to/auth-chad-client-0.13.0.tgz
+npm ci && npm run build && npm pack        # writes auth-chad-client-0.14.0.tgz
+cd /path/to/app && npm install /path/to/auth-chad-client-0.14.0.tgz
 ```
 
 The build needs Node 22 or later, the Rust toolchain of `rust/rust-toolchain.toml` with the `wasm32-unknown-unknown`
@@ -157,6 +157,8 @@ await auth.logout();
 | Invites | `invites()`, `createInvite({ identifier?, data? })`, `checkInvite(token)`, `cancelInvite(id)` |
 | The account | `deleteAccount(confirm, app?, proof?)`, `exportAccount()`, `events()` |
 | Connected apps, API keys | `apps()`, `endApp(id)`, `apiKeys()`, `newApiKey({ name, scopes, days }, proof?)`, `endApiKey(id)` |
+| API keys of a tenant | `tenantKeys(tenant)`, `newTenantKey(tenant, { name, scopes, days }, proof?)`, `endTenantKey(tenant, id)`. Without a passkey: `confirmTenantKey(tenant, ask)`, or `tenantKeyAction(tenantId, ask)` for `confirmWithProvider` |
+| A CAPTCHA of the application | `captcha` in `signup`, `signUpWithPassword` and `signInByEmail`, and the second argument of `signupCodeStart` and `recoverByEmail`. A refusal is `captcha_failed`: get a new answer from the widget |
 | View as a user (cookie) | `viewAs(user)`, `endView()` |
 | Any other account route | `call(method, path, body?, headers?)`, `publicCall(method, path, body?)` |
 

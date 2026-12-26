@@ -39,6 +39,7 @@ export const groups = {
     ['recipes/provider-sign-in', 'Apple and Google sign-in', 'Let a linked provider sign someone in when you opt in.'],
     ['recipes/passwords', 'Passwords', 'Let people sign in with a password when you must, and move old hashes in.'],
     ['recipes/totp', 'TOTP after a password', 'Ask for a code of an authenticator app after the password, and move old secrets in.'],
+    ['recipes/captcha', 'CAPTCHA', 'Check for a person before a signup or an account mail.'],
     ['recipes/recovery', 'Configure recovery', 'Choose which recovery methods your app accepts.'],
     ['recipes/delete-account', 'Export or delete an account', 'Bundle your own app data into export and deletion.'],
     ['recipes/carry-over', 'Migrate existing logins', 'Move users off an old auth system without kicking them out.'],

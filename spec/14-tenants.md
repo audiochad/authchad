@@ -36,7 +36,8 @@ A session, token, device, grant or API key in a tenant needs an active membershi
 1. when it is made: the commit has a precondition on the membership row;
 2. with each request: a membership that is gone or suspended refuses the request, also if a row was left behind.
 
-Machines act as themselves ([07](07-devices.md)), so rule 2 does not apply to them.
+Machines act as themselves ([07](07-devices.md)), so rule 2 does not apply to them. An API key of the tenant itself
+([13](13-api-keys.md#keys-of-a-tenant)) has no user, so neither rule applies to it: it needs that the tenant exists.
 
 ## Entering
 
@@ -74,9 +75,9 @@ in its own tenant, at any path.
 |---|---|
 | Suspend | Sessions with their tokens, the user's devices with their tokens, connected-app grants and their codes, API keys |
 | End | The same, and the membership row |
-| Remove the tenant | The same for each member, the invites of the tenant, and the tenant row |
+| Remove the tenant | The same for each member, the invites and the API keys of the tenant, and the tenant row |
 
-Resuming a membership opens nothing: the user enters again. While the carry-over of an old login is on, Suspend and End also
+Suspend and End leave the API keys of the tenant, also those that the person made. Resuming a membership opens nothing: the user enters again. While the carry-over of an old login is on, Suspend and End also
 close the account in the tenant for old logins ([21](21-carry-over.md#marks)).
 
 ## Invites
@@ -104,5 +105,5 @@ An application names the tenant of a request in one way, set when it starts:
   Browsers limit the number of cookies of a host: keep the open tenants of a person below 20†.
 
 Accounts, sessions, recovery, invites and members are managed at the login origin with the root session. The
-application decides who may manage members, often from its own columns. The commit then has a precondition on the
+application decides who may manage members, and who may manage the API keys of the tenant, often from its own columns. The commit then has a precondition on the
 manager's own membership row, so a manager who is suspended meanwhile cannot finish.

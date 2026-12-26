@@ -96,6 +96,8 @@ an account exists MUST have the same code, the same shape and comparable work.
 | Connected-app refresh token | 90 days idle, one use |
 | Invite | 7 days |
 | Device code | 15 minutes |
+| API key of a person | 90 days |
+| API key of a tenant | 366 days |
 | Fresh login | 15 minutes |
 
 An application MAY set shorter values. It cannot set longer ones.

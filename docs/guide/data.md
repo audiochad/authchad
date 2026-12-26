@@ -72,7 +72,7 @@ The database stores public keys and hashes of tokens, invitations and codes. A c
 | `used` | A single-use mark | The hash of a used challenge or proof |
 | `limits` | One counted call for a rate limit | Expires after one minute |
 | `leases` | The process that currently owns a piece of work | Prevents two processes from sending the same mail |
-| `features` | An optional group of tables that this database has | `tenants`, `places`, `passwords`, `totp` |
+| `features` | An optional group of tables that this database has | `tenants`, `places`, `passwords`, `totp`, `tenant_keys` |
 
 ### Optional features
 
@@ -83,6 +83,7 @@ The database stores public keys and hashes of tokens, invitations and codes. A c
 | `places` | `places` | The location of a tenant's or user's data |
 | `passwords` | `passwords` | The password of an account: scheme (`argon2id`, or `imported-argon2` until its first sign-in), the PHC string, the name of the pepper, created and changed. See [Passwords](../recipes/passwords.md) |
 | `totp` | `totp` | The TOTP of an account with a password: the secret, encrypted with a key from the master key, its nonce and the name of the key, the last accepted step, and the times of the enrolment and the confirmation (none while pending). See [TOTP](../recipes/totp.md) |
+| `tenant_api_keys` | `tenant_keys` | An API key of a tenant: hash, ID, tenant, name, scopes, expiry (at most 366 days), last use, and who made it, for the log only. Expired rows go when the tenant gets its next key. See [Keys of a tenant](../recipes/api-keys.md#keys-of-a-tenant) |
 
 Run `auth-chad schema sqlite --with tenants` to print the SQL.
 

@@ -42,7 +42,8 @@ struct Site {
     app: App,
 }
 
-fn site() -> Site {
+/// `email`: with email identity and its open signup. An account with a typed identifier needs a site without it.
+fn site(email: bool) -> Site {
     let config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap();
     let links = EmailLinks { new_accounts: true, ..EmailLinks::default() };
     let mut config = config.with_email_links(links).with_email_recovery();
@@ -55,10 +56,9 @@ fn site() -> Site {
         .unwrap()
         .with_hooks(app.clone())
         .with_sources(FakeClock::default(), SeqDraws::default())
-        .with_open_signup(OpenSignup::default())
-        .unwrap()
         .without_addresses()
         .with_limit(None);
+    let auth = if email { auth.with_open_signup(OpenSignup::default()).unwrap() } else { auth };
     Site { router: Arc::new(auth).router(), store, app }
 }
 
@@ -87,11 +87,11 @@ async fn a_request_without_the_right_answer_does_nothing() {
         (
             "/auth/signup/password",
             CaptchaFor::PasswordSignup,
-            json!({ "display_name": "Jane", "password": "correct horse battery staple" }),
+            json!({ "identifier": "jane", "display_name": "Jane", "password": "correct horse battery staple" }),
         ),
     ];
     for (path, request, mut body) in cases {
-        let s = site();
+        let s = site(request != CaptchaFor::PasswordSignup);
         for answer in [None, Some("wrong")] {
             body["captcha"] = json!(answer);
             let (status, refused) = s.post(path, &body).await;

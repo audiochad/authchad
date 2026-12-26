@@ -73,6 +73,7 @@ given, and records each in `<prefix>features` with its level. It never removes a
 | `places` | `places` | A separate directory ([15](15-places.md)) |
 | `passwords` | `passwords` | Sign-in with a password ([22](22-passwords.md#storage)) |
 | `totp` | `totp` | A TOTP code after a password ([23](23-totp.md#storage)) |
+| `tenant_keys` | `tenant_api_keys` | API keys of a tenant ([13](13-api-keys.md#keys-of-a-tenant)). Needs `tenants` too |
 
 A server that is configured for a feature MUST refuse to start when the database does not have its tables. Columns
 named `tenant` in core tables exist in every database: without tenants they hold the root tenant.
@@ -105,7 +106,8 @@ A limit that counts an email address counts it without a `+tag` in the local par
 
 Expired rows (tokens, challenges, invites, single-use marks, limits and leases) are removed in small batches, by
 background work that runs every few seconds. Audit events and client addresses have separate
-retention times that the application sets.
+retention times that the application sets. This background work reads the core tables only, because a database can lack the
+tables of a feature. An expired API key of a tenant is refused, and deleted when the tenant gets its next key.
 
 An expired access token of a session stays until the session expires or ends, because it can still renew the session
 ([04](04-sessions.md#key-bound-sessions)). A session that expires is removed with all its tokens. A flow that ends a session

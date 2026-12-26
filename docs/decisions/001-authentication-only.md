@@ -29,7 +29,7 @@ a password, 2026-12-23).
 | OAuth implicit and password grants, PKCE `plain` | Replaced by RFC 9700 |
 | SAML | XML signatures are a large attack surface |
 | Algorithm negotiation, `alg: none` | Downgrade attacks |
-| API keys without an end, or that act as the user | A device key does the same without a copyable secret |
+| API keys without an end, or that act as the user | A device key does the same without a copyable secret. A key that acts as a tenant, with an end, is an opt-in of [014](014-tenant-keys-and-captcha.md) |
 | A compatibility mode | Every mode is a weaker way in |
 
 ## Not now

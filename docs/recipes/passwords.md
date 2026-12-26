@@ -8,7 +8,7 @@ Passwords need two switches. The crate feature `password` compiles the code and 
 `unicode-normalization`; the bundle `axum` does not include it. The setting in `Config` turns the routes on:
 
 ```toml
-auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.13.0", features = ["axum", "sqlite", "password"] }
+auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.14.0", features = ["axum", "sqlite", "password"] }
 ```
 
 ```rust

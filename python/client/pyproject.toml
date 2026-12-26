@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "auth-chad-client"
-version = "0.13.0"
+version = "0.14.0"
 description = "The device-key client of authchad: a machine that a person approves once in a browser"
 readme = "README.md"
 license = "MIT"
