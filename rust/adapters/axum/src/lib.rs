@@ -225,7 +225,8 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
         async move { Ok(store.commit(writes).await?) }
     }
 
-    /// May this user create and cancel invites of this tenant? [`Tenant::ROOT`] is the realm.
+    /// May this user create and cancel invites of this tenant? [`Tenant::ROOT`] is the realm. A suspended member of the tenant
+    /// is refused before this.
     fn may_invite(&self, _store: &S, _who: &Authenticated, _tenant: Tenant) -> impl Future<Output = bool> + Send {
         std::future::ready(false)
     }
@@ -236,7 +237,7 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
     }
 
     /// May this user list, add, suspend and remove the members of this tenant? Read your own columns of the
-    /// memberships table to decide, for example a role.
+    /// memberships table to decide, for example a role. A suspended member is refused before this.
     fn may_manage(&self, _store: &S, _who: &Authenticated, _tenant: Tenant) -> impl Future<Output = bool> + Send {
         std::future::ready(false)
     }

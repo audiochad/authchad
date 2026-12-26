@@ -1,9 +1,8 @@
 use std::sync::Arc;
 
 use auth_chad_api_key::{self as api_key, Created, Request};
-use auth_chad_core::row::Field as _;
-use auth_chad_core::rows::{MemberState, Membership, TenantRow};
-use auth_chad_core::{Code, KeyId, Reader as _, Store, Tenant, UnixTime, UserId, Write};
+use auth_chad_core::rows::TenantRow;
+use auth_chad_core::{Code, KeyId, Store, Tenant, UnixTime, UserId, Write};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get};
@@ -12,7 +11,7 @@ use serde::Serialize;
 
 use crate::api_key::{Body, approval, sorted};
 use crate::extract::{Caller, InPerson, Seen};
-use crate::tenant::{named, root};
+use crate::tenant::{guard, named, root};
 use crate::{By, Hooks, NewKey, Parts, Refusal, Refused, Service};
 
 type St<A> = State<Arc<A>>;
@@ -24,9 +23,8 @@ pub(crate) fn routes<A: Service>(router: Router<Arc<A>>) -> Router<Arc<A>> {
         .route("/tenants/{name}/keys/{id}", delete(revoke::<A>))
 }
 
-/// The tenant, for a person who may manage its keys, and the guard of the person's own membership: the decision of the hook
-/// can depend on it. For anyone else there is no such tenant. A suspended member is one of them, whatever the hook says: the
-/// root session of a suspended member stays open, and a key would outlive the suspension.
+/// The tenant, for a person who may manage its keys, and the [`guard`] of the person's own membership. For anyone else there
+/// is no such tenant.
 pub(crate) async fn manager<A: Service>(
     p: &Parts<'_, A>,
     who: &InPerson,
@@ -35,12 +33,7 @@ pub(crate) async fn manager<A: Service>(
 ) -> Result<(UserId, TenantRow, Option<Write>)> {
     let user = root(who)?;
     let t = named(p, name).await?;
-    // The guard is read first: a change after it, also during the hook, stops the commit.
-    let member = p.store.get::<Membership>(&[t.id.store(), user.store()]).await?;
-    if member.as_ref().is_some_and(|m| m.row.state != MemberState::Active) {
-        return Err(Refused(Code::NotFound));
-    }
-    let guard = member.map(|m| m.require());
+    let guard = guard(p, t.id, user).await?;
     if !p.hooks.may_manage_keys(p.store, &who.0, t.id, scopes).await {
         return Err(Refused(Code::NotFound));
     }

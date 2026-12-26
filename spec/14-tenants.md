@@ -106,4 +106,6 @@ An application names the tenant of a request in one way, set when it starts:
 
 Accounts, sessions, recovery, invites and members are managed at the login origin with the root session. The
 application decides who may manage members, and who may manage the API keys of the tenant, often from its own columns. The commit then has a precondition on the
-manager's own membership row, so a manager who is suspended meanwhile cannot finish.
+manager's own membership row as it was before the decision, so a manager who is suspended meanwhile cannot finish. A
+suspended member MUST be refused (`not_found`) before the application decides: the root session of that person stays open,
+and they could else end their own suspension.

@@ -5,10 +5,19 @@ version (0.x) may change the API. The spec has its own draft number and profile 
 a git tag `vX.Y.Z`. Depend on a tag:
 
 ```toml
-auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.14.0", features = ["axum", "sqlite"] }
+auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.14.1", features = ["axum", "sqlite"] }
 ```
 
 ## Unreleased
+
+## 0.14.1 (2026-12-26)
+
+- **Security: a suspended member can no longer manage the tenant.** The routes for members and invites of a tenant asked
+  `Hooks::may_manage` and `Hooks::may_invite` also for a suspended member, whose root session stays open. With a hook that
+  reads a role but not the state, as the tenants recipe showed, a suspended manager could end their own suspension. The
+  library now refuses a suspended member (`not_found`) before the hook ([spec 14](spec/14-tenants.md#requests)). The guard of
+  the manager's membership is read before the hook too, so a change during the hook stops the commit. Versions 0.14.0 and
+  before: update, or check in both hooks that the membership is active.
 
 ## 0.14.0 (2026-12-26)
 
