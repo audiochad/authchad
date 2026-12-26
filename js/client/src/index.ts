@@ -7,6 +7,7 @@ export {
   deviceConsentAction,
   linkWarning,
   proofHeaders,
+  tenantKeyAction,
   type ActionProof,
   type Binding,
   type ClientConfig,

@@ -3,11 +3,11 @@ use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 
-use auth_chad_api_key::{self as api_key, ApiKeys};
+use auth_chad_api_key as api_key;
 use auth_chad_core::store::CommitError;
 use auth_chad_core::{
-    ActionProof, Authenticated, Code, Ctx, Draws, EmailProof, Error, Fresh, Level, Once, PasswordProof, ProviderProof,
-    Store, Subject, Tenant, UnixTime, UserId, Write, shared,
+    ActionProof, Authenticated, Code, Ctx, Decision, EmailProof, Error, Fresh, Level, Once, PasswordProof,
+    ProviderProof, Store, Subject, Tenant, UnixTime, UserId, Write, shared,
 };
 use auth_chad_dpop::{Proof, Target};
 use auth_chad_email::Checked;
@@ -346,7 +346,22 @@ impl Caller {
             return Err(Refused(Code::Unauthenticated));
         }
         let who = self.who()?;
-        if matches!(who.level(), Level::ApiKey(_)) { Ok(who) } else { Err(Refused(Code::Forbidden)) }
+        match (who.level(), who.subject()) {
+            (Level::ApiKey(_), Subject::User(_)) => Ok(who),
+            _ => Err(Refused(Code::Forbidden)),
+        }
+    }
+
+    /// Whoever has an API key of a tenant. No person, and not the application's own program.
+    pub fn tenant_key(&self) -> Result<&Authenticated, Refused> {
+        if self.via != Via::Bearer {
+            return Err(Refused(Code::Unauthenticated));
+        }
+        let who = self.who()?;
+        match (who.level(), who.subject()) {
+            (Level::ApiKey(_), Subject::Tenant(_)) => Ok(who),
+            _ => Err(Refused(Code::Forbidden)),
+        }
     }
 
     /// The time of the request, for checks of the application.
@@ -413,7 +428,11 @@ async fn caller<A: Service>(auth: &Arc<A>, parts: &Parts, here: Result<&Here, Re
             } else if let Some(token) = text.strip_prefix("Bearer ") {
                 found.via = Via::Bearer;
                 found.who = if let Some(keys) = p.api_keys.filter(|keys| keys.is_key(token)) {
-                    by_api_key(p.store, &ctx, &mut p.draws(), keys, token).await
+                    let decided = api_key::authenticate(&ctx, p.store, &mut p.draws(), keys, token).await;
+                    by_api_key(p.store, decided).await
+                } else if let Some(keys) = p.tenant_keys.filter(|keys| keys.is_key(token)) {
+                    let decided = api_key::tenant::authenticate(&ctx, p.store, &mut p.draws(), keys, token).await;
+                    by_api_key(p.store, decided).await
                 } else {
                     let who = session::authenticate_bearer(&ctx, p.store, token, &p.paths.audience).await;
                     who.map_err(Refused::from)
@@ -541,12 +560,9 @@ async fn by_cookie(store: &impl Store, ctx: &Ctx<'_>, value: &str) -> Result<Aut
 
 async fn by_api_key(
     store: &impl Store,
-    ctx: &Ctx<'_>,
-    draws: &mut impl Draws,
-    keys: &ApiKeys,
-    secret: &str,
+    decided: Result<Decision<Authenticated>, Error>,
 ) -> Result<Authenticated, Refused> {
-    let decided = api_key::authenticate(ctx, store, draws, keys, secret).await?;
+    let decided = decided?;
     if !decided.writes.is_empty() {
         // Another request can record the use at the same time.
         store.commit(decided.writes).await.ok();
@@ -771,7 +787,7 @@ impl ApiKey {
     pub const fn user(&self) -> Result<UserId, Error> {
         match self.0.subject() {
             Subject::User(user) => Ok(user),
-            Subject::Machine(_) => Err(Error(Code::Forbidden)),
+            Subject::Machine(_) | Subject::Tenant(_) => Err(Error(Code::Forbidden)),
         }
     }
 }
@@ -781,6 +797,27 @@ impl<S: Sync> FromRequestParts<S> for ApiKey {
 
     fn from_request_parts(parts: &mut Parts, _: &S) -> impl Future<Output = Result<Self, RefusedApp>> + Send {
         let found = Caller::of(parts).and_then(|c| c.api_key().cloned().map(Self));
+        std::future::ready(found.map_err(|refused| RefusedApp { refused, audience: "".into() }))
+    }
+}
+
+/// A request with an API key of a tenant (spec 13). Check its scopes. No person is behind it, so nothing that needs a user works
+/// with it, and [`ApiKey`] refuses it. On a path or a host of another tenant it is `unauthenticated`.
+#[derive(Clone, Debug)]
+pub struct TenantKey(pub Authenticated);
+
+impl TenantKey {
+    /// The tenant that owns the key: the key names it, also when the request does not.
+    pub const fn tenant(&self) -> Tenant {
+        self.0.tenant()
+    }
+}
+
+impl<S: Sync> FromRequestParts<S> for TenantKey {
+    type Rejection = RefusedApp;
+
+    fn from_request_parts(parts: &mut Parts, _: &S) -> impl Future<Output = Result<Self, RefusedApp>> + Send {
+        let found = Caller::of(parts).and_then(|c| c.tenant_key().cloned().map(Self));
         std::future::ready(found.map_err(|refused| RefusedApp { refused, audience: "".into() }))
     }
 }

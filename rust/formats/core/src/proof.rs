@@ -10,6 +10,8 @@ pub enum Subject {
     User(UserId),
     /// A machine. It acts as itself.
     Machine(DeviceId),
+    /// A program with an API key of the tenant (spec 13). No person is behind it.
+    Tenant(Tenant),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -429,6 +431,13 @@ pub fn api_key_action(name: &str, scopes: &[&str], lifetime: u64) -> String {
     action_for("api_key", &[name.trim_ascii(), &scope_list(scopes), &alloc::format!("{lifetime}")])
 }
 
+/// The action of a new API key of a tenant (spec 04): as [`api_key_action`], after the ID of the tenant. So no proof for a
+/// key of a person, or of another tenant, makes it.
+pub fn tenant_key_action(tenant: Tenant, name: &str, scopes: &[&str], lifetime: u64) -> String {
+    let (tenant, lifetime) = (alloc::format!("{tenant}"), alloc::format!("{lifetime}"));
+    action_for("tenant_key", &[&tenant, name.trim_ascii(), &scope_list(scopes), &lifetime])
+}
+
 /// The action of a consent on the consent page (spec 04): its request ID and the [`scope_list`] of the granted scopes.
 pub fn consent_action(request: &str, scopes: &[&str]) -> String {
     action_for("connect_app", &[request, &scope_list(scopes)])
@@ -508,6 +517,20 @@ impl<'a> From<&'a PasswordProof> for ActionProof<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_of_a_tenant_has_its_own_action() {
+        let (a, b) = (Tenant([1; 16]), Tenant([2; 16]));
+        let own = tenant_key_action(a, " deploy ", &["write", "read", "read"], 3600);
+        assert_eq!(own, tenant_key_action(a, "deploy", &["read", "write"], 3600));
+        assert!(own.starts_with("tenant_key_") && own.len() <= 64);
+        assert_ne!(own, tenant_key_action(b, "deploy", &["read", "write"], 3600));
+        assert_ne!(own, tenant_key_action(a, "deploy", &["read", "write"], 3601));
+        assert_ne!(
+            own.strip_prefix("tenant_key_"),
+            api_key_action("deploy", &["read", "write"], 3600).strip_prefix("api_key_")
+        );
+    }
 
     #[test]
     fn actions_with_details_match_the_clients() {

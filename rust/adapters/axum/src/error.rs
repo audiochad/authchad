@@ -41,6 +41,7 @@ pub const fn status(code: Code) -> StatusCode {
         Code::Forbidden
         | Code::SignupClosed
         | Code::DomainRefused
+        | Code::Captcha
         | Code::OnHold
         | Code::PasskeyRequired
         | Code::Viewing

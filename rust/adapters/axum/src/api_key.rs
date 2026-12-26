@@ -20,11 +20,27 @@ pub(crate) fn routes<A: Service>(router: Router<Arc<A>>) -> Router<Arc<A>> {
 }
 
 #[derive(Deserialize)]
-struct Body {
-    name: String,
-    scopes: Vec<String>,
+pub(crate) struct Body {
+    pub(crate) name: String,
+    pub(crate) scopes: Vec<String>,
     /// Seconds.
-    lifetime: u64,
+    pub(crate) lifetime: u64,
+}
+
+/// A passkey use in the last 15 minutes, else a proof of the request, else the sign-in itself.
+pub(crate) async fn approval<'a>(caller: &'a Caller, who: &'a InPerson) -> Result<Approval<'a, SENSITIVE>> {
+    match caller.fresh::<SENSITIVE>() {
+        Ok(fresh) => Ok(fresh.into()),
+        Err(Refused(Code::StepUp)) => Ok(caller.action_proof().await?.map_or_else(|| (&who.0).into(), Into::into)),
+        Err(e) => Err(e),
+    }
+}
+
+pub(crate) fn sorted<'a>(scopes: &[&'a str]) -> Vec<&'a str> {
+    let mut sorted = scopes.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    sorted
 }
 
 async fn create<A: Service>(
@@ -34,11 +50,7 @@ async fn create<A: Service>(
     State(auth): St<A>,
     Json(b): Json<Body>,
 ) -> core::result::Result<(StatusCode, Json<Created>), Refusal> {
-    let approval: Approval<'_, SENSITIVE> = match caller.fresh::<SENSITIVE>() {
-        Ok(fresh) => fresh.into(),
-        Err(Refused(Code::StepUp)) => caller.action_proof().await?.map_or_else(|| (&who.0).into(), Into::into),
-        Err(e) => return Err(e.into()),
-    };
+    let approval = approval(&caller, &who).await?;
     let p = auth.auth();
     let keys = p.api_keys.ok_or(Code::NotFound)?;
     let scopes: Vec<&str> = b.scopes.iter().map(String::as_str).collect();
@@ -48,9 +60,7 @@ async fn create<A: Service>(
     let request = Request { name: &b.name, scopes: &scopes, lifetime: b.lifetime };
     let ctx = seen.ctx(&p, who.0.tenant());
     let made = api_key::create(&ctx, p.store, &mut p.draws(), keys, approval, request).await?;
-    let mut sorted = scopes.clone();
-    sorted.sort_unstable();
-    sorted.dedup();
+    let sorted = sorted(&scopes);
     let key = NewKey { id: made.out.id, name: b.name.trim_ascii(), scopes: &sorted, expires: made.out.expires };
     p.hooks.commit_api_key(p.store, By { who: &who.0, ip: ctx.ip }, &key, made.writes).await?;
     Ok((StatusCode::CREATED, Json(made.out)))

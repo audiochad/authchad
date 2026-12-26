@@ -490,6 +490,10 @@ impl auth_chad_axum::Hooks<MemStore> for Mails {
         }
         true
     }
+
+    async fn captcha(&self, check: auth_chad_axum::Captcha<'_>) -> bool {
+        check.answer != Some("wrong")
+    }
 }
 
 #[tokio::test]
@@ -503,7 +507,10 @@ async fn a_native_client_signs_in_with_a_mailed_code_and_confirms_an_action() {
     let auth = Arc::new(auth);
     let key = SigningKey::ed25519(&[7; 32]);
     let mut client = Client::new(Local(auth.router()), clock, SeqDraws::default(), ISSUER, NAMESPACE, key);
-    let sent = client.sign_in_by_email("jane@example.com").await.unwrap();
+    client.set_captcha("wrong");
+    let refused = client.sign_in_by_email("jane@example.com").await.err();
+    assert!(matches!(refused, Some(Error::Refused { status: 403, code, .. }) if code == "captcha_failed"));
+    let sent = client.sign_in_by_email("jane@example.com").await.expect("an answer goes with one request");
     for _ in 0..20 {
         tokio::task::yield_now().await;
     }

@@ -82,6 +82,8 @@ application turned on `approve_access` for its method, and only for an action th
 - The name is `<kind>_` and the first 32 hexadecimal digits of SHA-256 of `<kind>` and each detail, each after a line feed.
 - An API key: the kind `api_key`, and the name without ASCII whitespace at both ends, the scope list, and the lifetime in
   seconds as a decimal number.
+- An API key of a tenant ([13](13-api-keys.md#keys-of-a-tenant)): the kind `tenant_key`, and the ID of the tenant in
+  base64url, then the details of an API key.
 - A consent: the kind `connect_app`, and the request ID or the user code in its canonical form, and the scope list of the
   granted scopes.
 - ASCII whitespace is space, tab, line feed, form feed and carriage return. Other whitespace, such as U+00A0 or U+FEFF, is a

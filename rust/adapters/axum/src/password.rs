@@ -29,7 +29,7 @@ use crate::extract::{Action, Confirmed, InPerson, MaybeProof, Public, Seen, cook
 use crate::place::{PlaceBy, new_place};
 use crate::routes::{SENSITIVE, forget, opened, opened_device, page};
 use crate::tenant::{Here, signup_tenant};
-use crate::{DECISIONS, Hooks, OsDraws, Parts, Refusal, Refused, Service, committed};
+use crate::{CaptchaFor, DECISIONS, Hooks, OsDraws, Parts, Refusal, Refused, Service, committed};
 
 type St<A> = State<Arc<A>>;
 type Result<T> = core::result::Result<T, Refused>;
@@ -258,6 +258,9 @@ struct SignupBody {
     /// The application's own data, for [`Hooks::commit_signup`].
     #[serde(default)]
     app: serde_json::Value,
+    /// For [`Hooks::captcha`].
+    #[serde(default)]
+    captcha: Option<String>,
 }
 
 /// A new password: long enough, and allowed by [`Hooks::password_allowed`] (`weak_password`).
@@ -288,6 +291,7 @@ async fn signup<A: Service>(
     let hasher = on(&p)?;
     auth_chad_password::client(ip.as_deref())?;
     let bind = page(&p, &headers, &proof)?;
+    p.captcha(CaptchaFor::PasswordSignup, b.captcha.as_deref(), ip.as_deref(), &headers).await?;
     if !p.hooks.valid_names(b.identifier.as_deref(), &b.display_name) {
         return Err(Code::InvalidRequest.into());
     }

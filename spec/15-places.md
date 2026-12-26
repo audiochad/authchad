@@ -48,4 +48,4 @@ commit too. The work is in the outbox ([02](02-flows.md)) and runs at least once
 
 A separate directory has no transaction across users and data, no foreign keys to users, and no consistent backup of
 both. The application keeps names that it shows in its own data. A restored directory has sessions that ended since the
-copy: after a restore, end all sessions, tokens and API keys.
+copy: after a restore, end all sessions, tokens and API keys, also the keys of tenants.

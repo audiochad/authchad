@@ -67,6 +67,8 @@ export interface SignupAsk {
   tenant?: string;
   /** The application's own data, for its signup hook. */
   app?: unknown;
+  /** The answer of the application's CAPTCHA, if it has one. */
+  captcha?: string;
 }
 
 export interface SignedUp {
@@ -213,6 +215,11 @@ const sortedScopes = (scopes: string[]) => [...new Set(scopes)].sort(utf8Order).
 /** The action that a person without a passkey confirms for a new API key. */
 export function apiKeyAction(ask: { name: string; scopes: string[]; days: number }): Promise<string> {
   return actionFor("api_key", [ask.name.replace(ASCII_EDGES, ""), sortedScopes(ask.scopes), String(ask.days * 86400)]);
+}
+
+/** The action that a person without a passkey confirms for a new API key of a tenant. `tenant` is its ID, not its name. */
+export function tenantKeyAction(tenant: string, ask: { name: string; scopes: string[]; days: number }): Promise<string> {
+  return actionFor("tenant_key", [tenant, ask.name.replace(ASCII_EDGES, ""), sortedScopes(ask.scopes), String(ask.days * 86400)]);
 }
 
 /** The action that a person without a passkey confirms for a consent with write scopes: `request` is the ID of the consent
@@ -641,7 +648,7 @@ export class AuthClient {
   /** Creates an account with a new passkey. Call it from a click. With the policy `recovery_key_required` (the
    * default), it makes a recovery key and returns its text: show it once. */
   async signup(ask: SignupAsk): Promise<SignedUp> {
-    const start = { display_name: ask.displayName, identifier: ask.identifier, invite: ask.invite, external: ask.external, tenant: ask.tenant };
+    const start = { display_name: ask.displayName, identifier: ask.identifier, invite: ask.invite, external: ask.external, tenant: ask.tenant, captcha: ask.captcha };
     const options = await this.publicCall<CreationOptions & { recovery_key?: boolean; namespace?: string }>("POST", "/signup/start", start);
     const made = await this.passkeys.create(options);
     const body: Json = { ceremony: options.ceremony, credential: made.credential, app: ask.app ?? null, tenant: ask.tenant };
@@ -803,9 +810,10 @@ export class AuthClient {
     return this.adopt(await this.publicCall<SessionBody>("POST", "/recovery/key/finish", { ceremony: options.ceremony, credential: made.credential, ...proof }));
   }
 
-  /** Asks for a recovery link by email. The answer is the same if there is no account. */
-  recoverByEmail(address: string): Promise<null> {
-    return this.publicCall("POST", "/recovery/email", { address });
+  /** Asks for a recovery link by email. The answer is the same if there is no account. `captcha` is the answer of the
+   * application's CAPTCHA, if it has one. */
+  recoverByEmail(address: string, captcha?: string): Promise<null> {
+    return this.publicCall("POST", "/recovery/email", { address, captcha });
   }
 
   /** Uses a recovery link's token: makes a new passkey. Call it from a click, not when the page opens: mail scanners
@@ -869,9 +877,10 @@ export class AuthClient {
     return (await this.call<{ identifier: string }>("POST", "/me/identifier", { state, code })).identifier;
   }
 
-  /** Open signup with email: sends a code to the address. */
-  signupCodeStart(address: string): Promise<CodeSent> {
-    return this.publicCall("POST", "/signup/code/start", { address });
+  /** Open signup with email: sends a code to the address. `captcha` is the answer of the application's CAPTCHA, if it has
+   * one. */
+  signupCodeStart(address: string, captcha?: string): Promise<CodeSent> {
+    return this.publicCall("POST", "/signup/code/start", { address, captcha });
   }
 
   /** Checks the code, and gives an invite for {@link signup}. */
@@ -884,8 +893,9 @@ export class AuthClient {
   /** Asks for a mail with a link and a code that sign in without a passkey, if the server has this. The answer is the
    * same for every address. Keep the `state`, for example in `localStorage`. `login` names a login at another provider
    * that waits here, if the person wants to link it; without it, a login that waits in the browser ends. In a native app,
-   * keep the `identity` of the answer for the sign-in. */
-  signInByEmail(address: string, login: LinkLogin = {}): Promise<CodeSent> {
+   * keep the `identity` of the answer for the sign-in. `captcha` is the answer of the application's CAPTCHA, if it has
+   * one. */
+  signInByEmail(address: string, login: LinkLogin & { captcha?: string } = {}): Promise<CodeSent> {
     return this.publicCall("POST", "/sign-in/email", { address, ...login });
   }
 
@@ -927,6 +937,11 @@ export class AuthClient {
   /** {@link confirmByEmail} for a new API key: the mail names the key and its scopes. Send the code to {@link newApiKey}. */
   confirmApiKey(ask: { name: string; scopes: string[]; days: number }): Promise<CodeSent> {
     return this.call("POST", "/confirm/email", { api_key: { name: ask.name, scopes: ask.scopes, lifetime: ask.days * 86400 } });
+  }
+
+  /** {@link confirmByEmail} for a new API key of the tenant with this name. Send the code to {@link newTenantKey}. */
+  confirmTenantKey(tenant: string, ask: { name: string; scopes: string[]; days: number }): Promise<CodeSent> {
+    return this.call("POST", "/confirm/email", { tenant_key: { tenant, name: ask.name, scopes: ask.scopes, lifetime: ask.days * 86400 } });
   }
 
   /** {@link confirmByEmail} for a consent with write scopes: the mail names the app and the granted `scopes`. Give the
@@ -1019,8 +1034,8 @@ export class AuthClient {
 
   /** A new account with a password, while the server lets new accounts choose one. A password that is too short, or
    * that the application refuses, is `weak_password`. */
-  async signUpWithPassword(ask: { identifier?: string; displayName: string; password: string; invite?: string; tenant?: string; app?: unknown }): Promise<Session> {
-    const body = { identifier: ask.identifier, display_name: ask.displayName, password: ask.password, invite: ask.invite, tenant: ask.tenant, app: ask.app ?? null };
+  async signUpWithPassword(ask: { identifier?: string; displayName: string; password: string; invite?: string; tenant?: string; app?: unknown; captcha?: string }): Promise<Session> {
+    const body = { identifier: ask.identifier, display_name: ask.displayName, password: ask.password, invite: ask.invite, tenant: ask.tenant, app: ask.app ?? null, captcha: ask.captcha };
     return this.adopt(await this.publicCall<SessionBody>("POST", "/signup/password", body));
   }
 
@@ -1178,6 +1193,22 @@ export class AuthClient {
 
   async endApiKey(id: string): Promise<void> {
     await this.call("DELETE", `/keys/${encodeURIComponent(id)}`);
+  }
+
+  /** The API keys of the tenant with this name, if the application has them and lets this person manage them. */
+  tenantKeys(tenant: string): Promise<Json[]> {
+    return this.call("GET", `/tenants/${encodeURIComponent(tenant)}/keys`);
+  }
+
+  /** Creates an API key of a tenant: it acts as the tenant, not as this person. Its secret is in the answer once. Needs a
+   * fresh login, or the `proof` of {@link tenantKeyAction} with the same details, if the application accepts it. */
+  newTenantKey(tenant: string, ask: { name: string; scopes: string[]; days: number }, proof?: ActionProof): Promise<Json> {
+    const body = { name: ask.name, scopes: ask.scopes, lifetime: ask.days * 86400 };
+    return this.call("POST", `/tenants/${encodeURIComponent(tenant)}/keys`, body, proofHeaders(proof));
+  }
+
+  async endTenantKey(tenant: string, id: string): Promise<void> {
+    await this.call("DELETE", `/tenants/${encodeURIComponent(tenant)}/keys/${encodeURIComponent(id)}`);
   }
 
   /** Sees the application as another user, for support, with `cookie`: the server sets a view cookie beside the

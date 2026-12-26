@@ -79,6 +79,8 @@ codes! {
     /// A new password is too short, or the application refused it, for example because it is in a list of breached
     /// passwords.
     WeakPassword => "weak_password",
+    /// The application refused the answer of the CAPTCHA, or there was none.
+    Captcha => "captcha_failed",
     /// The TOTP code is not right for the account, or its time step was used (spec 23). The sign-in state stays for a few
     /// more codes.
     WrongTotp => "wrong_totp",

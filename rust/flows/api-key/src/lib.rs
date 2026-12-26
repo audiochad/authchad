@@ -5,6 +5,8 @@
 
 extern crate alloc;
 
+pub mod tenant;
+
 use alloc::boxed::Box;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -60,6 +62,18 @@ impl ApiKeys {
         self.scopes.iter().map(AsRef::as_ref)
     }
 
+    /// Do both start their keys with the same prefix? Then nothing tells a key of one from a key of the other.
+    pub fn same_prefix(&self, other: &Self) -> bool {
+        self.prefix == other.prefix
+    }
+
+    fn secret(&self, draws: &mut impl Draws) -> String {
+        let mut secret = String::with_capacity(self.prefix.len() + SECRET_LEN);
+        secret.push_str(&self.prefix);
+        secret.push_str(&draws.token("api_key"));
+        secret
+    }
+
     fn offers(&self, scope: &str) -> bool {
         self.scopes().any(|s| s == scope)
     }
@@ -104,12 +118,16 @@ pub fn action(request: &Request<'_>) -> String {
 /// Checks a request as [`create`] does: the policy, the name, the lifetime and the offered scopes. Answers the scopes,
 /// sorted and without repeats.
 pub fn check<'a>(ctx: &Ctx<'_>, keys: &ApiKeys, request: &Request<'a>) -> Result<Vec<&'a str>, Error> {
+    checked(ctx, keys, request, ctx.config.limits.api_key)
+}
+
+fn checked<'a>(ctx: &Ctx<'_>, keys: &ApiKeys, request: &Request<'a>, longest: u64) -> Result<Vec<&'a str>, Error> {
     if ctx.config.policy.key_bound {
         return Err(Code::Forbidden.into());
     }
     let name = request.name.trim_ascii();
     let name_ok = !name.is_empty() && name.chars().count() <= MAX_NAME && !name.chars().any(char::is_control);
-    let lifetime_ok = (1..=ctx.config.limits.api_key).contains(&request.lifetime);
+    let lifetime_ok = (1..=longest).contains(&request.lifetime);
     if !name_ok || !lifetime_ok {
         return Err(Code::InvalidRequest.into());
     }
@@ -137,9 +155,7 @@ pub async fn create<'p, const S: u64>(
         Approval::Proof(proof) => (proof.user(), owner::approving(ctx, reader, proof, &action(&request)).await?),
         Approval::SignIn(who) => (who.in_person()?, owner::signed_in(ctx, reader, who).await?),
     };
-    let mut secret = String::with_capacity(keys.prefix.len() + SECRET_LEN);
-    secret.push_str(&keys.prefix);
-    secret.push_str(&draws.token("api_key"));
+    let secret = keys.secret(draws);
     let row = ApiKey {
         hash: token_hash(&secret),
         id: KeyId(draws.bytes("api_key_id")),

@@ -100,6 +100,8 @@ pub trait Mailer: Sync {
 pub enum About<'a> {
     /// A new API key: its name, its scopes with a space between them, and its lifetime in seconds.
     ApiKey { name: &'a str, scopes: &'a str, lifetime: u64 },
+    /// A new API key of the tenant with the name `tenant` (spec 13), with the details of [`About::ApiKey`].
+    TenantKey { tenant: &'a str, name: &'a str, scopes: &'a str, lifetime: u64 },
     /// A consent to the app with the name `app`, which the app chose, for these scopes with a space between them.
     ConnectApp { app: &'a str, scopes: &'a str },
 }
@@ -110,17 +112,18 @@ pub const MAX_SHOWN: usize = 100;
 pub const MAX_SCOPES: usize = 1000;
 
 impl<'a> About<'a> {
-    /// The kind of the action, the start of its name: `api_key` or `connect_app`.
+    /// The kind of the action, the start of its name: `api_key`, `tenant_key` or `connect_app`.
     pub const fn kind(&self) -> &'static str {
         match self {
             Self::ApiKey { .. } => "api_key",
+            Self::TenantKey { .. } => "tenant_key",
             Self::ConnectApp { .. } => "connect_app",
         }
     }
 
     /// Can a mail show these details? The scopes fit in [`MAX_SCOPES`] characters, without control or invisible ones.
     pub fn fits(&self) -> bool {
-        let (Self::ApiKey { scopes, .. } | Self::ConnectApp { scopes, .. }) = self;
+        let (Self::ApiKey { scopes, .. } | Self::TenantKey { scopes, .. } | Self::ConnectApp { scopes, .. }) = self;
         scopes.chars().count() <= MAX_SCOPES && !scopes.chars().any(|c| c.is_control() || invisible(c))
     }
 
@@ -130,6 +133,9 @@ impl<'a> About<'a> {
         match self {
             Self::ApiKey { name, scopes, lifetime } => {
                 format!("api_key\n{lifetime}\n{scopes}\n{}", shown(name))
+            }
+            Self::TenantKey { tenant, name, scopes, lifetime } => {
+                format!("tenant_key\n{lifetime}\n{scopes}\n{}\n{}", shown(tenant), shown(name))
             }
             Self::ConnectApp { app, scopes } => format!("connect_app\n{scopes}\n{}", shown(app)),
         }
@@ -141,6 +147,11 @@ impl<'a> About<'a> {
             "api_key" => {
                 let lifetime = parts.next()?.parse().ok()?;
                 Self::ApiKey { lifetime, scopes: parts.next()?, name: parts.next()? }
+            }
+            "tenant_key" => {
+                let lifetime = parts.next()?.parse().ok()?;
+                let (scopes, tenant) = (parts.next()?, parts.next()?);
+                Self::TenantKey { lifetime, scopes, tenant, name: parts.next()? }
             }
             "connect_app" => Self::ConnectApp { scopes: parts.next()?, app: parts.next()? },
             _ => return None,

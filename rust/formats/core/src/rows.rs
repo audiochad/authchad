@@ -451,6 +451,25 @@ table! {
     }
 }
 
+table! {
+    /// A secret of a tenant for a program (spec 13), with the optional table feature `tenant_keys`. It acts as the tenant,
+    /// so it lives on when the person who made it leaves.
+    TenantKey = "tenant_api_keys", unique(id), index(tenant) {
+        key { hash: [u8; 32] }
+        id: KeyId,
+        tenant: Tenant,
+        /// Who made it, for the log only: it gives no right, and the user can be gone.
+        created_by: UserId,
+        name: String,
+        /// Scopes with a space between them.
+        scope: String,
+        created: UnixTime,
+        expires: UnixTime,
+        last_used: Option<UnixTime>,
+        last_ip: Option<String>,
+    }
+}
+
 /// The tables that every database has.
 pub const CORE: &[&Table] = &[
     User::TABLE,
@@ -504,4 +523,5 @@ pub const TABLES: &[&Table] = &[
     Place::TABLE,
     Password::TABLE,
     Totp::TABLE,
+    TenantKey::TABLE,
 ];

@@ -38,7 +38,7 @@ stores no roles: the application adds its own columns to the memberships table.
 | Passkey | A person | The person |
 | Device key | A CLI, native app or machine | The device, and the user that approved it |
 | Session key (DPoP) | A browser or app | The session |
-| API key ([13](13-api-keys.md)) | Whoever has it | The scopes that its user gave it |
+| API key ([13](13-api-keys.md)) | Whoever has it | The scopes that its user, or its tenant, gave it |
 | External identity | A person at another provider | A claim. A login only where the application turns it on ([20](20-provider-sign-in.md)) |
 | Recovery method | A person | Permission to create a passkey |
 
@@ -48,7 +48,7 @@ A successful check gives an `Authenticated` value:
 
 | Field | Content |
 |---|---|
-| `subject` | User or device |
+| `subject` | User, device, or tenant (an API key of a tenant) |
 | `tenant` | Tenant |
 | `level` | `first_party`, `connected(client, scopes)` or `api_key(id, scopes)` |
 | `methods` | What was proved, for example passkey with user verification |

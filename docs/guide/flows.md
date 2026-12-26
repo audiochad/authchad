@@ -315,12 +315,22 @@ Not committing is a dry run. Your application decides who may call it: authchad 
 3. `Hooks::commit_api_key` commits the key, so that the application adds its activity row to the same transaction. The
    secret is in the answer once.
 
+A key of a tenant has the same steps at `POST tenants/{name}/keys`, with `api_key::tenant`. The route reads the person's
+membership, then asks `Hooks::may_manage_keys`, and the commit requires that membership unchanged. A request with the key
+gives `Subject::Tenant`: `authenticate` reads the key and the row of its tenant, and no user.
+
+## A CAPTCHA before a stranger's request
+
+`signup/start`, `signup/password`, `signup/code/start`, `sign-in/email` and `recovery/email` ask `Hooks::captcha` after
+the limit of calls and before any read about the address or the identifier. `false` answers `captcha_failed`. See the
+[recipe](../recipes/captcha.md).
+
 ## Approval without a passkey
 
 A person who signed in with an email link, another provider or a password has no passkey, so has no fresh login. With
 `EmailLinks::approve_access`, `ProviderSignIn::approve_access` or `PasswordSignIn::approve_access`, a proof without a passkey approves one new API key or one
 consent with write scopes ([spec 04](../../spec/04-sessions.md#approval-without-a-passkey)). The proof names an **action
-digest**: the kind, `api_key` or `connect_app`, and a hash of the details. A proof for other details, another request or
+digest**: the kind, `api_key`, `tenant_key` or `connect_app`, and a hash of the details. A proof for other details, another request or
 another scope set is `step_up_required`. An account that has a passkey uses it.
 
 ```mermaid
@@ -345,7 +355,7 @@ account without a passkey. A session in a tenant counts from its root session. `
 for as long as it counts. So a person who signs in by mail inside an OAuth flow gives the app write scopes without a
 second code.
 
-A new login at a linked provider works in the same way: the client computes the action digest (`apiKeyAction`,
+A new login at a linked provider works in the same way: the client computes the action digest (`apiKeyAction`, `tenantKeyAction`,
 `consentAction`, `deviceConsentAction`) and uses it as the action of `confirmWithProvider`. The rules of the digest
 (ASCII whitespace, UTF-8 order of scopes, the canonical user code) are in spec 04, and `client.json` has vectors for them.
 

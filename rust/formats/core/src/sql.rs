@@ -3,8 +3,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::row::{Row as _, Table};
-use crate::rows::{Session, TABLES, Token};
-use crate::schema::{Dialect, Prefix};
+use crate::rows::{CORE, Session, TABLES, Token};
+use crate::schema::{Dialect, Feature, Prefix};
 use crate::store::{Query, Write};
 
 struct Statements {
@@ -195,7 +195,8 @@ impl Sql {
                 window(&format!("\"session\" >= (SELECT {random})")),
             ),
         ]);
-        for table in TABLES.iter().filter(|t| t.name != Session::TABLE.name && t.name != Token::TABLE.name) {
+        // A database can be without the optional tables: the flow of such a table deletes its expired rows.
+        for table in CORE.iter().filter(|t| t.name != Session::TABLE.name && t.name != Token::TABLE.name) {
             if table.position("expires").is_none() {
                 continue;
             }
@@ -218,11 +219,13 @@ impl Sql {
     }
 
     /// The tables that [`Sql::after_restore`] empties, each with a statement that counts its rows and one that deletes
-    /// them.
-    pub fn after_restore_steps(&self) -> Vec<Ending> {
-        use crate::rows::{ApiKey, AuthCode};
+    /// them. `features` are the ones that the database has: without `tenant_keys` in it, the keys of tenants stay valid.
+    pub fn after_restore_steps(&self, features: &[Feature]) -> Vec<Ending> {
+        use crate::rows::{ApiKey, AuthCode, TenantKey};
+        let tenant_keys = features.contains(&Feature::TenantKeys).then_some(TenantKey::TABLE);
         [Token::TABLE, Session::TABLE, AuthCode::TABLE, ApiKey::TABLE]
-            .iter()
+            .into_iter()
+            .chain(tenant_keys)
             .map(|t| Ending {
                 table: t.name,
                 count: format!("SELECT COUNT(*) FROM {}", self.name(t)),
@@ -232,9 +235,9 @@ impl Sql {
     }
 
     /// Ends every session, token, code and API key, for a database that was restored from a copy: the copy has
-    /// sessions that were ended since.
-    pub fn after_restore(&self) -> String {
-        joined(self.after_restore_steps().into_iter().map(|s| format!("{};\n", s.delete)), "")
+    /// sessions that were ended since. `features` as in [`Sql::after_restore_steps`].
+    pub fn after_restore(&self, features: &[Feature]) -> String {
+        joined(self.after_restore_steps(features).into_iter().map(|s| format!("{};\n", s.delete)), "")
     }
 
     /// The rows that have no post-quantum protection yet, each with a statement that counts them: device envelopes and

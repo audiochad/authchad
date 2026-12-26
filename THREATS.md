@@ -18,13 +18,15 @@ the users' identity keys.
 | Thief of a session cookie | Use it until it ends | Change credentials, stay forever | Short life (longer with [long passkey sessions](#long-passkey-sessions)), hashed, fresh proof for sensitive actions |
 | Thief of a connected-app token | Use its scopes at one audience until it ends | Change the account, use another API, renew after reuse | Audience, scope, one-use refresh tokens |
 | Thief of an API key | Use its scopes until it ends or the owner ends it | Change the account, reach a first-party route | Off by default, own level, hashed, at most 90 days, last use and address shown |
+| Thief of an API key of a tenant | Use its scopes in that tenant until it ends or a manager revokes it | Act as a person, reach a first-party route or another tenant | As above, with at most 366 days. The key has no user |
+| Person who left a tenant, with a copy of one of its API keys | Use the key as before | Make a new key, or see the list | **Not stopped** by the end of the membership: the key belongs to the tenant. The list shows who made each key and its last use, so that a manager can revoke it |
 | Malicious connected app | Ask for consent | Get more than the consent, pose as another app | Verified client identity, exact redirect URIs, consent page. With the [device flow of connected apps](#device-flow-of-connected-apps), it can choose any name |
 | Owner of a mailbox | Receive links | Log in silently, remove the owner's passkeys | Delay, notices, cancel, frozen credential removal. With [sign-in by email link](#sign-in-by-email-link), the mailbox opens accounts without a passkey |
 | Malicious identity provider | Claim any identity | Log in without the passkey | A claim is no login. With [sign-in with another provider](#sign-in-with-another-provider), that provider opens the accounts without a passkey that are linked to it |
 | Tenant administrator | Set rules, remove members | Log in as a member, weaken a rule, see another tenant | Policies tighten only; tenant in every key |
 | Network attacker | Read and change traffic | Anything | TLS; `iss` checks (RFC 9207); exact origins |
 | Cross-site page | Send requests with cookies | Change state | Origin and `Sec-Fetch-Site` checks, `SameSite` |
-| Bot | Send many requests | Lock out users, enumerate accounts at scale | Rate limits; discoverable login needs no identifier |
+| Bot | Send many requests | Lock out users, enumerate accounts at scale | Rate limits; discoverable login needs no identifier. The application can ask for a [CAPTCHA](docs/recipes/captcha.md) before a signup and a mail |
 | Collector for a future quantum computer ("harvest now, decrypt later") | Copy device envelopes today, from the database, a backup or token answers, and keep them | Open them later with a quantum computer | New device envelopes use the hybrid KEM X-Wing (ML-KEM-768 and X25519): both must break. An `x25519` envelope from before stays at risk until the device is approved again; the policy's end dates refuse new `x25519` requests and stop returning `x25519` envelopes. Signatures are not at risk this way: a recorded signature cannot be forged later |
 | Holder of a quantum computer, with a database copy | Compute an Ed25519 private key from a stored public key | Recover an account with a stored recovery key verifier | The composite verifier (ML-DSA-65 and Ed25519): both signatures must verify. A verifier of Ed25519 only stays open to this until the person types the key once, or the end date of `Config::ed25519_verifier_until` |
 
@@ -241,7 +243,8 @@ password, and adds little against phishing.
 2. Sign-in by email link or with another provider, and sessions of an old login, where an application turns them on.
 3. Recovery by email, where an application enables it.
 4. Device approval by a careless user, above all with the device flow of connected apps, where an application turns it on.
-5. API keys, where an application turns them on.
+5. API keys, where an application turns them on. A key of a tenant lives longer than one of a person, and stays when its
+   maker leaves.
 6. Session cookies.
 7. The passkey provider's account recovery.
 

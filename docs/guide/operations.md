@@ -8,7 +8,7 @@ This section covers connecting non-browser clients to your app and running authc
 
 - **[Devices and CLIs](../recipes/devices.md):** Let a user approve a CLI or native app from their browser, or register a machine key for background jobs.
 - **[OAuth and MCP](../recipes/connected-apps.md):** Turn your app into an OAuth provider so outside apps and MCP clients can ask for scoped access with user consent.
-- **[API keys](../recipes/api-keys.md):** Support legacy clients that can only send a static header. Off by default because a leaked key works anywhere until revoked.
+- **[API keys](../recipes/api-keys.md):** Support legacy clients that can only send a static header. Off by default because a leaked key works anywhere until revoked. An organization can have [its own keys](../recipes/api-keys.md#keys-of-a-tenant), which stay when a person leaves.
 - **[End-to-end encryption](../recipes/e2ee.md):** Give each user an identity key that stays on their devices so your server can store private data without being able to read it.
 
 ## Running in production

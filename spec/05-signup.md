@@ -40,6 +40,26 @@ that creates the user checks the policy itself, so no route or adapter can skip 
   into a tenant. The row keeps the address as written. The start and the last step of a signup refuse (`taken`) if an
   account has the lookup key, or has the address as written from before email identity.
 
+## CAPTCHA
+
+An application MAY ask for a CAPTCHA before a request that needs no login and makes an account or sends a mail. The
+library has no CAPTCHA of its own. It gives the application the kind of the request, the `captcha` field of the body, the
+client address and the headers, and the application answers yes or no.
+
+| Request | Kind |
+|---|---|
+| Start of a signup with a passkey | `Signup` |
+| Signup with a password ([22](22-passwords.md#signing-up)) | `PasswordSignup` |
+| Emailed code of an open signup ([17](17-email-identity.md#open-signup-with-a-code)) | `SignupCode` |
+| Sign-in link ([19](19-email-links.md)) | `EmailSignIn` |
+| Recovery link ([06](06-recovery.md)) | `EmailRecovery` |
+
+- The decision MUST come before every read that depends on the address or the identifier, and it does not get them. So
+  the refusal `captcha_failed` says nothing about an account.
+- A refused request writes nothing and sends nothing. It takes no place in a count of an address.
+- The limit of calls of a client address comes first.
+- The default asks for nothing. A sign-in with a password has no such hook: its own counts bound the guesses.
+
 ## Verifying an email address
 
 A link with a single-use token. Opening the link shows a page with a button; only the button's request uses the token,

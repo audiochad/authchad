@@ -71,7 +71,59 @@
         ],
         "user_code": "BCDF　GHJK"
       }
+    ],
+    "tenant_key": [
+      {
+        "action": "tenant_key_cf527e2606fcb3ec2bc4d2448d3b7fea",
+        "lifetime": 86400,
+        "name": " deploy ",
+        "scopes": [
+          "write",
+          "read",
+          "read"
+        ],
+        "tenant": "EBESExQVFhcYGRobHB0eHw"
+      },
+      {
+        "action": "tenant_key_9c650a39d56833b4c888f0418b6b706f",
+        "lifetime": 31622400,
+        "name": "déploy",
+        "scopes": [
+          "😀",
+          "｡"
+        ],
+        "tenant": "EBESExQVFhcYGRobHB0eHw"
+      }
     ]
+  },
+  "device_key_ed25519": {
+    "assertion": {
+      "audience": "https://api.example.com/oauth/token",
+      "subject": "AQIDBAUGBwgJCgsMDQ4PEA",
+      "text": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJBUUlEQkFVR0J3Z0pDZ3NNRFE0UEVBIiwic3ViIjoiQVFJREJBVUdCd2dKQ2dzTURRNFBFQSIsImF1ZCI6Imh0dHBzOi8vYXBpLmV4YW1wbGUuY29tL29hdXRoL3Rva2VuIiwiaWF0IjoxNzk1NDY0ODQwLCJleHAiOjE3OTU0NjUxNDAsImp0aSI6IjJxWnRMSDNmZEQ5V3UyMHNmZDkwUHcifQ.qsaYN5BXWSR8QCelemgw-vx7dZTaU6ey1gn4ae3u2AIW4Gvfocz-RWzK8HuUbCB7HGyF-QhOgOc0WHFwOJB2DA"
+    },
+    "dpop": [
+      {
+        "method": "POST",
+        "nonce": "i5vq1LDVGqBrBPxks9CTGw",
+        "path": "/oauth/device_authorization",
+        "proof": "eyJhbGciOiJFZERTQSIsInR5cCI6ImRwb3Arand0IiwiandrIjp7Imt0eSI6Ik9LUCIsImNydiI6IkVkMjU1MTkiLCJ4IjoiUTgzQUk5SXRYNTRRZlJvR2swVjlOZEhSRHJmU0hISVJrdlZ2WGVRR1pkTSJ9fQ.eyJqdGkiOiJuamQ1dVg5S2ZCVWFUSG01ZjBwOEZRIiwiaHRtIjoiUE9TVCIsImh0dSI6Imh0dHBzOi8vYXBpLmV4YW1wbGUuY29tL29hdXRoL2RldmljZV9hdXRob3JpemF0aW9uIiwiaWF0IjoxNzk1NDY0ODQwLCJub25jZSI6Imk1dnExTERWR3FCckJQeGtzOUNUR3cifQ.ufXgeFKSKuPy_MXIDoPhfjH4g3g5cJV-sZCk1TaFSKAB3TBu28O8lad78URSqk9ij-7NYPix1RbhQH79lUgXAw",
+        "token": null
+      },
+      {
+        "method": "GET",
+        "nonce": "i5vq1LDVGqBrBPxks9CTGw",
+        "path": "/api/jobs",
+        "proof": "eyJhbGciOiJFZERTQSIsInR5cCI6ImRwb3Arand0IiwiandrIjp7Imt0eSI6Ik9LUCIsImNydiI6IkVkMjU1MTkiLCJ4IjoiUTgzQUk5SXRYNTRRZlJvR2swVjlOZEhSRHJmU0hISVJrdlZ2WGVRR1pkTSJ9fQ.eyJqdGkiOiJQRzd6Y3Y2VS1DcTRnX055X3BUNEtnIiwiaHRtIjoiR0VUIiwiaHR1IjoiaHR0cHM6Ly9hcGkuZXhhbXBsZS5jb20vYXBpL2pvYnMiLCJpYXQiOjE3OTU0NjQ4NDAsImF0aCI6InZkSlBKOWtLQjVXb0hXZlBLNzdMaHY0cXlQeDlpSFVwWDI1Yl84clFtSEUiLCJub25jZSI6Imk1dnExTERWR3FCckJQeGtzOUNUR3cifQ.v3ppuh6wpzLlzu77SJbi8HnHN8Z3fYR2MV2gT4b8MFcPIjFXm8NUprslFUPhVcTIy7J5dV9K4FCj8diQ5TODAA",
+        "token": "an-example-token"
+      }
+    ],
+    "fingerprint": "9978-7395-9FDF-52C7-05D9",
+    "issuer": "https://api.example.com",
+    "now": 1795464840,
+    "public_key": "{\"crv\":\"Ed25519\",\"kty\":\"OKP\",\"x\":\"Q83AI9ItX54QfRoGk0V9NdHRDrfSHHIRkvVvXeQGZdM\"}",
+    "seed": "AgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fICE",
+    "thumbprint": "mXhzlZ_fUscF2VyIvX1MG91IWwANmLgQm8acnl7WZFc"
   },
   "device_key_mldsa44": {
     "assertion": {

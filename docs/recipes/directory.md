@@ -93,5 +93,6 @@ The `notes` handler receives the location through `At<Place>`. If the team moves
 - **Waiting too long:** `place::in_states(store, PlaceState::Creating)`.
 - **Connections:** a PostgreSQL connection is for one database. With a database for each tenant, keep a small pool for
   each active one.
-- **After a restore** of the directory: `auth-chad after-restore postgres` prints the SQL that ends every session. In
+- **After a restore** of the directory: `auth-chad after-restore postgres` prints the SQL that ends every session. Add
+  `--with tenant_keys` if you have API keys of tenants. In
   a Loco application, `cargo loco task auth_chad:after_restore` runs it on the application's database.

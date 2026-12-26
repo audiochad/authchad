@@ -71,6 +71,7 @@ ends open ceremonies, emailed-code states, signed links and waiting device reque
 | Connected-app access token | The server | The app, for at most 1 hour | Access to one audience with the granted scopes | SHA-256 hash in `tokens` | Those scopes at that audience until it ends. With DPoP: nothing without the app's key | [08](../../spec/08-provider.md#connected-apps) |
 | Refresh token | The server | The app. One use, at most 90 days idle | A new access token | SHA-256 hash in `tokens`. A used one stays, so reuse is detected | One renewal. Reuse of an old one revokes the grant | [08](../../spec/08-provider.md#connected-apps) |
 | API key | The server: `<prefix>` and 256 random bits, shown once | The program, in `Authorization: Bearer` | A request of the key's level, with its scopes. Never first-party, never fresh | SHA-256 of the whole text in `api_keys` | Its scopes until it expires (at most 90 days) or the user ends it. Off by default | [13](../../spec/13-api-keys.md) |
+| API key of a tenant | The server: `<prefix>` and 256 random bits, shown once | A program of the organization, in `Authorization: Bearer` | A request as the tenant, with the key's scopes. It has no user | SHA-256 of the whole text in `tenant_api_keys` | Its scopes in that tenant until it expires (at most 366 days) or a manager revokes it. It stays when its maker leaves. Off by default | [13](../../spec/13-api-keys.md#keys-of-a-tenant) |
 
 ## Invites, codes and links
 

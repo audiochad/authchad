@@ -138,11 +138,11 @@ pub(crate) fn routes<A: Service>(router: Router<Arc<A>>) -> Router<Arc<A>> {
         .route("/enter/finish", get(enter_finish::<A>))
 }
 
-fn root(who: &InPerson) -> Result<UserId> {
+pub(crate) fn root(who: &InPerson) -> Result<UserId> {
     if who.0.tenant() == Tenant::ROOT { Ok(who.user()?) } else { Err(Refused(Code::Forbidden)) }
 }
 
-async fn named<A: Service>(p: &Parts<'_, A>, name: &str) -> Result<TenantRow> {
+pub(crate) async fn named<A: Service>(p: &Parts<'_, A>, name: &str) -> Result<TenantRow> {
     tenant::by_name(p.store, name).await?.ok_or(Refused(Code::NotFound))
 }
 

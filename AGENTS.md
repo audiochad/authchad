@@ -46,7 +46,7 @@ Change tokens and fonts in audiochad/designchad first, then copy them to docs/sr
 ## Checks
 
 ```sh
-scripts/test.sh     # every test: Rust, doctests, PostgreSQL in a throwaway container, Loco, TypeScript, browser
+scripts/test.sh     # every test: Rust, doctests, PostgreSQL in a throwaway container, Loco, TypeScript, Python, browser
 cd rust
 cargo fmt --all && cargo clippy --workspace --all-targets --all-features -- -D warnings
 cd loco && cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings

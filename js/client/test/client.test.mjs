@@ -247,7 +247,8 @@ test("e2ee: signup seals, login opens, recovery opens and seals again", async ()
   });
   const keys = passkeys({ prfAtCreate: false });
   const client = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: s.fetch, passkeys: keys, namespace: NAMESPACE });
-  const up = await e2ee.signup(client, { displayName: "Jane Doe", identifier: "jane" });
+  const up = await e2ee.signup(client, { displayName: "Jane Doe", identifier: "jane", captcha: "answer" });
+  assert.equal(s.seen[0].body.captcha, "answer");
   assert.equal(stored.recovery_verifier, await recoveryVerifier(NAMESPACE, await parseRecoveryKey(up.recoveryKey)));
   assert.equal(stored.recovery_verifier_mldsa, await recoveryVerifierMldsa(NAMESPACE, await parseRecoveryKey(up.recoveryKey)));
   assert.deepEqual(keys.calls.map((c) => c[0]), ["create", "prf"], "a second prompt when creation gave no PRF output");
@@ -564,6 +565,33 @@ test("a mail for a key or a consent sends its details, and the key its proof", a
   assert.equal(s.seen.at(-1).headers.get("email-proof"), "a.b:abcdefgh");
   await client.confirmConsent({ userCode: "BCDF-GHJK", scopes: ["write"] });
   assert.deepEqual(s.seen.at(-1).body, { connect_app: { user_code: "BCDF-GHJK", scopes: ["write"] } });
+});
+
+test("a key of a tenant names the tenant, and a CAPTCHA answer goes in the body", async () => {
+  const s = server({
+    "POST /auth/confirm/email": () => ({ state: "a.b", minutes: 10 }),
+    "POST /auth/tenants/acme/keys": () => ({ id: "k", secret: "team_x" }),
+    "GET /auth/tenants/acme/keys": () => [{ id: "k" }],
+    "DELETE /auth/tenants/acme/keys/k": () => new Response(null, { status: 204 }),
+    "POST /auth/sign-in/email": () => ({ state: "a.b", minutes: 10 }),
+    "POST /auth/signup/code/start": () => ({ state: "a.b", minutes: 10 }),
+    "POST /auth/recovery/email": () => new Response(null, { status: 202 }),
+  });
+  const client = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: s.fetch, passkeys: passkeys() });
+  const ask = { name: "sync", scopes: ["read"], days: 366 };
+  const { state } = await client.confirmTenantKey("acme", ask);
+  assert.deepEqual(s.seen.at(-1).body, { tenant_key: { tenant: "acme", name: "sync", scopes: ["read"], lifetime: 31622400 } });
+  await client.newTenantKey("acme", ask, { state, code: "abcd-efgh" });
+  assert.deepEqual(s.seen.at(-1).body, { name: "sync", scopes: ["read"], lifetime: 31622400 });
+  assert.equal(s.seen.at(-1).headers.get("email-proof"), "a.b:abcdefgh");
+  assert.deepEqual(await client.tenantKeys("acme"), [{ id: "k" }]);
+  await client.endTenantKey("acme", "k");
+  await client.signInByEmail("jane@example.com", { captcha: "c" });
+  assert.deepEqual(s.seen.at(-1).body, { address: "jane@example.com", captcha: "c" });
+  for (const send of [() => client.signupCodeStart("jane@example.com", "c"), () => client.recoverByEmail("jane@example.com", "c")]) {
+    await send();
+    assert.deepEqual(s.seen.at(-1).body, { address: "jane@example.com", captcha: "c" });
+  }
 });
 
 test("the first passkey replaces the key-bound session, and another one does not", async () => {

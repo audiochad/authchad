@@ -214,7 +214,7 @@ by its identifier: the lookup key of the address. `auth_chad:after_restore` chan
 | `cargo loco task auth_chad:disable email:<address> machines:true` | Revokes the machines that the user approved, too |
 | `cargo loco task auth_chad:enable email:<address>` | Lets the account log in again. It gives back nothing that the disable revoked |
 | `cargo loco task auth_chad:doctor [site:<url>] [api:<url>]` | Runs the checks of `auth-chad doctor`. The site is the first origin and the API is the issuer, unless given. Fails when a check fails |
-| `cargo loco task auth_chad:after_restore` | After a restore of the database from a backup: runs the SQL of `auth-chad after-restore` on the application's database connection, in one transaction. It deletes every session, token, code and API key, because the copy has sessions that were ended since. Every user logs in again. Accounts, passkeys and devices stay |
+| `cargo loco task auth_chad:after_restore` | After a restore of the database from a backup: runs the SQL of `auth-chad after-restore` on the application's database connection, in one transaction. It deletes every session, token, code and API key, also the keys of tenants if the database has them, because the copy has sessions that were ended since. Every user logs in again. Accounts, passkeys and devices stay |
 | `cargo loco task auth_chad:after_restore dry_run:true` | Prints the number of rows that it would delete in each table, and changes nothing |
 | `cargo loco task auth_chad:suites` | Prints the counts of `auth-chad suites`, in every tenant: device envelopes and device requests of the suite `x25519`, and recovery keys without an ML-DSA-65 verifier. Counts only, no rows. It does not need the master key |
 

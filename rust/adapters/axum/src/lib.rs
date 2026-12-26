@@ -22,6 +22,7 @@ mod place;
 mod recover;
 mod routes;
 mod tenant;
+mod tenant_key;
 #[cfg(feature = "totp")]
 mod totp;
 
@@ -55,7 +56,7 @@ pub use error::{Refusal, Refused, RefusedApp, status};
 pub use external::{External, ExternalEvents};
 pub use extract::{
     Action, ApiKey, Caller, Confirmation, Confirmed, ConnectedApp, FirstParty, FreshLogin, InPerson, SecondFactor,
-    authenticate, header_ip,
+    TenantKey, authenticate, header_ip,
 };
 #[cfg(feature = "password")]
 pub use password::{RemovePassword, SetPassword, WAIT as PASSWORD_WAIT};
@@ -71,7 +72,7 @@ type Passwords = password::Passwords;
 #[derive(Debug)]
 enum Passwords {}
 
-/// A new API key, for [`Hooks::commit_api_key`]. The secret is not here.
+/// A new API key, for [`Hooks::commit_api_key`] and [`Hooks::commit_tenant_key`]. The secret is not here.
 #[derive(Clone, Copy, Debug)]
 pub struct NewKey<'a> {
     pub id: auth_chad_core::KeyId,
@@ -80,6 +81,35 @@ pub struct NewKey<'a> {
     /// Sorted, without repeats.
     pub scopes: &'a [&'a str],
     pub expires: UnixTime,
+}
+
+/// A request that the application can protect with a CAPTCHA, for [`Hooks::captcha`]. Each one is unauthenticated and makes
+/// an account or sends a mail.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum CaptchaFor {
+    /// `signup/start`: a signup with a passkey.
+    Signup,
+    /// `signup/password`.
+    PasswordSignup,
+    /// `signup/code/start`: a mailed code for an open signup.
+    SignupCode,
+    /// `sign-in/email`: a mailed link and code.
+    EmailSignIn,
+    /// `recovery/email`: a mailed recovery link.
+    EmailRecovery,
+}
+
+/// What [`Hooks::captcha`] decides about.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct Captcha<'a> {
+    pub request: CaptchaFor,
+    /// The field `captcha` of the body: the answer of the widget. It is untrusted text.
+    pub answer: Option<&'a str>,
+    /// The client address, also with [`Auth::without_addresses`]. Do not store it then.
+    pub ip: Option<&'a str>,
+    pub headers: &'a axum::http::HeaderMap,
 }
 
 /// Who does an action that a hook commits, and the address of the request (none with
@@ -115,6 +145,14 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
     /// against a list of breached passwords: the library ships none. `false` answers `weak_password`. `identifier` is the
     /// account's, if known. Never store or log the password.
     fn password_allowed(&self, _identifier: Option<&str>, _password: &str) -> impl Future<Output = bool> + Send {
+        async { true }
+    }
+
+    /// Is there a person behind this request, for example by the answer of a CAPTCHA? Verify the answer at the service that
+    /// made it, with a timeout. `false` answers `captcha_failed`, and nothing else ran: the library calls this before it reads
+    /// anything about the address or the identifier, which it does not give here. The limit of [`Auth::with_limit`] comes
+    /// first. The default lets every request through.
+    fn captcha(&self, _check: Captcha<'_>) -> impl Future<Output = bool> + Send {
         async { true }
     }
 
@@ -220,6 +258,31 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
         &self,
         store: &S,
         _by: By<'_>,
+        _key: &NewKey<'_>,
+        writes: Writes,
+    ) -> impl Future<Output = Result<(), Refusal>> + Send {
+        async move { Ok(store.commit(writes).await?) }
+    }
+
+    /// May this user list, make and revoke the API keys of this tenant? `scopes` are the ones of a new key, and empty for a list
+    /// and a revocation. Read your own columns of the memberships table to decide, for example a role: the user's membership
+    /// must then not change before the commit. A suspended member is refused before this. Called only if [`Auth::with_tenant_keys`] turned them on. Nobody may, by default.
+    fn may_manage_keys(
+        &self,
+        _store: &S,
+        _who: &Authenticated,
+        _tenant: Tenant,
+        _scopes: &[&str],
+    ) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
+
+    /// Commits a new API key of a tenant. An application with its own log of activity adds its row to the same transaction.
+    fn commit_tenant_key(
+        &self,
+        store: &S,
+        _by: By<'_>,
+        _tenant: Tenant,
         _key: &NewKey<'_>,
         writes: Writes,
     ) -> impl Future<Output = Result<(), Refusal>> + Send {
@@ -546,6 +609,7 @@ pub struct Auth<S, H = NoHooks, C = SystemClock, D = OsDraws, M = (), P = NoPlac
     pub(crate) external: Vec<External>,
     pub(crate) external_keys: Vec<external::KeySlot>,
     pub(crate) api_keys: Option<ApiKeys>,
+    pub(crate) tenant_keys: Option<ApiKeys>,
     pub(crate) paths: Paths,
     pub(crate) limit: Option<u32>,
     pub(crate) proxies: u8,
@@ -609,6 +673,7 @@ impl<S: Store> Auth<S> {
             external: Vec::new(),
             external_keys: Vec::new(),
             api_keys: None,
+            tenant_keys: None,
             paths,
             limit: Some(120),
             proxies: 0,
@@ -643,6 +708,7 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             external: self.external,
             external_keys: self.external_keys,
             api_keys: self.api_keys,
+            tenant_keys: self.tenant_keys,
             paths: self.paths,
             limit: self.limit,
             proxies: self.proxies,
@@ -676,6 +742,7 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             external: self.external,
             external_keys: self.external_keys,
             api_keys: self.api_keys,
+            tenant_keys: self.tenant_keys,
             paths: self.paths,
             limit: self.limit,
             proxies: self.proxies,
@@ -709,6 +776,7 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             external: self.external,
             external_keys: self.external_keys,
             api_keys: self.api_keys,
+            tenant_keys: self.tenant_keys,
             paths: self.paths,
             limit: self.limit,
             proxies: self.proxies,
@@ -743,6 +811,7 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             external: self.external,
             external_keys: self.external_keys,
             api_keys: self.api_keys,
+            tenant_keys: self.tenant_keys,
             paths: self.paths,
             limit: self.limit,
             proxies: self.proxies,
@@ -792,6 +861,19 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
     pub fn with_api_keys(mut self, keys: ApiKeys) -> Self {
         self.api_keys = Some(keys);
         self
+    }
+
+    /// Turns on API keys of a tenant (spec 13), which act as the tenant and as no person: [`TenantKey`] is their extractor.
+    /// They are off by default, and not recommended: whoever has one can use it. They need the table features `tenants` and
+    /// `tenant_keys`, and [`Hooks::may_manage_keys`] says who may make them. Call it after [`Auth::with_api_keys`]: the same
+    /// prefix as the keys of people is `invalid_request`. In the other order nothing checks it, and keys of tenants with that
+    /// prefix do not work.
+    pub fn with_tenant_keys(mut self, keys: ApiKeys) -> Result<Self, Error> {
+        if self.api_keys.as_ref().is_some_and(|own| own.same_prefix(&keys)) {
+            return Err(Code::InvalidRequest.into());
+        }
+        self.tenant_keys = Some(keys);
+        Ok(self)
     }
 
     #[must_use]
@@ -998,11 +1080,13 @@ impl std::error::Error for TablesMissing {}
 
 /// The features whose tables a configuration needs.
 pub fn features<A: Service>(auth: &A) -> Vec<Feature> {
-    let tenants = (*auth.auth().tenancy != Tenancy::None).then_some(Feature::Tenants);
+    let keys = auth.auth().tenant_keys.is_some();
+    let tenants = (keys || *auth.auth().tenancy != Tenancy::None).then_some(Feature::Tenants);
     let places = A::Placement::BY.map(|_| Feature::Places);
     let passwords = auth.auth().config.passwords().map(|_| Feature::Passwords);
     let totp = auth.auth().config.totp().map(|_| Feature::Totp);
-    tenants.into_iter().chain(places).chain(passwords).chain(totp).collect()
+    let keys = keys.then_some(Feature::TenantKeys);
+    tenants.into_iter().chain(places).chain(passwords).chain(totp).chain(keys).collect()
 }
 
 /// Fails when the database does not have the tables of a feature that the configuration uses. Call it at start.
@@ -1034,6 +1118,7 @@ pub struct Parts<'a, T: Service + ?Sized> {
     pub provider: &'a Provider,
     pub external: &'a [External],
     pub api_keys: Option<&'a ApiKeys>,
+    pub tenant_keys: Option<&'a ApiKeys>,
     pub paths: &'a Paths,
     pub now: UnixTime,
     pub millis: u16,
@@ -1066,6 +1151,18 @@ impl<T: Service + ?Sized> Parts<'_, T> {
     pub fn draws(&self) -> T::Draws {
         self.draws.clone()
     }
+
+    /// Asks [`Hooks::captcha`]. A handler calls it before any read that depends on the request's address or identifier.
+    pub(crate) async fn captcha(
+        &self,
+        request: CaptchaFor,
+        answer: Option<&str>,
+        ip: Option<&str>,
+        headers: &axum::http::HeaderMap,
+    ) -> Result<(), Refused> {
+        let check = Captcha { request, answer, ip, headers };
+        if self.hooks.captcha(check).await { Ok(()) } else { Err(Refused(Code::Captcha)) }
+    }
 }
 
 impl<S, H, C, D, M, P> Service for Auth<S, H, C, D, M, P>
@@ -1094,6 +1191,7 @@ where
             external: &self.external,
             external_keys: &self.external_keys,
             api_keys: self.api_keys.as_ref(),
+            tenant_keys: self.tenant_keys.as_ref(),
             paths: &self.paths,
             now,
             millis,

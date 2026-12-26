@@ -2,7 +2,10 @@
 
 use std::sync::Arc;
 
-use auth_chad_axum::{At, Auth, FirstParty, Here, Hooks, Member, NoPlaces, PlaceBy, Placement, Tenancy, run_places};
+use auth_chad_api_key::ApiKeys;
+use auth_chad_axum::{
+    ApiKey, At, Auth, FirstParty, Here, Hooks, Member, NoPlaces, PlaceBy, Placement, Tenancy, TenantKey, run_places,
+};
 use auth_chad_core::encoding::{b64, unb64_array};
 use auth_chad_core::{Authenticated, Clock as _, Config, Tenant};
 use auth_chad_dpop::{Target, prove};
@@ -32,6 +35,10 @@ impl Hooks<MemStore> for App {
     async fn may_manage(&self, store: &MemStore, who: &Authenticated, tenant: Tenant) -> bool {
         let member = auth_chad_core::member::read::<()>(store, tenant, who.user().unwrap()).await.unwrap();
         member.is_some()
+    }
+
+    async fn may_manage_keys(&self, store: &MemStore, who: &Authenticated, tenant: Tenant, scopes: &[&str]) -> bool {
+        !scopes.contains(&"admin") && self.may_manage(store, who, tenant).await
     }
 }
 
@@ -101,6 +108,9 @@ fn app_routes() -> Router {
         .route("/t/{name}/member", get(|m: Member<()>| async move { m.0.user.to_string() }))
         .route("/member", get(|m: Member<()>| async move { m.0.user.to_string() }))
         .route("/t/{name}/data", get(|a: At<Disk>| async move { format!("{} {}", a.place.db, a.generation) }))
+        .route("/key", get(|k: TenantKey| async move { format!("{} {:?}", k.tenant(), k.0.scopes()) }))
+        .route("/t/{name}/key", get(|k: TenantKey| async move { k.tenant().to_string() }))
+        .route("/own", get(|k: ApiKey| async move { k.user().unwrap().to_string() }))
         .route("/data", get(|a: At<Disk>| async move { a.place.db }))
 }
 
@@ -114,7 +124,10 @@ fn site(tenancy: Tenancy, by: Option<PlaceBy>) -> Site {
         .with_sources(clock.clone(), draws.clone())
         .with_tenancy(tenancy)
         .with_login_page("/login")
-        .with_limit(None);
+        .with_limit(None)
+        .with_api_keys(ApiKeys::new("own_", &["read"]).unwrap())
+        .with_tenant_keys(ApiKeys::new("team_", &["read", "write", "admin"]).unwrap())
+        .unwrap();
     match by {
         None => {
             let auth = Arc::new(auth.with_places(NoPlaces));
@@ -433,7 +446,12 @@ async fn managers_suspend_and_remove_members_and_invites_make_new_ones() {
         s.call("POST", "/auth/tenants/acme/enter", &jane.cookie, json!(null)).await.status,
         StatusCode::NOT_FOUND
     );
+    for (method, body) in [("GET", json!(null)), ("POST", sync())] {
+        let refused = s.call(method, KEYS, &jane.cookie, body).await;
+        assert_eq!(refused.status, StatusCode::NOT_FOUND, "{method}: a suspended manager, though the hook says yes");
+    }
     s.call("PATCH", &path, &owner.cookie, json!({ "state": "active" })).await;
+    assert_eq!(s.call("GET", KEYS, &jane.cookie, json!(null)).await.status, StatusCode::OK);
     assert_eq!(s.call("POST", "/auth/tenants/acme/enter", &jane.cookie, json!(null)).await.status, StatusCode::OK);
     assert_eq!(s.call("DELETE", &path, &owner.cookie, json!(null)).await.status, StatusCode::NO_CONTENT);
     assert_eq!(
@@ -488,4 +506,90 @@ async fn a_user_place_comes_with_signup() {
     assert_eq!((s.runner)().await, 1);
     assert_eq!(s.call("GET", "/data", &jane.cookie, json!(null)).await.body, json!("user"));
     assert_eq!(s.call("GET", "/data", "", json!(null)).await.status, StatusCode::NOT_FOUND, "nobody, no place");
+}
+
+impl Site {
+    async fn bearer(&self, path: &str, secret: &str) -> Answer {
+        let req = Request::builder().uri(path).header("host", "login.example.com");
+        self.send(req.header("authorization", format!("Bearer {secret}")).body(Body::empty()).unwrap()).await
+    }
+}
+
+const KEYS: &str = "/auth/tenants/acme/keys";
+
+fn sync() -> Value {
+    json!({ "name": "sync", "scopes": ["read"], "lifetime": 366 * 24 * 3600 })
+}
+
+#[tokio::test]
+async fn a_key_of_a_tenant_works_until_a_manager_revokes_it() {
+    let s = site(Tenancy::Path { prefix: "/t/".into() }, Some(PlaceBy::Tenant));
+    let (jane, john) = (join(&s, 1).await, join(&s, 2).await);
+    acme(&s, &jane).await;
+    assert_eq!(s.call("POST", "/auth/tenants", &john.cookie, json!({ "name": "other" })).await.status, StatusCode::OK);
+    (s.runner)().await;
+    let made = s.call("POST", KEYS, &jane.cookie, sync()).await;
+    assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
+    let (secret, id) = (made.body["secret"].as_str().unwrap(), made.body["id"].as_str().unwrap());
+    let mine = s.call("GET", "/auth/tenants", &jane.cookie, json!(null)).await;
+    let acme = mine.body[0]["id"].as_str().unwrap();
+    assert_eq!(s.bearer("/key", secret).await.body, json!(format!("{acme} [\"read\"]")), "the key names its tenant");
+    assert_eq!(s.bearer("/t/acme/key", secret).await.body, json!(acme));
+    assert_eq!(s.bearer("/t/other/key", secret).await.status, StatusCode::UNAUTHORIZED);
+    for path in ["/data", "/t/acme/data"] {
+        assert_eq!(s.bearer(path, secret).await.status, StatusCode::OK, "{path}: the place of the tenant");
+    }
+    for path in ["/own", "/hello", "/t/acme/hello", "/t/acme/member", "/auth/session", KEYS, "/auth/keys"] {
+        assert!(s.bearer(path, secret).await.status.is_client_error(), "{path}");
+    }
+
+    let own =
+        s.call("POST", "/auth/keys", &jane.cookie, json!({ "name": "a", "scopes": ["read"], "lifetime": 60 })).await;
+    let own = own.body["secret"].as_str().unwrap();
+    assert_eq!(s.bearer("/own", own).await.body, json!(jane.user));
+    assert_eq!(s.bearer("/key", own).await.status, StatusCode::FORBIDDEN, "a key of a person is no key of a tenant");
+
+    let list = s.call("GET", KEYS, &jane.cookie, json!(null)).await;
+    assert_eq!((&list.body[0]["id"], &list.body[0]["created_by"]), (&json!(id), &json!(jane.user)));
+    assert!(!list.body.to_string().contains(secret));
+    let one = format!("{KEYS}/{id}");
+    for (method, path, body) in [("GET", KEYS, json!(null)), ("POST", KEYS, sync()), ("DELETE", &one, json!(null))] {
+        let refused = s.call(method, path, &john.cookie, body).await;
+        assert_eq!((refused.status, &refused.body["error"]), (StatusCode::NOT_FOUND, &json!("not_found")), "{method}");
+    }
+    let other = format!("/auth/tenants/other/keys/{id}");
+    assert_eq!(s.call("DELETE", &other, &john.cookie, json!(null)).await.status, StatusCode::NOT_FOUND);
+    let admin = json!({ "name": "sync", "scopes": ["admin"], "lifetime": 60 });
+    assert_eq!(
+        s.call("POST", KEYS, &jane.cookie, admin).await.status,
+        StatusCode::NOT_FOUND,
+        "the hook sees the scopes"
+    );
+    assert!(s.bearer("/key", secret).await.status.is_success());
+    assert_eq!(s.call("DELETE", &one, &jane.cookie, json!(null)).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(s.bearer("/key", secret).await.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_key_of_a_tenant_needs_a_recent_passkey() {
+    let s = site(Tenancy::Path { prefix: "/t/".into() }, None);
+    let jane = join(&s, 1).await;
+    acme(&s, &jane).await;
+    s.clock.advance(16 * 60);
+    let late = s.call("POST", KEYS, &jane.cookie, sync()).await;
+    assert_eq!((late.status, &late.body["error"]), (StatusCode::UNAUTHORIZED, &json!("step_up_required")));
+    assert_eq!(s.call("GET", KEYS, &jane.cookie, json!(null)).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn keys_of_tenants_are_off_by_default_and_have_their_own_prefix() {
+    let config = || Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap();
+    let auth = || Auth::new(config(), &[1; 32], MemStore::default()).unwrap();
+    let keys = || ApiKeys::new("own_", &["read"]).unwrap();
+    assert!(auth().with_api_keys(keys()).with_tenant_keys(keys()).is_err());
+    assert_eq!(auth_chad_axum::features(&auth()), []);
+    let on = auth().with_tenant_keys(keys()).unwrap();
+    let needs: Vec<&str> =
+        auth_chad_axum::features(&on).into_iter().map(auth_chad_core::schema::Feature::name).collect();
+    assert_eq!(needs, ["tenants", "tenant_keys"]);
 }

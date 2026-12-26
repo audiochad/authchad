@@ -47,6 +47,9 @@ impl Hooks<SqliteStore> for Terminal {
             Mail::Confirm { to, action, about, code, minutes } => {
                 let what = match about {
                     Some(About::ApiKey { name, scopes, .. }) => format!("the API key {name:?} with {scopes}"),
+                    Some(About::TenantKey { tenant, name, scopes, .. }) => {
+                        format!("the API key {name:?} of {tenant} with {scopes}")
+                    }
                     Some(About::ConnectApp { app, scopes }) => format!("the app {app:?} with {scopes}"),
                     None => action.into(),
                 };
@@ -155,7 +158,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         app = app
             .route("/js/{*path}", get(move |UrlPath(path): UrlPath<String>| async move { file(&root, &path).await }));
     }
-    let app = auth.layer(app).merge(auth.router());
+    let app = auth.layer(app).merge(auth.router()).merge(auth.oauth_router());
     axum::serve(tokio::net::TcpListener::bind(("127.0.0.1", port)).await?, app).await?;
     Ok(())
 }

@@ -1,6 +1,6 @@
 //! Vectors for clients in other languages, in `tests/vectors/client.json`: the recovery key's text, composite verifier
-//! and signatures, device fingerprints, an ML-DSA-44 device key with a `DPoP` proof and an assertion, and the actions of
-//! keys and consents.
+//! and signatures, device fingerprints, an Ed25519 and an ML-DSA-44 device key with `DPoP` proofs and an assertion, and the
+//! actions of keys and consents.
 //! `AUTH_CHAD_BLESS=1` writes the file again.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
@@ -77,6 +77,55 @@ fn mldsa44_device() -> Value {
     })
 }
 
+/// An Ed25519 device key from a fixed seed, as [`mldsa44_device`], and a proof of a request with a token (`ath`). The
+/// signatures are deterministic.
+fn ed25519_device() -> Value {
+    let w = auth_chad_testing::World::default();
+    let seed: [u8; 32] = seq(0x02);
+    let key = SigningKey::ed25519(&seed);
+    let public_key = canonical(&key.public());
+    let nonce = auth_chad_dpop::nonce(&w.keys, NOW).unwrap();
+    let mut draws = auth_chad_testing::SeqDraws::default();
+    let issuer = auth_chad_testing::ISSUER;
+    let mut proof = |method: &str, path: &str, token: Option<&str>| {
+        let target = Target { method, path, token };
+        let text = auth_chad_dpop::prove(&key, NOW, &mut draws, issuer, target, Some(&nonce)).unwrap();
+        json!({ "method": method, "path": path, "token": token, "nonce": nonce, "proof": text })
+    };
+    let dpop = [proof("POST", DEVICE_PATH, None), proof("GET", "/api/jobs", Some("an-example-token"))];
+    let audience = format!("{issuer}/oauth/token");
+    let subject = "AQIDBAUGBwgJCgsMDQ4PEA";
+    let assertion = auth_chad_dpop::assertion(&key, NOW, &mut draws, subject, &audience).unwrap();
+    json!({
+        "seed": b64(&seed),
+        "public_key": public_key,
+        "thumbprint": b64(&key.public().thumbprint()),
+        "fingerprint": fingerprint(&public_key, None),
+        "issuer": issuer,
+        "now": NOW.0,
+        "dpop": dpop,
+        "assertion": { "subject": subject, "audience": audience, "text": assertion },
+    })
+}
+
+fn check_ed25519(v: &Value) {
+    let w = auth_chad_testing::World::default();
+    let mut ctx = w.ctx();
+    ctx.now = UnixTime(v["now"].as_u64().unwrap());
+    let key = auth_chad_keys::from_canonical(v["public_key"].as_str().unwrap()).unwrap();
+    for d in v["dpop"].as_array().unwrap() {
+        let (method, path) = (d["method"].as_str().unwrap(), d["path"].as_str().unwrap());
+        let target = Target { method, path, token: d["token"].as_str() };
+        let once = auth_chad_dpop::verify(&ctx, d["proof"].as_str().unwrap(), target).unwrap();
+        let checked = auth_chad_testing::block_on(once.first_use(&w.store)).unwrap();
+        assert_eq!((checked.key, b64(&checked.jkt)), (key.clone(), v["thumbprint"].as_str().unwrap().to_owned()));
+    }
+    let a = &v["assertion"];
+    let (sub, aud) = (a["subject"].as_str().unwrap(), a["audience"].as_str().unwrap());
+    let once = auth_chad_dpop::verify_assertion(&ctx, a["text"].as_str().unwrap(), &key, sub, aud).unwrap();
+    auth_chad_testing::block_on(once.first_use(&w.store)).unwrap();
+}
+
 /// The vector verifies as a server checks it: the key from the proof, the stored key, the signatures.
 fn check_mldsa44(v: &Value) {
     let w = auth_chad_testing::World::default();
@@ -106,14 +155,20 @@ fn check_mldsa44(v: &Value) {
 /// The actions of an API key and of consents (spec 04), with the cases where a careless client differs: whitespace that
 /// is not ASCII, and scopes above U+FFFF, whose UTF-16 order is not their UTF-8 order.
 fn actions() -> Value {
-    use auth_chad_core::proof::{api_key_action, consent_action, device_consent_action};
+    use auth_chad_core::proof::{api_key_action, consent_action, device_consent_action, tenant_key_action};
     let key = |name: &str, scopes: &[&str], lifetime| json!({ "name": name, "scopes": scopes, "lifetime": lifetime, "action": api_key_action(name, scopes, lifetime) });
+    let tenant = auth_chad_core::Tenant(seq(0x10));
+    let of_tenant = |name: &str, scopes: &[&str], lifetime| json!({ "tenant": tenant, "name": name, "scopes": scopes, "lifetime": lifetime, "action": tenant_key_action(tenant, name, scopes, lifetime) });
     let device = |code: &str, scopes: &[&str]| json!({ "user_code": code, "scopes": scopes, "action": device_consent_action(code, scopes) });
     json!({
         "api_key": [
             key(" deploy ", &["write", "read", "read"], 86400),
             key("\t\u{feff}deploy\u{a0}\r\n", &["read"], 172_800),
             key("deploy", &["\u{1f600}", "\u{ff61}", "a"], 604_800),
+        ],
+        "tenant_key": [
+            of_tenant(" deploy ", &["write", "read", "read"], 86400),
+            of_tenant("d\u{e9}ploy", &["\u{1f600}", "\u{ff61}"], 31_622_400),
         ],
         "consent": [{ "request": "r1", "scopes": ["write", "read"], "action": consent_action("r1", &["write", "read"]) }],
         "device_consent": [
@@ -151,6 +206,7 @@ fn generated() -> Value {
             "signature_mldsa": signature_mldsa(namespace, &key, &challenge, user),
             "upgrade_signature": upgrade_signature(namespace, &key, &challenge, user),
         },
+        "device_key_ed25519": ed25519_device(),
         "device_key_mldsa44": mldsa44_device(),
         "actions": actions(),
         "fingerprints": [print(&es256, None), print(&es256, Some(&enc)), print(&ed25519, None), print(&ed25519, Some(&enc)), print(&es256, Some(&xwing)), print(&ed25519, Some(&xwing))],
@@ -190,6 +246,7 @@ fn client_vectors() {
     assert_ne!(b64(&hedged), r["signature_mldsa"].as_str().unwrap(), "hedged signatures differ");
     mldsa.verify(&message, &hedged).unwrap();
     assert_eq!(upgrade_signature(namespace, &key, &challenge, user), r["upgrade_signature"].as_str().unwrap());
+    check_ed25519(&file["device_key_ed25519"]);
     check_mldsa44(&file["device_key_mldsa44"]);
     for f in file["fingerprints"].as_array().unwrap() {
         let got = fingerprint(f["public_key"].as_str().unwrap(), f["enc_key"].as_str());

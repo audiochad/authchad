@@ -29,6 +29,8 @@ An application without authchad: follow the [setup skill](../auth-chad-setup/SKI
 | A CLI, device or machine | `devices.md` | `axum` |
 | Claude, ChatGPT or other apps as clients (MCP) | `connected-apps.md` | `axum` |
 | An API key for a program that can send only a header (not recommended; offer a device first) | `api-keys.md` | `axum` |
+| An API key of an organization, which outlives the person who made it | `api-keys.md` | `axum` |
+| A CAPTCHA before signup, sign-in links and recovery mail | `captcha.md` | `axum` |
 | A way back into an account | `recovery.md` | `axum` |
 | Sign in with Apple or Google, without a passkey | `provider-sign-in.md` | `axum`, `oidc-http` |
 | Sign in with a password, or move old password hashes in (not recommended; passkeys stay the default) | `passwords.md` | `axum`, `password` |

@@ -15,6 +15,7 @@ Every page on the docs site is agent-friendly: append `.md` to any URL to fetch 
 | Understand the design | [Core principles](docs/guide/principles.md) and [Primitives](docs/guide/primitives.md) |
 | Add it to a Rust app | [Build an app](docs/guide/recipes.md) |
 | Call it from a browser in TypeScript | [Browser client](docs/guide/js-client.md) |
+| Call it from a machine in Python | [Python client](docs/recipes/devices.md#a-machine-in-python) |
 | Read the formal contract | [Specification](spec/README.md) |
 | Review the security model | [THREATS.md](THREATS.md) |
 | See why decisions were made | [Design decisions](docs/decisions/README.md) |
