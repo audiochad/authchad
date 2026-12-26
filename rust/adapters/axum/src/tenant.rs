@@ -377,7 +377,7 @@ async fn enter_finish<A: Service>(
 }
 
 /// The manager's own membership must not change before the commit: the decision of the hook can depend on it.
-pub(crate) async fn unchanged<A: Service>(p: &Parts<'_, A>, tenant: Tenant, user: UserId) -> Result<Option<Write>> {
+async fn unchanged<A: Service>(p: &Parts<'_, A>, tenant: Tenant, user: UserId) -> Result<Option<Write>> {
     let found = p.store.get::<Membership>(&[tenant.store(), user.store()]).await?;
     Ok(found.map(|m| m.require()))
 }

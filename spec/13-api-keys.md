@@ -48,7 +48,8 @@ An integration of an organization should not stop when the person who set it up 
   secret is.
 - **Who may:** the application decides who may list, make and revoke the keys of a tenant. Nobody may unless it says so.
   The commit has a precondition on the membership of that person as it was before the decision, so a manager who is
-  suspended or loses a role meanwhile cannot finish. Anyone else gets `not_found`, as for an unknown tenant. The root
+  suspended or loses a role meanwhile cannot finish. A suspended member MUST be refused before the application
+  decides, because the root session of that person stays open. Anyone else gets `not_found`, as for an unknown tenant. The root
   tenant has no such keys.
 - **Creation** needs the same approval as a key of a person, for the action of this key
   ([04](04-sessions.md#approval-without-a-passkey)). The lifetime is at most 366 days†. The commit has a precondition on

@@ -97,7 +97,7 @@ An owner of Acme makes the key, and the handler gets the tenant instead of a use
 
 - **Tables:** the features `tenants` and `tenant_keys`, for example `auth-chad feature sqlite tenant_keys`.
 - **Prefix:** another one than the prefix of `with_api_keys`. Call `with_tenant_keys` after it: the same prefix is refused.
-- **Who:** `may_manage_keys` decides for the list (`scopes` is empty), a new key and a revocation. The default is nobody. A person who may not gets `not_found`.
+- **Who:** `may_manage_keys` decides for the list (`scopes` is empty), a new key and a revocation. The default is nobody. A person who may not gets `not_found`, and so does a suspended member, before your hook runs.
 
 | Call, at the login origin with the root session | Does |
 |---|---|

@@ -247,7 +247,8 @@ test("e2ee: signup seals, login opens, recovery opens and seals again", async ()
   });
   const keys = passkeys({ prfAtCreate: false });
   const client = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: s.fetch, passkeys: keys, namespace: NAMESPACE });
-  const up = await e2ee.signup(client, { displayName: "Jane Doe", identifier: "jane" });
+  const up = await e2ee.signup(client, { displayName: "Jane Doe", identifier: "jane", captcha: "answer" });
+  assert.equal(s.seen[0].body.captcha, "answer");
   assert.equal(stored.recovery_verifier, await recoveryVerifier(NAMESPACE, await parseRecoveryKey(up.recoveryKey)));
   assert.equal(stored.recovery_verifier_mldsa, await recoveryVerifierMldsa(NAMESPACE, await parseRecoveryKey(up.recoveryKey)));
   assert.deepEqual(keys.calls.map((c) => c[0]), ["create", "prf"], "a second prompt when creation gave no PRF output");

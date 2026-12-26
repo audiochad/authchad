@@ -82,7 +82,8 @@ if not device.approved:
     print(f"Check that the page shows {waiting.fingerprint}")
     device.wait()
 
-jobs = http.get("https://api.example.com/api/jobs", auth=DeviceAuth(device, http))
+auth = DeviceAuth(device, http)  # once for each `http`
+jobs = http.get("https://api.example.com/api/jobs", auth=auth)
 ```
 
 The agent needs no password and no API key. After a restart it reads its key from `store` and asks nobody. When Alice revokes this computer, the next call that needs the server raises `DeviceRevoked`, and her other computers continue.

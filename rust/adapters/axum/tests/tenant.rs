@@ -446,7 +446,12 @@ async fn managers_suspend_and_remove_members_and_invites_make_new_ones() {
         s.call("POST", "/auth/tenants/acme/enter", &jane.cookie, json!(null)).await.status,
         StatusCode::NOT_FOUND
     );
+    for (method, body) in [("GET", json!(null)), ("POST", sync())] {
+        let refused = s.call(method, KEYS, &jane.cookie, body).await;
+        assert_eq!(refused.status, StatusCode::NOT_FOUND, "{method}: a suspended manager, though the hook says yes");
+    }
     s.call("PATCH", &path, &owner.cookie, json!({ "state": "active" })).await;
+    assert_eq!(s.call("GET", KEYS, &jane.cookie, json!(null)).await.status, StatusCode::OK);
     assert_eq!(s.call("POST", "/auth/tenants/acme/enter", &jane.cookie, json!(null)).await.status, StatusCode::OK);
     assert_eq!(s.call("DELETE", &path, &owner.cookie, json!(null)).await.status, StatusCode::NO_CONTENT);
     assert_eq!(

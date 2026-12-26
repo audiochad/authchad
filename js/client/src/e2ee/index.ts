@@ -257,7 +257,7 @@ export interface E2eeSignedUp {
 export async function signup(client: AuthClient, ask: SignupAsk & { secret?: Uint8Array }): Promise<E2eeSignedUp> {
   await loadE2ee();
   const namespace = namespaceOf(client);
-  const start = { display_name: ask.displayName, identifier: ask.identifier, invite: ask.invite, external: ask.external, tenant: ask.tenant };
+  const start = { display_name: ask.displayName, identifier: ask.identifier, invite: ask.invite, external: ask.external, tenant: ask.tenant, captcha: ask.captcha };
   const options = await client.publicCall<CreationOptions>("POST", "/signup/start", start);
   const made = await client.passkeys.create(options, prfInput(namespace));
   const prf = await prfOf(client, made.credential.id, made.prf, options.rp_id);

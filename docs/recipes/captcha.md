@@ -36,6 +36,7 @@ A request without a right answer gets `403 captcha_failed`. Nothing was read, co
 | `EmailSignIn` | `POST sign-in/email` | `signInByEmail(address, { captcha })` |
 | `EmailRecovery` | `POST recovery/email` | `recoverByEmail(address, captcha)` |
 
+- **The [Rust client](client.md)** has `set_captcha(answer)`, for its next signup or sign-in by email.
 - **One answer works once** at most services. A signup with a mailed code sends two of these requests: `signup/code/start`, then `signup/start` with the invite. Verify the first and let the second through, as above. In an app with open signup and no email identity, verify `Signup`.
 - **If the service is down,** you decide. `false` stops new accounts and mails. `true` leaves only the rate limits.
 - **New kinds can come:** `CaptchaFor` is non-exhaustive. Verify by default, and name the exceptions.

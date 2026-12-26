@@ -307,6 +307,7 @@ pub struct Client<H, C, D> {
     nonce: Option<String>,
     device: Option<DeviceId>,
     label: fn(UserId) -> String,
+    captcha: Option<String>,
     #[cfg(feature = "e2ee")]
     sealed: Option<(UserId, DeviceEnvelope)>,
 }
@@ -397,6 +398,7 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
             nonce: None,
             device: None,
             label,
+            captcha: None,
             #[cfg(feature = "e2ee")]
             sealed: None,
         }
@@ -609,6 +611,12 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         parse(&self.call("GET", &path, None).await?)
     }
 
+    /// The answer of the application's CAPTCHA, for the next signup or sign-in by email only. Without a right one, a server
+    /// that asks for it answers `captcha_failed`.
+    pub fn set_captcha(&mut self, answer: impl Into<String>) {
+        self.captcha = Some(answer.into());
+    }
+
     fn prf_input(&self) -> Vec<u8> {
         e2ee::prf_input(&self.namespace)
     }
@@ -642,7 +650,7 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
         if e2ee && !E2EE {
             return Err(Error::Unsupported);
         }
-        let start = json!({ "invite": ask.invite, "identifier": ask.identifier, "display_name": ask.display_name });
+        let start = json!({ "invite": ask.invite, "identifier": ask.identifier, "display_name": ask.display_name, "captcha": self.captcha.take() });
         let started: SignupStarted = self.public("POST", &self.account("/signup/start"), Body::Json(start)).await?;
         let options = started.options;
         let input = self.prf_input();
@@ -721,13 +729,14 @@ impl<H: Http, C: Clock, D: Draws + Clone> Client<H, C, D> {
     /// Asks for a mail with a code that signs in without a passkey, if the server has this. The answer is the same for
     /// every address. A native application shows a field for the code.
     pub async fn sign_in_by_email(&mut self, address: &str) -> Result<CodeSent, Error> {
-        self.public("POST", &self.account("/sign-in/email"), Body::Json(json!({ "address": address }))).await
+        let body = Body::Json(json!({ "address": address, "captcha": self.captcha.take() }));
+        self.public("POST", &self.account("/sign-in/email"), body).await
     }
 
     /// [`Client::sign_in_by_email`] for a person who agreed to link a login at another provider that found no account:
     /// `identity` of [`Client::provider_token`]. Keep [`CodeSent::identity`] for the sign-in.
     pub async fn sign_in_by_email_to_link(&mut self, address: &str, identity: &str) -> Result<CodeSent, Error> {
-        let body = Body::Json(json!({ "address": address, "identity": identity }));
+        let body = Body::Json(json!({ "address": address, "identity": identity, "captcha": self.captcha.take() }));
         self.public("POST", &self.account("/sign-in/email"), body).await
     }
 

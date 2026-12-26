@@ -42,6 +42,8 @@ class DeviceAuth(httpx.Auth):
     a request hook to `http.event_hooks`, which signs each request by itself. A redirect to another origin gets no token
     and no proof. With another `httpx.Client`, nothing is signed and the call raises `RuntimeError`.
 
+    Make one for each `httpx.Client` and use it for every request, because each one adds its hook.
+
     A request can be sent up to three times: after a new nonce, and after a new token. A body from a generator cannot be
     sent again: use bytes or a file.
     """

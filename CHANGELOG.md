@@ -32,7 +32,8 @@ variants. A database needs a migration only for API keys of tenants.
   - TypeScript: `tenantKeys`, `newTenantKey`, `endTenantKey`, `confirmTenantKey` and `tenantKeyAction`.
 - **A CAPTCHA hook** ([spec 05](spec/05-signup.md#captcha), [recipe](docs/recipes/captcha.md)). `Hooks::captcha` decides
   before a signup, a signup code, a sign-in link and a recovery link, and before any read about the address. `false`
-  answers `403 captcha_failed`. The default asks for nothing. The browser clients send the answer as `captcha`.
+  answers `403 captcha_failed`. The default asks for nothing. The browser clients send the answer as `captcha`, and the Rust
+  client has `set_captcha`.
 - **A Python client for devices and machines**, `auth-chad-client` in `python/client`
   ([recipe](docs/recipes/devices.md#a-machine-in-python)): approval in a browser, tokens from the device key, DPoP
   headers for the application's own requests, and parts for `httpx.Client`. `client.json` has vectors of an Ed25519 device

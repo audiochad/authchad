@@ -266,7 +266,7 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
 
     /// May this user list, make and revoke the API keys of this tenant? `scopes` are the ones of a new key, and empty for a list
     /// and a revocation. Read your own columns of the memberships table to decide, for example a role: the user's membership
-    /// must then not change before the commit. Called only if [`Auth::with_tenant_keys`] turned them on. Nobody may, by default.
+    /// must then not change before the commit. A suspended member is refused before this. Called only if [`Auth::with_tenant_keys`] turned them on. Nobody may, by default.
     fn may_manage_keys(
         &self,
         _store: &S,
@@ -866,7 +866,8 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
     /// Turns on API keys of a tenant (spec 13), which act as the tenant and as no person: [`TenantKey`] is their extractor.
     /// They are off by default, and not recommended: whoever has one can use it. They need the table features `tenants` and
     /// `tenant_keys`, and [`Hooks::may_manage_keys`] says who may make them. Call it after [`Auth::with_api_keys`]: the same
-    /// prefix as the keys of people is `invalid_request`.
+    /// prefix as the keys of people is `invalid_request`. In the other order nothing checks it, and keys of tenants with that
+    /// prefix do not work.
     pub fn with_tenant_keys(mut self, keys: ApiKeys) -> Result<Self, Error> {
         if self.api_keys.as_ref().is_some_and(|own| own.same_prefix(&keys)) {
             return Err(Code::InvalidRequest.into());
