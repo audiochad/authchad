@@ -1,0 +1,20 @@
+[package]
+name = "auth-chad-password"
+description = "Sign-in with an identifier and a password (Argon2id with a pepper), as an opt-in, and the check of old password hashes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+argon2.workspace = true
+auth-chad-core.workspace = true
+auth-chad-signup.workspace = true
+serde.workspace = true
+unicode-normalization.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true

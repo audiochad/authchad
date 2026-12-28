@@ -9,7 +9,7 @@ While it is off, its routes answer `not_found`, and every session that it opened
 | New accounts | off | A proved address without an account gets one. The policy must allow signups by the application ([05](05-signup.md)) |
 | With passkey | off | An account that has a passkey can sign in by email link too |
 | Delete account | off | An [emailed proof](#emailed-proof) is enough to delete an account ([18](18-account.md#deletion)) |
-| Approve access | off | An emailed proof of its details, or a sign-in in the last 5 minutes, is enough for a new API key and a consent with write scopes ([04](04-sessions.md#approval-without-a-passkey)) |
+| Approve access | off | An emailed proof of its details, or a sign-in in the last 5 minutes, is enough for a new API key and a consent with write scopes ([04](04-sessions.md#approval-without-a-passkey)), and with machine proofs for a machine ([07](07-devices.md#approval-of-a-machine-without-a-passkey)) |
 | Confirm by press | off | In another client, the page of the link shows the masked address of the mail, and a press signs in without the typed address ([below](#signing-in)) |
 
 ## Asking
@@ -88,8 +88,8 @@ so the link still works. The event is `signup` or `login`, with the target `emai
 
 ## The session
 
-A session records its **method** in a required column: `passkey`, `email_link`, `external` ([20](20-provider-sign-in.md)) or
-`carried_over` ([21](21-carry-over.md)).
+A session records its **method** in a required column: `passkey`, `email_link`, `external` ([20](20-provider-sign-in.md)), `password` ([22](22-passwords.md)),
+`password_totp` ([23](23-totp.md)) or `carried_over` ([21](21-carry-over.md)).
 The credential column holds the ID of the passkey, and is empty for `email_link`. A session with another method is refused. `GET session` and `GET sessions`
 always have the field `method`. It is `null` for a device and for a view.
 
@@ -126,12 +126,16 @@ server names that action for it. Every action that needs a fresh login refuses i
    as its target.
 3. The client sends `<state>:<code>` in the header `email-proof` of the request for the action.
 
-The actions of a new API key and of a consent ([04](04-sessions.md#approval-without-a-passkey)) need their details in the
-request of the mail, in place of the name or with it: the key's name, scopes and lifetime, or the consent's request ID or
-user code and the granted scopes. Details are `forbidden` while `approve_access` is off. The server checks them as the
+The actions of a new API key, of a person or of a tenant, and of a consent ([04](04-sessions.md#approval-without-a-passkey)) need their details in the
+request of the mail, in place of the name or with it: the key's name, scopes and lifetime, for a key of a tenant also the
+tenant's name, or the consent's request ID or user code and the granted scopes. Details are `forbidden` while `approve_access` is off. The server checks them as the
 action will: a key needs API keys on (else `not_found`), the policy, name, lifetime and offered scopes of
-[13](13-api-keys.md), and the application's consent to the scopes; a consent needs scopes with a write scope, since others
-need no proof (else `invalid_request`). The server computes the action from them. A name that is not theirs is
+[13](13-api-keys.md), and the application's consent to the scopes; a key of a tenant also needs that the person may manage
+the keys of that tenant (else `not_found`); a consent needs scopes with a write scope, since others
+need no proof (else `invalid_request`). The approval of a machine ([07](07-devices.md#approval-of-a-machine-without-a-passkey)), where
+the application turned on machine proofs, needs the user code of its request, which counts as a typed code; the server
+reads the program and its key from the request, and a request that the application gives to a user device is
+`step_up_required`. The server computes the action from them. A name that is not theirs is
 `invalid_request`, and so is such an action without details. For a consent, the server reads the app's name from its own
 row, and a scope that the app did not ask for is `invalid_scope`; a user code counts as a typed code. The mail has the
 details, so the person sees what the code approves. The names are untrusted text: the server removes control and
@@ -140,9 +144,10 @@ The scopes are never cut: a list of more than 1,000† characters, or with a con
 (`invalid_request`).
 
 The code has the form of a sign-in code, from a MAC over the purpose, the account, the session, the action and the
-challenge. It works for 10 minutes†, in that session only. The server commits its single-use mark before the action runs,
-so the proof is used up also if the action then fails. Of two uses at once, one gets `conflict`. A wrong code is
-`wrong_code` and uses the state up. A state that is used, expired, or of another session or purpose is
+challenge. It works for 10 minutes†, in that session only. The server commits its single-use mark when a route that
+takes the proof runs, before the action runs, so the proof is used up also if the action then fails. A request to a path
+without a route, or to a route that takes no proof, uses up nothing and writes nothing for the proof. Of two uses at
+once, one gets `conflict`. A wrong code is `wrong_code` and uses the state up, also only at a route that takes it. A state that is used, expired, or of another session or purpose is
 `ceremony_invalid`. A proof of another action is `step_up_required`. If the account got a passkey since the mail, the
 proof is refused with `step_up_required`.
 
@@ -174,7 +179,10 @@ With "with passkey" off, a recovery by email that waits ([06](06-recovery.md)) e
 from the new passkey without a new wait. The mailbox can start a new one where the application allows recovery by email,
 with the full wait and the notices.
 
-Devices need no rule here: their approval needs a fresh login, so an account without a passkey has none.
+A user device needs no rule here: its approval needs a fresh login, so an account without a passkey has none. A machine needs
+one where the application turned on machine proofs ([07](07-devices.md#approval-of-a-machine-without-a-passkey)): with "with
+passkey" off, the same commit revokes the machines of the account, since the mailbox alone could approve them. With it on,
+they stay.
 
 ## Mail
 
@@ -182,5 +190,6 @@ Devices need no rule here: their approval needs a fresh login, so an account wit
 |---|---|
 | `email_sign_in` | `<token> <code> <minutes>` |
 | `email_confirm` | `<action> <code> <minutes>` |
+| `machine_confirm` | `<user code> <fingerprint> <code> <minutes>`, then on lines of their own the scope and the name of the program, then its data as it was sent |
 
 The text of `email_confirm` SHOULD say what the action does: a thief of a session can ask for this mail.

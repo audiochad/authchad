@@ -4,7 +4,8 @@
 
 use std::sync::Arc;
 
-use auth_chad_core::row::{Kind, Table};
+use auth_chad_core::row::{Kind, Row as _, Table};
+use auth_chad_core::rows::FeatureRow;
 use auth_chad_core::schema::{Dialect, Feature, VERSION};
 use auth_chad_core::sql::{Sql, parameters};
 use auth_chad_core::store::{Query, RawRow};
@@ -214,15 +215,19 @@ pub async fn prune(conn: &impl ConnectionTrait, sql: &Sql, now: UnixTime) -> Res
 }
 
 /// The rows of each table that [`Sql::after_restore`] empties, for a database that was restored from a copy. Without
-/// `dry_run` it deletes them, in one transaction, and answers the deleted rows.
+/// `dry_run` it deletes them, in one transaction, and answers the deleted rows. It finds the optional tables itself.
 pub async fn after_restore(
     db: &DatabaseConnection,
     sql: &Sql,
     dry_run: bool,
 ) -> Result<Vec<(&'static str, u64)>, DbErr> {
     let tx = db.begin().await?;
+    let tenant_keys = Value::Text(Feature::TenantKeys.name().into());
     let mut out = Vec::new();
-    for step in sql.after_restore_steps() {
+    let has =
+        tx.query_one_raw(statement(&tx, sql.get(FeatureRow::TABLE), vec![tenant_keys], core::iter::empty())).await?;
+    let features: &[Feature] = if has.is_some() { &[Feature::TenantKeys] } else { &[] };
+    for step in sql.after_restore_steps(features) {
         let rows = if dry_run {
             let found = tx.query_one_raw(statement(&tx, &step.count, vec![], core::iter::empty())).await?;
             let count: i64 = found.map(|r| r.try_get_by_index(0)).transpose()?.unwrap_or(0);

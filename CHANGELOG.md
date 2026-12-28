@@ -5,10 +5,193 @@ version (0.x) may change the API. The spec has its own draft number and profile 
 a git tag `vX.Y.Z`. Depend on a tag:
 
 ```toml
-auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.9.0", features = ["axum", "sqlite"] }
+auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.17.0", features = ["axum", "sqlite"] }
 ```
 
 ## Unreleased
+
+## 0.17.0 (2026-12-27)
+
+No migration. An application that changes nothing behaves as on 0.16.0.
+
+- **A person without a passkey can approve a machine**, with the new option `Config::with_machine_proofs()`, off by default
+  ([spec 07](spec/07-devices.md#approval-of-a-machine-without-a-passkey),
+  [recipe](docs/recipes/devices.md#people-without-a-passkey)).
+  - **Who can approve now:** without the option, only a person with a passkey used in the last 15 minutes, as before. With it,
+    for a machine also a person without a passkey, with a proof or a sign-in in the last 5 minutes, by a method with
+    `approve_access`. A user device, and an approval again, always need the passkey. A person with a passkey always uses it.
+  - **What a stolen session and a stolen mailbox can approve with the option on:** a machine with the thief's key, for each
+    scope that the hooks allow that person, never a user device. The machine works until it is revoked, also after a logout
+    everywhere. See [THREATS](THREATS.md#approval-of-a-device).
+  - A proof names the user code and the fingerprint of the program's key, and works once. The mail names the program, its scope,
+    the code and the fingerprint. **`Hooks::send` gets it as `Mail::App`: ask `mail.machine_code()` first, and send its
+    `text()` or your own.** If you do not, nobody gets the code, and no error says so. Its `machine.data` is what the program
+    sent, and `text()` does not show it.
+  - `GET device/{code}` answers `kind` and `needs_fresh`, and takes `?machine=true`. `POST confirm/email` takes
+    `{"approve_machine": {"user_code": "…"}}`. `POST device/{code}/approve` takes the headers of the proofs.
+  - **The first passkey stops the running machines of the person**, where it ends what the mailbox opened (`with_passkey` off
+    for a method), and so does a recovery of an account that had no passkey. The person approves them again. If you keep
+    rows of your own for machines, end them in the same commit: `commit_revoke` is not called for them.
+    - The new hook `Hooks::commit_first_passkey` commits each first passkey, and gets the machines that it revokes. The default
+      commits.
+    - `Hooks::commit_recovery` commits each recovery, as before. `owner::revoked_devices(&writes)` names the machines.
+  - The event of an approval says how: `device_approve` with a passkey, `device_approve_proof`, or `device_approve_sign_in`.
+  - New: `device::approve_machine`, `Waiting::user_code`, `Waiting::machine_action`, `proof::machine_action`,
+    `confirm::start_machine`, `owner::by_proof`, `owner::revoke_machines`, `owner::revoked_devices`.
+    TypeScript and the bundled script: `machineAction`, `confirmMachine`; TypeScript also `waitingDevice(code, { machine })`
+    and `approveDevice(code, { machine, proof })`.
+- The device flow of connected apps does not change.
+
+## 0.16.0 (2026-12-26)
+
+No migration. `totp::import::import` now refuses a last step in the future (`invalid_request`): it would refuse every code of
+the person.
+
+- **An application can move a person of its old login in with one commit** ([spec 21](spec/21-carry-over.md#a-person),
+  [recipe](docs/recipes/carry-over.md#1-accounts)). `import::person`, behind the new crate feature `import`, makes the account
+  with a proved identifier, an Argon2 hash, a TOTP secret and the logins at other providers, and needs no invite. A second
+  run answers `Before` and changes nothing. An account that exists never gets a new way in: `taken`. Server code only, and
+  only with `with_carry_over()`.
+
+## 0.15.0 (2026-12-26)
+
+A breaking minor release before 1.0: the new field `provider::Granted::consent`, and `provider::exchange`, which now answers
+`Exchanged` with the tokens in `tokens`. An application that uses the routes of the library changes nothing. No migration.
+
+- **An application can connect its own terms of a consent to the grant** ([spec 08](spec/08-provider.md#both-levels),
+  [recipe](docs/recipes/connected-apps.md#your-own-terms-for-an-app)). Each consent has a `ConsentId`.
+  `Hooks::commit_consent` gets it in `Granted`, and the new `Hooks::commit_grant` gets it with the new grant, in the commit of
+  the token exchange. Both work for consent pages and for device codes. A code from before the update gives a grant with
+  `consent: None`, and a server that is not updated yet calls no `commit_grant`.
+- **TypeScript: sign-in at a provider in the same tab, with a key-bound session**
+  ([spec 20](spec/20-provider-sign-in.md#the-login-in-a-native-application),
+  [recipe](docs/recipes/provider-sign-in.md#a-page-on-another-origin)). `providerRedirect` keeps the key in the client's store
+  and answers the address of the provider; `providerReturn` takes the answer out of the address and checks it. Before, a page
+  on another origin needed a pop-up window.
+- **Fixed:** a page of `with_web_origins` could not send the header `external-proof`, so a new login at a provider confirmed
+  no action there.
+
+## 0.14.1 (2026-12-26)
+
+- **Security: a suspended member can no longer manage the tenant.** The routes for members and invites of a tenant asked
+  `Hooks::may_manage` and `Hooks::may_invite` also for a suspended member, whose root session stays open. With a hook that
+  reads a role but not the state, as the tenants recipe showed, a suspended manager could end their own suspension. The
+  library now refuses a suspended member (`not_found`) before the hook ([spec 14](spec/14-tenants.md#requests)). The guard of
+  the manager's membership is read before the hook too, so a change during the hook stops the commit. Versions 0.14.0 and
+  before: update, or check in both hooks that the membership is active.
+
+## 0.14.0 (2026-12-26)
+
+A breaking minor release before 1.0: new variants of public enums (`Subject::Tenant`, `Code::Captcha`,
+`Feature::TenantKeys`, `About::TenantKey`), the new field `Limits::tenant_key`, and `after_restore` and
+`after_restore_steps` of `Sql`, which now take the features of the database. A `match` on these enums needs the new
+variants. A database needs a migration only for API keys of tenants.
+
+- **API keys of a tenant, as an opt-in** ([decision 014](docs/decisions/014-tenant-keys-and-captcha.md),
+  [spec 13](spec/13-api-keys.md#keys-of-a-tenant), [recipe](docs/recipes/api-keys.md#keys-of-a-tenant)). Such a key acts
+  as the tenant (`Subject::Tenant`) and as no person, so it stays when the person who made it leaves. It lives at most
+  366 days (`Limits::tenant_key`) and has no renewal.
+  - `Auth::with_tenant_keys(ApiKeys)` turns them on, with a prefix of their own. They need the table features `tenants`
+    and `tenant_keys` (table `tenant_api_keys`). The extractor is `TenantKey`.
+  - The routes `GET` and `POST tenants/{name}/keys` and `DELETE tenants/{name}/keys/{id}`. `Hooks::may_manage_keys` says who
+    may use them (nobody by default), and `Hooks::commit_tenant_key` commits a new key with the application's rows.
+  - A new key needs the same approval as a key of a person. Its action is `tenant_key_action`; `confirm/email` takes
+    `tenant_key`, and the mail gets `About::TenantKey`.
+  - Removing a tenant deletes its keys. `auth-chad after-restore --with tenant_keys` ends them after a restore; the
+    SeaORM and Loco function finds the feature itself.
+  - TypeScript: `tenantKeys`, `newTenantKey`, `endTenantKey`, `confirmTenantKey` and `tenantKeyAction`.
+- **A CAPTCHA hook** ([spec 05](spec/05-signup.md#captcha), [recipe](docs/recipes/captcha.md)). `Hooks::captcha` decides
+  before a signup, a signup code, a sign-in link and a recovery link, and before any read about the address. `false`
+  answers `403 captcha_failed`. The default asks for nothing. The browser clients send the answer as `captcha`, and the Rust
+  client has `set_captcha`.
+- **A Python client for devices and machines**, `auth-chad-client` in `python/client`
+  ([recipe](docs/recipes/devices.md#a-machine-in-python)): approval in a browser, tokens from the device key, DPoP
+  headers for the application's own requests, and parts for `httpx.Client`. `client.json` has vectors of an Ed25519 device
+  key and of the action `tenant_key`.
+
+## 0.13.0 (2026-12-23)
+
+A breaking minor release before 1.0: new variants of public enums (`Method`,
+`WithoutPasskey`, `Code`, `Mail`, `Feature`), the new fields `Config::totp` and `Export::totp`, `owner::forget_password`
+that answers a list of writes, `password::sign_in::finish` that answers an `Outcome` (`SignedIn` or `CodeNeeded`), and
+the TypeScript `signInWithPassword` that answers `Session | TotpRequired`. A `match` on these enums needs the new
+variants.
+
+- **TOTP, as an opt-in second factor after a password** ([decision 013](docs/decisions/013-totp.md),
+  [spec 23](spec/23-totp.md), [recipe](docs/recipes/totp.md)). It amends decision 001: TOTP as a login alone and SMS
+  codes stay refused. Passkeys stay the recommendation: TOTP adds little against phishing.
+  - The crate feature `totp` (crate `auth-chad-totp`, with `sha1`) turns on `password`, is off by default and not in
+    `axum`. `Config::with_totp(Totp { required })` turns it on while password sign-in is on; off, its routes are not
+    mounted. The optional table feature `totp` has the table `totp`.
+  - RFC 6238 with HMAC-SHA1, 30 seconds, 6 digits, one step either side, and the last accepted step of each account, so
+    a code works once. The secret is 20 random bytes, encrypted with XChaCha20-Poly1305 under a key from the master key;
+    `with_previous_masters` keeps old rows readable and the next code encrypts them again.
+  - A right password of an account with TOTP answers `{"totp_required": true, "state"}` and no session;
+    `POST sign-in/totp` with the state and the code opens a session with the new method `password_totp`. The password
+    flow decides this: while TOTP is on, `password::sign_in::start` reads the TOTP row for every identifier, and
+    `finish` answers `Outcome::CodeNeeded`, which holds no proof, for an account with a confirmed TOTP. `Auth::new`
+    refuses `Config::with_totp` without the crate feature `totp` (`invalid_request`).
+  - The state is bound to the client's key, or for a page to a nonce in the `HttpOnly`, `SameSite=Strict` cookie
+    `__Secure-totp-state` (`totp-state` without TLS), and to the time of the TOTP's confirmation: without the cookie,
+    or after a removal and a new enrolment, it is `ceremony_invalid`. Codes count 3 for a state, 5 an hour for the
+    account and 30 an hour for a client address. A state that wrong codes use up, and a wrong code that fills the
+    count of the account, queue the notice `Mail::TotpFailed` (kind `totp_failed`), at most one an hour for an
+    account. A conflict is decided again, so a second use of one code is `wrong_totp`. The new codes `wrong_totp` and
+    `second_factor_required`, and the extractor `SecondFactor`, which accepts a session of a passkey or of
+    `password_totp`, or one with a passkey use since (`Authenticated::second_factor`).
+  - With `Totp { required: true }`, a password session of an account without TOTP is marked:
+    `Authenticated::totp_missing()`, `"totp_missing": true` in `GET session`, and `Me.totpMissing` in the TypeScript
+    client.
+  - `GET`, `POST`, `PUT` and `DELETE me/totp`, with the actions `set_totp` and `remove_totp`, the mail `Mail::Totp`, and
+    `Export::totp`. `PUT me/totp` from a password session answers a new `password_totp` session in its place. An
+    emailed proof removes TOTP from a lost device. The password takes TOTP along.
+  - `totp::import::import` moves base32 secrets of another system in. Its base32 is strict RFC 4648.
+  - The TypeScript client: `signInWithTotp`, `startTotp`, `confirmTotp` (which adopts a new session), `removeTotp`,
+    `totpStatus`. `signInWithPassword` answers `Session | TotpRequired`.
+- **The Loco example turns TOTP on** ([Loco](docs/loco.md#totp-after-the-password)), with the migration
+  `m20261223_000006_auth_chad_totp` and a test of the two steps.
+- **The Loco example turns passwords on** ([Loco](docs/loco.md#passwords-as-a-sign-in-method)): the migration
+  `m20261223_000005_auth_chad_passwords` adds the `passwords` table, and a person who signed in by email can set a
+  password with an emailed proof of `set_password`. Its test sends a password proof to unknown paths and then uses it
+  at `POST /approve`.
+
+## 0.12.0 (2026-12-23)
+
+A breaking minor release before 1.0: new variants of public enums (`Method`, `WithoutPasskey`, `Code`, `Mail`,
+`Confirmation`, `ActionProof`), the new field `Export::password`, and `async` `Caller::confirmed` and
+`Caller::action_proof`. A `match` on these enums needs the new variants.
+
+- The documentation now opens with [a guide to authentication](docs/guide/index.md). The Starlight site includes
+  searchable guides, Markdown exports and an index at `/llms.txt`. The CLI also lists the specification and threat model.
+- **Passwords, as an opt-in** ([decision 012](docs/decisions/012-passwords.md), [spec 22](spec/22-passwords.md),
+  [recipe](docs/recipes/passwords.md)). Not recommended: passkeys stay the default.
+  - The crate feature `password` (crate `auth-chad-password`, with `argon2` and `unicode-normalization`) is off by
+    default and not in `axum`. `Config::with_password_sign_in` turns sign-in on; while it is off, the routes are not
+    mounted.
+  - Argon2id (m=19456 KiB, t=2, p=1) with a pepper from the master key. Older master keys verify and rehash
+    (`Auth::with_previous_masters`); older costs keep equal work (`with_previous_password_costs`,
+    `older_costs_remaining`).
+  - Equal work and one code (`wrong_credentials`) for every identifier. Tries count before the hash: 30 an hour for a
+    client address, 10 an hour for an identifier. A good sign-in gives a device token, bound to the account and the
+    password's change time, so a full identifier count blocks only new devices. The routes need the client address
+    (`unavailable` without it). A bound of hashes at once; a busy hasher answers `rate_limited` with `Retry-After: 5`.
+  - A signup checks its permission and the new password, and counts (30 an hour for a client address), before its hash.
+  - A password proof (`POST confirm/password`, header `password-proof`) confirms one named action. It counts 10 an hour
+    for its account and requires the password row.
+  - Imported Argon2 PHC hashes (`import::import`, `Auth::with_password_imports`, `imported_remaining`), rehashed at the
+    next sign-in. `legacy::Legacy` checks an old hash with exactly one Argon2, also for a user without a hash.
+  - New: the table feature `passwords`, the session method `password`, the codes `wrong_credentials` and
+    `weak_password`, `Mail::Password`, `Hooks::password_allowed`, `Caller::ip`, `Export::password` (times and scheme),
+    and the TypeScript calls `signInWithPassword`, `signUpWithPassword`, `confirmWithPassword`, `passwordStatus`,
+    `setPassword`, `removePassword` and `forgetDevice`. The TypeScript client reads an empty `404` as `not_found`.
+  - The Loco example's legacy check uses `legacy`: it no longer answers faster for a row without a password hash, refuses
+    a long password before the read, and bounds its hashes.
+- **A proof is used up only by a route that takes it** (fixes #82). Around the application's own routes (`Auth::layer`),
+  in the Loco adapter and below `Auth::router`, a request to a path without a route used up the single-use mark of its
+  `email-proof`, `external-proof` or `password-proof` header and then answered `404`. The middleware now checks the
+  proofs and writes nothing for them; `Confirmed<A>` and `Caller::action_proof` commit the mark before the handler runs.
+  Breaking: `Caller::confirmed` and `Caller::action_proof` are now `async`. The Loco example has the route `POST /approve`
+  (`Confirmed<ApproveReport>`).
 
 ## 0.11.1 (2026-12-13)
 

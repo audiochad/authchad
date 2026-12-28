@@ -1,4 +1,8 @@
-# Ask for the passkey again
+# Sensitive actions
+
+Some actions shouldn't succeed just because a browser tab was left unlocked. Deleting an account, adding a passkey, or transferring ownership should ask the user to prove their passkey again.
+
+Use `FreshLogin<SECS>` in your Axum handler to require a passkey check within the last `SECS` seconds (up to 900 seconds; anything higher won't compile):
 
 ```rust
 use auth_chad::axum::FreshLogin;
@@ -8,7 +12,7 @@ async fn delete_account(fresh: FreshLogin<300>) -> String {
 }
 ```
 
-More than 900 seconds does not compile. In the page:
+If the user's passkey check is older than 5 minutes, Axum returns `401` with `{"error": "step_up_required"}`. Your frontend catches that, triggers `stepUp`, and retries:
 
 ```js
 import { stepUp } from "/auth/auth-chad.js";
@@ -22,7 +26,7 @@ button.onclick = async () => {
 };
 ```
 
-Inside the application, take `Fresh<300>` as an argument. Then no caller can forget the check:
+Pass `Fresh<300>` down into your internal Rust functions so no caller can accidentally skip the check:
 
 ```rust
 use auth_chad::Fresh;
@@ -67,7 +71,7 @@ comes back, send `proofHeaders({ external: true })`.
 An action with details, such as a new API key or a consent with write scopes, names them in its action:
 `actionFor("kind", [detail, ...])` in the browser and `proof::action_for` in Rust. The proof then confirms only these details.
 The library does this for keys and consents if `approve_access` is on, see [api-keys](api-keys.md) and
-[connected-apps](connected-apps.md#people-without-a-passkey).
+[connected-apps](connected-apps.md#people-without-a-passkey), and for [machines](devices.md#people-without-a-passkey).
 
 This is weaker than a passkey: whoever has the session and the mailbox, or the account at the provider, can do the action. Keep `FreshLogin` for what the
 mailbox must not decide. Queue your own notice mail in the commit of the action, see [mail](mail.md).

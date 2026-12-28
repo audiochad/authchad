@@ -1,0 +1,350 @@
+---
+import Footer from '@astrojs/starlight/components/Footer.astro';
+---
+<Footer><slot /></Footer>
+<script>
+  const blocks = document.querySelectorAll('pre[data-language="mermaid"]');
+  if (blocks.length) {
+    const { default: mermaid } = await import('mermaid');
+
+    const isDark = () => document.documentElement.dataset.theme === 'dark';
+
+    const themeConfig = (dark: boolean) => {
+      const css = getComputedStyle(document.documentElement);
+      const tok = (name: string) => css.getPropertyValue(name).trim();
+      const canvas = tok('--ac-canvas');
+      const sheet = tok('--ac-sheet');
+      const ink = tok('--ac-ink');
+      const quiet = tok('--ac-quiet');
+      const rule = tok('--ac-rule');
+      const primary = tok('--ac-primary');
+      const acid = tok('--ac-acid');
+      const coral = tok('--ac-coral');
+      const cream = tok('--ac-cream');
+      const black = tok('--ac-black');
+
+      return {
+        startOnLoad: false,
+        securityLevel: 'strict' as const,
+        theme: 'base' as const,
+        flowchart: {
+          htmlLabels: true,
+          curve: 'linear' as const,
+          padding: 16,
+          nodeSpacing: 44,
+          rankSpacing: 52,
+        },
+        sequence: {
+          mirrorActors: false,
+          actorMargin: 44,
+          boxMargin: 12,
+          messageMargin: 36,
+          noteMargin: 14,
+          useMaxWidth: false,
+        },
+        themeVariables: {
+          fontFamily: "'Geist Mono', monospace",
+          fontSize: '15px',
+          background: sheet,
+          primaryColor: dark ? canvas : cream,
+          primaryTextColor: ink,
+          primaryBorderColor: ink,
+          secondaryColor: acid,
+          secondaryTextColor: black,
+          secondaryBorderColor: black,
+          tertiaryColor: canvas,
+          tertiaryTextColor: ink,
+          tertiaryBorderColor: dark ? rule : ink,
+          lineColor: ink,
+          textColor: ink,
+          mainBkg: dark ? canvas : cream,
+          nodeBorder: ink,
+          clusterBkg: canvas,
+          clusterBorder: dark ? rule : ink,
+          edgeLabelBackground: sheet,
+          actorBkg: dark ? acid : primary,
+          actorTextColor: dark ? black : cream,
+          actorBorder: black,
+          actorLineColor: quiet,
+          signalColor: ink,
+          signalTextColor: ink,
+          noteBkgColor: dark ? primary : acid,
+          noteTextColor: dark ? cream : black,
+          noteBorderColor: dark ? ink : black,
+          activationBkgColor: canvas,
+          activationBorderColor: ink,
+          labelBoxBkgColor: coral,
+          labelBoxBorderColor: black,
+          labelTextColor: black,
+          loopTextColor: ink,
+        },
+        themeCSS: `
+          .node rect, .node polygon, .cluster rect, rect.actor, rect.note, rect.labelBox {
+            stroke-width: 2px !important;
+            rx: 0px !important;
+            ry: 0px !important;
+          }
+          text.actor > tspan {
+            font-weight: 650 !important;
+          }
+          .messageText, .edgeLabel, .nodeLabel, .cluster-label {
+            font-family: 'Geist Mono', monospace !important;
+          }
+          .flowchart-link, .messageLine0, .messageLine1 {
+            stroke-width: 2px !important;
+          }
+        `,
+      };
+    };
+
+    // Shared fullscreen modal with zoom & drag-to-pan.
+    const dialog = document.createElement('dialog');
+    dialog.className = 'ac-diagram-modal';
+    dialog.setAttribute('aria-label', 'Fullscreen diagram viewer');
+    dialog.innerHTML = `
+      <div class="ac-diagram-modal__bar">
+        <div class="ac-diagram-modal__id">
+          <span class="ac-diagram__badge">[]</span>
+          <span class="ac-diagram__label">DIAGRAM</span>
+          <span class="ac-diagram-modal__zoom" data-zoom-label>100%</span>
+        </div>
+        <div class="ac-diagram__actions">
+          <button type="button" class="ac-diagram__btn" data-action="out" aria-label="Zoom out">-</button>
+          <button type="button" class="ac-diagram__btn" data-action="in" aria-label="Zoom in">+</button>
+          <button type="button" class="ac-diagram__btn" data-action="fit">Fit</button>
+          <button type="button" class="ac-diagram__btn" data-action="reset">100%</button>
+          <button type="button" class="ac-diagram__btn ac-diagram__btn--close" data-action="close">Close</button>
+        </div>
+      </div>
+      <div class="ac-diagram-modal__viewport" data-viewport>
+        <div class="ac-diagram-modal__canvas" data-canvas></div>
+      </div>
+    `;
+    document.body.append(dialog);
+
+    const viewport = dialog.querySelector('[data-viewport]') as HTMLDivElement;
+    const canvas = dialog.querySelector('[data-canvas]') as HTMLDivElement;
+    const zoomLabel = dialog.querySelector('[data-zoom-label]') as HTMLSpanElement;
+
+    let scale = 1;
+    let panX = 0;
+    let panY = 0;
+    let dragging = false;
+    let startX = 0;
+    let startY = 0;
+    let activeEntry: { source: string; stage: HTMLDivElement } | null = null;
+
+    const applyTransform = () => {
+      canvas.style.transform = `translate(${panX}px, ${panY}px) scale(${scale})`;
+      zoomLabel.textContent = `${Math.round(scale * 100)}%`;
+    };
+
+    const fitModal = () => {
+      const svg = canvas.querySelector('svg');
+      if (!svg) return;
+      const box = svg.viewBox?.baseVal;
+      const svgW = box?.width || svg.getBoundingClientRect().width || 800;
+      const svgH = box?.height || svg.getBoundingClientRect().height || 400;
+      const pad = 48;
+      const vw = Math.max(viewport.clientWidth - pad, 200);
+      const vh = Math.max(viewport.clientHeight - pad, 200);
+      scale = Math.min(vw / svgW, vh / svgH, 2.2);
+      scale = Math.max(scale, 0.35);
+      panX = (viewport.clientWidth - svgW * scale) / 2;
+      panY = (viewport.clientHeight - svgH * scale) / 2;
+      applyTransform();
+    };
+
+    const syncModalCanvas = (entry: { source: string; stage: HTMLDivElement }) => {
+      canvas.innerHTML = entry.stage.innerHTML.replaceAll('ac-diagram-', 'ac-modal-diagram-');
+      const svg = canvas.querySelector('svg');
+      if (svg) {
+        const box = svg.viewBox?.baseVal;
+        if (box?.width && box?.height) {
+          svg.setAttribute('width', String(box.width));
+          svg.setAttribute('height', String(box.height));
+        }
+        svg.style.maxWidth = 'none';
+        svg.style.minWidth = '0';
+      }
+    };
+
+    const openModal = (entry: { source: string; stage: HTMLDivElement }) => {
+      activeEntry = entry;
+      syncModalCanvas(entry);
+      if (!dialog.open) dialog.showModal();
+      requestAnimationFrame(fitModal);
+    };
+
+    const zoomBy = (factor: number) => {
+      const next = Math.min(Math.max(scale * factor, 0.25), 4);
+      const cx = viewport.clientWidth / 2;
+      const cy = viewport.clientHeight / 2;
+      panX = cx - ((cx - panX) * next) / scale;
+      panY = cy - ((cy - panY) * next) / scale;
+      scale = next;
+      applyTransform();
+    };
+
+    dialog.addEventListener('click', (event) => {
+      if (event.target === dialog) {
+        dialog.close();
+        return;
+      }
+      const btn = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-action]');
+      if (!btn) return;
+      const action = btn.dataset.action;
+      if (action === 'close') dialog.close();
+      else if (action === 'in') zoomBy(1.25);
+      else if (action === 'out') zoomBy(0.8);
+      else if (action === 'fit') fitModal();
+      else if (action === 'reset') {
+        scale = 1;
+        const svg = canvas.querySelector('svg');
+        const box = svg?.viewBox?.baseVal;
+        const svgW = box?.width || 800;
+        const svgH = box?.height || 400;
+        panX = Math.max((viewport.clientWidth - svgW) / 2, 24);
+        panY = Math.max((viewport.clientHeight - svgH) / 2, 24);
+        applyTransform();
+      }
+    });
+
+    dialog.addEventListener('keydown', (event) => {
+      if (event.key === '+' || event.key === '=') {
+        event.preventDefault();
+        zoomBy(1.2);
+      } else if (event.key === '-') {
+        event.preventDefault();
+        zoomBy(0.85);
+      } else if (event.key === '0') {
+        event.preventDefault();
+        fitModal();
+      }
+    });
+
+    viewport.addEventListener(
+      'wheel',
+      (event) => {
+        event.preventDefault();
+        zoomBy(event.deltaY < 0 ? 1.12 : 0.89);
+      },
+      { passive: false }
+    );
+
+    viewport.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0) return;
+      dragging = true;
+      startX = event.clientX - panX;
+      startY = event.clientY - panY;
+      viewport.setPointerCapture(event.pointerId);
+      viewport.classList.add('is-dragging');
+    });
+
+    viewport.addEventListener('pointermove', (event) => {
+      if (!dragging) return;
+      panX = event.clientX - startX;
+      panY = event.clientY - startY;
+      applyTransform();
+    });
+
+    const stopDrag = () => {
+      dragging = false;
+      viewport.classList.remove('is-dragging');
+    };
+    viewport.addEventListener('pointerup', stopDrag);
+    viewport.addEventListener('pointercancel', stopDrag);
+
+    // Mount framed cards for every Mermaid block.
+    const entries: { source: string; stage: HTMLDivElement }[] = [];
+    for (const block of blocks) {
+      const source = Array.from(block.querySelectorAll('.code'), (line) => line.textContent).join('\n');
+      const wrapper = block.closest('.expressive-code');
+      if (!wrapper) continue;
+      // Preserve Expressive Code shared styles if owned by the first block.
+      wrapper.querySelectorAll('link[rel=stylesheet], style').forEach((node) => document.head.append(node));
+
+      const figure = document.createElement('figure');
+      figure.className = 'ac-diagram';
+
+      const bar = document.createElement('div');
+      bar.className = 'ac-diagram__bar';
+      bar.innerHTML = `
+        <div class="ac-diagram__id">
+          <span class="ac-diagram__badge">[]</span>
+          <span class="ac-diagram__label">DIAGRAM</span>
+        </div>
+        <div class="ac-diagram__actions">
+          <button type="button" class="ac-diagram__btn" data-toggle-source aria-expanded="false">Source</button>
+          <button type="button" class="ac-diagram__btn ac-diagram__btn--expand" data-expand>Fullscreen</button>
+        </div>
+      `;
+
+      const stage = document.createElement('div');
+      stage.className = 'ac-diagram__stage';
+      stage.title = 'Click to open fullscreen';
+
+      const sourceBox = document.createElement('div');
+      sourceBox.className = 'ac-diagram__source';
+      sourceBox.hidden = true;
+
+      wrapper.replaceWith(figure);
+      sourceBox.append(wrapper);
+      figure.append(bar, stage, sourceBox);
+
+      const entry = { source, stage };
+      entries.push(entry);
+
+      const srcBtn = bar.querySelector<HTMLButtonElement>('[data-toggle-source]')!;
+      srcBtn.addEventListener('click', () => {
+        sourceBox.hidden = !sourceBox.hidden;
+        srcBtn.setAttribute('aria-expanded', String(!sourceBox.hidden));
+        srcBtn.classList.toggle('is-active', !sourceBox.hidden);
+      });
+
+      const expandBtn = bar.querySelector<HTMLButtonElement>('[data-expand]')!;
+      expandBtn.addEventListener('click', () => openModal(entry));
+      stage.addEventListener('click', () => openModal(entry));
+    }
+
+    let renderPass = 0;
+    const renderAll = async () => {
+      const pass = ++renderPass;
+      mermaid.initialize(themeConfig(isDark()));
+      const scratch = document.createElement('div');
+      scratch.style.cssText = 'position:fixed;inset:0;overflow:hidden;visibility:hidden;pointer-events:none';
+      document.body.append(scratch);
+      for (const [i, entry] of entries.entries()) {
+        try {
+          const { svg } = await mermaid.render(`ac-diagram-${pass}-${i}`, entry.source, scratch);
+          entry.stage.innerHTML = svg;
+          const el = entry.stage.querySelector('svg');
+          if (el) {
+            const box = el.viewBox?.baseVal;
+            if (box?.width && box?.height) {
+              // Keep wide diagrams readable instead of squishing text to microscopic sizes.
+              el.style.minWidth = `min(${Math.round(box.width)}px, max(100%, ${Math.min(Math.round(box.width), 760)}px))`;
+            }
+          }
+        } catch (error) {
+          console.error('Could not render diagram', error);
+        }
+      }
+      scratch.remove();
+      if (dialog.open && activeEntry) {
+        syncModalCanvas(activeEntry);
+      }
+    };
+
+    await renderAll();
+
+    let lastDark = isDark();
+    new MutationObserver(() => {
+      const nowDark = isDark();
+      if (nowDark !== lastDark) {
+        lastDark = nowDark;
+        void renderAll();
+      }
+    }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  }
+</script>

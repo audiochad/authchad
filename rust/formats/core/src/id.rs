@@ -41,6 +41,8 @@ ids! {
     SessionId,
     GrantId,
     KeyId,
+    /// One consent of a person to a connected app. The grant that it gives has another ID.
+    ConsentId,
     /// 16 bytes. An application without tenants uses [`Tenant::ROOT`].
     Tenant,
 }

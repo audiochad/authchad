@@ -1,5 +1,9 @@
 # Apps of others: OAuth and MCP
 
+A connected app uses OAuth to request specific permissions from a user. Each permission is called a [scope](../guide/delegation.md).
+
+Suppose Alice lets a tool read her notes through an MCP server. The tool requests `notes:read`. Register that scope and check it in the handler that serves the notes.
+
 ```rust,no_run
 use std::sync::Arc;
 use auth_chad::axum::{Auth, ConnectedApp, Refused};
@@ -23,16 +27,66 @@ async fn mcp(app: ConnectedApp) -> Result<&'static str, Refused> {
 }
 ```
 
+The handler returns `forbidden` if the grant lacks `notes:read`. When you replace the sample response with real notes, also check which notebooks Alice can read.
+
 - Merge `auth.oauth_router()` at the root: metadata, authorize, token, revoke, register.
 - **Consent page:** it gets `?request=<id>`. `GET /auth/consent/{id}` shows the client, its redirect host and the scopes;
   `POST {"allow": true}` answers `{"redirect": "…"}`. Show the host of `redirect_uri`: a name proves nothing. Let the
   person remove scopes: `{"allow": true, "scopes": ["notes:read"]}` grants some of them, never another one.
 - **Your activity log:** `Hooks::commit_consent` gets each consent, on both pages, with the client, the audience and the
   granted scopes. Add your row to the same commit.
+- **Your own terms of a consent,** for example a limit: see [below](#your-own-terms-for-an-app).
 - **Client metadata documents:** implement `Hooks::fetch_client` with your HTTP client. Public addresses only, no
   redirects, 64 KiB, a timeout: the URL comes from a stranger.
 - **MCP:** answer 401 with `WWW-Authenticate: Bearer resource_metadata="https://app.example.com/.well-known/oauth-protected-resource"`.
 - A connected app never reaches a `FirstParty` handler.
+
+## Your own terms for an app
+
+Suppose Alice allows an app to spend at most 20 credits a month. The limit is yours, not the library's. Your consent page sends
+it to a route of your own, and the app must get it with its tokens. The grant does not exist yet at the consent: it starts
+when the app exchanges its code. The **consent ID** connects the two:
+
+```rust
+use auth_chad::axum::{By, Hooks, Refusal};
+use auth_chad::provider::{Granted, NewGrant};
+use auth_chad::sqlite::SqliteStore;
+use auth_chad::{Store as _, Write};
+
+struct App;
+
+impl Hooks<SqliteStore> for App {
+    async fn commit_consent(
+        &self,
+        store: &SqliteStore,
+        _by: By<'_>,
+        granted: &Granted,
+        writes: Vec<Write>,
+    ) -> Result<(), Refusal> {
+        // Your row, in the same transaction (commit_with): the limit, with this ID.
+        let _id = granted.consent;
+        Ok(store.commit(writes).await?)
+    }
+
+    async fn commit_grant(&self, store: &SqliteStore, new: &NewGrant, writes: Vec<Write>) -> Result<(), Refusal> {
+        // The row of `new.consent` gets `new.grant.id`, in the same transaction.
+        // No row, or no ID: refuse, or use your strictest limit.
+        let _ids = (new.consent, new.grant.id);
+        Ok(store.commit(writes).await?)
+    }
+}
+```
+
+At a request of the app, `Level::Connected { grant, .. }` has the ID of the grant: read the limit with it. **No row for the
+grant is no permission: refuse, or use your strictest limit.** Grants from before you added the hook have none, and neither has a
+grant that an older server made during an update.
+
+- Never look for the consent by the person and the app. Alice can consent twice, and the codes can come back in any order.
+- `consent` is `None` only for a code from before version 0.15, which works for 15 minutes at most after the update (`Limits::device_code`).
+- A refusal commits nothing. The app gets `invalid_grant`, and no token. For a failure that passes, return
+  `Code::Backend.into()`: the app can send its code again.
+- Many consents never become a grant, because the app does not come back. Delete rows without a grant after an hour.
+- `provider::carry_over` has no consent. Its answer `Carried::Now` has the ID of the grant.
 
 ## Apps without a browser
 

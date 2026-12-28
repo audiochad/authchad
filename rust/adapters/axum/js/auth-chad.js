@@ -61,9 +61,10 @@ async function get(o) {
 }
 
 // Creates an account. Call it from a click. When the policy needs a recovery key, the answer has `recovery_key`: its
-// text, which the server never sees. Show it once.
-export async function signup({ displayName, identifier, invite, external }) {
-  const options = await call("POST", "signup/start", { display_name: displayName, identifier, invite, external });
+// text, which the server never sees. Show it once. `captcha`, here and in the calls that mail: the answer of the
+// application's CAPTCHA, if it has one.
+export async function signup({ displayName, identifier, invite, external, captcha }) {
+  const options = await call("POST", "signup/start", { display_name: displayName, identifier, invite, external, captcha });
   return finishNew("signup/finish", options);
 }
 
@@ -104,7 +105,7 @@ export async function addPasskey({ userName, displayName, proof }) {
 // Sign-in by email link, if the application has it. The answer has a `state`, the same for every address: keep it for the
 // next step, for example in `localStorage`. `link` is the name of the login at another provider that waits in this browser
 // (`waitingLogin()`), if the person wants to link it. Without it, the login that waits ends.
-export const signInByEmail = (address, { link } = {}) => call("POST", "sign-in/email", { address, link });
+export const signInByEmail = (address, { link, captcha } = {}) => call("POST", "sign-in/email", { address, link, captcha });
 
 // The masked address of a link, `{ address: "j•••@example.com" }`, while the server has `EmailLinks::confirm_by_press`. It
 // uses nothing up, so the page of the link may call it when it opens. An unknown, used or expired link is
@@ -143,10 +144,20 @@ export const confirmByEmail = (action) => call("POST", "confirm/email", { action
 export const confirmApiKey = ({ name, scopes, days }) =>
   call("POST", "confirm/email", { api_key: { name, scopes, lifetime: days * 86400 } });
 
+// `confirmApiKey` for a new API key of the tenant with this name. Send the code with `newTenantKey`.
+export const confirmTenantKey = (tenant, { name, scopes, days }) =>
+  call("POST", "confirm/email", { tenant_key: { tenant, name, scopes, lifetime: days * 86400 } });
+
 // Mails a code for a consent with write scopes, for a person without a passkey: the mail names the app and the scopes.
 // `request` is the ID of the consent page, or `userCode` the code of the device page. `scopes` are the granted ones.
 export const confirmConsent = ({ request, userCode, scopes }) =>
   call("POST", "confirm/email", { connect_app: { request, user_code: userCode, scopes } });
+
+// Mails a code for a program that waits for its approval as a machine, for a person without a passkey: the mail names the
+// program, the code and the fingerprint. `fingerprint` is the one that the page shows. Send the code with `proofHeaders` to
+// `device/<code>/approve`, with the body `{ machine: true }`.
+export const confirmMachine = async ({ userCode, fingerprint }) =>
+  call("POST", "confirm/email", { action: await machineAction(userCode, fingerprint), approve_machine: { user_code: userCode } });
 
 // The name of an action with its details, for `confirmByEmail` and `confirmWithProvider`: the proof then confirms only
 // these details. `kind`, `_`, and 32 hexadecimal digits of SHA-256 of `kind` and the parts, each after a line feed.
@@ -169,6 +180,10 @@ const sorted = (scopes) => [...new Set(scopes)].sort(utf8Order).join(" ");
 // The action that a person without a passkey confirms for a new API key.
 export const apiKeyAction = ({ name, scopes, days }) => actionFor("api_key", [name.replace(ASCII_EDGES, ""), sorted(scopes), String(days * 86400)]);
 
+// The action that a person without a passkey confirms for a new API key of a tenant. `tenant` is its ID, not its name.
+export const tenantKeyAction = (tenant, { name, scopes, days }) =>
+  actionFor("tenant_key", [tenant, name.replace(ASCII_EDGES, ""), sorted(scopes), String(days * 86400)]);
+
 // The action that a person without a passkey confirms for a consent with write scopes: `request` is the ID of the consent
 // page. `scopes` are the ones that the person grants.
 export const consentAction = (request, scopes) => actionFor("connect_app", [request, sorted(scopes)]);
@@ -176,9 +191,19 @@ export const consentAction = (request, scopes) => actionFor("connect_app", [requ
 // `consentAction` for a device code, in any spelling: without `-` and ASCII whitespace, in capital letters. A text that is
 // then no user code fails with `malformed`.
 export async function deviceConsentAction(userCode, scopes) {
+  return consentAction(canonicalCode(userCode), scopes);
+}
+
+function canonicalCode(userCode) {
   const code = userCode.replace(/[-\t\n\f\r ]/g, "").replace(/[a-z]/g, (c) => c.toUpperCase());
   if (!/^[BCDFGHJKLMNPQRSTVWXZ]{8}$/.test(code)) throw new AuthError("malformed");
-  return consentAction(code, scopes);
+  return code;
+}
+
+// The action that a person without a passkey confirms to approve a program as a machine: its code, in any spelling, and the
+// fingerprint that the page shows and the person compared.
+export async function machineAction(userCode, fingerprint) {
+  return actionFor("approve_machine", [canonicalCode(userCode), fingerprint]);
 }
 
 // The headers that carry a proof to the route of its action, for `fetch`. It works once. `proof` has the `state` and `code`
@@ -210,7 +235,7 @@ export const cancelRecovery = () => call("POST", "recovery/cancel");
 export const undoRecovery = () => call("POST", "recovery/undo");
 
 // Asks for a link by email. The answer is the same if there is no account.
-export const recoverByEmail = (address) => call("POST", "recovery/email", { address });
+export const recoverByEmail = (address, captcha) => call("POST", "recovery/email", { address, captcha });
 
 // Uses a link. Call it from a click, not when the page opens: mail scanners open links.
 export async function recoverWithLink({ token, userName, displayName }) {
@@ -418,3 +443,10 @@ export const apiKeys = () => call("GET", "keys");
 export const newApiKey = ({ name, scopes, days, proof }) =>
   call("POST", "keys", { name, scopes, lifetime: days * 86400 }, proofHeaders(proof));
 export const endApiKey = (id) => call("DELETE", `keys/${id}`);
+
+// API keys of the tenant with this name, if the application has them and lets this person manage them. A key acts as the
+// tenant, not as this person. `newTenantKey` needs a recent passkey, or the `proof` of `tenantKeyAction`.
+export const tenantKeys = (tenant) => call("GET", `tenants/${encodeURIComponent(tenant)}/keys`);
+export const newTenantKey = (tenant, { name, scopes, days, proof }) =>
+  call("POST", `tenants/${encodeURIComponent(tenant)}/keys`, { name, scopes, lifetime: days * 86400 }, proofHeaders(proof));
+export const endTenantKey = (tenant, id) => call("DELETE", `tenants/${encodeURIComponent(tenant)}/keys/${id}`);

@@ -16,10 +16,15 @@ mod error;
 mod external;
 mod extract;
 mod oauth;
+#[cfg(feature = "password")]
+mod password;
 mod place;
 mod recover;
 mod routes;
 mod tenant;
+mod tenant_key;
+#[cfg(feature = "totp")]
+mod totp;
 
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -35,7 +40,7 @@ use auth_chad_core::{
     UserId, Writes,
 };
 use auth_chad_jose::KeySet;
-use auth_chad_provider::{Granted, Provider};
+use auth_chad_provider::{Granted, NewGrant, Provider};
 use auth_chad_recovery::{Mailer, Pass, deliver_pass};
 use auth_chad_signup::Created;
 
@@ -45,18 +50,29 @@ pub use auth_chad_oidc::events::{EventKind, ProviderEvent};
 pub use auth_chad_oidc::sign_in::SignedIn as ExternalSignedIn;
 pub use auth_chad_oidc::{Revocation, Tokens};
 pub use auth_chad_place::Done;
-pub use auth_chad_recovery::{About, Mail};
+pub use auth_chad_recovery::{About, MACHINE_CONFIRM, Machine, MachineCode, Mail};
 pub use carry::carry_over_session;
 pub use error::{Refusal, Refused, RefusedApp, status};
 pub use external::{External, ExternalEvents};
 pub use extract::{
-    Action, ApiKey, Caller, Confirmation, Confirmed, ConnectedApp, FirstParty, FreshLogin, InPerson, authenticate,
-    header_ip,
+    Action, ApiKey, Caller, Confirmation, Confirmed, ConnectedApp, FirstParty, FreshLogin, InPerson, SecondFactor,
+    TenantKey, authenticate, header_ip,
 };
+#[cfg(feature = "password")]
+pub use password::{RemovePassword, SetPassword, WAIT as PASSWORD_WAIT};
 pub use place::{At, NoPlaces, PlaceBy, Placement, run_places};
 pub use tenant::{Here, Member, Tenancy};
+#[cfg(feature = "totp")]
+pub use totp::{RemoveTotp, SetTotp};
 
-/// A new API key, for [`Hooks::commit_api_key`]. The secret is not here.
+#[cfg(feature = "password")]
+type Passwords = password::Passwords;
+/// Without the feature `password` there is no hasher.
+#[cfg(not(feature = "password"))]
+#[derive(Debug)]
+enum Passwords {}
+
+/// A new API key, for [`Hooks::commit_api_key`] and [`Hooks::commit_tenant_key`]. The secret is not here.
 #[derive(Clone, Copy, Debug)]
 pub struct NewKey<'a> {
     pub id: auth_chad_core::KeyId,
@@ -65,6 +81,35 @@ pub struct NewKey<'a> {
     /// Sorted, without repeats.
     pub scopes: &'a [&'a str],
     pub expires: UnixTime,
+}
+
+/// A request that the application can protect with a CAPTCHA, for [`Hooks::captcha`]. Each one is unauthenticated and makes
+/// an account or sends a mail.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum CaptchaFor {
+    /// `signup/start`: a signup with a passkey.
+    Signup,
+    /// `signup/password`.
+    PasswordSignup,
+    /// `signup/code/start`: a mailed code for an open signup.
+    SignupCode,
+    /// `sign-in/email`: a mailed link and code.
+    EmailSignIn,
+    /// `recovery/email`: a mailed recovery link.
+    EmailRecovery,
+}
+
+/// What [`Hooks::captcha`] decides about.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct Captcha<'a> {
+    pub request: CaptchaFor,
+    /// The field `captcha` of the body: the answer of the widget. It is untrusted text.
+    pub answer: Option<&'a str>,
+    /// The client address, also with [`Auth::without_addresses`]. Do not store it then.
+    pub ip: Option<&'a str>,
+    pub headers: &'a axum::http::HeaderMap,
 }
 
 /// Who does an action that a hook commits, and the address of the request (none with
@@ -94,6 +139,21 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
     /// is the one that the invite names, if it names one.
     fn valid_names(&self, _identifier: Option<&str>, _display_name: &str) -> bool {
         true
+    }
+
+    /// May a person choose this new password (spec 22)? `password` is in NFKC and long enough. For example check it
+    /// against a list of breached passwords: the library ships none. `false` answers `weak_password`. `identifier` is the
+    /// account's, if known. Never store or log the password.
+    fn password_allowed(&self, _identifier: Option<&str>, _password: &str) -> impl Future<Output = bool> + Send {
+        async { true }
+    }
+
+    /// Is there a person behind this request, for example by the answer of a CAPTCHA? Verify the answer at the service that
+    /// made it, with a timeout. `false` answers `captcha_failed`, and nothing else ran: the library calls this before it reads
+    /// anything about the address or the identifier, which it does not give here. The limit of [`Auth::with_limit`] comes
+    /// first. The default lets every request through.
+    fn captcha(&self, _check: Captcha<'_>) -> impl Future<Output = bool> + Send {
+        async { true }
     }
 
     /// The data of a new invite, from what the person who invites asked for. `None` refuses it. The default stores what
@@ -165,7 +225,8 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
         async move { Ok(store.commit(writes).await?) }
     }
 
-    /// May this user create and cancel invites of this tenant? [`Tenant::ROOT`] is the realm.
+    /// May this user create and cancel invites of this tenant? [`Tenant::ROOT`] is the realm. A suspended member of the tenant
+    /// is refused before this.
     fn may_invite(&self, _store: &S, _who: &Authenticated, _tenant: Tenant) -> impl Future<Output = bool> + Send {
         std::future::ready(false)
     }
@@ -176,7 +237,7 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
     }
 
     /// May this user list, add, suspend and remove the members of this tenant? Read your own columns of the
-    /// memberships table to decide, for example a role.
+    /// memberships table to decide, for example a role. A suspended member is refused before this.
     fn may_manage(&self, _store: &S, _who: &Authenticated, _tenant: Tenant) -> impl Future<Output = bool> + Send {
         std::future::ready(false)
     }
@@ -193,11 +254,55 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
         async move { Ok(store.commit(writes).await?) }
     }
 
+    /// Commits the grant that a consent gave, when the app exchanges its code. [`NewGrant::consent`] is the ID that
+    /// [`Hooks::commit_consent`] got, so an application that keeps terms of its own for a consent, for example a limit,
+    /// connects them to the grant in the same transaction. No person is here, only the app. A refusal commits nothing,
+    /// and the app gets `invalid_grant`, after which it starts again. For a failure that passes, answer [`Code::Backend`]:
+    /// the app gets `server_error` and can send the same code again. It is not called for a refresh, or for
+    /// [`carry_over`](auth_chad_provider::carry_over), whose decision the application commits itself.
+    ///
+    /// Do nothing outside the commit before it succeeds. After `conflict`, an app with a device code asks again, and this
+    /// is called again; an app with an authorization code gets `invalid_grant`. A row of yours that exists already is a
+    /// `conflict` too, so an insert that can never succeed keeps a device waiting until its code ends.
+    fn commit_grant(
+        &self,
+        store: &S,
+        _new: &NewGrant,
+        writes: Writes,
+    ) -> impl Future<Output = Result<(), Refusal>> + Send {
+        async move { Ok(store.commit(writes).await?) }
+    }
+
     /// Commits a new API key. An application with its own log of activity adds its row to the same transaction.
     fn commit_api_key(
         &self,
         store: &S,
         _by: By<'_>,
+        _key: &NewKey<'_>,
+        writes: Writes,
+    ) -> impl Future<Output = Result<(), Refusal>> + Send {
+        async move { Ok(store.commit(writes).await?) }
+    }
+
+    /// May this user list, make and revoke the API keys of this tenant? `scopes` are the ones of a new key, and empty for a list
+    /// and a revocation. Read your own columns of the memberships table to decide, for example a role: the user's membership
+    /// must then not change before the commit. A suspended member is refused before this. Called only if [`Auth::with_tenant_keys`] turned them on. Nobody may, by default.
+    fn may_manage_keys(
+        &self,
+        _store: &S,
+        _who: &Authenticated,
+        _tenant: Tenant,
+        _scopes: &[&str],
+    ) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
+
+    /// Commits a new API key of a tenant. An application with its own log of activity adds its row to the same transaction.
+    fn commit_tenant_key(
+        &self,
+        store: &S,
+        _by: By<'_>,
+        _tenant: Tenant,
         _key: &NewKey<'_>,
         writes: Writes,
     ) -> impl Future<Output = Result<(), Refusal>> + Send {
@@ -327,6 +432,10 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
     }
 
     /// Commits a recovery. Add a notice to every address of the user.
+    ///
+    /// With [`Config::with_machine_proofs`], `writes` can also revoke the machines of an account that had no passkey.
+    /// [`owner::revoked_devices(&writes)`](auth_chad_core::owner::revoked_devices) names them: add what a revocation of each
+    /// needs, as in [`Hooks::commit_revoke`], which is not called for them.
     fn commit_recovery(
         &self,
         store: &S,
@@ -334,6 +443,21 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
         writes: Writes,
     ) -> impl Future<Output = Result<(), CommitError>> + Send {
         store.commit(writes)
+    }
+
+    /// Commits the first passkey of an account that had none, after a signup without one. Called for each, as the other commit
+    /// hooks are, not for the passkey of a signup ([`Hooks::commit_signup`]) or of a recovery ([`Hooks::commit_recovery`]).
+    /// `revoked` are the machines that `writes` revoke, often none: whoever had the mailbox could approve them
+    /// ([`Config::with_machine_proofs`]). Add what a revocation of each needs, as in [`Hooks::commit_revoke`], which is not
+    /// called for them. A refusal commits nothing.
+    fn commit_first_passkey(
+        &self,
+        store: &S,
+        _user: UserId,
+        _revoked: &[Device],
+        writes: Writes,
+    ) -> impl Future<Output = Result<(), Refusal>> + Send {
+        async move { Ok(store.commit(writes).await?) }
     }
 
     /// Sends a message. `false` tries again later.
@@ -524,11 +648,16 @@ pub struct Auth<S, H = NoHooks, C = SystemClock, D = OsDraws, M = (), P = NoPlac
     pub(crate) external: Vec<External>,
     pub(crate) external_keys: Vec<external::KeySlot>,
     pub(crate) api_keys: Option<ApiKeys>,
+    pub(crate) tenant_keys: Option<ApiKeys>,
     pub(crate) paths: Paths,
     pub(crate) limit: Option<u32>,
     pub(crate) proxies: u8,
     pub(crate) ip_header: Option<axum::http::HeaderName>,
     pub(crate) e2ee: bool,
+    pub(crate) passwords: Option<Arc<Passwords>>,
+    /// The keys of the master keys before the current one, which still decrypt TOTP secrets.
+    #[cfg(feature = "totp")]
+    pub(crate) previous_keys: Vec<Keys>,
     pub(crate) email: Option<EmailIdentity>,
     pub(crate) deletion: Deletion,
     pub(crate) export: Export,
@@ -548,9 +677,20 @@ impl<S, H, C, D, M, P> core::fmt::Debug for Auth<S, H, C, D, M, P> {
 
 impl<S: Store> Auth<S> {
     /// `master` is 32 random bytes that the application keeps secret. A new value ends open ceremonies and links, not
-    /// sessions.
+    /// sessions. A configuration with TOTP ([`Config::with_totp`]) needs the crate feature `totp`: without it this is
+    /// `invalid_request`, so that no account with TOTP signs in without its code.
     pub fn new(config: Config, master: &[u8; 32], store: S) -> Result<Self, Error> {
+        if config.totp().is_some() && !cfg!(feature = "totp") {
+            return Err(Code::InvalidRequest.into());
+        }
         let keys = Keys::new(master, &config.namespace)?;
+        #[cfg(feature = "password")]
+        let passwords = match config.passwords() {
+            Some(settings) => Some(Arc::new(Passwords::new(&keys, &settings)?)),
+            None => None,
+        };
+        #[cfg(not(feature = "password"))]
+        let passwords = None;
         let secure = config.origins.iter().any(|o| o.starts_with("https://"));
         let paths = Paths {
             mount: "/auth".into(),
@@ -572,11 +712,15 @@ impl<S: Store> Auth<S> {
             external: Vec::new(),
             external_keys: Vec::new(),
             api_keys: None,
+            tenant_keys: None,
             paths,
             limit: Some(120),
             proxies: 0,
             ip_header: None,
             e2ee: false,
+            passwords,
+            #[cfg(feature = "totp")]
+            previous_keys: Vec::new(),
             email: None,
             deletion: Deletion::Off,
             export: Export::Off,
@@ -603,11 +747,15 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             external: self.external,
             external_keys: self.external_keys,
             api_keys: self.api_keys,
+            tenant_keys: self.tenant_keys,
             paths: self.paths,
             limit: self.limit,
             proxies: self.proxies,
             ip_header: self.ip_header,
             e2ee: self.e2ee,
+            passwords: self.passwords,
+            #[cfg(feature = "totp")]
+            previous_keys: self.previous_keys,
             email: self.email,
             deletion: self.deletion,
             export: self.export,
@@ -633,11 +781,15 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             external: self.external,
             external_keys: self.external_keys,
             api_keys: self.api_keys,
+            tenant_keys: self.tenant_keys,
             paths: self.paths,
             limit: self.limit,
             proxies: self.proxies,
             ip_header: self.ip_header,
             e2ee: self.e2ee,
+            passwords: self.passwords,
+            #[cfg(feature = "totp")]
+            previous_keys: self.previous_keys,
             email: self.email,
             deletion: self.deletion,
             export: self.export,
@@ -663,11 +815,15 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             external: self.external,
             external_keys: self.external_keys,
             api_keys: self.api_keys,
+            tenant_keys: self.tenant_keys,
             paths: self.paths,
             limit: self.limit,
             proxies: self.proxies,
             ip_header: self.ip_header,
             e2ee: self.e2ee,
+            passwords: self.passwords,
+            #[cfg(feature = "totp")]
+            previous_keys: self.previous_keys,
             email: self.email,
             deletion: self.deletion,
             export: self.export,
@@ -694,11 +850,15 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             external: self.external,
             external_keys: self.external_keys,
             api_keys: self.api_keys,
+            tenant_keys: self.tenant_keys,
             paths: self.paths,
             limit: self.limit,
             proxies: self.proxies,
             ip_header: self.ip_header,
             e2ee: self.e2ee,
+            passwords: self.passwords,
+            #[cfg(feature = "totp")]
+            previous_keys: self.previous_keys,
             email: self.email,
             deletion: self.deletion,
             export: self.export,
@@ -740,6 +900,19 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
     pub fn with_api_keys(mut self, keys: ApiKeys) -> Self {
         self.api_keys = Some(keys);
         self
+    }
+
+    /// Turns on API keys of a tenant (spec 13), which act as the tenant and as no person: [`TenantKey`] is their extractor.
+    /// They are off by default, and not recommended: whoever has one can use it. They need the table features `tenants` and
+    /// `tenant_keys`, and [`Hooks::may_manage_keys`] says who may make them. Call it after [`Auth::with_api_keys`]: the same
+    /// prefix as the keys of people is `invalid_request`. In the other order nothing checks it, and keys of tenants with that
+    /// prefix do not work.
+    pub fn with_tenant_keys(mut self, keys: ApiKeys) -> Result<Self, Error> {
+        if self.api_keys.as_ref().is_some_and(|own| own.same_prefix(&keys)) {
+            return Err(Code::InvalidRequest.into());
+        }
+        self.tenant_keys = Some(keys);
+        Ok(self)
     }
 
     #[must_use]
@@ -789,9 +962,59 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
     #[must_use]
     pub fn with_e2ee(mut self) -> Self {
         self.e2ee = true;
+        self.config.password_sign_in = None;
+        self.passwords = None;
         self.config.email_links = None;
         self.config.carry_over = false;
         self.config.provider_sign_in.clear();
+        self
+    }
+
+    /// The master keys that were current before `master`: a password hash with the pepper of one still verifies, and the
+    /// next good sign-in rehashes it with the current pepper. With the feature `totp`, a TOTP secret under the key of one
+    /// still decrypts, and its next accepted code encrypts it again under the current key. Needs the `password` feature.
+    #[cfg(feature = "password")]
+    pub fn with_previous_masters(mut self, masters: &[[u8; 32]]) -> Result<Self, Error> {
+        for master in masters {
+            let keys = Keys::new(master, &self.config.namespace)?;
+            self.passwords = self.passwords.map(|p| Arc::new(Arc::unwrap_or_clone(p).with_previous(&keys)));
+            #[cfg(feature = "totp")]
+            self.previous_keys.push(keys);
+        }
+        Ok(self)
+    }
+
+    /// The imported password hashes that the table still has: one sample PHC string for each distinct set of parameters
+    /// (spec 22). Every sign-in with a password then runs one Argon2 more for each, so that the time does not show which
+    /// accounts are imported. Remove them when `auth_chad_password::import::imported_remaining` is 0. A sample that is no
+    /// Argon2 PHC string is `invalid_request`. Needs the `password` feature.
+    #[cfg(feature = "password")]
+    pub fn with_password_imports(mut self, samples: &[&str]) -> Result<Self, Error> {
+        if let Some(p) = self.passwords.take() {
+            self.passwords = Some(Arc::new(Arc::unwrap_or_clone(p).with_imports(samples)?));
+        }
+        Ok(self)
+    }
+
+    /// Older costs of the password profile that the table still has, after a raise of `memory_kib` or `passes` (spec 22):
+    /// one call for each set. Every sign-in with a password then runs one Argon2id more for each, so that the time does not
+    /// show which accounts did not sign in since. Declare every older set until
+    /// `auth_chad_password::import::older_costs_remaining` is 0. Needs the `password` feature.
+    #[cfg(feature = "password")]
+    pub fn with_previous_password_costs(mut self, memory_kib: u32, passes: u32) -> Result<Self, Error> {
+        if let Some(p) = self.passwords.take() {
+            self.passwords = Some(Arc::new(Arc::unwrap_or_clone(p).with_previous_costs(memory_kib, passes)?));
+        }
+        Ok(self)
+    }
+
+    /// How many password hashes run at once, at least 1. The default is the processors of the machine, at most 8. Each
+    /// takes the memory of the profile, 19 MiB by default, and more with imports and older costs. Needs the `password`
+    /// feature.
+    #[cfg(feature = "password")]
+    #[must_use]
+    pub fn with_password_hashes(mut self, at_once: usize) -> Self {
+        self.passwords = self.passwords.map(|p| Arc::new(Arc::unwrap_or_clone(p).with_slots(at_once)));
         self
     }
 
@@ -896,9 +1119,13 @@ impl std::error::Error for TablesMissing {}
 
 /// The features whose tables a configuration needs.
 pub fn features<A: Service>(auth: &A) -> Vec<Feature> {
-    let tenants = (*auth.auth().tenancy != Tenancy::None).then_some(Feature::Tenants);
+    let keys = auth.auth().tenant_keys.is_some();
+    let tenants = (keys || *auth.auth().tenancy != Tenancy::None).then_some(Feature::Tenants);
     let places = A::Placement::BY.map(|_| Feature::Places);
-    tenants.into_iter().chain(places).collect()
+    let passwords = auth.auth().config.passwords().map(|_| Feature::Passwords);
+    let totp = auth.auth().config.totp().map(|_| Feature::Totp);
+    let keys = keys.then_some(Feature::TenantKeys);
+    tenants.into_iter().chain(places).chain(passwords).chain(totp).chain(keys).collect()
 }
 
 /// Fails when the database does not have the tables of a feature that the configuration uses. Call it at start.
@@ -930,6 +1157,7 @@ pub struct Parts<'a, T: Service + ?Sized> {
     pub provider: &'a Provider,
     pub external: &'a [External],
     pub api_keys: Option<&'a ApiKeys>,
+    pub tenant_keys: Option<&'a ApiKeys>,
     pub paths: &'a Paths,
     pub now: UnixTime,
     pub millis: u16,
@@ -940,6 +1168,10 @@ pub struct Parts<'a, T: Service + ?Sized> {
     pub(crate) proxies: u8,
     pub(crate) ip_header: Option<&'a axum::http::HeaderName>,
     pub(crate) e2ee: bool,
+    #[cfg_attr(not(feature = "password"), allow(dead_code))]
+    pub(crate) passwords: Option<&'a Arc<Passwords>>,
+    #[cfg(feature = "totp")]
+    pub(crate) previous_keys: &'a [Keys],
     pub(crate) email: Option<&'a EmailIdentity>,
     pub(crate) deletion: Deletion,
     pub(crate) export: Export,
@@ -957,6 +1189,18 @@ impl<T: Service + ?Sized> Parts<'_, T> {
 
     pub fn draws(&self) -> T::Draws {
         self.draws.clone()
+    }
+
+    /// Asks [`Hooks::captcha`]. A handler calls it before any read that depends on the request's address or identifier.
+    pub(crate) async fn captcha(
+        &self,
+        request: CaptchaFor,
+        answer: Option<&str>,
+        ip: Option<&str>,
+        headers: &axum::http::HeaderMap,
+    ) -> Result<(), Refused> {
+        let check = Captcha { request, answer, ip, headers };
+        if self.hooks.captcha(check).await { Ok(()) } else { Err(Refused(Code::Captcha)) }
     }
 }
 
@@ -986,6 +1230,7 @@ where
             external: &self.external,
             external_keys: &self.external_keys,
             api_keys: self.api_keys.as_ref(),
+            tenant_keys: self.tenant_keys.as_ref(),
             paths: &self.paths,
             now,
             millis,
@@ -995,6 +1240,9 @@ where
             proxies: self.proxies,
             ip_header: self.ip_header.as_ref(),
             e2ee: self.e2ee,
+            passwords: self.passwords.as_ref(),
+            #[cfg(feature = "totp")]
+            previous_keys: &self.previous_keys,
             email: self.email.as_ref(),
             deletion: self.deletion,
             export: self.export,
@@ -1120,7 +1368,8 @@ where
         oauth::router(Arc::clone(self))
     }
 
-    /// Adds [`authenticate`] to the routes that `router` has now. Their handlers can use the extractors.
+    /// Adds [`authenticate`] to `router`. Its handlers can use the extractors. A request to a path without a route uses up
+    /// no proof: only an extractor that takes it, such as [`Confirmed`], commits its single-use mark.
     pub fn layer<T: Clone + Send + Sync + 'static>(self: &Arc<Self>, router: axum::Router<T>) -> axum::Router<T> {
         router.layer(axum::middleware::from_fn_with_state(Arc::clone(self), authenticate::<Self>))
     }

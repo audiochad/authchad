@@ -14,17 +14,26 @@ use auth_chad_core::rows::{
     Device, DeviceKind, DeviceRequest, DeviceSuite, Envelope, RequestState, Token, TokenKind, User,
 };
 use auth_chad_core::{
-    Code, Ctx, Decision, DeviceId, Draws, Error, Fresh, Reader, Store, Stored, UserId, Write, owner, token_hash,
+    ActionProof, Authenticated, Code, Ctx, Decision, DeviceId, Draws, Error, Fresh, Reader, Store, Stored, UserId,
+    Write, owner, token_hash,
 };
 use auth_chad_dpop::{Proof, assertion_subject, verify_assertion};
 use auth_chad_keys::{PublicKey, canonical, from_canonical};
 use serde::{Deserialize, Serialize};
 
 pub use auth_chad_core::device_code::{DEVICE_CODE_GRANT, POLL_INTERVAL_SECS, normalize};
+pub use auth_chad_core::proof::machine_action;
 
 pub const JWT_BEARER_GRANT: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 const MAX_NAME: usize = 64;
 const MAX_TEXT: usize = 2048;
+/// The longest age of the passkey use that approves a device, in seconds.
+pub const APPROVE_FRESH: u64 = 900;
+/// The action of the event of an approval with a passkey use.
+const APPROVED: &str = "device_approve";
+/// The actions of the event of [`approve_machine`] without a passkey: with a proof, or with a recent sign-in.
+pub const APPROVED_BY_PROOF: &str = "device_approve_proof";
+pub const APPROVED_BY_SIGN_IN: &str = "device_approve_sign_in";
 
 /// What a device asks for. `scope` and `data` mean what the application wants.
 #[derive(Clone, Copy, Debug)]
@@ -204,6 +213,8 @@ fn new_request(
 pub struct Waiting {
     stored: Stored<DeviceRequest>,
     key: PublicKey,
+    /// The user code in its canonical form.
+    code: String,
     /// The device that the request approves again, if it is one.
     again: Option<Stored<Device>>,
 }
@@ -215,6 +226,17 @@ impl Waiting {
 
     pub fn fingerprint(&self) -> String {
         fingerprint_of(&self.key, self.stored.row.enc_key.as_deref())
+    }
+
+    /// The user code as a person reads it: `BCDF-GHJK`.
+    pub fn user_code(&self) -> String {
+        shown(&self.code)
+    }
+
+    /// The action that a person without a passkey confirms to approve this request as a machine ([`machine_action`]): it
+    /// names the code and the fingerprint.
+    pub fn machine_action(&self) -> Result<String, Error> {
+        Ok(machine_action(&self.code, &self.fingerprint()).ok_or(Code::NotFound)?)
     }
 
     /// The suite of the device's encryption key, if it sent one.
@@ -251,10 +273,11 @@ pub async fn find(ctx: &Ctx<'_>, reader: &impl Reader, code: &str) -> Result<Wai
     let stored = found.into_iter().find(|r| open(&r.row)).ok_or(Code::NotFound)?;
     let key = parse_key(&stored.row.public_key)?;
     let again = reader.get::<Device>(&[stored.row.device.store()]).await?;
-    Ok(Waiting { stored, key, again })
+    Ok(Waiting { stored, key, code, again })
 }
 
-/// Approves. The application checks the scope first, and can add its own writes.
+/// Approves, with a passkey use. Nothing else approves a user device. The application checks the scope first, and can add
+/// its own writes.
 pub async fn approve<const S: u64>(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
@@ -263,8 +286,44 @@ pub async fn approve<const S: u64>(
     waiting: &Waiting,
     kind: DeviceKind,
 ) -> Result<Decision<Device>, Error> {
-    let user = fresh.user();
-    let owner = owner::adding(reader, user, fresh.session()).await?;
+    let owner = owner::adding(reader, fresh.user(), fresh.session()).await?;
+    approved(ctx, reader, draws, owner, waiting, kind, APPROVED).await
+}
+
+/// Approves a request as a machine, never as a user device. It needs a passkey use in the last [`APPROVE_FRESH`] seconds,
+/// or, with [`Config::with_machine_proofs`](auth_chad_core::Config::with_machine_proofs), what a consent accepts from a person
+/// without a passkey ([`owner::by_proof`]): a proof of [`Waiting::machine_action`], or a recent sign-in. The application
+/// checks the scope and the kind first, and can add its own writes. The action of the event says which it was:
+/// `device_approve`, [`APPROVED_BY_PROOF`] or [`APPROVED_BY_SIGN_IN`].
+pub async fn approve_machine(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    who: &Authenticated,
+    proof: Option<ActionProof<'_>>,
+    waiting: &Waiting,
+) -> Result<Decision<Device>, Error> {
+    let (owner, action) = match who.fresh::<APPROVE_FRESH>(ctx.now) {
+        Ok(fresh) => (owner::adding(reader, fresh.user(), fresh.session()).await?, APPROVED),
+        Err(Error(Code::StepUp)) if ctx.config.machine_proofs => {
+            let action = if proof.is_some() { APPROVED_BY_PROOF } else { APPROVED_BY_SIGN_IN };
+            (owner::by_proof(ctx, reader, who, proof, &waiting.machine_action()?).await?, action)
+        }
+        Err(e) => return Err(e),
+    };
+    approved(ctx, reader, draws, owner, waiting, DeviceKind::Machine, action).await
+}
+
+async fn approved(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    owner: Stored<User>,
+    waiting: &Waiting,
+    kind: DeviceKind,
+    first: &'static str,
+) -> Result<Decision<Device>, Error> {
+    let user = owner.row.id;
     let r = waiting.request();
     if let Some(old) = &waiting.again {
         let o = &old.row;
@@ -293,7 +352,7 @@ pub async fn approve<const S: u64>(
             let device = Device { created: o.created, name, scope, data, ..device };
             ("device_approve_again", device.clone(), old.replace(device))
         }
-        None => ("device_approve", device.clone(), Write::insert(device)),
+        None => (first, device.clone(), Write::insert(device)),
     };
     let mut event = ctx.event(draws, Some(user), action);
     event.target = Some(device.id.to_string());

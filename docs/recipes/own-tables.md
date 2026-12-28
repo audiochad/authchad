@@ -1,4 +1,8 @@
-# Your own tables in the same transaction
+# Save your own rows in the same transaction
+
+When a user signs up, you usually want to create a profile or workspace row at the same time. Implement the `commit_signup` hook on `Hooks` to include your own SQL inside authchad's transaction.
+
+Here's an example with SQLite that saves a user's chosen color alongside their new account:
 
 ```rust
 use auth_chad::core::CommitError;
@@ -35,10 +39,9 @@ impl Hooks<SqliteStore> for App {
 }
 ```
 
-`profiles.owner` can be `BLOB REFERENCES auth_users (id)`. If your check or your insert fails, the user is not created.
-The signup's JSON can carry your own data in `"app"`. To refuse with your own code, return
-`Refusal::App(StatusCode::CONFLICT, "name_taken")`: the client gets that status and `{"error": "name_taken"}`.
+If your validation fails or the `INSERT` errors out, the entire signup rolls back — no half-created accounts left behind.
 
-An application with its own connections calls `auth_chad::sqlite::apply(&tx, &sql, writes)` or
-`auth_chad::postgres::apply(&tx, &sql, writes).await` inside its own transaction. `get` and `find` read with any
-connection.
+- `profiles.owner` can use a real foreign key: `BLOB REFERENCES auth_users (id)`.
+- Pass custom signup fields from the client inside the JSON `"app"` object.
+- To reject signup with your own error code, return `Refusal::App(StatusCode::CONFLICT, "name_taken")`. The client receives that status and `{"error": "name_taken"}`.
+- If your app manages its own database transactions directly, call `auth_chad::sqlite::apply(&tx, &sql, writes)` or `auth_chad::postgres::apply(&tx, &sql, writes).await` inside your transaction. `get` and `find` work with any connection.

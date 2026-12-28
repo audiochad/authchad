@@ -138,11 +138,11 @@ pub(crate) fn routes<A: Service>(router: Router<Arc<A>>) -> Router<Arc<A>> {
         .route("/enter/finish", get(enter_finish::<A>))
 }
 
-fn root(who: &InPerson) -> Result<UserId> {
+pub(crate) fn root(who: &InPerson) -> Result<UserId> {
     if who.0.tenant() == Tenant::ROOT { Ok(who.user()?) } else { Err(Refused(Code::Forbidden)) }
 }
 
-async fn named<A: Service>(p: &Parts<'_, A>, name: &str) -> Result<TenantRow> {
+pub(crate) async fn named<A: Service>(p: &Parts<'_, A>, name: &str) -> Result<TenantRow> {
     tenant::by_name(p.store, name).await?.ok_or(Refused(Code::NotFound))
 }
 
@@ -232,6 +232,7 @@ async fn enter<A: Service>(
         expires_in: opened.expires_in,
         envelope: None,
         link: None,
+        device_token: None,
     };
     let mut res = Json(body).into_response();
     if let Some(value) = cookie {
@@ -375,9 +376,15 @@ async fn enter_finish<A: Service>(
     Ok(res)
 }
 
-/// The manager's own membership must not change before the commit: the decision of the hook can depend on it.
-async fn unchanged<A: Service>(p: &Parts<'_, A>, tenant: Tenant, user: UserId) -> Result<Option<Write>> {
+/// The guard of the person's own membership, read before a hook decides who may do something in the tenant: the decision can
+/// depend on the membership, so a change after this read, also during the hook, stops the commit. A suspended member is
+/// refused whatever the hook says, because the root session of a suspended member stays open. Without a membership, the
+/// hook decides alone.
+pub(crate) async fn guard<A: Service>(p: &Parts<'_, A>, tenant: Tenant, user: UserId) -> Result<Option<Write>> {
     let found = p.store.get::<Membership>(&[tenant.store(), user.store()]).await?;
+    if found.as_ref().is_some_and(|m| m.row.state != MemberState::Active) {
+        return Err(Refused(Code::NotFound));
+    }
     Ok(found.map(|m| m.require()))
 }
 
@@ -388,10 +395,10 @@ async fn manager<A: Service>(
 ) -> Result<(UserId, TenantRow, Option<Write>)> {
     let user = root(who)?;
     let t = named(p, name).await?;
+    let guard = guard(p, t.id, user).await?;
     if !p.hooks.may_manage(p.store, &who.0, t.id).await {
         return Err(Refused(Code::NotFound));
     }
-    let guard = unchanged(p, t.id, user).await?;
     Ok((user, t, guard))
 }
 
@@ -483,10 +490,10 @@ async fn inviter<A: Service>(
 ) -> Result<(UserId, TenantRow, Option<Write>)> {
     let user = root(who)?;
     let t = named(p, name).await?;
+    let guard = guard(p, t.id, user).await?;
     if !p.hooks.may_invite(p.store, &who.0, t.id).await {
         return Err(Refused(Code::NotFound));
     }
-    let guard = unchanged(p, t.id, user).await?;
     Ok((user, t, guard))
 }
 

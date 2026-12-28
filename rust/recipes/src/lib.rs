@@ -1,6 +1,8 @@
 #![allow(clippy::doc_markdown)]
 #[doc = include_str!("../../../docs/recipes/api-keys.md")]
 pub mod api_keys {}
+#[doc = include_str!("../../../docs/recipes/captcha.md")]
+pub mod captcha {}
 #[doc = include_str!("../../../docs/recipes/carry-over.md")]
 pub mod carry_over {}
 #[doc = include_str!("../../../docs/recipes/client.md")]
@@ -31,6 +33,8 @@ pub mod load_balancer {}
 pub mod mail {}
 #[doc = include_str!("../../../docs/recipes/own-tables.md")]
 pub mod own_tables {}
+#[doc = include_str!("../../../docs/recipes/passwords.md")]
+pub mod passwords {}
 #[doc = include_str!("../../../docs/recipes/protect-a-route.md")]
 pub mod protect_a_route {}
 #[doc = include_str!("../../../docs/recipes/provider-sign-in.md")]
@@ -45,15 +49,17 @@ pub mod start {}
 pub mod tenants {}
 #[doc = include_str!("../../../docs/recipes/testing.md")]
 pub mod testing {}
+#[doc = include_str!("../../../docs/recipes/totp.md")]
+pub mod totp {}
 #[doc = include_str!("../../../docs/recipes/view-as.md")]
 pub mod view_as {}
-#[doc = include_str!("../../../docs/wiki/concepts.md")]
-pub mod wiki_concepts {}
-#[doc = include_str!("../../../docs/wiki/data.md")]
-pub mod wiki_data {}
-#[doc = include_str!("../../../docs/wiki/flows.md")]
-pub mod wiki_flows {}
-#[doc = include_str!("../../../docs/wiki/interfaces.md")]
-pub mod wiki_interfaces {}
-#[doc = include_str!("../../../docs/wiki/scaling.md")]
-pub mod wiki_scaling {}
+#[doc = include_str!("../../../docs/guide/concepts.md")]
+pub mod guide_concepts {}
+#[doc = include_str!("../../../docs/guide/data.md")]
+pub mod guide_data {}
+#[doc = include_str!("../../../docs/guide/flows.md")]
+pub mod guide_flows {}
+#[doc = include_str!("../../../docs/guide/interfaces.md")]
+pub mod guide_interfaces {}
+#[doc = include_str!("../../../docs/guide/scaling.md")]
+pub mod guide_scaling {}

@@ -34,7 +34,7 @@ pub struct Member<C> {
     pub columns: C,
 }
 
-/// The membership of `user` in `tenant`, with the application's columns.
+/// The membership of `user` in `tenant`, with the application's columns. It can be suspended: check [`Member::state`].
 pub async fn read<C: Columns>(reader: &impl Reader, tenant: Tenant, user: UserId) -> Result<Option<Member<C>>, Error> {
     let query =
         Query { table: C::TABLE, column: "user", value: user.store(), descending: false, after: None, limit: 100_000 };

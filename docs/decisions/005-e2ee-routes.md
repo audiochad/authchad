@@ -2,7 +2,7 @@
 
 > **Summary:** why the HTTP routes carry encryption envelopes, recovery by key only, and hooks where an application adds its rules and rows.\
 > **Key terms:** e2ee mode, envelope, recovery verifier, decoy, hook, Refusal, By, mount path.\
-> **Related:** [Interfaces](../wiki/interfaces.md) · [spec 12](../../spec/12-e2ee.md) · [e2ee recipe](../recipes/e2ee.md)
+> **Related:** [Interfaces](../guide/interfaces.md) · [spec 12](../../spec/12-e2ee.md) · [e2ee recipe](../recipes/e2ee.md)
 
 **Date:** 2026-11-26. **State:** in force, built. The first application with end-to-end encryption moved onto these
 routes.

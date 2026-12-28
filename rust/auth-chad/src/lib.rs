@@ -19,6 +19,9 @@
 //! | `e2ee` | Identity keys that the server cannot read. With `axum`: `with_e2ee`. With `client`: the identity key flows and sealing it to a user device (HPKE) |
 //! | `account` | Deleting and exporting an account, disabling it |
 //! | `email` | Email addresses as identifiers, emailed codes |
+//! | `password` | Sign-in with a password, as an opt-in, and the check of old password hashes. Not recommended. With `axum`: its routes |
+//! | `totp` | `password`, and TOTP as a second factor after it, as an opt-in. With `axum`: its routes and `SecondFactor` |
+//! | `import` | People of another login, moved into new accounts with their password hash, TOTP secret and providers. Server code only |
 //! | `mail` | Branded mail from templates, for the outbox |
 //! | `smtp` | `mail`, and an SMTP sender with TLS |
 //! | `sqlite`, `postgres`, `sea-orm` | Storage |
@@ -49,6 +52,8 @@ pub use auth_chad_dpop as dpop;
 pub use auth_chad_e2ee as e2ee;
 #[cfg(feature = "email")]
 pub use auth_chad_email as email;
+#[cfg(feature = "import")]
+pub use auth_chad_import as import;
 #[cfg(feature = "mail")]
 pub use auth_chad_mail as mail;
 #[cfg(feature = "oidc")]
@@ -57,6 +62,8 @@ pub use auth_chad_oidc as oidc;
 pub use auth_chad_oidc_http as oidc_http;
 #[cfg(feature = "passkey")]
 pub use auth_chad_passkey as passkey;
+#[cfg(feature = "password")]
+pub use auth_chad_password as password;
 #[cfg(feature = "place")]
 pub use auth_chad_place as place;
 #[cfg(feature = "postgres")]
@@ -75,3 +82,5 @@ pub use auth_chad_signup as signup;
 pub use auth_chad_sqlite as sqlite;
 #[cfg(feature = "tenant")]
 pub use auth_chad_tenant as tenant;
+#[cfg(feature = "totp")]
+pub use auth_chad_totp as totp;

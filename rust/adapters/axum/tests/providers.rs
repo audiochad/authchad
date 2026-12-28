@@ -7,6 +7,8 @@
     clippy::unused_async_trait_impl
 )]
 
+mod program;
+
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -1445,4 +1447,23 @@ async fn a_request_that_names_the_login_badly_signs_in_and_says_why() {
         assert_eq!((&done.body["link"], s.store.count("identities")), (&json!(code), 0));
         s.clock.advance(61);
     }
+}
+
+#[tokio::test]
+async fn a_new_login_approves_a_machine_and_never_a_user_device() {
+    let on = ProviderSignIn { approve_access: true, ..ON };
+    let s = site(config().with_provider_sign_in(GOOGLE, on).with_machine_proofs());
+    let session = s.sign_in("google", "jane").await;
+    s.clock.advance(auth_chad_core::owner::SIGN_IN_APPROVES_SECS + 1);
+    let code = program::ask(&s.auth.oauth_router(), auth_chad_core::Clock::now(&s.clock), 40).await;
+    let page = format!("/auth/device/{code}");
+    let shown = s.call("GET", &format!("{page}?machine=true"), &session, json!(null)).await.body;
+    assert_eq!((&shown["kind"], &shown["needs_fresh"]), (&json!("machine"), &json!(true)));
+    let action = auth_chad_core::proof::machine_action(&code, shown["fingerprint"].as_str().unwrap()).unwrap();
+    let cookies = s.confirm("google", &session, &action, "jane").await;
+    let approve = async |body: Value| s.call_with("POST", &format!("{page}/approve"), &cookies, BY_COOKIE, body).await;
+    let refused = approve(json!({})).await;
+    assert_eq!(refused.body["error"], "step_up_required", "a user device needs a passkey");
+    let made = approve(json!({ "machine": true })).await;
+    assert_eq!(made.status, StatusCode::NO_CONTENT, "{}", made.body);
 }

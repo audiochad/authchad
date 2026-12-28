@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { AuthClient, AuthError, b64, browserPasskeys, linkWarning, memoryStore, parseRecoveryKey, proofHeaders, unb64 } from "../dist/index.js";
+import { AuthClient, AuthError, b64, browserPasskeys, linkWarning, machineAction, memoryStore, parseRecoveryKey, proofHeaders, unb64 } from "../dist/index.js";
 import { recoveryMessage, recoveryVerifier, recoveryVerifierMldsa, upgradeMessage } from "../dist/recovery.js";
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import * as e2ee from "../dist/e2ee/index.js";
@@ -247,7 +247,8 @@ test("e2ee: signup seals, login opens, recovery opens and seals again", async ()
   });
   const keys = passkeys({ prfAtCreate: false });
   const client = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: s.fetch, passkeys: keys, namespace: NAMESPACE });
-  const up = await e2ee.signup(client, { displayName: "Jane Doe", identifier: "jane" });
+  const up = await e2ee.signup(client, { displayName: "Jane Doe", identifier: "jane", captcha: "answer" });
+  assert.equal(s.seen[0].body.captcha, "answer");
   assert.equal(stored.recovery_verifier, await recoveryVerifier(NAMESPACE, await parseRecoveryKey(up.recoveryKey)));
   assert.equal(stored.recovery_verifier_mldsa, await recoveryVerifierMldsa(NAMESPACE, await parseRecoveryKey(up.recoveryKey)));
   assert.deepEqual(keys.calls.map((c) => c[0]), ["create", "prf"], "a second prompt when creation gave no PRF output");
@@ -450,6 +451,107 @@ test("an emailed proof goes in its header, for the first passkey and a deletion"
   assert.deepEqual(proofHeaders(), {});
 });
 
+test("passwords: sign-in, signup, a proof in its header, and the change", async () => {
+  let ended = false;
+  const s = server({
+    "POST /auth/sign-in/password": (r) =>
+      r.body.password === "correct horse battery staple" ? { ...opened("t1"), device_token: `device-${r.body.identifier}` } : json(400, { error: "wrong_credentials" }),
+    "POST /auth/signup/password": (r) => (r.body.password.length < 15 ? json(400, { error: "weak_password" }) : opened("t2")),
+    "POST /auth/confirm/password": (r) => ({ proof: `sealed-${r.body.action}` }),
+    "GET /auth/me/password": () => ({ created: 1, changed: 2 }),
+    "PUT /auth/me/password": () => new Response(null, { status: 204 }),
+    "DELETE /auth/me/password": () => ({ session_ended: ended }),
+    "GET /auth/session": () => ({ user: USER, tenant: "root", session: "s1", proved_at: null, method: "password" }),
+  });
+  const client = new AuthClient({ baseUrl: ORIGIN, binding: "dpop", fetch: s.fetch, passkeys: passkeys() });
+  await assert.rejects(client.signInWithPassword({ identifier: "jane", password: "wrong" }), { code: "wrong_credentials" });
+  const session = await client.signInWithPassword({ identifier: "jane", password: "correct horse battery staple" });
+  assert.equal(session.user, USER);
+  assert.ok(s.seen.at(-1).headers.has("dpop"), "the session is bound to the client's key");
+  assert.deepEqual(s.seen.at(-1).body, { identifier: "jane", password: "correct horse battery staple" });
+  assert.equal((await client.session()).method, "password");
+  await client.signInWithPassword({ identifier: "jane", password: "correct horse battery staple" });
+  assert.equal(s.seen.at(-1).body.device_token, "device-jane", "the device token of the identifier goes back");
+  await client.signInWithPassword({ identifier: "john", password: "correct horse battery staple" });
+  assert.equal(s.seen.at(-1).body.device_token, undefined, "no token of another identifier");
+  const stored = await client.store.get(client.storageKey("device"));
+  assert.deepEqual(Object.values(stored), ["device-jane", "device-john"]);
+  assert.ok(Object.keys(stored).every((k) => /^[A-Za-z0-9_-]{43}$/.test(k)), "the store keeps a hash, not the identifier");
+  await client.signInWithPassword({ identifier: " Jane@Example.com", password: "correct horse battery staple" });
+  await client.signInWithPassword({ identifier: "jane@example.com", password: "correct horse battery staple" });
+  assert.equal(s.seen.at(-1).body.device_token, "device- Jane@Example.com", "an address as its lookup key");
+  await client.forgetDevice("JANE@example.com");
+  await client.signInWithPassword({ identifier: "jane@example.com", password: "correct horse battery staple" });
+  assert.equal(s.seen.at(-1).body.device_token, undefined, "forgotten");
+  await client.forgetDevice();
+  assert.equal(await client.store.get(client.storageKey("device")), undefined);
+  await assert.rejects(client.signUpWithPassword({ identifier: "jane", displayName: "Jane Doe", password: "short" }), { code: "weak_password" });
+  await client.signUpWithPassword({ identifier: "jane", displayName: "Jane Doe", password: "a long enough passphrase", invite: "i" });
+  assert.deepEqual(s.seen.at(-1).body, { identifier: "jane", display_name: "Jane Doe", password: "a long enough passphrase", invite: "i", app: null });
+  const proof = await client.confirmWithPassword("set_password", "correct horse battery staple");
+  assert.deepEqual(proof, { passwordProof: "sealed-set_password" });
+  assert.deepEqual(proofHeaders(proof), { "password-proof": "sealed-set_password" });
+  await client.setPassword("a new and longer passphrase", proof);
+  assert.equal(s.seen.at(-1).headers.get("password-proof"), "sealed-set_password");
+  assert.deepEqual(s.seen.at(-1).body, { password: "a new and longer passphrase" });
+  assert.deepEqual(await client.passwordStatus(), { created: 1, changed: 2 });
+  await client.removePassword(await client.confirmWithPassword("remove_password", "a new and longer passphrase"));
+  assert.equal(s.seen.at(-1).method, "DELETE");
+  assert.equal(s.seen.at(-1).headers.get("password-proof"), "sealed-remove_password");
+  assert.equal(await client.hasSession(), true, "another session than one of the password stays");
+  ended = true;
+  await client.removePassword(await client.confirmWithPassword("remove_password", "a new and longer passphrase"));
+  assert.equal(await client.hasSession(), false, "the server ended this session: the client forgets it");
+  assert.equal(await client.store.get(client.storageKey("session")), undefined);
+  const none = server({});
+  const bare = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: none.fetch, passkeys: passkeys() });
+  assert.equal(await bare.passwordStatus(), null, "no password, or passwords off");
+  const off = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: async () => new Response(null, { status: 404 }), passkeys: passkeys() });
+  assert.equal(await off.passwordStatus(), null, "an empty 404: the routes are not there");
+  await assert.rejects(off.signInWithPassword({ identifier: "jane", password: "x" }), { code: "not_found" });
+});
+
+test("totp: a right password asks for a code, and the code opens the session", async () => {
+  const s = server({
+    "POST /auth/sign-in/password": () => ({ totp_required: true, state: "second", expires_in: 300, device_token: "device-jane" }),
+    "POST /auth/sign-in/totp": (r) => (r.body.code === "123456" ? opened("t1") : json(400, { error: "wrong_totp" })),
+    "GET /auth/me/totp": () => ({ created: 1, confirmed: null }),
+    "POST /auth/me/totp": () => json(201, { uri: "otpauth://totp/Example:jane?secret=AAAA", secret: "AAAA" }),
+    "PUT /auth/me/totp": (r) => (r.body.code === "123456" ? opened("t2") : json(400, { error: "wrong_totp" })),
+    "DELETE /auth/me/totp": () => new Response(null, { status: 204 }),
+    "GET /auth/session": () => ({ user: USER, tenant: "root", session: "s1", proved_at: null, method: "password_totp" }),
+  });
+  const client = new AuthClient({ baseUrl: ORIGIN, binding: "dpop", fetch: s.fetch, passkeys: passkeys() });
+  const first = await client.signInWithPassword({ identifier: "jane", password: "correct horse battery staple" });
+  assert.deepEqual(first, { totpRequired: true, state: "second", expiresIn: 300 });
+  assert.equal(await client.hasSession(), false, "no session after the password alone");
+  assert.deepEqual(Object.values(await client.store.get(client.storageKey("device"))), ["device-jane"], "the device token stays");
+  await assert.rejects(client.signInWithTotp("second", "000000"), { code: "wrong_totp" });
+  const session = await client.signInWithTotp("second", "123456");
+  assert.equal(session.user, USER);
+  assert.ok(s.seen.at(-1).headers.has("dpop"), "the session is bound to the client's key");
+  assert.deepEqual(s.seen.at(-1).body, { state: "second", code: "123456" });
+  assert.equal((await client.session()).method, "password_totp");
+  assert.deepEqual(await client.totpStatus(), { created: 1, confirmed: null });
+  const enrolled = await client.startTotp({ passwordProof: "sealed-set_totp" });
+  assert.deepEqual(enrolled, { uri: "otpauth://totp/Example:jane?secret=AAAA", secret: "AAAA" });
+  assert.equal(s.seen.at(-1).headers.get("password-proof"), "sealed-set_totp");
+  await assert.rejects(client.confirmTotp("000000"), { code: "wrong_totp" });
+  await client.confirmTotp("123456");
+  assert.deepEqual(s.seen.at(-1).body, { code: "123456" });
+  await client.totpStatus();
+  assert.equal(s.seen.at(-1).headers.get("authorization"), "DPoP t2", "the new session replaced the password session");
+  await client.removeTotp({ state: "a.b", code: "abcd-efgh" });
+  assert.equal(s.seen.at(-1).method, "DELETE");
+  assert.equal(s.seen.at(-1).headers.get("email-proof"), "a.b:abcdefgh");
+  const off = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: async () => new Response(null, { status: 404 }), passkeys: passkeys() });
+  assert.equal(await off.totpStatus(), null, "TOTP off: the routes are not there");
+  const asked = server({ "GET /auth/session": () => ({ user: USER, tenant: "root", session: "s1", proved_at: null, method: "password", totp_missing: true }) });
+  const marked = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: asked.fetch, passkeys: passkeys() });
+  assert.equal((await marked.session()).totpMissing, true, "required, and the account has none");
+  assert.equal("totpMissing" in (await client.session()), false, "absent otherwise");
+});
+
 test("a mail for a key or a consent sends its details, and the key its proof", async () => {
   const s = server({
     "POST /auth/confirm/email": () => ({ state: "a.b", minutes: 10 }),
@@ -463,6 +565,54 @@ test("a mail for a key or a consent sends its details, and the key its proof", a
   assert.equal(s.seen.at(-1).headers.get("email-proof"), "a.b:abcdefgh");
   await client.confirmConsent({ userCode: "BCDF-GHJK", scopes: ["write"] });
   assert.deepEqual(s.seen.at(-1).body, { connect_app: { user_code: "BCDF-GHJK", scopes: ["write"] } });
+});
+
+test("a machine takes a proof of its code and its fingerprint", async () => {
+  const f = vectors.fingerprints.find((v) => v.enc_key === null);
+  const waiting = { device: "d", name: "cli", public_key: f.public_key, scope: "jobs", data: "", created: 1 };
+  const s = server({
+    "GET /auth/device/BCDF-GHJK": (r) => (r.path.endsWith("?machine=true") ? { ...waiting, kind: "machine", needs_fresh: true } : waiting),
+    "POST /auth/confirm/email": () => ({ state: "a.b", minutes: 10 }),
+    "POST /auth/device/BCDF-GHJK/approve": () => new Response(null, { status: 204 }),
+  });
+  const client = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: s.fetch, passkeys: passkeys() });
+  const old = await client.waitingDevice("BCDF-GHJK");
+  assert.ok(!("kind" in old) && !("needsFresh" in old), "a server without the option");
+  const w = await client.waitingDevice("BCDF-GHJK", { machine: true });
+  assert.deepEqual([w.kind, w.needsFresh], ["machine", true]);
+  const { state } = await client.confirmMachine({ userCode: "BCDF-GHJK", fingerprint: w.fingerprint });
+  const action = await machineAction("bcdfghjk", w.fingerprint);
+  assert.deepEqual(s.seen.at(-1).body, { action, approve_machine: { user_code: "BCDF-GHJK" } });
+  await client.approveDevice("BCDF-GHJK", { machine: true, proof: { state, code: "abcd-efgh" } });
+  assert.deepEqual(s.seen.at(-1).body, { machine: true, app: null });
+  assert.equal(s.seen.at(-1).headers.get("email-proof"), "a.b:abcdefgh");
+});
+
+test("a key of a tenant names the tenant, and a CAPTCHA answer goes in the body", async () => {
+  const s = server({
+    "POST /auth/confirm/email": () => ({ state: "a.b", minutes: 10 }),
+    "POST /auth/tenants/acme/keys": () => ({ id: "k", secret: "team_x" }),
+    "GET /auth/tenants/acme/keys": () => [{ id: "k" }],
+    "DELETE /auth/tenants/acme/keys/k": () => new Response(null, { status: 204 }),
+    "POST /auth/sign-in/email": () => ({ state: "a.b", minutes: 10 }),
+    "POST /auth/signup/code/start": () => ({ state: "a.b", minutes: 10 }),
+    "POST /auth/recovery/email": () => new Response(null, { status: 202 }),
+  });
+  const client = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: s.fetch, passkeys: passkeys() });
+  const ask = { name: "sync", scopes: ["read"], days: 366 };
+  const { state } = await client.confirmTenantKey("acme", ask);
+  assert.deepEqual(s.seen.at(-1).body, { tenant_key: { tenant: "acme", name: "sync", scopes: ["read"], lifetime: 31622400 } });
+  await client.newTenantKey("acme", ask, { state, code: "abcd-efgh" });
+  assert.deepEqual(s.seen.at(-1).body, { name: "sync", scopes: ["read"], lifetime: 31622400 });
+  assert.equal(s.seen.at(-1).headers.get("email-proof"), "a.b:abcdefgh");
+  assert.deepEqual(await client.tenantKeys("acme"), [{ id: "k" }]);
+  await client.endTenantKey("acme", "k");
+  await client.signInByEmail("jane@example.com", { captcha: "c" });
+  assert.deepEqual(s.seen.at(-1).body, { address: "jane@example.com", captcha: "c" });
+  for (const send of [() => client.signupCodeStart("jane@example.com", "c"), () => client.recoverByEmail("jane@example.com", "c")]) {
+    await send();
+    assert.deepEqual(s.seen.at(-1).body, { address: "jane@example.com", captcha: "c" });
+  }
 });
 
 test("the first passkey replaces the key-bound session, and another one does not", async () => {
@@ -525,6 +675,174 @@ test("a native app signs in with an ID token and its key", async () => {
   await client.providerNonce("apple", "link");
   assert.equal(s.seen.at(-1).headers.get("authorization"), "DPoP t1", "the session that links");
   await assert.rejects(client.externalStart("apple", "sign_in"), { code: "unsupported" });
+});
+
+/** A page at `href`, for the code that reads and cleans the address. */
+function pageAt(href) {
+  const url = new URL(href);
+  const place = { origin: url.origin, pathname: url.pathname, search: url.search, hash: url.hash };
+  const past = { state: { of: "the router" }, seen: [], replaceState(state, _, to) {
+    this.seen.push([state, to]);
+    place.hash = "";
+  } };
+  Object.assign(globalThis, { location: place, history: past });
+  return { place, past };
+}
+
+const PAGE = { endpoint: "https://accounts.example/auth?hd=example.com", clientId: "web", redirectUri: "https://app.example.com/back?from=a" };
+
+/** A server with a provider that binds each nonce and identity to the key of its request, as authchad does. */
+function redirecting() {
+  const [nonces, identities] = [new Map(), new Map()];
+  let n = 0;
+  const jkt = async (r) => (await claims(r.headers.get("dpop"))).jkt;
+  const s = server({
+    "POST /auth/external/google/nonce": async (r) => {
+      nonces.set(`st${++n}`, await jkt(r));
+      return { state: `st${n}`, nonce: `n${n}`, ...(r.body.purpose === "confirm" ? { proves: true } : {}) };
+    },
+    "POST /auth/external/google/token": async (r) => {
+      const mine = nonces.get(r.body.state) === (await jkt(r)) && r.body.id_token === "a.b.c";
+      if (!nonces.delete(r.body.state) || !mine) return json(400, { error: "ceremony_invalid" });
+      identities.set(`i${n}`, await jkt(r));
+      return { identity: `i${n}` };
+    },
+    "POST /auth/sign-in/external": async (r) => {
+      if (identities.get(r.body.identity) !== (await jkt(r))) return json(400, { error: "ceremony_invalid" });
+      return opened("t9");
+    },
+    "GET /auth/session": () => ({ user: USER, tenant: "t", session: "s1", proved_at: null }),
+  });
+  return s;
+}
+
+const afterRedirect = (t) => t.after(() => {
+  delete globalThis.location;
+  delete globalThis.history;
+});
+
+test("a provider sign-in goes through a redirect in the same tab", async (t) => {
+  afterRedirect(t);
+  const [s, store] = [redirecting(), memoryStore()];
+  const open = () => new AuthClient({ baseUrl: ORIGIN, binding: "dpop", fetch: s.fetch, store });
+  const params = { prompt: "select_account", scope: "openid email profile", nonce: "mine", state: "mine" };
+  const { redirect, proves } = await open().providerRedirect("google", "sign_in", { ...PAGE, params });
+  assert.equal(proves, undefined);
+  assert.ok(redirect.includes("scope=openid%20email%20profile"), "no plus sign for a space");
+  const sent = Object.fromEntries(new URL(redirect).searchParams);
+  const { state } = sent;
+  assert.ok(state.length >= 43 && state !== "st1", "a state of its own, not the server's");
+  assert.deepEqual(sent, { hd: "example.com", response_type: "id_token", response_mode: "fragment", scope: "openid email profile", prompt: "select_account", client_id: "web", redirect_uri: PAGE.redirectUri, state, nonce: "n1" });
+  const waits = await store.get(open().storageKey("redirect"));
+  assert.equal(waits.keys.privateKey.extractable, false);
+
+  const { past } = pageAt(`${PAGE.redirectUri}#state=${state}&id_token=a.b.c`);
+  const back = open();
+  assert.deepEqual(await back.providerReturn(), { provider: "google", purpose: "sign_in", identity: "i1" });
+  assert.deepEqual(past.seen, [[{ of: "the router" }, "/back?from=a"]], "the token leaves the address");
+  assert.equal(await store.get(back.storageKey("redirect")), undefined, "used once");
+  assert.equal(await back.providerReturn(), null, "a second call");
+  assert.equal((await back.signInWithProvider({ identity: "i1" })).user, USER);
+  assert.ok(await open().hasSession(), "the session survives the next page");
+});
+
+test("an answer that this browser did not ask for is refused", async (t) => {
+  afterRedirect(t);
+  const [s, store] = [redirecting(), memoryStore()];
+  const client = new AuthClient({ baseUrl: ORIGIN, binding: "dpop", fetch: s.fetch, store });
+  const start = async () => new URL((await client.providerRedirect("google", "sign_in", PAGE)).redirect).searchParams.get("state");
+  const back = (hash) => {
+    const { place } = pageAt(PAGE.redirectUri + hash);
+    return client.providerReturn().finally(() => assert.equal(place.hash, ""));
+  };
+  const asked = () => s.seen.filter((r) => r.path.endsWith("/token")).length;
+
+  await assert.rejects(back("#state=x&id_token=a.b.c"), { code: "ceremony_invalid" }, "nothing waits");
+  const state = await start();
+  await assert.rejects(back("#state=x&id_token=a.b.c"), { code: "ceremony_invalid" }, "login CSRF");
+  assert.equal(asked(), 0, "the server is not asked");
+  assert.equal((await back(`#state=${state}&id_token=a.b.c`)).purpose, "sign_in", "the right one still works");
+
+  const cancelled = await start();
+  await assert.rejects(back(`#state=${cancelled}&error=access_denied`), { code: "access_denied" });
+  await assert.rejects(back(`#state=${cancelled}&id_token=a.b.c`), { code: "ceremony_invalid" }, "it ended");
+  await assert.rejects(back(`#state=${await start()}&error=%3Cb%3E`), { code: "external_identity_refused" });
+
+  const old = await start();
+  const key = client.storageKey("redirect");
+  await store.set(key, { ...(await store.get(key)), expires: 1 });
+  await assert.rejects(back(`#state=${old}&id_token=a.b.c`), { code: "ceremony_invalid" }, "too old");
+
+  await start();
+  pageAt(PAGE.redirectUri);
+  assert.equal(await client.providerReturn(), null);
+  assert.ok(await store.get(key), "it waits");
+  await store.set(key, { ...(await store.get(key)), expires: 1 });
+  assert.equal(await client.providerReturn(), null);
+  assert.equal(await store.get(key), undefined, "an old key goes");
+  await start();
+  await client.logout().catch(() => undefined);
+  assert.equal(await store.get(key), undefined, "a logout ends it");
+
+  for (const hash of ["", "#section", "#state=x", "#id_token=a.b.c"]) {
+    const { past } = pageAt(PAGE.redirectUri + hash);
+    assert.equal(await client.providerReturn(), null, hash);
+    assert.deepEqual(past.seen, [], "an address of the application stays");
+  }
+});
+
+test("a redirect that fails leaves the stored session, and one that links keeps it", async (t) => {
+  afterRedirect(t);
+  const [s, store] = [redirecting(), memoryStore()];
+  const open = () => new AuthClient({ baseUrl: ORIGIN, binding: "dpop", fetch: s.fetch, store });
+  const start = async (...ask) => new URL((await open().providerRedirect("google", ...ask)).redirect).searchParams.get("state");
+  const first = await start("sign_in", PAGE);
+  // Another tab signs in meanwhile, with a key of its own.
+  const other = open();
+  await other.providerNonce("google", "sign_in");
+  await other.adopt(opened("t1"));
+
+  pageAt(`${PAGE.redirectUri}#state=${first}&id_token=bad`);
+  const back = open();
+  await assert.rejects(back.providerReturn(), { code: "ceremony_invalid" });
+  assert.ok(await back.hasSession(), "the session of the other tab");
+
+  const late = await start("sign_in", PAGE);
+  pageAt(`${PAGE.redirectUri}#state=${late}&id_token=a.b.c`);
+  let refuse;
+  const renewal = new Promise((r) => (refuse = () => r(json(401, { error: "unauthenticated" }))));
+  const busy = new AuthClient({ baseUrl: ORIGIN, binding: "dpop", store, fetch: (url, init) =>
+    init.method === "POST" && url.endsWith("/auth/session") ? renewal : s.fetch(url, init) });
+  await store.set("spare", await store.get(busy.storageKey("session")));
+  await store.set(busy.storageKey("session"), { ...(await store.get("spare")), expires: 1 });
+  const [me, came] = [busy.session(), busy.providerReturn()];
+  setTimeout(refuse, 20);
+  assert.equal(await me, null, "the old session ended");
+  assert.equal((await busy.signInWithProvider({ identity: (await came).identity })).user, USER, "and the new one did not");
+  assert.ok(await open().hasSession());
+  await store.set(busy.storageKey("session"), await store.get("spare"));
+
+  const link = await start("link", PAGE);
+  assert.equal(s.seen.at(-1).headers.get("authorization"), "DPoP t1", "in the session");
+  assert.equal((await store.get(back.storageKey("redirect"))).keys, undefined, "the session has the key");
+  pageAt(`${PAGE.redirectUri}#state=${link}&id_token=a.b.c`);
+  const linked = open();
+  assert.equal((await linked.providerReturn()).purpose, "link");
+  assert.ok(await linked.hasSession());
+  const { proves } = await linked.providerRedirect("google", "confirm", PAGE, "delete_account");
+  assert.equal(proves, true);
+});
+
+test("a redirect needs a key and a store that the application chose", async () => {
+  const s = redirecting();
+  const none = new AuthClient({ baseUrl: ORIGIN, binding: "dpop", fetch: s.fetch });
+  const cookie = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: s.fetch, store: memoryStore() });
+  for (const client of [none, cookie]) {
+    await assert.rejects(client.providerRedirect("google", "sign_in", PAGE), { code: "unsupported" });
+    await assert.rejects(client.providerReturn(), { code: "unsupported" });
+  }
+  const broken = new AuthClient({ baseUrl: ORIGIN, binding: "dpop", fetch: s.fetch, store: { ...memoryStore(), set: async () => Promise.reject(new Error("full")) } });
+  await assert.rejects(broken.providerRedirect("google", "sign_in", PAGE), /full/, "no redirect that cannot come back");
 });
 
 /** A server that renews as spec 04 says, with its own clock in seconds (`advance`). A login opens a new session. A

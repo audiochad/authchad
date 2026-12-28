@@ -4,7 +4,7 @@
 > **Key terms:** carry-over, old login, single-use mark, promise of the application.\
 > **Related:** [007](007-email-links.md) · [008](008-provider-sign-in.md) · [spec 21](../../spec/21-carry-over.md) · [recipe](../recipes/carry-over.md) · [Threats](../../THREATS.md)
 
-**Date:** 2026-12-10. **State:** in force.
+**Date:** 2026-12-10. **State:** in force. [015](015-import-a-person.md) adds the accounts, with their password hashes.
 
 ## Decided
 
@@ -34,5 +34,6 @@ tables itself, without the checks of a flow.
 
 ## Rules out
 
-- Carrying over passwords, client secrets and API keys. A person makes a new API key.
+- Carrying over client secrets and API keys. A person makes a new API key. Password hashes were ruled out too, until
+  [012](012-passwords.md) and [015](015-import-a-person.md).
 - A longer life than the library gives to its own rows.

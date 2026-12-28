@@ -1,0 +1,18 @@
+[package]
+name = "auth-chad-import"
+description = "Moves a person of another login into a new account, with the password hash, the TOTP secret and the linked providers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+auth-chad-core.workspace = true
+auth-chad-password.workspace = true
+auth-chad-signup.workspace = true
+auth-chad-totp.workspace = true
+
+[lints]
+workspace = true

@@ -19,6 +19,11 @@ An OAuth 2.1 authorization server with two fixed levels ([decision 001](../docs/
 - The user is asked for consent by the login origin. No consent is remembered for write scopes of connected apps.
 - The person can grant some of the scopes that the app asked for, at least one, and never another one. A choice with no
   scope or with another one is `invalid_scope`. The token answer names the granted scopes (RFC 6749, section 5.1).
+- Each consent has an ID of 16 random bytes, also for a device code. The code carries it, and the application gets it twice:
+  in the commit of the consent, and in the commit of the grant that the code gives. So it can connect terms of its own to the
+  grant, also when one person consents to one client twice at once. The ID is no secret and gives no access. The client
+  never gets it. The application can refuse the grant: then nothing is committed, and the client gets `invalid_grant`, or `server_error` for
+  a failure that passes.
 - Write scopes need a fresh login. A person without a passkey can use instead a proof of the action `connect_app_<digest>`
   ([04](04-sessions.md#approval-without-a-passkey)) if the application turned it on for the method of the proof. The details
   are the request ID, or the user code in its canonical form, and the granted scopes. A recent sign-in by that method is

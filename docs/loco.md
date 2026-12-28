@@ -1,7 +1,8 @@
 # authchad in a Loco application
 
-It works with Loco 1.3 and SeaORM 2, on SQLite and PostgreSQL. A whole application, with tests, is in
-[`rust/loco/example`](../rust/loco/example).
+The Loco adapter connects authchad to a Loco 1.3 app that uses SeaORM 2 with SQLite or PostgreSQL.
+
+For example, when Alice signs up for the notes app, you want her profile and account to appear together. You can follow that transaction in [`src/accounts.rs`](../rust/loco/example/src/accounts.rs). The [example project](../rust/loco/example) includes tests.
 
 | You want to see | File |
 |---|---|
@@ -13,11 +14,12 @@ It works with Loco 1.3 and SeaORM 2, on SQLite and PostgreSQL. A whole applicati
 | The migrations | [`src/migration.rs`](../rust/loco/example/src/migration.rs): `auth_chad::sea_orm::create(conn, &prefix, &[])`, with features such as `Feature::Tenants` if you use them; a later migration calls `auth_chad::sea_orm::upgrade` for a new release or a new feature ([upgrading](#upgrading)) |
 | Extractors for the user's row and the organization | [`src/extractors/mod.rs`](../rust/loco/example/src/extractors/mod.rs) |
 | Middleware that knows the caller, and who views (audit) | [`src/middleware/mod.rs`](../rust/loco/example/src/middleware/mod.rs) |
-| Routes with a user, a visitor, a recent passkey | [`src/controllers/home.rs`](../rust/loco/example/src/controllers/home.rs) |
+| Routes with a user, a visitor, a recent passkey, and an action that a mailed code may confirm (`Confirmed<A>`) | [`src/controllers/home.rs`](../rust/loco/example/src/controllers/home.rs) |
 | Data of an organization, with Loco's tenant scope | [`src/controllers/notes.rs`](../rust/loco/example/src/controllers/notes.rs) |
 | A role and a recent passkey together | [`src/controllers/orgs.rs`](../rust/loco/example/src/controllers/orgs.rs) |
 | Connected apps (MCP) | [`src/controllers/apps.rs`](../rust/loco/example/src/controllers/apps.rs) |
-| Moving accounts with passwords | [`src/controllers/legacy.rs`](../rust/loco/example/src/controllers/legacy.rs) |
+| Passwords as a sign-in method: the feature, the table migration and the client address | [`src/accounts.rs`](../rust/loco/example/src/accounts.rs), [`src/migration.rs`](../rust/loco/example/src/migration.rs), [passwords](#passwords-as-a-sign-in-method) |
+| Moving accounts with passwords: one check of the old hash with `password::legacy`, then a passkey | [`src/controllers/legacy.rs`](../rust/loco/example/src/controllers/legacy.rs), [moving old accounts](#moving-old-accounts-with-passwords) |
 | Operator tasks: invite, users, disable, enable, doctor, after-restore, suites | [`src/app.rs`](../rust/loco/example/src/app.rs), [operator tasks](#operator-tasks) |
 | Tests with Loco's test server | [`tests/requests.rs`](../rust/loco/example/tests/requests.rs) |
 
@@ -26,6 +28,8 @@ cd rust/loco
 cargo run -p example-loco -- start   # in example/: http://localhost:5150
 cargo test
 ```
+
+The example keeps account changes and profile updates in one transaction. Follow the setup below to give your own Loco controllers access to that same account data.
 
 ## Wiring
 
@@ -78,6 +82,10 @@ authchad need it too; `db migrate` and other commands do not.
   runs once, when the server starts (`Tables`) or when a task needs it.
 - **The middleware is innermost.** It runs after Loco knows the remote IP, and not for static files. Your middleware that
   reads the caller goes to index 0.
+- **The middleware wraps the whole app, also paths without a route.** So it checks the proofs of a request
+  (`email-proof`, `password-proof`, `external-proof`) but writes nothing for them. The extractor that takes a proof,
+  such as `Confirmed<A>`, commits its single-use mark before the handler runs. A request to an unknown path answers `404`
+  and the proof still works.
 - **Extractors read the request, not the state.** Loco's state is always `AppContext`, a type of Loco.
 - **`users.pid` is the authchad user ID.** Both are 16 bytes. Your integer keys stay.
 - **An organization is data of the application.** Use one authchad tenant (the root) and memberships in your tables, as
@@ -125,6 +133,55 @@ of `auth_sessions.proved_at`.
 
 Open signup with a mailed code (`with_open_signup`) is off: the example keeps open signup with a passkey only.
 
+## Moving old accounts with passwords
+
+The example has rows of Loco's own login: `users.password_hash`, made by `loco_rs::hash::hash_password` (Argon2id,
+m=19456, t=2, p=1). `POST /api/legacy/start` checks the old password once and answers an invite; the browser signs up
+with a passkey and that invite, and `commit_signup` links the old row. It needs the feature `password` of `auth-chad`.
+
+- `legacy::check_length` refuses a password of more than 256 code points with `400`, before the database read.
+- `legacy::tries` counts the try before the hash: 30 an hour for the client address, 10 an hour for the typed address,
+  the same for every address. The writes commit first. Without the client address it answers `503`.
+- The hashes at once are bounded as in the adapter (the processors, at most 8). A request that waits 5 seconds for its
+  turn gets `429`.
+- `Legacy::new(SAMPLE)` copies the shape of Loco's hashes. `verify(hash, password)` runs exactly one Argon2 on a blocking
+  thread: against the stored hash, or a dummy for an unknown address and for a row whose `password_hash` is `NULL`. So
+  the time does not show which addresses have an old account.
+- Every refusal is the same `401`.
+
+Only Argon2 hashes are supported. Remove the endpoint when the move is done. To keep passwords as a sign-in method
+instead, read [Passwords](recipes/passwords.md).
+
+## Passwords as a sign-in method
+
+The example also turns on authchad's own passwords ([recipe](recipes/passwords.md), not recommended): a person without
+a passkey can add a password and then sign in with the address and the password.
+
+- **The feature.** `auth-chad` has the feature `password`.
+- **The table.** The migration `m20261223_000005_auth_chad_passwords` calls `upgrade` with `Feature::Passwords`, which
+  adds the missing table. The check of the tables at start fails without it.
+- **The setting.** `config.with_password_sign_in(PasswordSignIn::default())` in `accounts::build`. New accounts with a
+  password stay off: with email identity, only an invite for the address could make one.
+- **The first password.** A person who signed in by email asks `confirm/email` for `set_password` and sends the code
+  in `email-proof` to `PUT /auth/me/password`. The mail text of `set_password` and `remove_password` is in
+  `accounts.rs`.
+- **The client address.** Every password count needs it. Loco serves the app with `into_make_service_with_connect_info`,
+  and authchad's middleware takes Loco's `RemoteIP`, or the socket address while the `remote_ip` middleware is off.
+  Behind a proxy, turn on `remote_ip` with the proxy's header. Otherwise every client has the proxy's address and shares
+  its counts.
+
+The test `a_password_signs_in_and_its_proof_is_used_up_only_at_a_route` signs in with a password. It then sends a
+password proof to unknown paths, which answer `404`, and uses it once at `POST /approve`.
+
+### TOTP after the password
+
+The example turns on TOTP too ([recipe](recipes/totp.md)): `auth-chad` has the feature `totp`, the migration
+`m20261223_000006_auth_chad_totp` adds the table `totp`, and `accounts::build` adds `.with_totp(Totp::default())`. The
+mail text of `set_totp` and `remove_totp`, and of `Mail::Totp` and `Mail::TotpFailed`, is in `accounts.rs`. The test
+`totp_after_a_password_signs_in_in_two_steps` enrols with an emailed proof, confirms with a code, and signs in with the
+password and then a code. The session has the method `password_totp`. To need it on a route, take the extractor
+`SecondFactor` of `auth_chad_loco::axum_adapter`.
+
 ## Worker
 
 Run the task `auth_work` from Loco's scheduler every few seconds. It removes expired rows, sends the mails that wait and
@@ -157,7 +214,7 @@ by its identifier: the lookup key of the address. `auth_chad:after_restore` chan
 | `cargo loco task auth_chad:disable email:<address> machines:true` | Revokes the machines that the user approved, too |
 | `cargo loco task auth_chad:enable email:<address>` | Lets the account log in again. It gives back nothing that the disable revoked |
 | `cargo loco task auth_chad:doctor [site:<url>] [api:<url>]` | Runs the checks of `auth-chad doctor`. The site is the first origin and the API is the issuer, unless given. Fails when a check fails |
-| `cargo loco task auth_chad:after_restore` | After a restore of the database from a backup: runs the SQL of `auth-chad after-restore` on the application's database connection, in one transaction. It deletes every session, token, code and API key, because the copy has sessions that were ended since. Every user logs in again. Accounts, passkeys and devices stay |
+| `cargo loco task auth_chad:after_restore` | After a restore of the database from a backup: runs the SQL of `auth-chad after-restore` on the application's database connection, in one transaction. It deletes every session, token, code and API key, also the keys of tenants if the database has them, because the copy has sessions that were ended since. Every user logs in again. Accounts, passkeys and devices stay |
 | `cargo loco task auth_chad:after_restore dry_run:true` | Prints the number of rows that it would delete in each table, and changes nothing |
 | `cargo loco task auth_chad:suites` | Prints the counts of `auth-chad suites`, in every tenant: device envelopes and device requests of the suite `x25519`, and recovery keys without an ML-DSA-65 verifier. Counts only, no rows. It does not need the master key |
 

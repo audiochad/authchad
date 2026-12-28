@@ -1,7 +1,8 @@
 # Many processes behind a load balancer
 
-The same binary runs in every process. Each request is checked in the users' database, so any process serves any
-request. Steps and rules: the [wiki](../wiki/scaling.md).
+A load balancer distributes requests across copies of your app. Each copy checks sessions in the same users’ database.
+
+Alice signs in through one process. Her next request reaches a different process, which can still find her session. In this example, one proxy sits between the browser and each web process. See [the deployment layouts](../guide/scaling.md).
 
 ```rust
 use std::sync::Arc;
@@ -31,6 +32,8 @@ async fn start<A: Service>(auth: Arc<A>) {
     }
 }
 ```
+
+The `1` in `with_proxies(1)` counts the trusted proxy that adds the client address. It stays at one even if you add more web processes behind that proxy.
 
 - **Database:** PostgreSQL for more than one machine. Rate limits, single-use marks of key proofs and leases are in it,
   so every process sees them.

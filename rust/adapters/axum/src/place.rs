@@ -100,10 +100,14 @@ pub(crate) async fn placed<A: Service>(
     who: Option<&Authenticated>,
 ) -> Option<Placed<<A::Placement as Placement>::Place>> {
     let owner = match <A::Placement as Placement>::BY? {
-        PlaceBy::Tenant => (tenant != Tenant::ROOT && who?.tenant() == tenant).then_some(tenant.0)?,
+        PlaceBy::Tenant => match who?.subject() {
+            // The key names its tenant, also when the request does not.
+            Subject::Tenant(own) => own.0,
+            _ => (tenant != Tenant::ROOT && who?.tenant() == tenant).then_some(tenant.0)?,
+        },
         PlaceBy::User => match who?.subject() {
             Subject::User(user) => user.0,
-            Subject::Machine(_) => return None,
+            Subject::Machine(_) | Subject::Tenant(_) => return None,
         },
     };
     let found = match place::at(p.store, owner).await {

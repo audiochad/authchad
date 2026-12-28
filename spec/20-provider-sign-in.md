@@ -9,7 +9,7 @@ turned on for each issuer. It is never on with end-to-end encryption ([12](12-e2
 | New accounts | off | An identity that is not linked gets an account. The policy must allow the signup mode `external` ([05](05-signup.md)) |
 | With passkey | off | An account that has a passkey can sign in with the provider too. It has an effect only if every issuer that is on, and sign-in by email link ([19](19-email-links.md)) if it is on, have it |
 | Delete account | off | A [new login](#a-new-login-as-a-proof) is enough to delete an account ([18](18-account.md#deletion)) |
-| Approve access | off | A new login for its details, or a sign-in at the provider in the last 5 minutes, is enough for a new API key and a consent with write scopes ([04](04-sessions.md#approval-without-a-passkey)) |
+| Approve access | off | A new login for its details, or a sign-in at the provider in the last 5 minutes, is enough for a new API key and a consent with write scopes ([04](04-sessions.md#approval-without-a-passkey)), and with machine proofs for a machine ([07](07-devices.md#approval-of-a-machine-without-a-passkey)) |
 | Link by email | off | A login that finds no account can wait for a sign-in by email link in the same client, which [links it](#linking-with-the-first-email-link). Needs sign-in by email link ([19](19-email-links.md)) |
 
 An issuer is **on** if it has settings, is not in the policy's list of required external identities
@@ -126,6 +126,17 @@ ignored.
 The audience MUST be one of the client IDs of the native applications, which are configured apart from the client ID of the
 web. `azp`, if it is there, must be one of them too.
 
+**A page with a key** can use the same steps with a redirect in its own tab: the provider answers with the ID token in the
+fragment of the page's address (`response_type=id_token`). The client then MUST:
+
+- keep its key, not extractable, with the server's state and a `state` of its own (at least 128 random bits) until the answer
+  comes, refuse an answer after 10 minutes†, and delete what is older when the page opens again, and at a logout;
+- take the fragment out of the address and the history before anything else;
+- refuse an answer whose `state` is not the one that it keeps, without a request to the server, and without losing what it keeps;
+- use what it keeps once.
+
+The client ID of the page is one of the native ones. The server cannot tell such a page from a native application.
+
 The application drops the authorization code of a sign-in. It sends one only to confirm an action that revokes the
 permission, and the server then exchanges it for the token to revoke. The code can be one of another person. So the server MUST check the
 ID token of the exchange: the signature, the issuer, `exp`, the same subject, and as its only audience the client ID of the first
@@ -164,8 +175,10 @@ names that action.
    the account, the session and the action. The answer says whether the login will prove the action.
 2. The checked identity goes with the request for the action: the header `external-proof` has `cookie`, or the sealed
    identity of a native application.
-3. The server commits its single-use mark before the action runs. Another session is `ceremony_invalid`. An identity that is
-   not linked to this account is `external_identity_refused`. Another action is `step_up_required`.
+3. The server commits its single-use mark when a route that takes the proof runs, before the action runs, as for an
+   [emailed proof](19-email-links.md#emailed-proof): a path without a route uses up nothing. Another session is
+   `ceremony_invalid`. An identity that is not linked to this account is `external_identity_refused`. Another action is
+   `step_up_required`.
 
 It proves nothing for an account that has a passkey, or that has an address that gets emailed proofs: the stronger
 method is needed there (`step_up_required`). The server checks this again when it takes the proof, and requires the version of

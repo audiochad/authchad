@@ -1,7 +1,8 @@
 # Mail from the outbox
 
-The outbox sends mail after the commit of the change that it tells about. `Hooks::send` turns each entry into a
-message; `auth-chad-mail` renders it from templates and, with the `smtp` feature, sends it over SMTP with TLS.
+The **outbox** is a queue of email waiting for delivery. Your app saves each entry in the same transaction as the account change that prompted it.
+
+Suppose Alice requests a recovery link. A worker reads the queued message after the transaction succeeds. `Hooks::send` uses `auth-chad-mail` to fill in the template and, with the `smtp` feature, send it over SMTP with TLS.
 
 ```rust
 use auth_chad::UnixTime;
@@ -55,6 +56,8 @@ impl Hooks<SqliteStore> for App {
     }
 }
 ```
+
+If the transaction fails, the queue never gets the message. Alice won’t receive a link for a recovery request that the database failed to save.
 
 - A content template has five parts between lines of `---`: subject, title, body, the label of the button, and the
   "not you" text. `{{name}}` takes a value; values are HTML-escaped in the HTML part.

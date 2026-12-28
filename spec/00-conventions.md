@@ -60,7 +60,7 @@ input(label, parts…) = label || for each part: u32_be(len) || part
 
 ## Server keys
 
-The server holds one 32-byte master key. Four keys are derived from it with HKDF-SHA256, without salt, with the info
+The server holds one 32-byte master key. Six keys are derived from it with HKDF-SHA256, without salt, with the info
 `<namespace>/<purpose>`:
 
 | Purpose | Key for |
@@ -69,6 +69,10 @@ The server holds one 32-byte master key. Four keys are derived from it with HKDF
 | `/dpop-nonce` | The MAC of DPoP nonces ([04](04-sessions.md)) |
 | `/link` | Signed links ([04](04-sessions.md#media-and-downloads)), and keyed hashes that must not be guessable: device user codes, the stand-in user and the decoy envelope of an unknown name in a recovery with the key |
 | `/external-token` | The encryption of a token of another provider that waits to be revoked ([20](20-provider-sign-in.md#revoking-the-permission)) |
+| `/password-pepper` | The Argon2 secret of password hashes ([22](22-passwords.md#the-hash)). Never stored |
+| `/password-pepper-id` | The name of that pepper, which each hash keeps: the first 8 bytes, base64url ([22](22-passwords.md#the-hash)) |
+| `/totp-secret` | The XChaCha20-Poly1305 key of TOTP secrets ([23](23-totp.md#the-secret)). Never stored |
+| `/totp-secret-id` | The name of that key, which each TOTP row keeps: the first 8 bytes, base64url ([23](23-totp.md#the-secret)) |
 
 Cookies and tokens are random and stored as hashes, so no key signs them. Provider signing keys are separate, have a
 `kid`, and rotate with an overlap that is longer than the longest token.
@@ -92,6 +96,8 @@ an account exists MUST have the same code, the same shape and comparable work.
 | Connected-app refresh token | 90 days idle, one use |
 | Invite | 7 days |
 | Device code | 15 minutes |
+| API key of a person | 90 days |
+| API key of a tenant | 366 days |
 | Fresh login | 15 minutes |
 
 An application MAY set shorter values. It cannot set longer ones.

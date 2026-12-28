@@ -4,7 +4,9 @@ use alloc::vec::Vec;
 use auth_chad_core::encoding::b64;
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::{AuthCode, Client, ClientKind, CodeKind, Grant, Token, TokenKind, User};
-use auth_chad_core::{Code, Ctx, Decision, Draws, Error, GrantId, Reader, Store, Stored, UserId, Write, token_hash};
+use auth_chad_core::{
+    Code, ConsentId, Ctx, Decision, Draws, Error, GrantId, Reader, Store, Stored, UserId, Write, token_hash,
+};
 use auth_chad_dpop::Proof;
 use auth_chad_jose::{Header, sign};
 use serde::{Deserialize, Serialize};
@@ -47,7 +49,23 @@ pub struct Exchange<'a> {
     pub proof: Option<&'a Proof>,
 }
 
-pub(crate) type Answer = Decision<Result<TokenResponse, Code>>;
+pub(crate) type Answer = Decision<Result<Exchanged, Code>>;
+
+/// The answer of [`exchange`].
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Exchanged {
+    pub tokens: TokenResponse,
+    /// The grant that a code gave. `None` for a refresh.
+    pub new: Option<NewGrant>,
+}
+
+/// A grant that starts, after the consent of a person.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct NewGrant {
+    /// The one of [`Granted`](crate::Granted). `None` only if the person consented before the server had consent IDs.
+    pub consent: Option<ConsentId>,
+    pub grant: Grant,
+}
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct TokenResponse {
@@ -110,7 +128,8 @@ fn end_grant(id: GrantId) -> [Write; 2] {
 
 /// `out` is the response or the error of the token endpoint. Commit the decision in both cases: reuse of a code or of a
 /// refresh token ends the grant. For [`TokenRequest::Device`], a conflict means that the app polled twice at once, or that
-/// the account changed at that moment: answer `authorization_pending`, and the next poll sees the change.
+/// the account changed at that moment: answer `authorization_pending`, and the next poll sees the change. An application
+/// that keeps something of the consent connects it to [`Exchanged::new`] in the same commit.
 pub async fn exchange(
     ctx: &Ctx<'_>,
     store: &impl Store,
@@ -185,15 +204,17 @@ async fn from_code(
         return Err(refused);
     }
     let user = found.row.user.ok_or(refused)?;
-    let consent = Consented { user, scope: &r.scope, audience: &r.resource, nonce: r.nonce.as_deref() };
-    let (id, done) = new_grant(ctx, reader, draws, provider, c, consent, proof).await?;
+    let nonce = r.nonce.as_deref();
+    let consent = Consented { id: saved.consent, user, scope: &r.scope, audience: &r.resource, nonce };
+    let done = new_grant(ctx, reader, draws, provider, c, consent, proof).await?;
+    let id = done.out.new.as_ref().map(|n| n.grant.id);
     Ok(done.and([found.replace(used(ctx, &found.row, user, id))]).map(Ok))
 }
 
 /// A code that gave `grant`. It stays for some minutes, so that a second use ends the grant.
-pub(crate) fn used(ctx: &Ctx<'_>, code: &AuthCode, user: UserId, grant: GrantId) -> AuthCode {
+pub(crate) fn used(ctx: &Ctx<'_>, code: &AuthCode, user: UserId, grant: Option<GrantId>) -> AuthCode {
     let expires = ctx.now.plus(ctx.config.limits.ceremony);
-    AuthCode { user: Some(user), grant: Some(grant), expires, ..code.clone() }
+    AuthCode { user: Some(user), grant, expires, ..code.clone() }
 }
 
 /// The second use of a code ends the grant that the first one gave.
@@ -203,6 +224,7 @@ pub(crate) fn used_twice(grant: GrantId) -> Answer {
 
 /// What a person consented to.
 pub(crate) struct Consented<'a> {
+    pub id: Option<ConsentId>,
     pub user: UserId,
     pub scope: &'a str,
     pub audience: &'a str,
@@ -218,9 +240,9 @@ pub(crate) async fn new_grant(
     c: &Client,
     consent: Consented<'_>,
     proof: Option<&Proof>,
-) -> Result<(GrantId, Decision<TokenResponse>), Error> {
+) -> Result<Decision<Exchanged>, Error> {
     let refused = Error(Code::InvalidGrant);
-    let Consented { user, scope, audience, nonce } = consent;
+    let Consented { id, user, scope, audience, nonce } = consent;
     let owner = reader.get::<User>(&[user.store()]).await?.filter(|u| !u.row.disabled).ok_or(refused)?;
     let grant = Grant {
         id: GrantId(draws.bytes("grant")),
@@ -248,12 +270,11 @@ pub(crate) async fn new_grant(
         let header = Header::new(&signer.key, "JWT").with_kid(&signer.kid);
         out.id_token = Some(sign(&signer.key, &header, &claims).map_err(|_| Code::Backend)?);
     }
-    let id = grant.id;
-    let mut writes = Vec::from([owner.require(), Write::insert(grant)]);
+    let mut writes = Vec::from([owner.require(), Write::insert(grant.clone())]);
     let member = auth_chad_core::member::active(ctx, reader, user).await.map_err(|_| refused)?;
     writes.extend(member.map(|m| m.require()));
     writes.extend(tokens);
-    Ok((id, Decision { out, writes }))
+    Ok(Decision { out: Exchanged { tokens: out, new: Some(NewGrant { consent: id, grant }) }, writes })
 }
 
 async fn from_refresh(
@@ -282,11 +303,11 @@ async fn from_refresh(
     }
     let owner = reader.get::<User>(&[grant.row.user.store()]).await?.filter(|u| !u.row.disabled).ok_or(refused)?;
     let next = Grant { last_used: ctx.now, jkt: proof.map_or(grant.row.jkt, |p| Some(p.jkt)), ..grant.row.clone() };
-    let (out, writes) = issue(ctx, draws, &next);
+    let (tokens, writes) = issue(ctx, draws, &next);
     let mut all =
         Vec::from([owner.require(), grant.replace(next), found.replace(Token { used: true, ..found.row.clone() })]);
     all.extend(writes);
-    Ok(Decision { out: Ok(out), writes: all })
+    Ok(Decision { out: Ok(Exchanged { tokens, new: None }), writes: all })
 }
 
 /// RFC 7009. An unknown token gives the same answer.

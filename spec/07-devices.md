@@ -32,7 +32,8 @@ only: a scope other than the device's is refused (`invalid_scope`), and the devi
 
 ## Approval
 
-- On the first-party level, with a fresh login.
+- On the first-party level, with a fresh login. For a machine only, the application can also accept what a person without a
+  passkey has ([below](#approval-of-a-machine-without-a-passkey)).
 - The page shows the fingerprint, the name, the requested scope, the time, and the country or network of the request if
   the application knows it. The user confirms that the fingerprint is the same on the device.
 - A user code alone opens nothing: 8 characters from an unambiguous alphabet, rate-limited, single use, at most 15
@@ -44,10 +45,42 @@ only: a scope other than the device's is refused (`invalid_scope`), and the devi
   sealed to it with the key's suite, and stores it in the approval's commit. A machine never gets one.
 - An approval again is shown as one. Only the device's own user approves it, as a user device. It replaces the device's
   envelope and keeps its ID, tokens, name, scope and data.
-- An approval again is recorded as `device_approve_again`, and a first approval as `device_approve`. An approval again
-  is not a new device: an application that sends a new-device notice does not send it for an approval again. The
+- An approval again is recorded as `device_approve_again`, and a first approval with a fresh login as `device_approve`. A
+  first approval of a machine without one has an event of its own ([below](#approval-of-a-machine-without-a-passkey)). An
+  approval again is not a new device: an application that sends a new-device notice does not send it for an approval again. The
   approval gives the identity key to a new encryption key, so a notice for it names the device and says that it got
   a new key. authchad sends no device notice itself.
+
+### Approval of a machine without a passkey
+
+Optional, and off unless the application turns on **machine proofs**. Without them, only a fresh login approves, and the
+answers have none of the fields below.
+
+- With them, an approval as a machine accepts what a consent with write scopes accepts: a proof by a method with
+  `approve_access`, or a recent sign-in by one ([04](04-sessions.md#approval-without-a-passkey)). The second factor counts as it
+  does there. An account that has a passkey uses it.
+- A user device acts as the person, so its approval MUST have a fresh login on every path, and so MUST an approval again.
+- The proof names the user code and the fingerprint of the program's key. It approves no other request, no other key, no
+  consent and no other action, and works once.
+- The application decides the kind at the approval, on the server. If it is not a machine, the answer is `step_up_required`,
+  whatever the proof says: a proof never makes a user device. Before the mail of an emailed proof, the server asks the
+  application too, and sends nothing if it is not a machine. For a password proof or a new login at a provider it does not:
+  the server sees only the name of the action then.
+- The mail of an emailed proof names the program as it calls itself, its scope, the user code and the fingerprint
+  ([19](19-email-links.md#emailed-proof)). It says that a person who did not start this ignores the mail. The scope has at
+  most 200† characters, all of them of an OAuth scope or spaces, or there is no mail (`invalid_request`). The name and the
+  scope are untrusted: the ready text escapes quotes and breaks up addresses, so that a mail program makes no link of them.
+- The data of the request is not in the ready text. It MUST NOT give a machine more than its scope says, unless the mail and
+  the page of the application show it.
+- The event says how a machine was approved: `device_approve` with a fresh login, `device_approve_proof` with a proof, and
+  `device_approve_sign_in` with a recent sign-in.
+- The page of the request answers `kind`, what an approval as the page asks for it makes (none if the application refuses
+  it), and `needs_fresh`, whether that needs a fresh login or a proof now. The page shows the person what the machine may do,
+  from its scope and data.
+- The approval changes the version of the user, so of it and a first passkey, or an end of all sessions, at the same moment
+  one fails. A first passkey that ends what the mailbox opened ([19](19-email-links.md#the-first-passkey)) revokes the
+  machines of the account in the same commit, each with the event `device_revoke`. So does a recovery of an account without a
+  passkey ([06](06-recovery.md#all-methods)). The application can add its own writes to that commit, or refuse it.
 
 ## Tokens
 

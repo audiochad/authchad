@@ -20,6 +20,8 @@ use tokio::io::AsyncWriteExt as _;
 
 pub const CLIENT_SECRET: &str = "not a secret";
 const CLIENT_ID: &str = "minimal";
+/// The client of the page that gets its ID token in the address (`js/examples/minimal/redirect.html`).
+const PAGE_CLIENT_ID: &str = "minimal-page";
 /// The last part of the issuer, and the ID of the provider.
 const KINDS: [&str; 2] = ["form", "redirect"];
 
@@ -31,6 +33,18 @@ struct Fake {
     /// The requests that wait, by code.
     codes: Mutex<BTreeMap<String, Fields>>,
     known: Mutex<HashSet<String>>,
+}
+
+impl Fake {
+    fn id_token(&self, kind: &str, client: &str, asked: &Fields) -> Option<String> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let who = asked.get("who").map_or("", String::as_str);
+        let claims = json!({
+            "iss": format!("{}/{kind}", self.url), "sub": format!("id-of-{who}"), "aud": client, "iat": now,
+            "exp": now + 300, "nonce": asked.get("nonce"), "email": format!("{who}@example.com"), "email_verified": true,
+        });
+        sign(&self.key, &Header::new(&self.key, "JWT").with_kid("fake"), &claims).ok()
+    }
 }
 
 fn random() -> String {
@@ -65,6 +79,7 @@ pub async fn serve(port: u16) -> Result<Vec<External>, Box<dyn std::error::Error
         sends_iss: kind == "redirect",
         form_post: kind == "form",
         scope: "openid email name".into(),
+        native_client_ids: if kind == "redirect" { vec![PAGE_CLIENT_ID.into()] } else { Vec::new() },
         ..External::default()
     };
     Ok(KINDS.map(external).into())
@@ -96,8 +111,16 @@ async fn login(State(fake): State<Arc<Fake>>, Path(kind): Path<String>, Form(ask
     let field = |name: &str| asked.get(name).map_or("", String::as_str);
     let (to, state, who) = (field("redirect_uri").to_owned(), field("state").to_owned(), field("who").to_owned());
     // A real provider compares the whole address with the registered one.
-    if !to.starts_with("http://localhost:") || field("client_id") != CLIENT_ID {
+    let to_page = field("response_type") == "id_token" && field("response_mode") == "fragment";
+    let client = if to_page { PAGE_CLIENT_ID } else { CLIENT_ID };
+    if !to.starts_with("http://localhost:") || field("client_id") != client {
         return StatusCode::BAD_REQUEST.into_response();
+    }
+    if to_page {
+        return match fake.id_token(&kind, client, &asked) {
+            Some(token) => Redirect::to(&format!("{to}#state={state}&id_token={token}")).into_response(),
+            None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        };
     }
     let form_post = field("response_mode") == "form_post";
     let code = random();
@@ -130,15 +153,9 @@ async fn token(State(fake): State<Arc<Fake>>, Path(kind): Path<String>, Form(for
     let Some(asked) = asked.filter(right).filter(|_| field("client_secret") == CLIENT_SECRET) else {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid_grant" }))).into_response();
     };
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let who = asked.get("who").map_or("", String::as_str);
-    let claims = json!({
-        "iss": format!("{}/{kind}", fake.url), "sub": format!("id-of-{who}"), "aud": CLIENT_ID, "iat": now,
-        "exp": now + 300, "nonce": asked.get("nonce"), "email": format!("{who}@example.com"), "email_verified": true,
-    });
-    match sign(&fake.key, &Header::new(&fake.key, "JWT").with_kid("fake"), &claims) {
-        Ok(id_token) => Json(json!({ "id_token": id_token, "refresh_token": random() })).into_response(),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    match fake.id_token(&kind, CLIENT_ID, &asked) {
+        Some(id_token) => Json(json!({ "id_token": id_token, "refresh_token": random() })).into_response(),
+        None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 

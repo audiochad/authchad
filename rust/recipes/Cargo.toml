@@ -1,6 +1,6 @@
 [package]
 name = "auth-chad-recipes"
-description = "Compiles the Rust code in docs/recipes and docs/wiki"
+description = "Compiles the Rust code in docs/recipes and docs/guide"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,8 +8,9 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-[dependencies]
-auth-chad = { workspace = true, features = ["axum", "client", "recovery", "oidc", "oidc-http", "e2ee", "smtp", "sqlite", "postgres", "sea-orm"] }
+# Only the doctests use them.
+[dev-dependencies]
+auth-chad = { workspace = true, features = ["axum", "client", "recovery", "oidc", "oidc-http", "e2ee", "password", "totp", "import", "smtp", "sqlite", "postgres", "sea-orm"] }
 auth-chad-testing.workspace = true
 axum.workspace = true
 tokio = { workspace = true, features = ["rt", "time"] }

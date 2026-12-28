@@ -53,6 +53,9 @@ async fn delete<A: Service>(
         Confirmation::Provider(proof) => {
             account::delete_confirmed(&ctx, p.store, &mut draws, &proof, &b.confirm).await?
         }
+        Confirmation::Password(proof) => {
+            account::delete_confirmed(&ctx, p.store, &mut draws, &proof, &b.confirm).await?
+        }
     };
     made.writes.extend(caller.revocation().and_then(|r| r.queue(&ctx, &mut draws, account::DELETE_ACTION)));
     let by = By { who: &who.0, ip: ctx.ip };

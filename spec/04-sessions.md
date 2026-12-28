@@ -54,8 +54,8 @@ A web session (key-bound in a browser, or with a cookie) that a passkey opened h
 ([00](00-conventions.md#upper-limits)). An application MAY give it the limits of a session without a passkey. This is off by
 default, and allowed only if all of this is true:
 
-- [Email links](19-email-links.md) or [sign-in with another provider](20-provider-sign-in.md) is on, and the setting "with
-  passkey" is on for each of these methods. Then they open an account with a passkey too.
+- [Email links](19-email-links.md), [sign-in with another provider](20-provider-sign-in.md) or
+  [passwords](22-passwords.md) is on, and the setting "with passkey" is on for each of these methods. Then they open an account with a passkey too.
 - The policy needs no passkeys that do not sync, no login at another provider, and has no longest age of the passkey use.
 
 The configuration is refused otherwise. While a later change breaks a condition, the shorter limits apply, also to sessions
@@ -63,14 +63,16 @@ that are open. Fresh logins, native sessions and views do not change.
 
 ## Fresh login
 
-A session that was opened without a passkey ([19](19-email-links.md), [20](20-provider-sign-in.md)) has no passkey use, so
-it is not fresh.
+A session that was opened without a passkey ([19](19-email-links.md), [20](20-provider-sign-in.md),
+[22](22-passwords.md), [23](23-totp.md)) has no passkey use, so it is not fresh. A TOTP code is a second factor, not
+a fresh login.
 
 A fresh login is a new passkey assertion, bound to the session and to the action's name. It satisfies `Fresh<n>` for at
 most `n` seconds. Sensitive actions include: credentials, recovery, sessions of others, account deletion, approving a
 device, and consent to a connected app with write scopes. A person without a passkey can confirm the actions that the
-application names for it with an [emailed proof](19-email-links.md#emailed-proof) or a
-[new login at a provider](20-provider-sign-in.md#a-new-login-as-a-proof), which are weaker.
+application names for it with an [emailed proof](19-email-links.md#emailed-proof), a
+[new login at a provider](20-provider-sign-in.md#a-new-login-as-a-proof) or a
+[password proof](22-passwords.md#password-proof), which are weaker.
 
 ### Approval without a passkey
 
@@ -80,8 +82,13 @@ application turned on `approve_access` for its method, and only for an action th
 - The name is `<kind>_` and the first 32 hexadecimal digits of SHA-256 of `<kind>` and each detail, each after a line feed.
 - An API key: the kind `api_key`, and the name without ASCII whitespace at both ends, the scope list, and the lifetime in
   seconds as a decimal number.
+- An API key of a tenant ([13](13-api-keys.md#keys-of-a-tenant)): the kind `tenant_key`, and the ID of the tenant in
+  base64url, then the details of an API key.
 - A consent: the kind `connect_app`, and the request ID or the user code in its canonical form, and the scope list of the
   granted scopes.
+- A program that waits for its approval as a machine ([07](07-devices.md#approval-of-a-machine-without-a-passkey)), only where the
+  application turned on machine proofs too: the kind `approve_machine`, and the user code in its canonical form, and the
+  fingerprint of the program's key as the page shows it.
 - ASCII whitespace is space, tab, line feed, form feed and carriage return. Other whitespace, such as U+00A0 or U+FEFF, is a
   character like any other.
 - The scope list: the scopes sorted by their UTF-8 bytes (not by UTF-16 code units), without repeats, with one space between
@@ -92,19 +99,20 @@ application turned on `approve_access` for its method, and only for an action th
 - The vectors in `rust/client/tests/vectors/client.json` (`actions`) check a client against these rules.
 - A proof of other details is `step_up_required`. So is a proof of an account that has a passkey by then: the first passkey
   changes the version of the user, which the approval touches.
-- The mail of an emailed proof has the details: the key, or the app and the scopes
+- The mail of an emailed proof has the details: the key, or the app and the scopes, or the program
   ([19](19-email-links.md#emailed-proof)). The person sees there that the code is for what they started.
 
 A **recent sign-in** approves the same actions without a proof: the person proved the mailbox or the provider account a
 moment ago, and a second code for it adds nothing. It counts only if all of these hold, otherwise the action needs a
 proof:
 
-- The session was opened by an email link or a login at another provider, and the application turned on
+- The session was opened by an email link, a login at another provider or a password, and the application turned on
   `approve_access` for that method. A session of an old login (carried over) or of a viewer never counts.
 - The sign-in is at most 5 minutes old, and not older than the limit of a fresh login. A renewal keeps the time of the
   sign-in. A session in a tenant counts from the sign-in of its root session.
 - The account has no passkey, as for a proof.
-- The consent page answers `needs_fresh: false` for write scopes while the sign-in counts. A page that sends its choice
+- The consent page answers `needs_fresh: false` for write scopes while the sign-in counts, and so does the approval page for
+  a machine, where the application turned on machine proofs. A page that sends its choice
   after the window gets `step_up_required`, and asks for a proof then.
 
 ## Media and downloads

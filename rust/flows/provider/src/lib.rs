@@ -29,7 +29,9 @@ pub use device::{
     is_device_code,
 };
 pub use metadata::{authorization_server, protected_resource};
-pub use token::{ClientAuth, Exchange, TokenRequest, TokenResponse, exchange, grants, revoke, revoke_grant};
+pub use token::{
+    ClientAuth, Exchange, Exchanged, NewGrant, TokenRequest, TokenResponse, exchange, grants, revoke, revoke_grant,
+};
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Scope {

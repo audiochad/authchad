@@ -183,6 +183,9 @@ impl Hooks<MemStore> for App {
             Mail::Changed { to, new } => format!("changed {to} {new}"),
             Mail::Passkey { to, added } => format!("passkey {to} {added}"),
             Mail::Identity { to, issuer, added } => format!("identity {to} {issuer} {added}"),
+            Mail::Password { to, change } => format!("password {to} {change}"),
+            Mail::Totp { to, added } => format!("totp {to} {added}"),
+            Mail::TotpFailed { to } => format!("totp failed {to}"),
         };
         self.mails.lock().unwrap().push(text);
         true
@@ -2148,9 +2151,9 @@ async fn events_of_logged_in_calls_have_the_address() {
 #[tokio::test]
 async fn pages_on_listed_origins_get_cors_and_others_do_not() {
     let config = Config::new("test/v1", ISSUER, RP_ID, "Example", &[ORIGIN]).unwrap();
-    let auth = Arc::new(
-        Auth::new(config, &[1; 32], MemStore::default()).unwrap().with_web_origins(&["https://web.example.com"]),
-    );
+    let config = config.with_email_links(auth_chad_core::EmailLinks::default());
+    let auth = Auth::new(config, &[1; 32], MemStore::default()).unwrap().with_web_origins(&["https://web.example.com"]);
+    let auth = Arc::new(auth.with_email_identity().with_external(vec![External::google("google-web")], "/welcome"));
     let router: Router = auth.router();
     let ask = |origin: &'static str| {
         let req = Request::builder()
@@ -2166,7 +2169,9 @@ async fn pages_on_listed_origins_get_cors_and_others_do_not() {
     let ok = ask("https://web.example.com").await;
     assert_eq!(ok.status(), StatusCode::NO_CONTENT);
     assert_eq!(ok.headers()["access-control-allow-origin"], "https://web.example.com");
-    assert!(ok.headers()["access-control-allow-headers"].to_str().unwrap().contains("dpop"));
+    let names = ok.headers().get_all("access-control-allow-headers").iter().map(|v| v.to_str().unwrap());
+    let names: Vec<&str> = names.flat_map(|v| v.split(", ")).collect();
+    assert_eq!(names, ["authorization", "content-type", "dpop", "if-match", "email-proof", "external-proof"]);
     assert!(ok.headers().get("access-control-allow-credentials").is_none(), "never cookies");
     let other = ask("https://evil.example.net").await;
     assert!(other.headers().get("access-control-allow-origin").is_none());

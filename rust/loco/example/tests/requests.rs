@@ -38,14 +38,31 @@ struct Site {
 struct Answer {
     status: StatusCode,
     cookie: Option<String>,
+    /// The cookie that binds the state of a TOTP step to this browser.
+    totp_state: Option<String>,
     body: Value,
     challenge: String,
 }
 
 impl Site {
     async fn call(&self, method: &str, path: &str, cookie: &str, body: Value) -> Answer {
+        self.call_with(method, path, cookie, None, body).await
+    }
+
+    /// [`Site::call`] with one more header, such as a proof.
+    async fn call_with(
+        &self,
+        method: &str,
+        path: &str,
+        cookie: &str,
+        header: Option<(&'static str, &str)>,
+        body: Value,
+    ) -> Answer {
         let mut req = self.server.method(method.parse().unwrap(), path);
         req = req.add_header("origin", ORIGIN).add_header("sec-fetch-site", "same-origin");
+        if let Some((name, value)) = header {
+            req = req.add_header(name, value);
+        }
         if !cookie.is_empty() {
             req = req.add_header("cookie", cookie);
         }
@@ -54,7 +71,8 @@ impl Site {
         let text = res.text();
         Answer {
             status: res.status_code(),
-            cookie: header("set-cookie").and_then(|c| c.split(';').next().map(ToOwned::to_owned)),
+            cookie: session_cookie(&res),
+            totp_state: set_cookies(&res).find(|pair| pair.starts_with("totp-state=")),
             body: serde_json::from_str(&text).unwrap_or(Value::String(text)),
             challenge: header("www-authenticate").unwrap_or_default(),
         }
@@ -83,6 +101,18 @@ impl Site {
         let body = json!({ "state": start.body["state"], "code": mailed_code(ctx).await });
         self.call("POST", "/auth/me/identifier", cookie, body).await
     }
+}
+
+/// The `name=value` pairs of the cookies that a response sets.
+fn set_cookies(res: &axum_test::TestResponse) -> impl Iterator<Item = String> {
+    let pairs = res.iter_headers_by_name("set-cookie").filter_map(|v| v.to_str().ok()?.split(';').next());
+    pairs.map(ToOwned::to_owned).collect::<Vec<_>>().into_iter()
+}
+
+/// The `name=value` of the session cookie that a response sets. A password sign-in sets a device cookie too, and a step of
+/// TOTP a state cookie.
+fn session_cookie(res: &axum_test::TestResponse) -> Option<String> {
+    set_cookies(res).find(|pair| !pair.contains("password-device=") && !pair.contains("totp-state="))
 }
 
 /// Runs `auth_work`, which sends the mails that wait through Loco's mailer, and reads the code of the last one.
@@ -301,6 +331,27 @@ fn an_account_with_a_password_moves_to_a_passkey() {
         assert_eq!(s.call("POST", "/api/legacy/start", "", ask("correct horse")).await.status, 401);
         let open = s.call("POST", "/auth/signup/start", "", json!({ "display_name": "x", "invite": "made up" })).await;
         assert!(!open.status.is_success());
+        let bare = users::ActiveModel {
+            name: Set("Bare".into()),
+            email: Set(Some("bare@example.com".into())),
+            password_hash: Set(None),
+            ..Default::default()
+        };
+        bare.insert(&ctx.db).await.unwrap();
+        for email in ["bare@example.com", "nobody@example.com"] {
+            let ask = json!({ "email": email, "password": "correct horse" });
+            assert_eq!(s.call("POST", "/api/legacy/start", "", ask).await.status, 401, "{email}: one answer, one hash");
+        }
+        let long: String = std::iter::repeat_n('a', 257).collect();
+        let long = json!({ "email": "long@example.com", "password": long });
+        for _ in 0..=auth_chad::password::PER_IDENTIFIER_PER_HOUR {
+            assert_eq!(s.call("POST", "/api/legacy/start", "", long.clone()).await.status, 400, "before any count");
+        }
+        let many = json!({ "email": "many@example.com", "password": "guess" });
+        for _ in 0..auth_chad::password::PER_IDENTIFIER_PER_HOUR {
+            assert_eq!(s.call("POST", "/api/legacy/start", "", many.clone()).await.status, 401);
+        }
+        assert_eq!(s.call("POST", "/api/legacy/start", "", many).await.status, 429, "counted before the hash");
     });
 }
 
@@ -575,6 +626,147 @@ fn suites_counts_without_rows() {
         let after = suites(&ctx, &vars(&[])).await.unwrap();
         assert_eq!(after, "envelopes_x25519\t0\ndevice_requests_x25519\t0\nrecovery_keys_ed25519_only\t1\n");
         task(&ctx, "auth_chad:suites", &[]).await.unwrap();
+    });
+}
+
+/// Signs in by mail as a person with a row, and without a passkey. Answers the cookie.
+async fn by_mail(s: &Site, ctx: &AppContext, name: &str, address: &str) -> String {
+    let row = users::ActiveModel { name: Set(name.into()), email: Set(Some(address.into())), ..Default::default() };
+    row.insert(&ctx.db).await.unwrap();
+    let asked = s.call("POST", "/auth/sign-in/email", "", json!({ "address": address })).await;
+    assert_eq!(asked.status, StatusCode::OK, "{}", asked.body);
+    let mail = delivered(ctx, "Or type ").await;
+    let body = json!({ "state": asked.body["state"], "code": mail.get(..8).unwrap() });
+    let signed_in = s.call("POST", "/auth/sign-in/email/finish", "", body).await;
+    assert_eq!(signed_in.status, StatusCode::OK, "{}", signed_in.body);
+    signed_in.cookie.unwrap()
+}
+
+/// Runs `auth_work` until a mail has `before`, and answers its text after `before`.
+async fn delivered(ctx: &AppContext, before: &str) -> String {
+    let mut tasks = loco_rs::task::Tasks::default();
+    <App as loco_rs::app::Hooks>::register_tasks(&mut tasks);
+    for _ in 0..200 {
+        tasks.run(ctx, "auth_work", &loco_rs::task::Vars::default()).await.unwrap();
+        let messages = ctx.mailer.as_ref().unwrap().deliveries().messages;
+        if let Some((_, after)) = messages.last().and_then(|m| m.split_once(before)) {
+            return after.to_owned();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    unreachable!("no mail with {before:?}");
+}
+
+/// The value of the header `email-proof` for `action`.
+async fn emailed_proof(s: &Site, ctx: &AppContext, cookie: &str, action: &str) -> String {
+    let asked = s.call("POST", "/auth/confirm/email", cookie, json!({ "action": action })).await;
+    assert_eq!(asked.status, StatusCode::OK, "{}", asked.body);
+    let mail = delivered(ctx, "Type ").await;
+    let code = mail.split(' ').next().unwrap();
+    format!("{}:{code}", asked.body["state"].as_str().unwrap())
+}
+
+#[test]
+fn a_path_without_a_route_uses_up_no_proof() {
+    with_app(|s, ctx| async move {
+        let cookie = by_mail(&s, &ctx, "Jane", "jane@example.com").await;
+        let proof = emailed_proof(&s, &ctx, &cookie, "approve_report").await;
+        let header = Some(("email-proof", proof.as_str()));
+        for path in ["/nowhere", "/approve/more", "/api/nowhere", "/auth/nowhere"] {
+            let missed = s.call_with("POST", path, &cookie, header, Value::Null).await;
+            assert_eq!(missed.status, StatusCode::NOT_FOUND, "{path}");
+        }
+        let plain = s.call_with("GET", "/secret", &cookie, header, Value::Null).await;
+        assert_eq!(plain.body, "hello Jane", "a route that takes no proof");
+        let done = s.call_with("POST", "/approve", &cookie, header, Value::Null).await;
+        assert_eq!(done.status, StatusCode::OK, "still unused: {}", done.body);
+        let again = s.call_with("POST", "/approve", &cookie, header, Value::Null).await;
+        assert_eq!((again.status, &again.body["error"]), (StatusCode::BAD_REQUEST, &json!("ceremony_invalid")));
+
+        let proof = emailed_proof(&s, &ctx, &cookie, "approve_report").await;
+        let header = Some(("email-proof", proof.as_str()));
+        let (a, b) = tokio::join!(
+            s.call_with("POST", "/approve", &cookie, header, Value::Null),
+            s.call_with("POST", "/approve", &cookie, header, Value::Null)
+        );
+        let mut got = [a.status, b.status];
+        got.sort();
+        assert_eq!(got[0], StatusCode::OK, "two at once: one uses it");
+        assert!([StatusCode::BAD_REQUEST, StatusCode::CONFLICT].contains(&got[1]), "the other is refused: {got:?}");
+    });
+}
+
+/// The code of `secret` at `step`, as an authenticator app shows it.
+fn totp_code(secret: &[u8], step: u64) -> String {
+    String::from_utf8(auth_chad::totp::code(secret, step).unwrap().to_vec()).unwrap()
+}
+
+#[test]
+fn totp_after_a_password_signs_in_in_two_steps() {
+    with_app(|s, ctx| async move {
+        const PASSWORD: &str = "correct horse battery staple";
+        let step = || auth_chad::totp::step(auth_chad::core::Clock::now(&auth_chad::axum::SystemClock));
+        let cookie = by_mail(&s, &ctx, "Jane", "jane@example.com").await;
+        let proof = emailed_proof(&s, &ctx, &cookie, "set_password").await;
+        let header = Some(("email-proof", proof.as_str()));
+        let set = s.call_with("PUT", "/auth/me/password", &cookie, header, json!({ "password": PASSWORD })).await;
+        assert_eq!(set.status, StatusCode::NO_CONTENT, "{}", set.body);
+        let proof = emailed_proof(&s, &ctx, &cookie, "set_totp").await;
+        let header = Some(("email-proof", proof.as_str()));
+        let made = s.call_with("POST", "/auth/me/totp", &cookie, header, Value::Null).await;
+        assert_eq!(made.status, StatusCode::CREATED, "{}", made.body);
+        let secret = auth_chad::totp::unbase32(made.body["secret"].as_str().unwrap()).unwrap();
+        // The step of now confirms it, and the next one signs in: both stay in the window of one step either side.
+        let now = step();
+        let confirmed = s.call("PUT", "/auth/me/totp", &cookie, json!({ "code": totp_code(&secret, now) })).await;
+        assert_eq!(confirmed.status, StatusCode::NO_CONTENT, "{}", confirmed.body);
+
+        let body = json!({ "identifier": "jane@example.com", "password": PASSWORD });
+        let first = s.call("POST", "/auth/sign-in/password", "", body).await;
+        assert_eq!((first.status, &first.body["totp_required"]), (StatusCode::OK, &json!(true)), "{}", first.body);
+        assert!(first.cookie.is_none(), "no session after the password alone");
+        let second = json!({ "state": first.body["state"], "code": totp_code(&secret, now + 1) });
+        let state = first.totp_state.unwrap();
+        let signed_in = s.call("POST", "/auth/sign-in/totp", &state, second).await;
+        assert_eq!(signed_in.status, StatusCode::OK, "{}", signed_in.body);
+        let cookie = signed_in.cookie.unwrap();
+        assert_eq!(s.call("GET", "/secret", &cookie, Value::Null).await.body, "hello Jane");
+        assert_eq!(s.call("GET", "/auth/session", &cookie, Value::Null).await.body["method"], "password_totp");
+    });
+}
+
+#[test]
+fn a_password_signs_in_and_its_proof_is_used_up_only_at_a_route() {
+    with_app(|s, ctx| async move {
+        const PASSWORD: &str = "correct horse battery staple";
+        let cookie = by_mail(&s, &ctx, "Jane", "jane@example.com").await;
+        let proof = emailed_proof(&s, &ctx, &cookie, "set_password").await;
+        let header = Some(("email-proof", proof.as_str()));
+        let set = s.call_with("PUT", "/auth/me/password", &cookie, header, json!({ "password": PASSWORD })).await;
+        assert_eq!(set.status, StatusCode::NO_CONTENT, "{}", set.body);
+
+        let body = json!({ "identifier": "Jane@Example.com", "password": PASSWORD });
+        let signed_in = s.call("POST", "/auth/sign-in/password", "", body).await;
+        assert_eq!(signed_in.status, StatusCode::OK, "{}", signed_in.body);
+        let cookie = signed_in.cookie.unwrap();
+        assert_eq!(s.call("GET", "/secret", &cookie, Value::Null).await.body, "hello Jane");
+        let wrong = json!({ "identifier": "jane@example.com", "password": "not the password at all" });
+        let refused = s.call("POST", "/auth/sign-in/password", "", wrong).await;
+        assert_eq!(refused.body["error"], "wrong_credentials");
+
+        let ask = json!({ "action": "approve_report", "password": PASSWORD });
+        let asked = s.call("POST", "/auth/confirm/password", &cookie, ask).await;
+        assert_eq!(asked.status, StatusCode::OK, "{}", asked.body);
+        let proof = asked.body["proof"].as_str().unwrap().to_owned();
+        let header = Some(("password-proof", proof.as_str()));
+        for path in ["/nowhere", "/approve/more", "/api/nowhere"] {
+            let missed = s.call_with("POST", path, &cookie, header, Value::Null).await;
+            assert_eq!(missed.status, StatusCode::NOT_FOUND, "{path}");
+        }
+        let done = s.call_with("POST", "/approve", &cookie, header, Value::Null).await;
+        assert_eq!(done.status, StatusCode::OK, "still unused: {}", done.body);
+        let again = s.call_with("POST", "/approve", &cookie, header, Value::Null).await;
+        assert_eq!((again.status, &again.body["error"]), (StatusCode::BAD_REQUEST, &json!("ceremony_invalid")));
     });
 }
 

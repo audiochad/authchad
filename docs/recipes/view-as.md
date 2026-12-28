@@ -1,6 +1,8 @@
 # Support: see the application as a user
 
-Nobody may, until the application says so.
+Support access lets a staff member view the app as a user while keeping a record of who is operating it.
+
+Suppose Alice reports a missing notebook. A support agent needs to see her list of notebooks. Exporting her data should still require Alice herself.
 
 ```rust
 use auth_chad::axum::{Caller, Hooks, InPerson, ViewMode};
@@ -26,6 +28,8 @@ fn people(caller: &Caller) -> Option<(UserId, Option<UserId>)> {
     Some((who.user().ok()?, who.view().map(|v| v.by)))
 }
 ```
+
+The sample returns `None` from `may_view`, so it denies access until you add a permission check. For approved staff, return `Some(ViewMode::ReadOnly)`. The export handler’s `InPerson` requirement keeps that action with Alice.
 
 In the browser: `await viewAs(user)` from a click, with a recent passkey. `session()` then has `view`: show it on every page,
 with a button for `await endView()`.

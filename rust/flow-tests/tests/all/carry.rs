@@ -200,7 +200,7 @@ async fn refresh(w: &World, refresh_token: &str) -> Result<TokenResponse, Code> 
     let auth = ClientAuth { client_id: APP, ..ClientAuth::default() };
     let call = Exchange { auth, request: TokenRequest::Refresh { refresh_token }, proof: None };
     let d = provider::exchange(&w.ctx(), &w.store, &mut w.draws(), &offers(), call).await;
-    attempt(w, d).await.map_err(Error::code)?
+    attempt(w, d).await.map_err(Error::code)?.map(|e| e.tokens)
 }
 
 async fn bearer(w: &World, token: &str) -> Result<Authenticated, Error> {
@@ -366,7 +366,7 @@ fn a_grant_with_a_key_stays_with_it() {
         let mine = proof(&w, &key, None);
         let call = Exchange { auth, request: TokenRequest::Refresh { refresh_token: REFRESH }, proof: Some(&mine) };
         let d = provider::exchange(&w.ctx(), &w.store, &mut w.draws(), &offers(), call).await;
-        assert_eq!(attempt(&w, d).await.unwrap().unwrap().token_type, "DPoP");
+        assert_eq!(attempt(&w, d).await.unwrap().unwrap().tokens.token_type, "DPoP");
     });
 }
 

@@ -415,6 +415,61 @@ table! {
     }
 }
 
+table! {
+    /// The password of an account (spec 22), with the optional table feature `passwords`. One row for each account at most.
+    Password = "passwords", unique(), index(scheme) {
+        key { user: UserId }
+        /// `argon2id`: the profile, with the pepper `pepper`. `imported-argon2`: an Argon2 hash of another system, without
+        /// a pepper, until the next sign-in rehashes it.
+        scheme: String,
+        /// The PHC string.
+        hash: String,
+        /// The name of the pepper ([`crate::Keys::password_pepper_id`]). `None` for an imported hash.
+        pepper: Option<String>,
+        created: UnixTime,
+        changed: UnixTime,
+    }
+}
+
+table! {
+    /// The TOTP secret of an account (spec 23), with the optional table feature `totp`: a second factor after its password.
+    /// One row for each account at most.
+    Totp = "totp", unique(), index() {
+        key { user: UserId }
+        /// The secret, encrypted with XChaCha20-Poly1305 under [`crate::Keys::totp_secret`], with the user ID as associated
+        /// data: 20 bytes and the tag of 16.
+        secret: Vec<u8>,
+        /// The random nonce of `secret`, 24 bytes.
+        nonce: Vec<u8>,
+        /// The name of the key ([`crate::Keys::totp_secret_id`]).
+        key: String,
+        /// The last time step whose code was accepted. A code of this step or of an earlier one is refused.
+        last_step: Option<u64>,
+        /// When a right code confirmed it. Until then it is pending and does not sign in.
+        confirmed: Option<UnixTime>,
+        created: UnixTime,
+    }
+}
+
+table! {
+    /// A secret of a tenant for a program (spec 13), with the optional table feature `tenant_keys`. It acts as the tenant,
+    /// so it lives on when the person who made it leaves.
+    TenantKey = "tenant_api_keys", unique(id), index(tenant) {
+        key { hash: [u8; 32] }
+        id: KeyId,
+        tenant: Tenant,
+        /// Who made it, for the log only: it gives no right, and the user can be gone.
+        created_by: UserId,
+        name: String,
+        /// Scopes with a space between them.
+        scope: String,
+        created: UnixTime,
+        expires: UnixTime,
+        last_used: Option<UnixTime>,
+        last_ip: Option<String>,
+    }
+}
+
 /// The tables that every database has.
 pub const CORE: &[&Table] = &[
     User::TABLE,
@@ -466,4 +521,7 @@ pub const TABLES: &[&Table] = &[
     TenantRow::TABLE,
     Membership::TABLE,
     Place::TABLE,
+    Password::TABLE,
+    Totp::TABLE,
+    TenantKey::TABLE,
 ];

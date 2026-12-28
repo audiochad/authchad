@@ -7,8 +7,9 @@ use auth_chad_core::{Code, Ctx, Error, Keys, Reader, UserId, Write};
 use serde::de::{Deserialize, Deserializer, IgnoredAny};
 use serde::{Serialize, Serializer};
 
-/// Any value. Its presence is refused.
-#[derive(Clone, Copy, Debug)]
+/// Any value. Its presence is refused. Not `Copy`: the functions here take it by reference, as the functions with the
+/// feature `e2ee` take their larger envelope.
+#[derive(Clone, Debug)]
 pub(crate) struct Envelope;
 
 impl<'de> Deserialize<'de> for Envelope {
@@ -35,6 +36,7 @@ impl<'de> Deserialize<'de> for SignupKeys {
 }
 
 impl SignupKeys {
+    #[expect(clippy::unused_self, reason = "the same method as the keys with the feature e2ee")]
     pub(crate) const fn recovery_verifier(&self) -> Option<([u8; 32], Option<&str>)> {
         None
     }

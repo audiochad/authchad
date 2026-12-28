@@ -1,9 +1,8 @@
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
-use auth_chad_core::Row as _;
 use auth_chad_core::rows::Used;
 use auth_chad_core::schema::Feature;
 use auth_chad_testing::conformance;
@@ -107,12 +106,25 @@ async fn the_application_shares_the_transaction() {
 }
 
 #[tokio::test]
-async fn after_restore_counts_or_deletes_the_four_tables() {
+async fn after_restore_counts_or_deletes_every_secret() {
     let store = sqlite().await.unwrap();
-    for dry_run in [true, false] {
+    let key = "INSERT INTO auth_tenant_api_keys (hash, id, tenant, created_by, name, scope, created, expires, version) \
+               VALUES (x'01', x'01', x'01', x'01', 'sync', 'read', 0, 9, 1)";
+    store.db().execute_unprepared(key).await.unwrap();
+    let core = [("tokens", 0), ("sessions", 0), ("codes", 0), ("api_keys", 0)];
+    for (dry_run, left) in [(true, 1), (false, 1), (false, 0)] {
         let found = after_restore(store.db(), store.sql(), dry_run).await.unwrap();
-        assert_eq!(found, [("tokens", 0), ("sessions", 0), ("codes", 0), ("api_keys", 0)]);
+        assert_eq!((&found[..4], found[4..].to_vec()), (&core[..], vec![("tenant_api_keys", left)]));
     }
+
+    let mut options = ConnectOptions::new("sqlite::memory:");
+    options.max_connections(1).sqlx_logging(false);
+    let db = Database::connect(options).await.unwrap();
+    let prefix = Prefix::default();
+    create(&db, &prefix, &[]).await.unwrap();
+    let store = SeaOrmStore::new(db, &prefix).unwrap();
+    assert_eq!(after_restore(store.db(), store.sql(), false).await.unwrap(), core, "a database without the table");
+    assert_eq!(prune(store.db(), store.sql(), UnixTime(1)).await, Ok(0), "and its cleanup");
 }
 
 #[tokio::test]

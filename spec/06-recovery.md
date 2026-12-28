@@ -13,6 +13,11 @@ methods; policy can only remove some.
 ## All methods
 
 - All sessions and tokens of the user end in the same commit that adds the new passkey.
+- The same commit deletes the password ([22](22-passwords.md)) and its TOTP ([23](23-totp.md)), where they exist.
+- Where the application turned on machine proofs ([07](07-devices.md#approval-of-a-machine-without-a-passkey)), and the
+  account had no passkey, the same commit revokes its machines and their tokens, each with the event `device_revoke`:
+  whoever had the mailbox could approve one. This holds for every method of recovery. The machines of an account that had a
+  passkey stay.
 - The user gets a notice on every known channel.
 - Other passkeys stay. For 72 hours† a recovered account cannot remove passkeys that are older than the recovery,
   change its recovery methods or its addresses. A person who lost the mailbox but has a passkey can therefore take the

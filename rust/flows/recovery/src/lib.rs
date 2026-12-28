@@ -37,7 +37,10 @@ pub const EMAIL_CHANGED: &str = "email_changed";
 pub const EMAIL_SIGN_IN: &str = "email_sign_in";
 /// A code that confirms an action: `data` is `<action> <code> <minutes>`, and a secret.
 pub const EMAIL_CONFIRM: &str = "email_confirm";
-pub use auth_chad_core::outbox::{IDENTITY_CHANGED, PASSKEY_CHANGED};
+/// A code that approves a machine (spec 07), and a secret. It reaches the application as [`Mail::App`] of this kind: read it
+/// with [`Mail::machine_code`].
+pub const MACHINE_CONFIRM: &str = "machine_confirm";
+pub use auth_chad_core::outbox::{IDENTITY_CHANGED, PASSKEY_CHANGED, PASSWORD_CHANGED, TOTP_CHANGED, TOTP_FAILED};
 
 async fn active(reader: &impl Reader, user: UserId) -> Result<Stored<User>, Error> {
     reader.get::<User>(&[user.store()]).await?.filter(|u| !u.row.disabled).ok_or_else(|| Code::Forbidden.into())
@@ -76,8 +79,119 @@ pub enum Mail<'a> {
     Passkey { to: &'a str, added: bool },
     /// The provider `issuer` can sign in to the account of `to` from now on (`added`), or not any more. No link.
     Identity { to: &'a str, issuer: &'a str, added: bool },
-    /// An entry that the application queued with [`queue`], of its own kind.
+    /// The password of the account of `to` was `added`, `changed` or `removed` (spec 22). No link.
+    Password { to: &'a str, change: &'a str },
+    /// TOTP of the account of `to` was `added`, or removed (spec 23). No link.
+    Totp { to: &'a str, added: bool },
+    /// Somebody typed the right password of the account of `to`, then wrong TOTP codes until the sign-in ended (spec 23):
+    /// say that the password is known, and ask for a new one. No link. At most one an hour for an account.
+    TotpFailed { to: &'a str },
+    /// An entry that the application queued with [`queue`], of its own kind. Or the code that approves a machine, of the kind
+    /// [`MACHINE_CONFIRM`]: ask [`Mail::machine_code`] first.
     App { kind: &'a str, to: &'a str, data: &'a str },
+}
+
+impl<'a> Mail<'a> {
+    /// The code that approves a machine, if this is one.
+    pub fn machine_code(&self) -> Option<MachineCode<'a>> {
+        match *self {
+            Self::App { kind: MACHINE_CONFIRM, to, data } => MachineCode::read(to, data),
+            _ => None,
+        }
+    }
+}
+
+/// A program that asks to be approved as a machine, for the mail to the person who approves it. `name`, `scope` and `data`
+/// are untrusted text of the program. [`MachineCode::text`] shows how to quote them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub struct Machine<'a> {
+    /// What the program calls itself. Nobody checked it.
+    pub name: &'a str,
+    /// The scope of its request, as the application understands it.
+    pub scope: &'a str,
+    /// The code of its request, as the program shows it: `BCDF-GHJK`.
+    pub user_code: &'a str,
+    /// The fingerprint of its keys, as the program shows it.
+    pub fingerprint: &'a str,
+    /// The data of its request, as the program sent it: any text, also with control characters. If it gives the machine
+    /// more than its scope says, the mail must say so in the application's own words. [`MachineCode::text`] does not show it.
+    pub data: &'a str,
+}
+
+/// The most characters of the scope of a [`Machine`].
+pub const MAX_MACHINE_SCOPE: usize = 200;
+
+impl<'a> Machine<'a> {
+    pub const fn new(name: &'a str, scope: &'a str, user_code: &'a str, fingerprint: &'a str) -> Self {
+        Self { name, scope, user_code, fingerprint, data: "" }
+    }
+
+    /// With the data of the request.
+    #[must_use]
+    pub const fn with_data(self, data: &'a str) -> Self {
+        Self { data, ..self }
+    }
+
+    /// Can a mail show these details in full? The scope has at most [`MAX_MACHINE_SCOPE`] characters, all of them of an
+    /// `OAuth` scope (RFC 6749, section 3.3) or spaces.
+    pub fn fits(&self) -> bool {
+        let scope = |b: u8| matches!(b, 0x20 | 0x21 | 0x23..=0x5b | 0x5d..=0x7e);
+        let one_word = |text: &str| !text.contains(char::is_whitespace);
+        self.scope.len() <= MAX_MACHINE_SCOPE
+            && self.scope.bytes().all(scope)
+            && one_word(self.user_code)
+            && one_word(self.fingerprint)
+    }
+
+    /// The data of an outbox entry of the kind [`MACHINE_CONFIRM`]: check [`fits`](Machine::fits) first. The program's own
+    /// data comes last, so it can hold any text.
+    pub fn entry(&self, code: &str, minutes: u64) -> String {
+        let Self { name, scope, user_code, fingerprint, data } = self;
+        format!("{user_code} {fingerprint} {code} {minutes}\n{scope}\n{}\n{data}", shown(name))
+    }
+}
+
+/// The mail with the code that approves a machine ([`Mail::machine_code`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub struct MachineCode<'a> {
+    pub to: &'a str,
+    pub machine: Machine<'a>,
+    /// A secret: the person types it on the approval page. It is not the code of the request.
+    pub code: &'a str,
+    pub minutes: u64,
+}
+
+impl<'a> MachineCode<'a> {
+    fn read(to: &'a str, data: &'a str) -> Option<Self> {
+        let mut lines = data.splitn(4, '\n');
+        let (first, scope, name, data) = (lines.next()?, lines.next()?, lines.next()?, lines.next()?);
+        let mut words = first.split(' ');
+        let (user_code, fingerprint, code) = (words.next()?, words.next()?, words.next()?);
+        let minutes = words.next()?.parse().ok()?;
+        if words.next().is_some() {
+            return None;
+        }
+        Some(Self { to, machine: Machine { name, scope, user_code, fingerprint, data }, code, minutes })
+    }
+
+    /// The mail as plain text in English, for an application without words of its own. It quotes the name and the scope. A
+    /// quote in them, also a typographic one, is escaped, and the dots of an address and the `:` of `://` get brackets, so
+    /// that a mail program makes no link of them. They can still be a misleading sentence, or a telephone number. It does not show
+    /// [`Machine::data`].
+    pub fn text(&self) -> String {
+        let Self { machine: Machine { name, scope, user_code, fingerprint, .. }, code, minutes, .. } = self;
+        let (name, scope) = (unlinked(name), unlinked(scope));
+        let scope = if scope.is_empty() { scope } else { format!("It asks for: {scope:?}\n") };
+        format!(
+            "A program that calls itself {name:?} asks for access through your account. Nobody checked this name.\n\n\
+             Request: {user_code}\nFingerprint: {fingerprint}\n{scope}\n\
+             If you started this, and your program shows the same request and fingerprint, type this code on the page \
+             where you approve it: {code}\nThe code works for {minutes} minutes.\n\n\
+             If you did not start this, ignore this mail and give the code to nobody.\n"
+        )
+    }
 }
 
 /// Sends messages for [`deliver`].
@@ -93,6 +207,8 @@ pub trait Mailer: Sync {
 pub enum About<'a> {
     /// A new API key: its name, its scopes with a space between them, and its lifetime in seconds.
     ApiKey { name: &'a str, scopes: &'a str, lifetime: u64 },
+    /// A new API key of the tenant with the name `tenant` (spec 13), with the details of [`About::ApiKey`].
+    TenantKey { tenant: &'a str, name: &'a str, scopes: &'a str, lifetime: u64 },
     /// A consent to the app with the name `app`, which the app chose, for these scopes with a space between them.
     ConnectApp { app: &'a str, scopes: &'a str },
 }
@@ -103,18 +219,19 @@ pub const MAX_SHOWN: usize = 100;
 pub const MAX_SCOPES: usize = 1000;
 
 impl<'a> About<'a> {
-    /// The kind of the action, the start of its name: `api_key` or `connect_app`.
+    /// The kind of the action, the start of its name: `api_key`, `tenant_key` or `connect_app`.
     pub const fn kind(&self) -> &'static str {
         match self {
             Self::ApiKey { .. } => "api_key",
+            Self::TenantKey { .. } => "tenant_key",
             Self::ConnectApp { .. } => "connect_app",
         }
     }
 
     /// Can a mail show these details? The scopes fit in [`MAX_SCOPES`] characters, without control or invisible ones.
     pub fn fits(&self) -> bool {
-        let (Self::ApiKey { scopes, .. } | Self::ConnectApp { scopes, .. }) = self;
-        scopes.chars().count() <= MAX_SCOPES && !scopes.chars().any(|c| c.is_control() || invisible(c))
+        let (Self::ApiKey { scopes, .. } | Self::TenantKey { scopes, .. } | Self::ConnectApp { scopes, .. }) = self;
+        scopes_fit(scopes)
     }
 
     /// The lines of an outbox entry after its first one. The texts come last, one on each line: names cleaned and cut,
@@ -123,6 +240,9 @@ impl<'a> About<'a> {
         match self {
             Self::ApiKey { name, scopes, lifetime } => {
                 format!("api_key\n{lifetime}\n{scopes}\n{}", shown(name))
+            }
+            Self::TenantKey { tenant, name, scopes, lifetime } => {
+                format!("tenant_key\n{lifetime}\n{scopes}\n{}\n{}", shown(tenant), shown(name))
             }
             Self::ConnectApp { app, scopes } => format!("connect_app\n{scopes}\n{}", shown(app)),
         }
@@ -135,11 +255,56 @@ impl<'a> About<'a> {
                 let lifetime = parts.next()?.parse().ok()?;
                 Self::ApiKey { lifetime, scopes: parts.next()?, name: parts.next()? }
             }
+            "tenant_key" => {
+                let lifetime = parts.next()?.parse().ok()?;
+                let (scopes, tenant) = (parts.next()?, parts.next()?);
+                Self::TenantKey { lifetime, scopes, tenant, name: parts.next()? }
+            }
             "connect_app" => Self::ConnectApp { scopes: parts.next()?, app: parts.next()? },
             _ => return None,
         };
         parts.next().is_none().then_some(about)
     }
+}
+
+/// `text` without what a mail program makes a link of, and with plain quotes in place of typographic ones.
+fn unlinked(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let next = chars.peek().copied();
+        match c {
+            '.' | '\u{2024}' | '\u{3002}' | '\u{ff0e}' | '\u{ff61}' if next.is_some_and(|n| !n.is_whitespace()) => {
+                out.push_str("[.]");
+            }
+            ':' | '\u{ff1a}' if matches!(next, Some('/' | '\u{ff0f}')) => out.push_str("[:]"),
+            '\u{201c}'..='\u{201f}'
+            | '\u{2033}'
+            | '\u{2036}'
+            | '\u{275d}'
+            | '\u{275e}'
+            | '\u{301d}'..='\u{301f}'
+            | '\u{ff02}'
+            | '\u{ab}'
+            | '\u{bb}' => out.push('"'),
+            '\u{2018}'..='\u{201b}'
+            | '\u{2032}'
+            | '\u{2035}'
+            | '\u{2039}'
+            | '\u{203a}'
+            | '\u{275b}'
+            | '\u{275c}'
+            | '\u{ff07}' => {
+                out.push('\'');
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn scopes_fit(scopes: &str) -> bool {
+    scopes.chars().count() <= MAX_SCOPES && !scopes.chars().any(|c| c.is_control() || invisible(c))
 }
 
 /// A text for a mail: without control and invisible characters, and at most [`MAX_SHOWN`] characters.
@@ -184,6 +349,9 @@ fn read(row: &Outbox) -> Option<Mail<'_>> {
             Some(Mail::Identity { to: &row.to, issuer, added: change == "added" })
         }
         PASSKEY_CHANGED => Some(Mail::Passkey { to: &row.to, added: row.data == "added" }),
+        PASSWORD_CHANGED => Some(Mail::Password { to: &row.to, change: &row.data }),
+        TOTP_CHANGED => Some(Mail::Totp { to: &row.to, added: row.data == "added" }),
+        TOTP_FAILED => Some(Mail::TotpFailed { to: &row.to }),
         kind => Some(Mail::App { kind, to: &row.to, data: &row.data }),
     }
 }
@@ -413,8 +581,11 @@ pub async fn link_finish(
     Ok(done.and([state.used, found.delete(), Write::delete_where::<Recovery>("user", state.data.user.store())]))
 }
 
-/// Adds the passkey, ends every session and holds older credentials. The caller has checked the permission: this is for
-/// recovery methods of the application, for example a proof with an end-to-end key.
+/// Adds the passkey, ends every session, deletes the password and holds older credentials. The caller has checked the
+/// permission: this is for recovery methods of the application, for example a proof with an end-to-end key.
+///
+/// With [`Config::with_machine_proofs`](auth_chad_core::Config::with_machine_proofs), it also revokes the machines of an
+/// account that had no passkey: whoever had the mailbox could approve one. [`owner::revoked_devices`] of the writes names them.
 pub async fn complete(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
@@ -423,17 +594,22 @@ pub async fn complete(
     challenge: &[u8; 32],
     credential: &NewCredential,
 ) -> Result<Decision<Proved>, Error> {
-    let owner = active(reader, user).await?;
+    let found = active(reader, user).await?;
     let passkey = check_new(ctx, challenge, credential, user)?;
     let proved = Proved::assert(user, passkey.id.clone(), ctx.now);
     let held = User {
         hold_until: Some(ctx.now.plus(ctx.config.limits.recovery_hold)),
         recovered_at: Some(ctx.now),
-        ..owner.row.clone()
+        ..found.row.clone()
     };
-    let mut writes = Vec::from([owner.replace(held)]);
+    let mut writes = Vec::from([found.replace(held)]);
     writes.extend(end_everything(user));
     writes.extend(auth_chad_core::carry::close(ctx, reader, auth_chad_core::Tenant::ROOT, user).await?);
+    // Whoever made the person lose the account can know the password.
+    writes.extend(owner::forget_password(reader, user).await?);
+    if ctx.config.machine_proofs && auth_chad_passkey::list(reader, user).await?.is_empty() {
+        writes.extend(owner::revoke_machines(ctx, reader, draws, user).await?);
+    }
     writes.push(Write::insert(passkey));
     writes.push(Write::insert(ctx.event(draws, Some(user), RECOVERED)));
     Ok(Decision { out: proved, writes })

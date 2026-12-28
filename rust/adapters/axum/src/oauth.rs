@@ -3,15 +3,16 @@ use std::sync::Arc;
 use auth_chad_core::encoding::unb64;
 use auth_chad_core::rows::{DeviceKind, DeviceSuite};
 use auth_chad_core::{
-    Code, CommitError, Ctx, DeviceId, GrantId, Reader, Store, Tenant, UnixTime, UserId, Write, owner, shared,
+    Code, CommitError, Ctx, DeviceId, Fresh, GrantId, Reader, Store, Tenant, UnixTime, UserId, Write, owner, shared,
 };
-use auth_chad_device::{self as device, Poll};
+use auth_chad_device::{self as device, APPROVE_FRESH, Poll};
 use auth_chad_jose::KeySet;
 use auth_chad_provider::{
-    self as provider, AuthorizeError, Choice, ClientAuth, DeviceAsk, Exchange, Parameters, TokenRequest, authorize,
+    self as provider, AuthorizeError, Choice, ClientAuth, DeviceAsk, Exchange, Exchanged, Parameters, TokenRequest,
+    authorize,
 };
-use axum::extract::rejection::FormRejection;
-use axum::extract::{Form, Path, Query, State};
+use axum::extract::rejection::{FormRejection, QueryRejection};
+use axum::extract::{Form, FromRequestParts, Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
@@ -20,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::e2ee::{self, DeviceEnvelope};
-use crate::extract::{Caller, FreshLogin, InPerson, MaybeProof, Public, Seen};
+use crate::extract::{Caller, InPerson, MaybeProof, Public, Seen};
 use crate::{By, DECISIONS, Hooks, Parts, Refusal, Refused, Service, committed};
 
 type St<A> = State<Arc<A>>;
@@ -338,6 +339,23 @@ async fn connected_code<A: Service>(p: &Parts<'_, A>, code: Option<&str>) -> cor
     })
 }
 
+/// A new grant goes through the application's hook. The app gets the codes of `OAuth` only, so a refusal of the hook is
+/// `invalid_grant`, except a conflict and a failure of the server.
+async fn commit_exchange<A: Service>(
+    p: &Parts<'_, A>,
+    out: &core::result::Result<Exchanged, Code>,
+    writes: Vec<Write>,
+) -> core::result::Result<(), Code> {
+    let done = match out.as_ref().ok().and_then(|e| e.new.as_ref()) {
+        Some(new) => p.hooks.commit_grant(p.store, new, writes).await,
+        None => p.store.commit(writes).await.map_err(Refusal::from),
+    };
+    done.map_err(|refusal| match refusal {
+        Refusal::Auth(code @ (Code::Conflict | Code::Backend)) => code,
+        Refusal::Auth(_) | Refusal::App(..) => Code::InvalidGrant,
+    })
+}
+
 async fn token<A: Service>(
     State(auth): St<A>,
     Public(ip): Public,
@@ -361,11 +379,10 @@ async fn token<A: Service>(
                 let request = TokenRequest::Device { device_code: &device_code };
                 let call = Exchange { auth: client, request, proof: proof.as_ref() };
                 let d = provider::exchange(&ctx, p.store, &mut draws, p.provider, call).await?;
-                return match (p.store.commit(d.writes).await, d.out) {
-                    (Ok(()), out) => Ok(Json(out?).into_response()),
-                    (Err(CommitError::Stale(_)), Ok(_)) => Err(Code::Pending.into()),
-                    (Err(CommitError::Stale(_)), Err(code)) => Err(code.into()),
-                    (Err(e), _) => Err(e.into()),
+                return match (commit_exchange(&p, &d.out, d.writes).await, d.out) {
+                    (Ok(()), out) => Ok(Json(out?.tokens).into_response()),
+                    (Err(Code::Conflict), Ok(_)) => Err(Code::Pending.into()),
+                    (Err(Code::Conflict), Err(code)) | (Err(code), _) => Err(code.into()),
                 };
             }
             let proof = proof.ok_or(Code::DpopProof)?;
@@ -406,8 +423,8 @@ async fn token<A: Service>(
             let client = ClientAuth { client_id: &client_id, assertion, token_endpoint: &url };
             let call = Exchange { auth: client, request, proof: proof.as_ref() };
             let d = provider::exchange(&ctx, p.store, &mut draws, p.provider, call).await?;
-            p.store.commit(d.writes).await?;
-            Ok(Json(d.out?).into_response())
+            commit_exchange(&p, &d.out, d.writes).await?;
+            Ok(Json(d.out?.tokens).into_response())
         }
         _ => Err(Code::UnsupportedGrant.into()),
     }
@@ -634,8 +651,8 @@ struct DecideBody {
 }
 
 impl DecideBody {
-    fn choice<'a>(&self, scopes: Option<&'a [&'a str]>, caller: &'a Caller) -> Result<Choice<'a>> {
-        Ok(if self.allow { Choice::Allow { scopes, proof: caller.action_proof()? } } else { Choice::Deny })
+    async fn choice<'a>(&self, scopes: Option<&'a [&'a str]>, caller: &'a Caller) -> Result<Choice<'a>> {
+        Ok(if self.allow { Choice::Allow { scopes, proof: caller.action_proof().await? } } else { Choice::Deny })
     }
 
     fn scopes(&self) -> Option<Vec<&str>> {
@@ -653,7 +670,7 @@ async fn decide<A: Service>(
 ) -> core::result::Result<Json<Value>, Refusal> {
     let p = auth.auth();
     let scopes = b.scopes();
-    let choice = b.choice(scopes.as_deref(), &caller)?;
+    let choice = b.choice(scopes.as_deref(), &caller).await?;
     let ctx = seen.ctx(&p, Tenant::ROOT);
     let d = provider::decide(&ctx, p.store, &mut p.draws(), p.provider, &who.0, &id, choice).await?;
     match &d.out.granted {
@@ -719,7 +736,7 @@ async fn device_decide<A: Service>(
     let p = auth.auth();
     per_user(&p, &who).await?;
     let scopes = b.scopes();
-    let choice = b.choice(scopes.as_deref(), &caller)?;
+    let choice = b.choice(scopes.as_deref(), &caller).await?;
     let ctx = seen.ctx(&p, Tenant::ROOT);
     for _ in 0..DECISIONS {
         let made = provider::device_decide(&ctx, p.store, &mut p.draws(), p.provider, &who.0, &code, choice).await?;
@@ -790,25 +807,66 @@ struct WaitingBody {
     enc_suite: Option<DeviceSuite>,
     /// The request approves an existing device again, with a new encryption key: its old envelope is replaced.
     again: bool,
+    #[serde(flatten)]
+    needs: Option<Needs>,
     scope: String,
     data: String,
     ip: Option<String>,
     created: UnixTime,
 }
 
+/// What the approval needs, with `Config::with_machine_proofs`.
+#[derive(Serialize)]
+struct Needs {
+    /// What an approval with the same `machine` makes, `user` or `machine`. `null`: the application refuses it.
+    kind: Option<&'static str>,
+    /// The approval as `kind` needs a passkey use now or, as a machine only, for a person without a passkey, a proof.
+    needs_fresh: bool,
+}
+
+#[derive(Deserialize)]
+struct WaitingQuery {
+    /// As in the body of the approval.
+    #[serde(default)]
+    machine: bool,
+}
+
+/// The kind of an approved device, from the kind that the page asks for.
+fn kind_of<A: Service>(p: &Parts<'_, A>, w: &device::Waiting, machine: bool) -> Result<DeviceKind> {
+    let asked = if machine { DeviceKind::Machine } else { DeviceKind::User };
+    let r = w.request();
+    p.hooks.device_kind(&r.scope, &r.data, asked).ok_or(Refused(Code::Forbidden))
+}
+
 async fn waiting<A: Service>(
     seen: Seen,
     who: InPerson,
+    caller: Caller,
     State(auth): St<A>,
     Path(code): Path<String>,
+    query: core::result::Result<Query<WaitingQuery>, QueryRejection>,
 ) -> Result<Json<WaitingBody>> {
     let p = auth.auth();
     per_user(&p, &who).await?;
-    let w = device::find(&seen.ctx(&p, Tenant::ROOT), p.store, &code).await?;
+    let ctx = seen.ctx(&p, Tenant::ROOT);
+    let w = device::find(&ctx, p.store, &code).await?;
     let r = w.request();
     if !p.hooks.may_approve(&who.0, &r.scope, &r.data).await {
         return Err(Refused(Code::Forbidden));
     }
+    let needs = if p.config.machine_proofs {
+        let kind = kind_of(&p, &w, query.is_ok_and(|q| q.machine)).ok();
+        // Only a user device is approved again.
+        let kind = kind.filter(|k| *k == DeviceKind::User || !w.again());
+        let stale = caller.fresh::<APPROVE_FRESH>().is_err();
+        let needs_fresh = match kind {
+            Some(DeviceKind::Machine) => needs_proof(&ctx, p.store, &who, stale).await,
+            _ => stale,
+        };
+        Some(Needs { kind: kind.map(DeviceKind::as_str), needs_fresh })
+    } else {
+        None
+    };
     Ok(Json(WaitingBody {
         device: r.device,
         name: r.name.clone(),
@@ -817,11 +875,49 @@ async fn waiting<A: Service>(
         enc_key: r.enc_key.clone(),
         enc_suite: w.enc_suite(),
         again: w.again(),
+        needs,
         scope: r.scope.clone(),
         data: r.data.clone(),
         ip: r.ip.clone(),
         created: r.created,
     }))
+}
+
+/// What the mail of a proof says about a request that the caller may approve as a machine.
+pub(crate) struct MachineAsk {
+    pub action: String,
+    pub name: String,
+    pub scope: String,
+    pub user_code: String,
+    pub fingerprint: String,
+    pub data: String,
+}
+
+/// The waiting request of `code`, if the caller may approve it as a machine. A user device needs a passkey use, so it gets
+/// `step_up_required` and no proof.
+pub(crate) async fn machine_ask<A: Service>(
+    p: &Parts<'_, A>,
+    ctx: &Ctx<'_>,
+    who: &InPerson,
+    code: &str,
+) -> Result<MachineAsk> {
+    per_user(p, who).await?;
+    let w = device::find(ctx, p.store, code).await?;
+    let r = w.request();
+    if w.again() || !p.hooks.may_approve(&who.0, &r.scope, &r.data).await {
+        return Err(Refused(Code::Forbidden));
+    }
+    if kind_of(p, &w, true)? != DeviceKind::Machine {
+        return Err(Refused(Code::StepUp));
+    }
+    Ok(MachineAsk {
+        action: w.machine_action()?,
+        name: r.name.clone(),
+        scope: r.scope.clone(),
+        user_code: w.user_code(),
+        fingerprint: w.fingerprint(),
+        data: r.data.clone(),
+    })
 }
 
 /// Looking up user codes is limited for each user, so that nobody can try many.
@@ -846,13 +942,35 @@ struct ApproveBody {
     envelope: Option<DeviceEnvelope>,
 }
 
+/// The passkey use of the person who approves, or none where `Config::with_machine_proofs` lets a machine take a proof. As
+/// [`FreshLogin`], it refuses before the path and the body are read.
+struct Approver(Option<Fresh<APPROVE_FRESH>>);
+
+impl<A: Service> FromRequestParts<Arc<A>> for Approver {
+    type Rejection = Refused;
+
+    fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        auth: &Arc<A>,
+    ) -> impl Future<Output = Result<Self>> + Send {
+        std::future::ready(match Caller::of(parts).and_then(Caller::fresh) {
+            Ok(fresh) => Ok(Self(Some(fresh))),
+            Err(Refused(Code::StepUp)) if auth.auth().config.machine_proofs => Ok(Self(None)),
+            Err(e) => Err(e),
+        })
+    }
+}
+
 /// How often a decision starts again because the device polled at the same moment.
 const POLL_RETRIES: usize = 3;
 
+/// A user device needs a passkey use, on every path. The kind comes from the hook, in this request: a proof that the person
+/// made for a machine is not read for a user device.
 async fn approve<A: Service>(
     seen: Seen,
     who: InPerson,
-    fresh: FreshLogin<900>,
+    caller: Caller,
+    Approver(fresh): Approver,
     State(auth): St<A>,
     Path(code): Path<String>,
     Json(b): Json<ApproveBody>,
@@ -864,14 +982,19 @@ async fn approve<A: Service>(
     if !p.hooks.may_approve(&who.0, &w.request().scope, &w.request().data).await {
         return Err(Code::Forbidden.into());
     }
-    let asked = if b.machine { DeviceKind::Machine } else { DeviceKind::User };
-    let ask = w.request();
-    let kind = p.hooks.device_kind(&ask.scope, &ask.data, asked).ok_or(Code::Forbidden)?;
-    let sealed = p.e2ee && kind == DeviceKind::User && ask.enc_key.is_some();
+    let kind = kind_of(&p, &w, b.machine)?;
+    if fresh.is_none() && kind != DeviceKind::Machine {
+        return Err(Code::StepUp.into());
+    }
+    let sealed = p.e2ee && kind == DeviceKind::User && w.request().enc_key.is_some();
     e2ee::expect(sealed, b.envelope.as_ref())?;
+    let proof = if fresh.is_none() { caller.action_proof().await? } else { None };
     let mut retries = POLL_RETRIES;
     loop {
-        let mut d = device::approve(&ctx, p.store, &mut p.draws(), fresh.0, &w, kind).await?;
+        let mut d = match fresh {
+            Some(fresh) => device::approve(&ctx, p.store, &mut p.draws(), fresh, &w, kind).await?,
+            None => device::approve_machine(&ctx, p.store, &mut p.draws(), &who.0, proof, &w).await?,
+        };
         if let Some(envelope) = &b.envelope {
             d.writes.push(e2ee::device(&ctx, p.store, d.out.user, d.out.id, w.enc_suite(), envelope).await?);
         }

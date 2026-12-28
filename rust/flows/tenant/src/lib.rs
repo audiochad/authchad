@@ -8,7 +8,9 @@ use alloc::string::ToString;
 use alloc::vec::Vec;
 
 use auth_chad_core::row::Field;
-use auth_chad_core::rows::{Invite, MemberState, Membership, TenantRow, User};
+use auth_chad_core::rows::{Invite, MemberState, Membership, TenantKey, TenantRow, User};
+use auth_chad_core::schema::Feature;
+use auth_chad_core::store::missing;
 use auth_chad_core::{Authenticated, Code, Ctx, Decision, Draws, Error, Reader, Stored, Tenant, UserId, Write};
 use auth_chad_core::{carry, token_hash};
 
@@ -176,7 +178,7 @@ pub async fn tenants_of(reader: &impl Reader, user: UserId) -> Result<Vec<(Tenan
     Ok(out)
 }
 
-/// Deletes a tenant with its memberships, invites and everything that its members had in it. With places by tenant,
+/// Deletes a tenant with its memberships, invites, API keys and everything that its members had in it. With places by tenant,
 /// add `place::remove` to the same commit.
 pub async fn remove(
     ctx: &Ctx<'_>,
@@ -192,6 +194,9 @@ pub async fn remove(
         writes.push(m.delete());
     }
     writes.push(Write::delete_where::<Invite>("tenant", id.store()));
+    if missing(reader, &[Feature::TenantKeys]).await?.is_none() {
+        writes.push(Write::delete_where::<TenantKey>("tenant", id.store()));
+    }
     let mut e = ctx.event(draws, by, "tenant_remove");
     e.target = Some(id.to_string());
     writes.push(Write::insert(e));

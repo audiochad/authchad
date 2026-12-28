@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in at a provider in the same tab, with a key-bound session</title>
+<p>Run the example with <code>MINIMAL_PROVIDERS=3001 MINIMAL_JS=../js</code> and add <code>?at=http://127.0.0.1:3001</code>.</p>
+<button id="sign-in">Sign in with the fake provider</button> <button id="delete">Delete the account</button>
+<button id="logout">Log out</button>
+<pre id="out"></pre>
+<script type="module">
+  import { AuthClient, indexedDbStore, isAuthError } from "/js/client/dist/index.js";
+
+  const client = new AuthClient({ binding: "dpop", store: indexedDbStore() });
+  const page = () => ({
+    endpoint: `${new URLSearchParams(location.search).get("at")}/redirect/authorize`,
+    clientId: "minimal-page",
+    redirectUri: location.origin + location.pathname + location.search,
+  });
+  const $ = (id) => document.querySelector(id);
+  const out = (t) => ($("#out").textContent = t);
+  const show = async () => {
+    const me = await client.session();
+    out(me ? `hello ${me.user} by ${me.method}, linked: ${(await client.externals()).length}` : "logged out");
+  };
+  const run = (f) => f().catch((e) => out(isAuthError(e) ? e.code : String(e)));
+  const go = (purpose, action) =>
+    run(async () => location.assign((await client.providerRedirect("redirect", purpose, page(), action)).redirect));
+
+  $("#sign-in").addEventListener("click", () => go("sign_in"));
+  $("#delete").addEventListener("click", () => go("confirm", "delete_account"));
+  $("#logout").addEventListener("click", () => run(async () => {
+    await client.logout();
+    await show();
+  }));
+
+  run(async () => {
+    const back = await client.providerReturn();
+    if (back?.purpose === "sign_in") await client.signInWithProvider({ identity: back.identity });
+    if (back?.purpose === "confirm") await client.deleteAccount("delete", undefined, { external: back.identity });
+    await show();
+  });
+</script>
+</html>

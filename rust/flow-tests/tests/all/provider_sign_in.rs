@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 
 type Change = fn(&mut Value);
 
-const ONE: ExternalProvider<'static> = ExternalProvider {
+pub(crate) const ONE: ExternalProvider<'static> = ExternalProvider {
     issuer: "https://one.example.org",
     client_id: "web",
     redirect_uri: "https://api.example.com/cb/one",
@@ -46,7 +46,7 @@ const TWO: ExternalProvider<'static> = ExternalProvider {
     authorization_endpoint: "https://two.example.org/authorize",
     ..ONE
 };
-const ALL: ProviderSignIn = ProviderSignIn {
+pub(crate) const ALL: ProviderSignIn = ProviderSignIn {
     new_accounts: true,
     with_passkey: false,
     delete_account: true,
@@ -103,7 +103,7 @@ async fn finish(w: &World, who: Identity) -> Result<SignedIn, Error> {
     attempt(w, sign_in::finish(&w.ctx(), &w.store, &mut w.draws(), who).await).await
 }
 
-async fn sign_in_at(w: &World, p: ExternalProvider<'_>, subject: &str) -> Result<SignedIn, Error> {
+pub(crate) async fn sign_in_at(w: &World, p: ExternalProvider<'_>, subject: &str) -> Result<SignedIn, Error> {
     finish(w, trip(w, p, SIGN_IN, subject, |_| ()).await).await
 }
 

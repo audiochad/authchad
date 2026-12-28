@@ -50,7 +50,11 @@ jobs:
           tool: cargo-nextest
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: clippy for the feature sets of applications
+        run: ../scripts/clippy-features.sh
       - run: cargo nextest run --workspace --all-features
+      # The start-up refusal of TOTP without its feature.
+      - run: cargo nextest run -p auth-chad-axum --features password --test password
       - run: cargo test --doc --workspace
       - name: the pure crates build without std
         run: |
@@ -61,23 +65,27 @@ jobs:
           cargo clippy --quiet -p auth-chad-wasm --target wasm32-unknown-unknown -- -D warnings
       - name: each feature builds alone
         run: |
-          for f in passkey session signup recovery device api-key provider rs256-sign oidc oidc-http e2ee client sqlite postgres sea-orm axum; do
+          for f in passkey session signup recovery device api-key provider rs256-sign oidc oidc-http e2ee import client sqlite postgres sea-orm axum; do
             cargo check --quiet -p auth-chad --no-default-features --features $f
           done
 
-  wiki:
+  documentation:
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: .
     steps:
       - uses: actions/checkout@v5
-      - uses: taiki-e/install-action@v2
+      - uses: actions/setup-node@v5
         with:
-          tool: mdbook@0.5.4
-      - run: python3 scripts/wiki.py check
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+        working-directory: docs
+      - run: python3 scripts/check_docs.py
       - run: python3 -m unittest discover -s scripts -p '*_test.py'
-      - run: CHROMIUM=google-chrome python3 scripts/wiki.py build
+      - run: bun run build
+        working-directory: docs
 
   browser:
     runs-on: ubuntu-latest
@@ -91,7 +99,6 @@ jobs:
           workspaces: rust
       - run: cargo build -p example-minimal
       - run: CHROMIUM=google-chrome node examples/minimal/e2e/run.mjs
-      - run: CHROMIUM=google-chrome node examples/minimal/e2e/run.mjs providers
 
   js:
     runs-on: ubuntu-latest
@@ -114,6 +121,27 @@ jobs:
         working-directory: js/client
       - run: cargo build -p example-minimal
       - run: CHROMIUM=google-chrome node examples/minimal/e2e/run.mjs js
+      - run: CHROMIUM=google-chrome node examples/minimal/e2e/run.mjs providers
+
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: cargo build -p example-minimal
+      - run: uv run --locked mypy
+        working-directory: python/client
+      - name: the oldest and a recent Python
+        run: |
+          uv run --locked --isolated --python 3.11 pytest
+          uv run --locked --isolated --python 3.13 pytest
+        working-directory: python/client
 
   vendor:
     runs-on: ubuntu-latest

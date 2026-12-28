@@ -6,7 +6,8 @@ pub use auth_chad_core::proof::consent_action;
 use auth_chad_core::row::Field;
 use auth_chad_core::rows::{AuthCode, Client, ClientKind, CodeKind};
 use auth_chad_core::{
-    ActionProof, Authenticated, Code, Ctx, Decision, Draws, Error, Reader, Stored, Write, member, owner, token_hash,
+    ActionProof, Authenticated, Code, ConsentId, Ctx, Decision, Draws, Error, Reader, Stored, Write, member, owner,
+    token_hash,
 };
 use serde::{Deserialize, Serialize};
 
@@ -45,6 +46,9 @@ pub struct Parameters {
 pub(crate) struct Saved {
     pub request: Parameters,
     pub first_party: bool,
+    /// The person's consent, in the data of the code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consent: Option<ConsentId>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -129,7 +133,7 @@ pub(crate) fn check_target(provider: &Provider, c: &Client, scope: &str, resourc
 
 fn save(ctx: &Ctx<'_>, draws: &mut impl Draws, c: &Client, r: &Parameters) -> Result<(String, Write), Error> {
     let id = draws.token("request");
-    let saved = Saved { request: r.clone(), first_party: c.kind == ClientKind::Configured };
+    let saved = Saved { request: r.clone(), first_party: c.kind == ClientKind::Configured, consent: None };
     let row = AuthCode {
         hash: token_hash(&id),
         kind: CodeKind::Request,
@@ -258,14 +262,9 @@ pub(crate) async fn consenting(
     let recent = || who.proved_at().is_some_and(|at| at.age(ctx.now) <= ctx.config.limits.fresh);
     let owner = if !needs_fresh(provider, scope) || recent() {
         owner::acting(reader, who).await?
-    } else if let Some(proof) = proof {
-        if Ok(proof.user()) != who.in_person() || Some(proof.session()) != who.session() {
-            return Err(Code::StepUp.into());
-        }
-        let scopes: Vec<&str> = names(scope).collect();
-        owner::approving(ctx, reader, proof, &consent_action(id, &scopes)).await?
     } else {
-        owner::signed_in(ctx, reader, who).await?
+        let scopes: Vec<&str> = names(scope).collect();
+        owner::by_proof(ctx, reader, who, proof, &consent_action(id, &scopes)).await?
     };
     let member = member::active(ctx, reader, owner.row.id).await?;
     Ok([owner.touch()].into_iter().chain(member.map(|m| m.require())).collect())
@@ -291,6 +290,8 @@ impl Choice<'_> {
 /// What a person allowed an app.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Granted {
+    /// Names this consent. The [`NewGrant`](crate::NewGrant) that it gives has the same one.
+    pub consent: ConsentId,
     pub client: String,
     pub audience: String,
     /// Space-separated.
@@ -338,6 +339,8 @@ pub async fn decide(
         return Ok(Decision { out: Decided { redirect, granted: None }, writes: [found.delete()].into() });
     };
     saved.request.scope = chosen(&saved.request.scope, scopes)?;
+    let consent = ConsentId(draws.bytes("consent"));
+    saved.consent = Some(consent);
     let r = &saved.request;
     let mut writes = consenting(ctx, reader, provider, who, (id, &r.scope), proof).await?;
     let code = draws.token("code");
@@ -354,7 +357,8 @@ pub async fn decide(
     let mut event = ctx.event(draws, Some(user), "consent");
     event.target = Some(found.row.client.clone());
     let redirect = answer(ctx, r, &[("code", &code)]);
-    let granted = Granted { client: found.row.client.clone(), audience: r.resource.clone(), scope: r.scope.clone() };
+    let (client, audience, scope) = (found.row.client.clone(), r.resource.clone(), r.scope.clone());
+    let granted = Granted { consent, client, audience, scope };
     writes.extend([found.delete(), Write::insert(row), Write::insert(event)]);
     Ok(Decision { out: Decided { redirect, granted: Some(granted) }, writes })
 }

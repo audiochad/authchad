@@ -74,6 +74,18 @@ codes! {
     NotReady => "not_ready",
     /// The data of this tenant or user moves now. Try again soon.
     Moving => "moving",
+    /// The identifier or the password is wrong, or the account cannot sign in with a password. Deliberately one code.
+    WrongCredentials => "wrong_credentials",
+    /// A new password is too short, or the application refused it, for example because it is in a list of breached
+    /// passwords.
+    WeakPassword => "weak_password",
+    /// The application refused the answer of the CAPTCHA, or there was none.
+    Captcha => "captcha_failed",
+    /// The TOTP code is not right for the account, or its time step was used (spec 23). The sign-in state stays for a few
+    /// more codes.
+    WrongTotp => "wrong_totp",
+    /// The route needs a second factor: a session that a passkey or a password with a TOTP code opened (spec 23).
+    SecondFactor => "second_factor_required",
     Backend => "unavailable",
 }
 

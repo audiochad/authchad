@@ -24,12 +24,15 @@ auth-chad-api-key.workspace = true
 auth-chad-device.workspace = true
 auth-chad-e2ee.workspace = true
 auth-chad-email.workspace = true
+auth-chad-import.workspace = true
 auth-chad-jose.workspace = true
 auth-chad-keys = { workspace = true, features = ["rs256-sign"] }
 auth-chad-oidc.workspace = true
+auth-chad-password.workspace = true
 auth-chad-provider.workspace = true
 auth-chad-sqlite.workspace = true
 auth-chad-tenant.workspace = true
+auth-chad-totp.workspace = true
 auth-chad-place.workspace = true
 serde_json = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["rt", "macros"] }

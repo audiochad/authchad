@@ -168,7 +168,7 @@ fn live(row: &ExternalIdentity) -> bool {
 }
 
 /// [`unlink`](crate::unlink) for a person without a passkey, with a proof of [`UNLINK_ACTION`] by email or by a provider. Refused with `last_sign_in` unless
-/// another way in stays: another identity that signs in, or an address that gets email links.
+/// another way in stays: another identity that signs in, an address that gets email links, or a password.
 pub async fn unlink_confirmed<'p>(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
@@ -185,6 +185,9 @@ pub async fn unlink_confirmed<'p>(
     let removed = remove(ctx, reader, draws, user, issuer, subject).await?;
     if mailable(ctx, &live_owner(reader, user).await?.row) {
         return Ok(removed);
+    }
+    if let Some(password) = auth_chad_core::owner::password(ctx, reader, user).await? {
+        return Ok(removed.and([password.require()]));
     }
     let all = linked(reader, user).await?;
     let other = all.iter().find(|i| {

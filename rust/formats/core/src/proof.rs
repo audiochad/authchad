@@ -10,6 +10,8 @@ pub enum Subject {
     User(UserId),
     /// A machine. It acts as itself.
     Machine(DeviceId),
+    /// A program with an API key of the tenant (spec 13). No person is behind it.
+    Tenant(Tenant),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -53,6 +55,7 @@ pub struct Authenticated {
     method: Option<Method>,
     scopes: Vec<String>,
     view: Option<View>,
+    totp_missing: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -84,7 +87,16 @@ impl Authenticated {
             method: c.method,
             scopes: c.scopes,
             view: c.view,
+            totp_missing: false,
         }
+    }
+
+    /// For authentication code and tests: see [`Self::totp_missing`].
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn with_totp_missing(mut self, missing: bool) -> Self {
+        self.totp_missing = missing;
+        self
     }
 
     pub const fn subject(&self) -> Subject {
@@ -119,6 +131,18 @@ impl Authenticated {
     /// How the person opened this session. `None` without a session, and for someone who views as the user.
     pub const fn method(&self) -> Option<Method> {
         self.method
+    }
+
+    /// A password alone opened this session, while the setting [`crate::Totp::required`] is on and the account has no
+    /// confirmed TOTP (spec 23). The application decides what such a session may do, for example ask for an enrolment.
+    pub const fn totp_missing(&self) -> bool {
+        self.totp_missing
+    }
+
+    /// The session passed a second factor (spec 23): a passkey opened it, a password with a TOTP code opened it, or a
+    /// passkey was used in it since (a step-up).
+    pub const fn second_factor(&self) -> bool {
+        matches!(self.method, Some(Method::Passkey | Method::PasswordTotp)) || self.proved_at.is_some()
     }
 
     pub fn has_scope(&self, scope: &str) -> bool {
@@ -319,11 +343,41 @@ impl ProviderProof {
     }
 }
 
-/// Either proof of one action by a person without a passkey. A function that accepts both takes `impl Into<ActionProof>`.
+/// A person without a passkey confirmed one action of one session with the password of the account (spec 22). It is no
+/// [`Fresh`], as an [`EmailProof`]. Only the password code makes one, and it works once.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PasswordProof {
+    user: UserId,
+    session: SessionId,
+    action: String,
+}
+
+impl PasswordProof {
+    /// For authentication code and tests. An application never calls this.
+    #[doc(hidden)]
+    pub fn assert(user: UserId, session: SessionId, action: &str) -> Self {
+        Self { user, session, action: action.into() }
+    }
+
+    pub const fn user(&self) -> UserId {
+        self.user
+    }
+
+    pub const fn session(&self) -> SessionId {
+        self.session
+    }
+
+    pub fn action(&self) -> &str {
+        &self.action
+    }
+}
+
+/// A proof of one action by a person without a passkey. A function that accepts each takes `impl Into<ActionProof>`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ActionProof<'a> {
     Email(&'a EmailProof),
     Provider(&'a ProviderProof),
+    Password(&'a PasswordProof),
 }
 
 impl ActionProof<'_> {
@@ -331,6 +385,7 @@ impl ActionProof<'_> {
         match self {
             Self::Email(p) => p.user(),
             Self::Provider(p) => p.user(),
+            Self::Password(p) => p.user(),
         }
     }
 
@@ -338,6 +393,7 @@ impl ActionProof<'_> {
         match self {
             Self::Email(p) => p.session(),
             Self::Provider(p) => p.session(),
+            Self::Password(p) => p.session(),
         }
     }
 
@@ -345,6 +401,7 @@ impl ActionProof<'_> {
         match self {
             Self::Email(p) => p.action(),
             Self::Provider(p) => p.action(),
+            Self::Password(p) => p.action(),
         }
     }
 }
@@ -355,6 +412,7 @@ impl ActionProof<'_> {
         match self {
             Self::Email(_) => config.email_links.is_some_and(|l| l.approve_access),
             Self::Provider(p) => config.signs_in(p.issuer()).is_some_and(|s| s.approve_access),
+            Self::Password(_) => config.passwords().is_some_and(|s| s.approve_access),
         }
     }
 }
@@ -373,6 +431,13 @@ pub fn api_key_action(name: &str, scopes: &[&str], lifetime: u64) -> String {
     action_for("api_key", &[name.trim_ascii(), &scope_list(scopes), &alloc::format!("{lifetime}")])
 }
 
+/// The action of a new API key of a tenant (spec 04): as [`api_key_action`], after the ID of the tenant. So no proof for a
+/// key of a person, or of another tenant, makes it.
+pub fn tenant_key_action(tenant: Tenant, name: &str, scopes: &[&str], lifetime: u64) -> String {
+    let (tenant, lifetime) = (alloc::format!("{tenant}"), alloc::format!("{lifetime}"));
+    action_for("tenant_key", &[&tenant, name.trim_ascii(), &scope_list(scopes), &lifetime])
+}
+
 /// The action of a consent on the consent page (spec 04): its request ID and the [`scope_list`] of the granted scopes.
 pub fn consent_action(request: &str, scopes: &[&str]) -> String {
     action_for("connect_app", &[request, &scope_list(scopes)])
@@ -383,6 +448,13 @@ pub fn consent_action(request: &str, scopes: &[&str]) -> String {
 /// that is no user code.
 pub fn device_consent_action(user_code: &str, scopes: &[&str]) -> Option<String> {
     crate::device_code::normalize(user_code).map(|code| consent_action(&code, scopes))
+}
+
+/// The action of the approval of a machine (spec 04): the user code of its request in the canonical form, and the
+/// fingerprint of its keys as the approval page shows it. So a proof for another request, another key or a consent never
+/// makes it. `None` for a text that is no user code.
+pub fn machine_action(user_code: &str, fingerprint: &str) -> Option<String> {
+    crate::device_code::normalize(user_code).map(|code| action_for("approve_machine", &[&code, fingerprint]))
 }
 
 /// The name of an action with its details: `kind`, `_`, and the first 32 hexadecimal digits of SHA-256 of `kind` and the
@@ -443,9 +515,39 @@ impl<'a> From<&'a ProviderProof> for ActionProof<'a> {
     }
 }
 
+impl<'a> From<&'a PasswordProof> for ActionProof<'a> {
+    fn from(proof: &'a PasswordProof) -> Self {
+        Self::Password(proof)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_of_a_tenant_has_its_own_action() {
+        let (a, b) = (Tenant([1; 16]), Tenant([2; 16]));
+        let own = tenant_key_action(a, " deploy ", &["write", "read", "read"], 3600);
+        assert_eq!(own, tenant_key_action(a, "deploy", &["read", "write"], 3600));
+        assert!(own.starts_with("tenant_key_") && own.len() <= 64);
+        assert_ne!(own, tenant_key_action(b, "deploy", &["read", "write"], 3600));
+        assert_ne!(own, tenant_key_action(a, "deploy", &["read", "write"], 3601));
+        assert_ne!(
+            own.strip_prefix("tenant_key_"),
+            api_key_action("deploy", &["read", "write"], 3600).strip_prefix("api_key_")
+        );
+    }
+
+    #[test]
+    fn a_machine_has_an_action_of_its_code_and_its_key() {
+        let own = machine_action("BCDFGHJK", "0011-2233-4455-6677-8899").unwrap();
+        assert!(own.starts_with("approve_machine_") && own.len() <= 64);
+        assert_eq!(Some(&own), machine_action("bcdf-ghjk", "0011-2233-4455-6677-8899").as_ref());
+        assert_ne!(Some(&own), machine_action("BCDFGHJL", "0011-2233-4455-6677-8899").as_ref());
+        assert_ne!(Some(&own), machine_action("BCDFGHJK", "0011-2233-4455-6677-889A").as_ref());
+        assert_eq!(machine_action("BCDF", "0011-2233-4455-6677-8899"), None);
+    }
 
     #[test]
     fn actions_with_details_match_the_clients() {

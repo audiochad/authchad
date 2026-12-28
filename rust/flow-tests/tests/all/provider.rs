@@ -2,8 +2,8 @@
 
 use auth_chad_core::encoding::b64;
 use auth_chad_core::row::Field;
-use auth_chad_core::rows::{Client, DeviceKind, Grant, MemberState, Token};
-use auth_chad_core::{Authenticated, Code, Error, Level, Limits, Reader, Store, Write};
+use auth_chad_core::rows::{AuthCode, Client, DeviceKind, Grant, MemberState, Token};
+use auth_chad_core::{Authenticated, Code, Error, Level, Limits, Reader, Store, Write, token_hash};
 use auth_chad_device as device;
 use auth_chad_dpop::Proof;
 use auth_chad_flow_tests::*;
@@ -108,7 +108,7 @@ impl Set {
         let (ctx, mut draws) = (w.ctx(), w.draws());
         let d = provider::exchange(&ctx, &w.store, &mut draws, &self.offers, call).await;
         match attempt(w, d).await {
-            Ok(r) => r,
+            Ok(r) => r.map(|e| e.tokens),
             Err(e) => Err(e.code()),
         }
     }
@@ -763,6 +763,25 @@ fn an_app_without_a_browser_gets_the_grant_of_a_connected_app() {
         assert_eq!(s.exchange(auth, request, None).await, Err(Code::InvalidGrant));
         assert!(s.bearer(&next.access_token, API).await.is_err(), "reuse of a refresh token ends the grant");
         assert!(actions(&s.w.store, s.p.id).await.contains(&"device_consent".into()));
+    });
+}
+
+/// A code from a server without consent IDs still works after an update.
+#[test]
+fn a_code_from_before_consent_ids_gives_a_grant_without_one() {
+    block_on(async {
+        let s = set().await;
+        let code = s.code(&ask()).await;
+        let row = s.w.store.get::<AuthCode>(&[token_hash(&code).store()]).await.unwrap().unwrap();
+        let mut data: serde_json::Value = serde_json::from_str(&row.row.data).unwrap();
+        assert!(data.as_object_mut().unwrap().remove("consent").is_some());
+        let old = AuthCode { data: data.to_string(), ..row.row.clone() };
+        s.w.store.commit([row.replace(old)].into()).await.unwrap();
+        let request = TokenRequest::Code { code: &code, verifier: VERIFIER, redirect_uri: CB };
+        let call = Exchange { auth: AUTH, request, proof: None };
+        let d = provider::exchange(&s.w.ctx(), &s.w.store, &mut s.w.draws(), &s.offers, call).await;
+        let new = attempt(&s.w, d).await.unwrap().unwrap().new.unwrap();
+        assert_eq!((new.consent, new.grant.user), (None, s.p.id));
     });
 }
 

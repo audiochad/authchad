@@ -1,13 +1,69 @@
 # Carry over an old login
 
-For an application that had its own login before. Its people keep their sessions and their connected apps. Read
+When you replace an existing login system, you can keep your users' accounts and passwords, keep them signed in and
+preserve their connected apps. Read
 [spec 21](../../spec/21-carry-over.md) and the [threats](../../THREATS.md#carrying-over-an-old-login) first: the library
 believes what you say about the old login.
 
 ## 1. Accounts
 
-Make one `User` row for each person, before the rest. Give it an address as `identifier` only if the person proved that
-address, and then as its lookup key.
+Move each person in before you migrate sessions. An **import** makes a new account from what the person had in the old
+login. Suppose Alice verified her email address in the old app, has a password with an authenticator app, and signs in with
+Google too. One call decides all of it, and one commit stores it.
+
+Turn on the crate feature `import`, and call it from server code, for example a task. There is no route.
+
+```rust
+use auth_chad::core::{Ctx, Draws, Error, Store};
+use auth_chad::import::{CheckedPerson, Imported, OldIdentity, OldTotp, person};
+
+struct OldAccount {
+    id: String,
+    verified_email: String,
+    argon2_hash: Option<String>,
+    totp_base32: Option<String>,
+    google_sub: Option<String>,
+}
+
+async fn move_in(ctx: &Ctx<'_>, store: &impl Store, draws: &mut impl Draws, old: &OldAccount) -> Result<Imported, Error> {
+    let google = old.google_sub.as_deref().map(|subject| OldIdentity {
+        issuer: "https://accounts.google.com",
+        subject,
+        email: None,
+    });
+    let made = person(ctx, store, draws, CheckedPerson {
+        id: old.id.as_bytes(),
+        identifier: Some(&old.verified_email),
+        password: old.argon2_hash.as_deref(),
+        totp: old.totp_base32.as_deref().map(|base32| OldTotp { base32, last_step: None }),
+        identities: google.as_slice(),
+        ..CheckedPerson::default()
+    }).await?;
+    store.commit(made.writes).await?;   // add your own rows, such as the name, to this commit
+    Ok(made.out)
+}
+```
+
+- **Only give an address that the person verified.** If Alice merely typed it into her profile, somebody else can own that
+  mailbox and open her account. Leave out disabled accounts too. The library cannot check either.
+- The `Config` needs `with_carry_over()`, and the settings for each part: passwords, TOTP and the provider. Use the
+  same prefix, master key and settings as the server. The task may set `with_carry_over()` alone if you move no sessions and no
+  connected apps. An application with end-to-end encryption cannot import people.
+- `Imported::Now` has the new account. `Imported::Before` means that an earlier run made it: nothing changes, also when
+  Alice changed her password or deleted the account since. Keep `id` the same in every run.
+- `taken` means that an account has the address, the ID or the Google login already. An import never adds a way in to it:
+  count these and look at each. That person signs in and adds the rest.
+- `conflict` means that something changed at the same moment. Decide again.
+- Give `user` to keep your own account IDs, if they are UUIDs or 16 random bytes, and `created` to keep the date.
+- `last_step` is the Unix time of the last accepted code divided by 30, and not the time itself.
+- If Alice deletes her new account before her old one was imported, delete the old row too. Otherwise the next run makes
+  an account for her again.
+- If you [place data by user](directory.md), add the writes of `place::create` to the commit. A later run does not add them.
+- Only Argon2 hashes move in. Leave out `password` for another scheme, and `totp` with it: that person resets by email.
+  Declare the [parameters of the old hashes](passwords.md#moving-users-with-passwords) at the server.
+
+An application without the feature `import` can create the `User` row itself. The function below converts a verified address
+to the lookup key for the `identifier`.
 
 ```rust
 use auth_chad::core::email;
@@ -19,6 +75,8 @@ fn account(id: UserId, proved_address: &str, created: UnixTime) -> Result<Write,
     Ok(Write::insert(User { id, identifier, created, disabled: false, hold_until: None, recovered_at: None }))
 }
 ```
+
+Here too, leave the identifier unset for an address that nobody verified.
 
 ## 2. Sessions, when a person comes back
 

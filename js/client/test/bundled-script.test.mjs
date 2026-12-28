@@ -123,6 +123,28 @@ test("the script mails the details of a key or a consent", async () => {
   assert.deepEqual(seen["POST confirm/email"], { api_key: { name: "deploy", scopes: ["write"], lifetime: 86400 } });
   await script.confirmConsent({ request: "r1", scopes: ["write"] });
   assert.deepEqual(seen["POST confirm/email"], { connect_app: { request: "r1", scopes: ["write"] } });
+  const machine = { userCode: "BCDF-GHJK", fingerprint: "0011-2233-4455-6677-8899" };
+  await script.confirmMachine(machine);
+  const action = await script.machineAction(machine.userCode, machine.fingerprint);
+  assert.deepEqual(seen["POST confirm/email"], { action, approve_machine: { user_code: "BCDF-GHJK" } });
+});
+
+test("the script manages keys of a tenant and sends a CAPTCHA answer", async () => {
+  const seen = serve({
+    "POST confirm/email": { state: "a.b", minutes: 10 },
+    "POST tenants/acme/keys": { id: "k", secret: "team_x" },
+    "POST sign-in/email": { state: "a.b", minutes: 10 },
+    "POST recovery/email": {},
+  });
+  const ask = { name: "sync", scopes: ["read"], days: 1 };
+  await script.confirmTenantKey("acme", ask);
+  assert.deepEqual(seen["POST confirm/email"], { tenant_key: { tenant: "acme", name: "sync", scopes: ["read"], lifetime: 86400 } });
+  await script.newTenantKey("acme", ask);
+  assert.deepEqual(seen["POST tenants/acme/keys"], { name: "sync", scopes: ["read"], lifetime: 86400 });
+  await script.signInByEmail("jane@example.com", { captcha: "c" });
+  assert.deepEqual(seen["POST sign-in/email"], { address: "jane@example.com", captcha: "c" });
+  await script.recoverByEmail("jane@example.com", "c");
+  assert.deepEqual(seen["POST recovery/email"], { address: "jane@example.com", captcha: "c" });
 });
 
 test("the script warns before a link as the client does", () => {

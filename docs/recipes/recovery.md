@@ -1,6 +1,6 @@
 # A way back into an account
 
-Offer a second passkey first. Then choose:
+Recovery gives a user permission to register a replacement passkey. If Alice loses her phone, first check whether she has [another working passkey](../guide/recovery.md). If she does, she can sign in directly. Otherwise choose which recovery methods your app will accept.
 
 | Method | Routes below `/auth` | The application does | Strength |
 |---|---|---|---|
@@ -26,6 +26,8 @@ impl Hooks<SqliteStore> for App {
 
     async fn send(&self, mail: Mail<'_>) -> bool {
         match mail {
+            // Only with `with_machine_proofs()`: the code that approves a machine. Send `machine.text()` to `machine.to`.
+            _ if let Some(machine) = mail.machine_code() => false,
             // A secret. The link opens a page with a button: mail scanners open links.
             Mail::Link { to, token } => false,
             // "Someone asked for a new passkey. It works at … . Cancel it here."
@@ -36,12 +38,20 @@ impl Hooks<SqliteStore> for App {
             // to `Hooks::notice_address`: by default the identifier with email identity.
             Mail::Passkey { to, added } => false,
             Mail::Identity { to, issuer, added } => false,
+            // With the feature `password`: "The password of your account was changed. Not you? Reset it." No link.
+            Mail::Password { to, change } => false,
+            // With the feature `totp`: "TOTP was added to (or removed from) your account. Not you? Reset your password." No link.
+            Mail::Totp { to, added } => false,
+            // "Your password was entered, then wrong codes. If this was not you, change your password." No link; at most one an hour.
+            Mail::TotpFailed { to } => false,
             // Emailed codes: see the email-identity recipe.
             Mail::Code { .. } | Mail::SignIn { .. } | Mail::Confirm { .. } | Mail::Known { .. } | Mail::Changed { .. } => false,
         }
     }
 }
 ```
+
+The example starts with recovery by owner approval denied and the address lookup empty. For owner approval, check the approver’s role in Alice’s organization. For email recovery, look up a previously verified address. A recovery key works independently of those two hooks.
 
 In the browser (`/auth/auth-chad.js`):
 
@@ -59,6 +69,7 @@ const { ready_at, hold_until } = await recovery();                    // show it
   `has_key` and not `key_composite`.
 - Run the worker (`auth_chad::axum::work`, see [load-balancer](load-balancer.md)): it sends a mail that failed again.
 - Show `ready_at` on every page of a logged-in user. A cancel there stops someone who has the mailbox.
-- Use `Hooks::commit_recovery` to add a notice for every other address of the user.
+- Use `Hooks::commit_recovery` to add a notice for every other address of the user. With `with_machine_proofs()`, a recovery
+  can revoke [machines](devices.md#people-without-a-passkey): `owner::revoked_devices(&writes)` names them, for your own rows.
 
 Never use email recovery with `e2ee`: it cannot restore a key.

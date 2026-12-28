@@ -1,6 +1,7 @@
 // Drives an example in headless Chromium with a virtual passkey: `run.mjs`, `run.mjs loco`, or `run.mjs js` for the
 // page of the TypeScript client (build `js/client` first) with cookies, DPoP and end-to-end encryption, or `run.mjs links`
-// for sign-in by email link, or `run.mjs providers` for sign-in with other providers, which are fake. Needs no packages.
+// for sign-in by email link, or `run.mjs providers` for sign-in with other providers, which are fake (build `js/client`
+// first). Needs no packages.
 import { spawn } from "node:child_process";
 import { cpSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
@@ -61,7 +62,7 @@ async function stop(child) {
 
 try {
   const idp = providers ? await free(0) : 0;
-  let running = server(links ? { MINIMAL_LINKS: "1" } : providers ? { MINIMAL_PROVIDERS: String(idp) } : {});
+  let running = server(links ? { MINIMAL_LINKS: "1" } : providers ? { MINIMAL_PROVIDERS: String(idp), MINIMAL_JS: join(root, "../js") } : {});
   await until("server", async () => (await fetch(url)).ok);
   const flags = ["--headless=new", "--remote-debugging-port=0", "--no-first-run", "--no-sandbox", `--user-data-dir=${join(dir, "chrome")}`, "about:blank"];
   children.push(spawn(process.env.CHROMIUM ?? "chromium", flags, { stdio: "ignore", env: { ...process.env, TMPDIR: dir } }));
@@ -299,6 +300,39 @@ try {
     await logIn("redirect", "bob");
     await shows("by external");
     assert.notEqual((await out()).split(" by ")[0], people.bob, "a new account");
+    await click("#logout");
+    await shows("logged out");
+
+    // The TypeScript client with a key: a redirect in the same tab, whose answer is in the address.
+    const page = `${url}js/examples/minimal/redirect.html?at=http://127.0.0.1:${idp}`;
+    const open = (hash = "") => send("Page.navigate", { url: page + hash });
+    await open();
+    await shows("logged out");
+    await click("#sign-in");
+    await logIn("redirect", "carol");
+    await shows("by external, linked: 1");
+    const carol = (await out()).split(" by ")[0];
+    assert.equal(await evaluate("location.href"), page, "the ID token left the address bar");
+    assert.equal(await cookies(), 0, "no cookie");
+    await click("#logout");
+    await shows("logged out");
+    await click("#sign-in");
+    await logIn("redirect", "carol");
+    await shows(`${carol} by external`);
+    await send("Page.navigate", { url: "about:blank" });
+    await open("#state=x&id_token=a.b.c");
+    await shows("ceremony_invalid");
+    await send("Page.navigate", { url: "about:blank" });
+    await open();
+    await shows(`${carol} by external`);
+    await click("#delete");
+    await logIn("redirect", "dave");
+    await shows("external_identity_refused");
+    await send("Page.reload");
+    await shows(`${carol} by external`);
+    await click("#delete");
+    await logIn("redirect", "carol");
+    await shows("logged out");
     console.log("all ok");
   } else {
   await send("Page.navigate", { url });

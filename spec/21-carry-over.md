@@ -1,17 +1,19 @@
 # 21 Carrying over an old login (optional)
 
-An application that had another login before MAY carry over its sessions and its connected apps, so that its people do not
-sign in and consent again. The library cannot check the old credentials: **the application does, and vouches for each one.**
-There is no route for this. The application calls it from its own code, with its accounts already in the users table.
+An application that had another login before MAY carry over its people, its sessions and its connected apps, so that its
+people do not sign up, sign in and consent again. The library cannot check the old credentials: **the application does, and vouches for each one.**
+There is no route for this. The application calls it from its own code. Sessions and grants need the accounts in the users
+table first: [a person](#a-person) makes one, or the application writes the rows itself.
 
 It is off by default, and never on with end-to-end encryption ([12](12-e2ee.md)). While it is off, the functions for
-sessions, grants and clients answer `not_found` before they check anything else, and every session that was carried over is
-refused. The setting MUST be on from the deploy that starts the move until the last old session is over. Every refusal below
+people, sessions, grants and clients answer `not_found` before they check anything else, and every session that was carried over is
+refused. The setting MUST be on from the deploy that starts the move until the last old session is over; an
+application that carries over only people MAY set it only where the import runs. Every refusal below
 changes nothing.
 
 ## Marks
 
-- A **single-use mark** names one old session or one old refresh token. It never expires. So a later run that finds the same
+- A **single-use mark** names one old account, one old session or one old refresh token. It never expires. So a later run that finds the same
   old row does nothing, also after the new session or grant ended, and also when it gives other ends.
 - A **closed mark** names an account. These flows write it while the setting is on: disabling the account, a recovery,
   "log out everywhere", and a first passkey that ends the other logins ([19](19-email-links.md#the-first-passkey)). They
@@ -23,6 +25,39 @@ changes nothing.
   or a new membership. A flow and a carry-over at the same moment change the same membership, so one commit fails.
 - An application that commits `end_everything` or `end_in_tenant` itself MUST commit the write of `carry::close` (with the
   root tenant or with that tenant) with it.
+
+## A person
+
+The application gives a name of the old account that no other one has (for example its row ID) and what the person had
+there. One commit makes a new account with all of it, or nothing. It opens no session, sends no mail and needs no invite and
+no policy for signups.
+
+- **What the application vouches for:** the person proved the identifier if it is an address; the password hash, the TOTP
+  secret and the identities are the ones of this person, who did not remove them; and the old account was not disabled.
+- **The identifier** has the rules of a signup ([05](05-signup.md)). With email identity it MUST be an address, and its
+  lookup key is stored. It is optional for a person with an identity.
+- **The password** is a hash with the rules of an [imported hash](22-passwords.md#imported-hashes). It needs an identifier.
+- **TOTP** is a secret with the rules of an [import](23-totp.md#imported-secrets), confirmed at once. It needs a password.
+- **An identity** is the issuer, exactly as its ID tokens write it, and the subject ([20](20-provider-sign-in.md)). The
+  configuration MUST have the issuer as a provider that signs people in or as one that the policy requires. Its time of the
+  last login there is 0, so a policy that needs a recent login there is not satisfied before one.
+- An application that places its data by user ([15](15-places.md)) MUST add the new place to the same commit.
+- The application MAY give the ID of the new account (not all zero), and the time when the old account was made.
+- **An account that exists never gets a new way in.** If one has the identifier, the ID or an identity already, the whole
+  person is refused: that person signs in and adds the rest.
+- The single-use mark of the old account makes a second run answer `Before` and change nothing, whatever the person did with
+  the new account since: a changed password, a removed identity and a deleted account stay as they are.
+- An account that a person made and deleted before the import of the old one leaves no mark. The application MUST delete or
+  mark its old row with that deletion, else the import makes an account again.
+- Two imports, or an import and a signup, at the same moment: one commit fails. The import decides again.
+- It works in the root tenant only. A membership is a commit of its own ([14](14-tenants.md)).
+- The events are `account_import`, and `password_import` with a password.
+
+| Refused | Code |
+|---|---|
+| An account has the identifier, the ID or an identity | `taken` |
+| The name of the old account is empty; no identifier and no identity; a password without an identifier; TOTP without a password; a time or a last TOTP step in the future; the ID with only zeros; a hash, secret, identity or address that is not as above; the same identity twice; a tenant | `invalid_request` |
+| A password while passwords are off, or TOTP while it is off | `not_found` |
 
 ## A session
 

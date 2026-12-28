@@ -16,7 +16,7 @@ use auth_chad_core::row::Field;
 use auth_chad_core::rows::{AuthCode, Client, ClientKind, CodeKind};
 use auth_chad_core::shared::{ip_bucket, place};
 use auth_chad_core::{
-    Authenticated, Code, Ctx, Decision, Draws, Error, Reader, Stored, UnixTime, UserId, Write, token_hash,
+    Authenticated, Code, ConsentId, Ctx, Decision, Draws, Error, Reader, Stored, UnixTime, UserId, Write, token_hash,
 };
 use auth_chad_dpop::Proof;
 use serde::{Deserialize, Serialize};
@@ -58,6 +58,8 @@ struct Asked {
     created: UnixTime,
     /// The person's choice.
     allowed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    consent: Option<ConsentId>,
 }
 
 /// The data of [`CodeKind::DeviceCode`].
@@ -131,6 +133,7 @@ pub async fn device_start(
         ip: ctx.ip.map(Into::into),
         created: ctx.now,
         allowed: None,
+        consent: None,
     };
     let late = expires.plus(ctx.config.limits.ceremony);
     let polled = Polled { request: b64(&request), expires, last_poll: None };
@@ -264,7 +267,10 @@ pub async fn device_decide(
             Err(e) => return Ok(Decision { out: Err(e.code()), writes }),
         }
         asked.scope = scope;
-        Some(Granted { client: w.client.id.clone(), audience: asked.audience.clone(), scope: asked.scope.clone() })
+        let consent = ConsentId(draws.bytes("consent"));
+        asked.consent = Some(consent);
+        let (audience, scope) = (asked.audience.clone(), asked.scope.clone());
+        Some(Granted { consent, client: w.client.id.clone(), audience, scope })
     } else {
         None
     };
@@ -322,8 +328,10 @@ pub(crate) async fn from_device(
         Some(false) => Ok(Decision { out: Err(Code::AccessDenied), writes: Vec::new() }),
         Some(true) => {
             let user = request.row.user.ok_or(refused)?;
-            let consent = Consented { user, scope: &asked.scope, audience: &asked.audience, nonce: None };
-            let (id, done) = new_grant(ctx, reader, draws, provider, c, consent, proof).await?;
+            let consent =
+                Consented { id: asked.consent, user, scope: &asked.scope, audience: &asked.audience, nonce: None };
+            let done = new_grant(ctx, reader, draws, provider, c, consent, proof).await?;
+            let id = done.out.new.as_ref().map(|n| n.grant.id);
             Ok(done.and([found.replace(used(ctx, &found.row, user, id)), request.delete()]).map(Ok))
         }
     }

@@ -29,6 +29,10 @@ pub struct Keys {
     nonce: Zeroizing<[u8; 32]>,
     link: Zeroizing<[u8; 32]>,
     external: Zeroizing<[u8; 32]>,
+    pepper: Zeroizing<[u8; 32]>,
+    pepper_id: [u8; 32],
+    totp: Zeroizing<[u8; 32]>,
+    totp_id: [u8; 32],
 }
 
 impl core::fmt::Debug for Keys {
@@ -45,12 +49,39 @@ impl Keys {
             nonce: key("/dpop-nonce")?,
             link: key("/link")?,
             external: key("/external-token")?,
+            pepper: key("/password-pepper")?,
+            pepper_id: *key("/password-pepper-id")?,
+            totp: key("/totp-secret")?,
+            totp_id: *key("/totp-secret-id")?,
         })
     }
 
     /// The key that encrypts the tokens of other providers, which wait to be revoked.
     pub fn external_token(&self) -> &[u8; 32] {
         &self.external
+    }
+
+    /// The pepper of password hashes: the secret input of Argon2id. It is never stored, so a stolen database alone cannot
+    /// be cracked offline.
+    pub fn password_pepper(&self) -> &[u8; 32] {
+        &self.pepper
+    }
+
+    /// The name of [`Keys::password_pepper`], stored with each hash: 11 characters, from a key of its own. A new master
+    /// key gives a new pepper with a new name, and hashes with the old name verify with a pepper of the old master key.
+    pub fn password_pepper_id(&self) -> alloc::string::String {
+        crate::encoding::b64(self.pepper_id.get(..8).unwrap_or_default())
+    }
+
+    /// The key that encrypts the TOTP secrets of accounts (spec 23). The database has only their ciphertexts, so it alone
+    /// does not give a secret.
+    pub fn totp_secret(&self) -> &[u8; 32] {
+        &self.totp
+    }
+
+    /// The name of [`Keys::totp_secret`], stored with each ciphertext: 11 characters, as [`Keys::password_pepper_id`].
+    pub fn totp_secret_id(&self) -> alloc::string::String {
+        crate::encoding::b64(self.totp_id.get(..8).unwrap_or_default())
     }
 
     pub fn ceremony_mac(&self, parts: &[&[u8]]) -> Result<[u8; 32], Error> {
@@ -84,6 +115,13 @@ mod tests {
     fn purposes_and_namespaces_do_not_share_keys() {
         let (a, b) = (Keys::new(&[1; 32], "a/v1").unwrap(), Keys::new(&[1; 32], "b/v1").unwrap());
         let macs = [a.ceremony_mac(&[b"x"]), a.nonce_mac(&[b"x"]), a.link_mac(&[b"x"]), b.ceremony_mac(&[b"x"])];
+        assert_ne!(a.password_pepper(), b.password_pepper());
+        assert_ne!(a.password_pepper_id(), b.password_pepper_id());
+        assert_eq!(a.password_pepper_id().len(), 11);
+        assert_ne!(a.totp_secret(), b.totp_secret());
+        assert_ne!(a.totp_secret(), a.password_pepper());
+        assert_ne!(a.totp_secret_id(), a.password_pepper_id());
+        assert_eq!(a.totp_secret_id().len(), 11);
         for (i, m) in macs.iter().enumerate() {
             assert!(macs.iter().skip(i + 1).all(|n| n != m));
         }

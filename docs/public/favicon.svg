@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><style>
+  svg { background:#ECE7D8; color:#000000 }
+  rect { fill:#ECE7D8 }
+  @media (prefers-color-scheme:dark) { svg { color:#ECE7D8 } rect { fill:#000000 } }
+</style><rect width="40" height="40"/><path fill="currentColor" transform="translate(7.5 7)" d="M0 9h4v9H0zM7 3h4v21H7zM14 0h4v26h-4zM21 7h4v12h-4z"/></svg>

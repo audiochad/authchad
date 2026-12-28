@@ -1,5 +1,7 @@
 # Threat model
 
+Start with the attacker’s access. A copy of the database exposes different information from an unlocked browser. The tables below describe the protections each case needs and the risks your application still owns.
+
 ## Assets
 
 Accounts, sessions, credentials, the link between a person and an account, tenant boundaries, and (with the `e2ee` part)
@@ -9,20 +11,22 @@ the users' identity keys.
 
 | Attacker | Can do | Must not be able to | Defence |
 |---|---|---|---|
-| Phisher with a look-alike page | Show any page, relay messages live | Log in as the user | Passkeys are bound to the RP ID and origin |
-| Thief of a database copy | Read every row | Log in, or call an API | Public keys and hashes only; no reusable secret at rest |
+| Phisher with a look-alike page | Show any page, relay messages live | Log in as the user | Passkeys are bound to the RP ID and origin. With [passwords](#passwords) turned on, a typed password is not |
+| Thief of a database copy | Read every row | Log in, or call an API | Public keys and hashes only; no reusable secret at rest. With [passwords](#passwords), Argon2id hashes with a pepper that the database does not have |
 | Thief of a log | Read metadata | Log in | The library writes no logs; tokens are never in URLs, except single-use links |
 | Thief of a first-party token | Replay it | Use it, or renew the session with it when it is expired | DPoP with server nonces |
 | Thief of a session cookie | Use it until it ends | Change credentials, stay forever | Short life (longer with [long passkey sessions](#long-passkey-sessions)), hashed, fresh proof for sensitive actions |
 | Thief of a connected-app token | Use its scopes at one audience until it ends | Change the account, use another API, renew after reuse | Audience, scope, one-use refresh tokens |
 | Thief of an API key | Use its scopes until it ends or the owner ends it | Change the account, reach a first-party route | Off by default, own level, hashed, at most 90 days, last use and address shown |
+| Thief of an API key of a tenant | Use its scopes in that tenant until it ends or a manager revokes it | Act as a person, reach a first-party route or another tenant | As above, with at most 366 days. The key has no user |
+| Person who left a tenant, with a copy of one of its API keys | Use the key as before | Make a new key, or see the list | **Not stopped** by the end of the membership: the key belongs to the tenant. The list shows who made each key and its last use, so that a manager can revoke it |
 | Malicious connected app | Ask for consent | Get more than the consent, pose as another app | Verified client identity, exact redirect URIs, consent page. With the [device flow of connected apps](#device-flow-of-connected-apps), it can choose any name |
 | Owner of a mailbox | Receive links | Log in silently, remove the owner's passkeys | Delay, notices, cancel, frozen credential removal. With [sign-in by email link](#sign-in-by-email-link), the mailbox opens accounts without a passkey |
 | Malicious identity provider | Claim any identity | Log in without the passkey | A claim is no login. With [sign-in with another provider](#sign-in-with-another-provider), that provider opens the accounts without a passkey that are linked to it |
 | Tenant administrator | Set rules, remove members | Log in as a member, weaken a rule, see another tenant | Policies tighten only; tenant in every key |
 | Network attacker | Read and change traffic | Anything | TLS; `iss` checks (RFC 9207); exact origins |
 | Cross-site page | Send requests with cookies | Change state | Origin and `Sec-Fetch-Site` checks, `SameSite` |
-| Bot | Send many requests | Lock out users, enumerate accounts at scale | Rate limits; discoverable login needs no identifier |
+| Bot | Send many requests | Lock out users, enumerate accounts at scale | Rate limits; discoverable login needs no identifier. The application can ask for a [CAPTCHA](docs/recipes/captcha.md) before a signup and a mail |
 | Collector for a future quantum computer ("harvest now, decrypt later") | Copy device envelopes today, from the database, a backup or token answers, and keep them | Open them later with a quantum computer | New device envelopes use the hybrid KEM X-Wing (ML-KEM-768 and X25519): both must break. An `x25519` envelope from before stays at risk until the device is approved again; the policy's end dates refuse new `x25519` requests and stop returning `x25519` envelopes. Signatures are not at risk this way: a recorded signature cannot be forged later |
 | Holder of a quantum computer, with a database copy | Compute an Ed25519 private key from a stored public key | Recover an account with a stored recovery key verifier | The composite verifier (ML-DSA-65 and Ed25519): both signatures must verify. A verifier of Ed25519 only stays open to this until the person types the key once, or the end date of `Config::ed25519_verifier_until` |
 
@@ -35,7 +39,8 @@ the users' identity keys.
   the operator. A malicious page can still steal those keys when the user unlocks them.
 - **A compromised passkey provider.** A synced passkey is as strong as the account that syncs it. A policy can require
   passkeys that do not sync.
-- **A user who approves a device that is not theirs.** RFC 8628 can be phished. The approval page shows the device key's
+- **A user who approves a device that is not theirs.** RFC 8628 can be phished. Who can approve is in
+  [Approval of a device](#approval-of-a-device). The approval page shows the device key's
   fingerprint and where the request came from, and the user must compare it. The
   [device flow of connected apps](#device-flow-of-connected-apps) has no fingerprint.
 - **Denial of service** beyond rate limits.
@@ -97,6 +102,8 @@ credential of an account without a passkey.
 | A page of another site posts to the callback of a form post | Refused without the `state`. The route reads no session and opens none. Such a page, or a link to the callback of any provider (`GET`), can make the browser lose a login that waits: the person starts again |
 | A thief of the authorization code | Google checks PKCE. Apple's documents do not name PKCE; there the code gives an ID token with the nonce of another login, which is refused |
 | A thief of an ID token | Refused: the nonce belongs to one ceremony, in one browser or with one key, and works once |
+| A page with a key signs in by a redirect: the ID token is in the address | The client takes it out of the address and the history first. A copy is of no use here: the nonce works once, and only with the key of that page, which cannot be copied. **Not stopped:** a script on the page, or an extension, reads the address, and the person's address and name in the token |
+| Login CSRF against such a page: a link has the ID token of an attacker's login | Refused: the `state` is not the one that the client keeps, and the server's nonce belongs to the key of the victim's page |
 | A token for another application, or of a native client in the web flow | Refused: the audiences are exact and apart |
 | Somebody sends tokens with unknown key IDs | One fetch in a minute for each provider, shared by the requests of that moment. A new key of the provider can wait for a minute. The fetch goes on when the client closes the connection, so nobody can use up the minute |
 | A native app sends the authorization code of another person with a deletion | The token is dropped, unless the ID token of the exchange is signed, for the same person and for the same client |
@@ -119,6 +126,42 @@ credential of an account without a passkey.
 | A thief of a database copy | No token of a provider, except one that waits for its revocation, encrypted under a key that is not in the database. The rows have the subject, and an address only if the provider is authoritative for it |
 | The revocation endpoint does not answer | Mails do not wait for it, and the tokens of other providers wait some seconds. Five tries, then the entry is deleted. **The permission then stays** until the person removes it at the provider |
 | A deletion without a new login at the provider | It works, and revokes nothing there. The application tells the person where to remove the permission |
+
+## Approval of a device
+
+**Who can approve now** ([spec 07](spec/07-devices.md#approval)):
+
+| | A person with a passkey | A person without one |
+|---|---|---|
+| A user device, and an approval again | With a passkey use in the last 15 minutes | Nobody |
+| A machine, by default | With a passkey use in the last 15 minutes | Nobody |
+| A machine, with `with_machine_proofs()` | With a passkey use in the last 15 minutes | With a proof or a sign-in in the last 5 minutes, by a method with `approve_access` |
+
+The application still decides in `may_approve` and `device_kind`, for every row. The event says which it was: `device_approve`
+with a passkey, `device_approve_proof` with a proof, `device_approve_sign_in` with a recent sign-in. So an operator can find
+the machines that were approved without a passkey.
+
+With `with_machine_proofs()` on, for an account without a passkey:
+
+| Threat | What happens |
+|---|---|
+| A thief of the session and the mailbox | **Not stopped.** The thief approves a machine with a key of the thief, for each scope that `may_request_device` and `may_approve` allow this person. It never gets a user device, so it never acts as the person. The machine works until somebody revokes it: it survives a logout everywhere, a new password and the end of the stolen session. It is in the list of devices, with the event `device_approve_proof` or `device_approve_sign_in`. A recovery of the account revokes it, by link, recovery key or owner, if the account had no passkey. A first passkey revokes it too, unless the application has `with_passkey` on for every method. So give a machine few scopes, and send a notice from `commit_approve` |
+| A thief of a session in the first 5 minutes after its sign-in | **Not stopped**: the same, without a code, as for an API key and write scopes |
+| A thief of the session alone, later | Refused with `step_up_required`. The thief can ask for the mail; it names the program, the code and the fingerprint, and the code works only with the state that the thief has. **Not stopped** if the owner gives the code away |
+| A thief of the session and the password, or of the session and the provider account | As with the mailbox, where that method has `approve_access`. TOTP is asked at the sign-in, and not again for a proof with the password, as for a consent |
+| A program chooses a name that looks like another one, or like a sentence of the mail | **Not stopped.** The mail and the page say that the program calls itself so. Control and invisible characters are refused in the request. Only the fingerprint names the key |
+| A program puts a link, a quote or its own instructions into its name or scope, and the mail carries them to the person | The ready text (`MachineCode::text`) puts both in quotes, escapes quotes, also typographic ones, and breaks up `://` and the dots of addresses, so that a mail program makes no link of them. A scope has at most 200 characters of an OAuth scope, or there is no mail. **Not stopped**: a sentence that misleads, or a telephone number, in the 64 characters of the name. An application with its own text must do the same. The application should refuse scopes that it does not know in `may_request_device`, so that no free text gets there |
+| A program puts rights into the `data` of its request that the person does not see | The ready text does not show `data`. An application must not let it widen what the scope says, unless its mail and its page show it (`Machine::data`) |
+| Another site frames the approval page and gets a click, in the 5 minutes after a sign-in | An approval needs no code then, only one click. **Not stopped** by the library, which does not serve the page: the application must forbid framing of it (`frame-ancestors 'none'`) |
+| A stranger sends the person a code to approve | As for every device: the person must compare the fingerprint. The mail shows it again, but a person who does not compare is **not stopped** |
+| A proof for one program approves another, or the same code with another key | Refused: the action is a hash of the code and the fingerprint |
+| A proof for a consent, a key or another action | Refused, and the other way too: the kind is in the action |
+| Two requests use one proof at the same moment | One gets `conflict` or `ceremony_invalid`, and approves nothing |
+| A page asks for a machine where the application makes a user device, or the kind changes after the proof | Refused with `step_up_required`: the server asks `device_kind` at the approval, for every proof, and a proof only makes a machine. It also asks before it sends the mail of an emailed proof. A password proof and a new login at a provider are made without this question, and approve nothing by themselves |
+| A first passkey, or a logout everywhere, at the moment of the approval | One of the two commits fails |
+| A person adds the first passkey, or recovers the account, while machines of their own run | These machines stop too, because nothing says which ones a thief approved. The person approves them again. `commit_first_passkey` gets them, and `owner::revoked_devices` names them in `commit_recovery` |
+| The application forgets the mail with the code | Nobody gets the code, and no error says so. No machine is approved by mail |
+| The application turns the option off | A machine stays until somebody revokes it, and a first passkey or a recovery does not revoke it any more. Revoke the machines before that |
 
 ## Device flow of connected apps
 
@@ -165,6 +208,12 @@ application's own code can do it, and the library believes what that code says a
 | Case | Result |
 |---|---|
 | The application names the wrong account, or does not check the old session | **Not stopped.** Whoever can choose the account logs in as anybody. The type `CheckedOldSession` names the promise |
+| The application imports a person with an address that the person only typed | **Not stopped.** The owner of the mailbox can open the account, and the person who typed it keeps a password there. The type `CheckedPerson` names the promise |
+| An imported person has the address, the ID or a provider login of an account that exists | Refused, also at the same moment. An import never adds a way in to an account |
+| The import runs again after the person changed the password, removed a provider or deleted the account | Nothing changes: the mark of the old account never expires. **Not stopped** if the application gives the same old account another name |
+| A person deletes a new account before the import of the old one runs | **Not stopped** by the library: no mark names the old account yet, so the import makes an account again. The application deletes the old row with the account |
+| An imported provider login satisfies a policy that needs a recent login there | Refused: its last login is at time 0 until the person logs in there |
+| An old account was disabled | **Not stopped**: the library cannot see it. The application leaves it out |
 | A thief of an old session exchanges it first | **Not stopped**: the thief had the session before. The thief gets a session that is not fresh and ends when the old one would have. The owner is logged out, and sees the session and its event |
 | An old session is exchanged twice, or after a logout | Refused by a mark that never expires, also if the application did not delete its row |
 | A page of another site starts the exchange with the old cookie | Refused: the cookie needs an allowed `Origin` |
@@ -180,13 +229,69 @@ application's own code can do it, and the library believes what that code says a
 | A client had a secret | It is public afterwards. A thief of its refresh token needs no secret. One use and the detection of reuse stay |
 | Wrong units of time (milliseconds) | Refused: the end is beyond the limits |
 
+## Passwords
+
+Off by default, behind a crate feature and a setting ([spec 22](spec/22-passwords.md),
+[decision 012](docs/decisions/012-passwords.md)). Not recommended: passkeys stay the default. The application that
+turns it on accepts that a password is the credential of an account without a passkey.
+
+| Case | Result |
+|---|---|
+| Online guessing of one account | 10 tries an hour for an identifier, from all client addresses together without a device token of it, counted before the hash. A device token adds 10 tries an hour for its own pair, so a stolen token gives 10 more, until the password changes. A thief of a session gets 10 more an hour through password proofs, which count for the account apart from the identifier, so that nobody outside can block them. **Not stopped** for a weak password over a long time: 87,600 tries a year. The rule of 15 code points and the application's breached-password check make a guess unlikely |
+| Somebody blocks the password sign-in of one identifier | **Not stopped** for new devices: anyone who knows an identifier can use up its count, an hour at a time, renewed each hour, and then a sign-in with the password from a device without a device token of it is `rate_limited`. Devices that signed in with the password before send their device token (OWASP "device cookies") and count apart, so they are not blocked. Passkeys and email links are not affected. Password proofs of the owner count for the account and are not blocked |
+| A device token outlives its account | A token holds the account and the change time of the password, and counts for its pair only while the lookup finds both. A change of the password, a deletion, a disable and an identifier that another account has now make it count as none |
+| No client address | Every count of passwords needs it. Without `ConnectInfo` or the proxy settings, the routes answer `backend` before any write or hash, the same for every identifier |
+| Credential stuffing: pairs from other sites | 30 tries an hour for a client address. **Not stopped** for an attacker with many addresses and a password that the person reused. The application's check of breached passwords at signup and change is the defence |
+| A thief of a database copy cracks hashes offline | Argon2id with 19 MiB and 2 passes, and a pepper from the master key that is not in the database: without the master key, no guess can be checked. With the master key too, each guess costs one Argon2id. Imported hashes have no pepper until their first sign-in |
+| A thief of the master key and a database copy | Can check guesses offline at the cost of Argon2id. Rotate the master key: each hash moves to the new pepper at its next sign-in. The old key stays a previous key until then |
+| The time of an answer shows which identifiers exist | The same reads, writes, counts and one Argon2id for an unknown identifier, an account without a password, a disabled account, an account with a passkey while "with passkey" is off, and a wrong password. One code, `wrong_credentials`. The dummy hash has the profile and the pepper. A right password does more work, but then the caller knows the account anyway |
+| The time shows which accounts were imported | While the table has imported hashes, every sign-in runs one dummy of each declared set of parameters. **Not stopped** for a row whose parameters match no declared sample: it takes another time. Declare one sample for each set, and count them with `imported_remaining` |
+| The time shows which accounts did not sign in since the costs went up | The operator who raises the memory or the passes declares the old costs (`with_previous_costs`) until `older_costs_remaining` is 0. Every sign-in then runs one dummy of each declared set. **Not stopped** for older costs that are not declared: their rows take another time |
+| Signup shows that an identifier exists | Without email identity, a signup with a taken identifier answers `taken`, as a signup with a passkey does. **Not stopped**: identifiers are then public names. With email identity, only an invite for the address signs up |
+| A phisher with a look-alike page | **Not stopped.** The person types the password there. A passkey stops it. The application accepts this when it turns passwords on |
+| Somebody makes the server hash all the time | A bound of hashes at once (by default the processors, at most 8), and a wait of 5 seconds for a turn, then `rate_limited` with `Retry-After: 5`. Counts before the hash, at signup too: a refused signup and the 31st signup of a client address in an hour cost no hash. Each hash takes 19 MiB: 8 at once take 152 MiB, more with imports and older costs |
+| A very long password or identifier | More than 256 code points, or an identifier of more than 254 bytes, is `invalid_request` before any read and any hash |
+| A thief of a password session | 30 days without use and one year in all; never a fresh login. A sensitive action needs a password proof or another proof of the action. A change of the password ends the other password sessions |
+| A thief of a session and of the password adds a passkey | **Not stopped** for an account without a passkey. The first passkey then ends the owner's password and sessions, unless "with passkey" is on |
+| A proof for one action is used for another, in another session, or twice | Refused: the seal covers the session and the action, and the first use commits a mark |
+| The setting is turned off | Its routes answer `not_found`, and its sessions are refused at once. Connected apps stay until the application ends them |
+| The check of an old password (`legacy`) shows which addresses have an old account | One Argon2 for every request, against the stored hash or a dummy of the shape of the sample, with the same counts. **Not stopped** for an old hash with other parameters than the sample |
+
+## TOTP
+
+Off by default, behind a crate feature and a setting, and only after a password ([spec 23](spec/23-totp.md),
+[decision 013](docs/decisions/013-totp.md)). Passkeys stay the recommendation: TOTP stops a thief who has only the
+password, and adds little against phishing.
+
+| Case | Result |
+|---|---|
+| A phisher relays the password and the code in real time | **Not stopped.** The person types both into the false page, which sends them on within the 90 seconds of the window. A passkey stops it |
+| A phisher keeps a code for later | A code works only in the window of one step either side, and only once: the step of each accepted code becomes the last step, and an older or equal step is refused |
+| Two uses of one code at once | The commit replaces the TOTP row at its version, and a conflict is decided again: one opens a session, the other sees the new last step and gets `wrong_totp` |
+| A thief of the password, without the device | Gets the second-step state, then guesses codes. Each code counts before its check: 3 for a state, 5 an hour for the account, 30 an hour for a client address. With one step either side, each guess is right for 3 of 1,000,000 values: about 1 chance in 8 in a year of guessing without a stop (43,800 tries). When wrong codes use up a state, or fill the count of the account, the owner gets a mail (at most one an hour): somebody knows the password, so change it. A slow guess that sends only 2 codes for each state fills the count of the account and so warns too. **Not stopped** for a thief who also has the mailbox: an emailed proof removes TOTP |
+| Somebody floods the mailbox with warnings | The warning takes a place of one an hour for the account, and only a client with the right password causes it |
+| Somebody fills the code count of an account | Only a client that typed the right password gets a state, so the count of the account fills only for a person who has the password |
+| The second step shows which accounts exist or have TOTP | A wrong password answers as for every account, with the same reads, writes and hash. The second step exists only after a right password, which proves the account exists anyway. A disabled account, a changed password, a removed TOTP and a new enrolment make the state `ceremony_invalid` |
+| A stolen second-step state | It is bound to the key of the client, or for a page to the SHA-256 of a nonce in an `HttpOnly`, `SameSite=Strict` cookie of that browser. It works for 5 minutes, takes 3 codes and is single use. Another client or browser cannot use it: without the cookie it is `ceremony_invalid` |
+| An adapter or an application opens a password session for an account with TOTP | The password flow decides: for an account with a confirmed TOTP its finish gives no proof that opens a session, only a value for the second step. `Auth::new` refuses the setting without the crate feature `totp` |
+| A thief of a database copy | The secrets are encrypted with XChaCha20-Poly1305 under a key from the master key, which is not in the database. The user ID is in the associated data, so a row moved to another account does not decrypt. Without the master key, the copy gives no secret |
+| A thief of the master key and a database copy | Has every secret, and makes codes for any time. Rotate the master key and ask people to enrol again: the rows move to the new key at the next accepted code, but the secrets stay the same |
+| A lost device | The person signs in with an email link and removes TOTP with an emailed proof of `remove_totp`, or recovers the account ([spec 06](spec/06-recovery.md)), which deletes the password and its TOTP. A recovery key is no proof of `remove_totp`. There are no recovery codes |
+| A thief of a session adds or removes TOTP | Both need a confirmation of the action: a passkey use, or a proof of `set_totp` or `remove_totp`. Both send a notice mail and end the other password sessions |
+| An application needs TOTP on admin routes | A session without it has the method `password`, and while `required` is on it is marked `totp_missing`. The extractor `SecondFactor` accepts only a session of `passkey` or `password_totp`, or one with a passkey use since (a step-up), and refuses others with `second_factor_required`. A confirmation of TOTP replaces the caller's password session with a `password_totp` session. **Not stopped** where the application forgets the check: the setting `required` forces nothing |
+| The secret in a log or an answer | The server answers it once, at the start of an enrolment, with `Cache-Control: no-store`. It is zeroized in memory after use |
+
 ## Weakest links, in order
 
-1. Sign-in by email link or with another provider, and sessions of an old login, where an application turns them on.
-2. Recovery by email, where an application enables it.
-3. Device approval by a careless user, above all with the device flow of connected apps, where an application turns it on.
-4. API keys, where an application turns them on.
-5. Session cookies.
-6. The passkey provider's account recovery.
+1. Passwords, where an application turns them on. TOTP after the password raises this link against a thief of the
+   password, but not against phishing.
+2. Sign-in by email link or with another provider, and sessions of an old login, where an application turns them on.
+3. Recovery by email, where an application enables it.
+4. Device approval by a careless user, above all with the device flow of connected apps, where an application turns it on.
+   With `with_machine_proofs()`, the approval of a machine is as weak as link 1 or 2, and the machine outlives the session.
+5. API keys, where an application turns them on. A key of a tenant lives longer than one of a person, and stays when its
+   maker leaves.
+6. Session cookies.
+7. The passkey provider's account recovery.
 
 A change that adds a weaker link than these needs a change to the thesis first.

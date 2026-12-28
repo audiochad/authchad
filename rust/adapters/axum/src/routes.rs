@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use auth_chad_core::encoding::{b64, unb64, unb64_array};
-use auth_chad_core::{Authenticated, Code, Reader as _, SessionId, Store, Tenant, UnixTime, UserId, token_hash};
+use auth_chad_core::{Authenticated, Code, Reader as _, SessionId, Store, Tenant, UnixTime, UserId, owner, token_hash};
 use auth_chad_passkey::{self as passkey, Assertion, CreationOptions, Names, NewCredential, RequestOptions};
 use auth_chad_session::{self as session, Bind, Opened};
 use auth_chad_signup::{self as signup, NewInvite, Permission};
@@ -20,7 +20,7 @@ use crate::extract::{
 };
 use crate::place::{PlaceBy, new_place};
 use crate::tenant::{Here, cookie_for, signup_tenant};
-use crate::{DECISIONS, Hooks, Parts, Refusal, Refused, Service, ViewMode, committed};
+use crate::{CaptchaFor, DECISIONS, Hooks, Parts, Refusal, Refused, Service, ViewMode, committed};
 
 type St<A> = State<Arc<A>>;
 type Result<T> = core::result::Result<T, Refused>;
@@ -52,9 +52,15 @@ pub(crate) fn router<A: Service, T>(auth: Arc<A>) -> Router<T> {
         .route("/view", post(view::<A>).delete(end_view::<A>))
         .route("/events", get(events::<A>));
     let mount = auth.auth().paths.mount.clone();
+    #[cfg(feature = "password")]
+    let routes = {
+        let p = auth.auth();
+        if crate::password::mounted(&p) { crate::password::routes(&p, routes) } else { routes }
+    };
     Router::new()
         .nest(&mount, account_routes(routes))
-        .layer(axum::middleware::from_fn_with_state(Arc::clone(&auth), authenticate::<A>))
+        // Only for a route: a request to an unknown path, such as the routes of a feature that is off, uses up no proof.
+        .route_layer(axum::middleware::from_fn_with_state(Arc::clone(&auth), authenticate::<A>))
         .layer(axum::middleware::from_fn_with_state(Arc::clone(&auth), nonce::<A>))
         .layer(axum::middleware::from_fn_with_state(Arc::clone(&auth), web_cors::<A>))
         .with_state(auth)
@@ -67,7 +73,6 @@ async fn web_cors<A: Service>(
     next: axum::middleware::Next,
 ) -> Response {
     let p = auth.auth();
-    let links = crate::email::links(&p).is_ok();
     let origin = req.headers().get(header::ORIGIN).cloned();
     let allowed = origin.filter(|o| p.web_origins.iter().any(|w| o.as_bytes() == w.as_bytes()));
     let Some(origin) = allowed else { return next.run(req).await };
@@ -80,14 +85,15 @@ async fn web_cors<A: Service>(
     headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
     headers.append(header::VARY, HeaderValue::from_static("origin"));
     headers.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, POST, PUT, PATCH, DELETE"));
-    headers.insert(
-        header::ACCESS_CONTROL_ALLOW_HEADERS,
-        HeaderValue::from_static(if links {
-            "authorization, content-type, dpop, email-proof, if-match"
-        } else {
-            "authorization, content-type, dpop, if-match"
-        }),
-    );
+    let names = [
+        ("authorization, content-type, dpop, if-match", true),
+        ("email-proof", crate::email::links(&p).is_ok()),
+        ("password-proof", p.config.passwords().is_some()),
+        ("external-proof", !p.external.is_empty()),
+    ];
+    for (name, _) in names.into_iter().filter(|(_, on)| *on) {
+        headers.append(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static(name));
+    }
     headers.insert(
         header::ACCESS_CONTROL_EXPOSE_HEADERS,
         HeaderValue::from_static("dpop-nonce, www-authenticate, retry-after"),
@@ -99,7 +105,7 @@ async fn web_cors<A: Service>(
 fn account_routes<A: Service>(router: Router<Arc<A>>) -> Router<Arc<A>> {
     let router = crate::recover::routes(crate::oauth::account_routes(router));
     crate::account::routes(crate::email::routes(crate::tenant::routes(crate::external::routes(
-        crate::api_key::routes(router),
+        crate::api_key::routes(crate::tenant_key::routes(router)),
     ))))
 }
 
@@ -146,6 +152,9 @@ pub(crate) struct SessionBody {
     /// After a sign-in by email link that should link a login at another provider: `linked`, or the code of the refusal.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) link: Option<&'static str>,
+    /// After a sign-in with a password, for a client with a key: the device token that it sends with its next sign-ins.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) device_token: Option<String>,
 }
 
 fn set_cookie(secure: bool, value: &str, max_age: u64) -> Option<HeaderValue> {
@@ -182,10 +191,36 @@ pub(crate) fn opened_with<A: Service>(
     envelope: Option<Envelope>,
     link: Option<&'static str>,
 ) -> Response {
+    respond(p, user, opened, bind, envelope, link, None)
+}
+
+/// [`opened`] after a sign-in with a password: with the device token in a cookie of the auth path for a page, else in the
+/// body.
+#[cfg(feature = "password")]
+pub(crate) fn opened_device<A: Service>(
+    p: &Parts<'_, A>,
+    user: UserId,
+    opened: Opened,
+    bind: Bind,
+    device: &str,
+) -> Response {
+    respond(p, user, opened, bind, None, None, Some(device))
+}
+
+fn respond<A: Service>(
+    p: &Parts<'_, A>,
+    user: UserId,
+    opened: Opened,
+    bind: Bind,
+    envelope: Option<Envelope>,
+    link: Option<&'static str>,
+    device: Option<&str>,
+) -> Response {
     let cookie = match bind {
         Bind::Cookie => set_cookie(p.secure, &opened.token, opened.expires_in),
         Bind::Key { .. } => None,
     };
+    let by_cookie = cookie.is_some();
     let body = SessionBody {
         user,
         session: opened.session,
@@ -193,10 +228,15 @@ pub(crate) fn opened_with<A: Service>(
         expires_in: opened.expires_in,
         envelope,
         link,
+        device_token: device.filter(|_| !by_cookie).map(Into::into),
     };
     let mut res = Json(body).into_response();
+    #[cfg(feature = "password")]
+    if let Some(value) = device.filter(|_| by_cookie).and_then(|d| crate::password::device_cookie(p, d)) {
+        res.headers_mut().append(header::SET_COOKIE, value);
+    }
     if let Some(value) = cookie {
-        res.headers_mut().insert(header::SET_COOKIE, value);
+        res.headers_mut().append(header::SET_COOKIE, value);
         // A new login is nobody's view.
         if let Some(value) = named_cookie(view_cookie_name(p.secure), p.secure, "", 0, "Strict") {
             res.headers_mut().append(header::SET_COOKIE, value);
@@ -224,6 +264,9 @@ struct SignupStart {
     /// The name of the tenant whose invite this is. The new user becomes its member.
     #[serde(default)]
     tenant: Option<String>,
+    /// For [`Hooks::captcha`].
+    #[serde(default)]
+    captcha: Option<String>,
 }
 
 async fn signup_start<A: Service>(
@@ -233,6 +276,7 @@ async fn signup_start<A: Service>(
     Json(body): Json<SignupStart>,
 ) -> Result<Json<SignupOptions>> {
     let p = auth.auth();
+    p.captcha(CaptchaFor::Signup, body.captcha.as_deref(), ip.as_deref(), &headers).await?;
     // Creating the user uses the identity up: it can belong to one user only.
     let who = if body.external { Some(crate::external::checked(&p, &headers, &["signup"])?.0) } else { None };
     let permission = match (&who, body.invite.as_deref()) {
@@ -365,6 +409,9 @@ struct Me {
     /// Someone views as this user. Show it on every page.
     #[serde(skip_serializing_if = "Option::is_none")]
     view: Option<ViewBody>,
+    /// A password session of an account without TOTP, while TOTP is required (spec 23).
+    #[serde(skip_serializing_if = "core::ops::Not::not")]
+    totp_missing: bool,
 }
 
 #[derive(Serialize)]
@@ -383,6 +430,7 @@ async fn me<A: Service>(who: FirstParty, State(_): St<A>) -> Result<Json<Me>> {
         proved_at: w.proved_at(),
         method: w.method(),
         view,
+        totp_missing: w.totp_missing(),
     }))
 }
 
@@ -410,6 +458,7 @@ async fn renew<A: Service>(State(auth): St<A>, req: axum::extract::Request) -> R
         expires_in: opened.expires_in,
         envelope: None,
         link: None,
+        device_token: None,
     }))
 }
 
@@ -460,6 +509,7 @@ async fn view<A: Service>(
         expires_in: done.out.expires_in,
         envelope: None,
         link: None,
+        device_token: None,
     };
     let mut res = Json(body).into_response();
     if let Some(value) = cookie {
@@ -668,6 +718,7 @@ async fn add_start<A: Service>(
         }
         Confirmation::Email(proof) => signup::first_passkey_start(&ctx, p.store, &mut draws, &proof, names).await?,
         Confirmation::Provider(proof) => signup::first_passkey_start(&ctx, p.store, &mut draws, &proof, names).await?,
+        Confirmation::Password(proof) => signup::first_passkey_start(&ctx, p.store, &mut draws, &proof, names).await?,
     };
     let recovery_key = signup::needs_recovery_key(&ctx, p.store, user).await?;
     let namespace = p.config.namespace.as_ref().into();
@@ -690,13 +741,18 @@ struct AddFinish {
 
 /// Can an account be without a passkey?
 fn without_passkey<A: Service>(p: &Parts<'_, A>) -> Result<()> {
-    let providers = !p.config.provider_sign_in.is_empty();
-    if providers || crate::email::links(p).is_ok() { Ok(()) } else { Err(Refused(Code::NotFound)) }
+    let others = !p.config.provider_sign_in.is_empty() || p.config.passwords().is_some();
+    if others || crate::email::links(p).is_ok() { Ok(()) } else { Err(Refused(Code::NotFound)) }
 }
 
 /// The first passkey of an account: the ceremony carries the permission of the proof. The answer is a new session, as after
 /// a signup.
-async fn add_first<A: Service>(p: &Parts<'_, A>, seen: &Seen, who: &Authenticated, b: &AddFinish) -> Result<Response> {
+async fn add_first<A: Service>(
+    p: &Parts<'_, A>,
+    seen: &Seen,
+    who: &Authenticated,
+    b: &AddFinish,
+) -> core::result::Result<Response, Refusal> {
     without_passkey(p)?;
     let mldsa = b.recovery_verifier_mldsa.as_deref();
     let verifier = b.recovery_verifier.map(|ed25519| crate::recover::verifier(ed25519, mldsa)).transpose()?;
@@ -707,7 +763,8 @@ async fn add_first<A: Service>(p: &Parts<'_, A>, seen: &Seen, who: &Authenticate
     let done =
         signup::first_passkey_finish(&ctx, p.store, &mut draws, who, &b.ceremony, &b.credential, verifier, notify)
             .await?;
-    p.store.commit(done.writes).await?;
+    let revoked = owner::revoked_devices(&done.writes)?;
+    p.hooks.commit_first_passkey(p.store, user, &revoked, done.writes).await?;
     Ok(opened(p, user, done.out.session, done.out.bind, None))
 }
 
@@ -717,7 +774,7 @@ async fn add_finish<A: Service>(
     fresh: core::result::Result<FreshLogin<SENSITIVE>, Refused>,
     State(auth): St<A>,
     Json(b): Json<AddFinish>,
-) -> Result<Response> {
+) -> core::result::Result<Response, Refusal> {
     let p = auth.auth();
     e2ee::expect(p.e2ee, b.envelope.as_ref())?;
     let fresh = match fresh {
@@ -726,7 +783,7 @@ async fn add_finish<A: Service>(
         Err(Refused(Code::StepUp)) if who.0.proved_at().is_none() && without_passkey(&p).is_ok() => {
             return add_first(&p, &seen, &who.0, &b).await;
         }
-        Err(e) => return Err(e),
+        Err(e) => return Err(e.into()),
     };
     let ctx = seen.ctx(&p, Tenant::ROOT);
     let user = fresh.0.user();

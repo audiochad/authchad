@@ -1,8 +1,10 @@
 # Sign in with Apple or Google
 
-Turn this on when people should sign in with another provider and without a passkey. The provider is then the credential of
-these accounts. Read [decision 008](../decisions/008-provider-sign-in.md) first. It does not work with end-to-end
-encryption. For a company login in addition to a passkey, see [external login](external-login.md).
+Choose this option if a successful sign-in at Apple or Google should open a linked account. You’re trusting the provider to identify the user. Read [the tradeoffs](../decisions/008-provider-sign-in.md) before enabling it.
+
+For example, Alice already linked her Google identity to her account. When she returns, Google can confirm that identity and your app can open the linked account.
+
+This method is incompatible with end-to-end encryption. If you want a company login followed by a passkey check, [verify a provider claim](external-login.md).
 
 ```rust
 use std::sync::Arc;
@@ -81,6 +83,8 @@ fn http(google_secret: &str, team_id: &str, key_id: &str, p8: &str) -> Option<Pr
 }
 ```
 
+The provider configuration handles the exchange with Google. The sign-in hook lets you save your own changes alongside the account changes.
+
 It needs the features `axum` and `oidc-http`. `ProviderHttp` has a limit of 5 seconds and 64 KiB for each request, and
 follows no redirect. You can write the three hooks with your own HTTP client instead. Run `auth_chad::axum::work` as always:
 it also sends the revocations.
@@ -134,7 +138,8 @@ if (purpose === "sign_in") {
 can have a way in. In a shared browser, a login that waits can be of somebody else. A logout clears it. A link that a logged-in
 person starts with `external("google", "link")` works only in that session: use `stepUp()` before it, not a new login.
 
-The session cookie must be set on this origin: a page on another origin (`with_web_origins`) cannot use this flow.
+The session cookie must be set on this origin: a page on another origin (`with_web_origins`) cannot use this flow. It uses a
+[redirect with a key](#a-page-on-another-origin).
 
 | Answer | Meaning |
 |---|---|
@@ -220,6 +225,49 @@ The [Rust client](client.md) has `sign_in_by_email_to_link` and `sign_in_with_co
 All three requests have the same key. The [Rust client](client.md) has `provider_nonce`, `provider_token` and
 `sign_in_with_provider`. **Drop Apple's authorization code at a sign-in.** The server needs one only for a deletion.
 
+## A page on another origin
+
+A page on another origin has a key and no cookie, so it signs in as a native app does, with a redirect in the same tab. The
+provider answers with the ID token in the address of your page.
+
+```ts
+import { AuthClient, indexedDbStore } from "@auth-chad/client";
+
+const auth = new AuthClient({ baseUrl: "https://api.example.com", store: indexedDbStore() });
+
+// from a click
+const { redirect } = await auth.providerRedirect("google", "sign_in", {
+  endpoint: "https://accounts.google.com/o/oauth2/v2/auth",
+  clientId: "<client ID of this page>",
+  redirectUri: "https://app.example.com/welcome",
+  params: { prompt: "select_account" },
+});
+location.assign(redirect);
+
+// on /welcome, before your router reads the address
+const back = await auth.providerReturn();   // null without an answer of a provider
+if (back?.purpose === "sign_in") await auth.signInWithProvider({ identity: back.identity });
+```
+
+`providerRedirect` keeps the key in the store, because the server ties the login to it. `providerReturn` takes the token out
+of the address, checks that this browser started the login, and lets the server check the token. The new session has the same key.
+
+- **At the provider,** make a client of the type "Web application" for this page, with `redirectUri` as its redirect URI. Put
+  its ID into `native_client_ids`, not into `client_id`.
+- **The store must outlive the page.** Without `store`, the call fails with `unsupported`.
+- **`ceremony_invalid`:** another browser or an older page started the login. Show the button again. `access_denied`: the
+  person cancelled.
+- **Load no script of others on `/welcome`,** and send no page address to analytics before `providerReturn` ran.
+- The purposes `link` and `confirm` work too, in a session: use `back.identity` in `linkExternal`, or as the proof
+  `{ external: back.identity }`. The library drops an authorization code, so this way revokes no permission at the provider.
+- One redirect waits at a time. A second tab that starts one ends the first.
+
+The tests use a fake provider. Before you ship, try each real one: it must answer `response_type=id_token` in the fragment.
+Google lists this response type, but advises against OAuth's implicit flow for access tokens, which this never asks for.
+Apple's published configuration lists only `code`, so do not expect this to work there. The cookie flow above works with Apple.
+
+`js/examples/minimal/redirect.html` is a whole page.
+
 ## Addresses
 
 - Never look up an account by the address, and never use it as the proof of one.
@@ -245,8 +293,9 @@ await deleteAccount({ confirm: "delete", proof: { external: true } });
 ```
 
 Adding the first passkey (`add_passkey`), linking (`link_identity`) and unlinking (`unlink_identity`) work in the same way.
-`ProviderSignIn::approve_access` lets the new login approve a new API key and a consent with write scopes. Changing the address
-and approving a device still need a passkey.
+`ProviderSignIn::approve_access` lets the new login approve a new API key and a consent with write scopes. With
+`Config::with_machine_proofs()` it also approves a [machine](devices.md#people-without-a-passkey). Changing the address and
+approving a user device still need a passkey.
 
 ## The first passkey unlinks other providers
 
