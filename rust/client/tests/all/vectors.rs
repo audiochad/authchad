@@ -156,11 +156,16 @@ fn check_mldsa44(v: &Value) {
 /// is not ASCII, and scopes above U+FFFF, whose UTF-16 order is not their UTF-8 order.
 fn actions() -> Value {
     use auth_chad_core::proof::{
-        api_key_action, consent_action, device_consent_action, machine_action, tenant_key_action,
+        api_key_action, consent_action, device_consent_action, machine_action, owner_key_action, renew_key_action,
+        rotate_key_action, tenant_key_action,
     };
     let key = |name: &str, scopes: &[&str], lifetime| json!({ "name": name, "scopes": scopes, "lifetime": lifetime, "action": api_key_action(name, scopes, lifetime) });
     let tenant = auth_chad_core::Tenant(seq(0x10));
     let of_tenant = |name: &str, scopes: &[&str], lifetime| json!({ "tenant": tenant, "name": name, "scopes": scopes, "lifetime": lifetime, "action": tenant_key_action(tenant, name, scopes, lifetime) });
+    let owner = auth_chad_core::OwnerId::parse("acct_1").unwrap();
+    let of_owner = |label: &str, name: &str, scopes: &[&str], lifetime| json!({ "owner": owner, "label": label, "name": name, "scopes": scopes, "lifetime": lifetime, "action": owner_key_action(owner, label, name, scopes, lifetime) });
+    let id = auth_chad_core::KeyId(seq(0x30));
+    let rotation = |s| json!({ "id": id, "overlap": s, "action": rotate_key_action(id, s) });
     let device = |code: &str, scopes: &[&str]| json!({ "user_code": code, "scopes": scopes, "action": device_consent_action(code, scopes) });
     let machine = |code: &str, print: &str| json!({ "user_code": code, "fingerprint": print, "action": machine_action(code, print) });
     json!({
@@ -179,6 +184,12 @@ fn actions() -> Value {
             of_tenant(" deploy ", &["write", "read", "read"], 86400),
             of_tenant("d\u{e9}ploy", &["\u{1f600}", "\u{ff61}"], 31_622_400),
         ],
+        "owner_key": [
+            of_owner("live", " deploy ", &["write", "read", "read"], 86400),
+            of_owner("test", "d\u{e9}ploy", &["\u{1f600}", "\u{ff61}"], 31_622_400),
+        ],
+        "rotate_key": [rotation(0), rotation(86400)],
+        "renew_key": [{ "id": id, "lifetime": 86400, "action": renew_key_action(id, 86400) }],
         "consent": [{ "request": "r1", "scopes": ["write", "read"], "action": consent_action("r1", &["write", "read"]) }],
         "device_consent": [
             device("BCDFGHJK", &["read", "write"]),

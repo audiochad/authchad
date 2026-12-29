@@ -4,10 +4,10 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use auth_chad_core::row::{Kind, Table};
+use auth_chad_core::row::{Field as _, Kind, Table};
 use auth_chad_core::schema::{Dialect, Feature, VERSION};
 use auth_chad_core::sql::{Sql, parameters};
-use auth_chad_core::store::{Query, RawRow};
+use auth_chad_core::store::{Between, Query, RawRow};
 use auth_chad_core::{CommitError, Prefix, Reader, Store, StoreError, UnixTime, Value, Write, Writes};
 use tokio::sync::{Mutex, MutexGuard};
 use tokio_postgres::error::SqlState;
@@ -114,6 +114,12 @@ pub async fn find(client: &impl GenericClient, sql: &Sql, query: &Query) -> Resu
     rows.iter().map(|r| raw(query.table, r)).collect::<Result<_, _>>().map_err(|_| StoreError)
 }
 
+pub async fn between(client: &impl GenericClient, sql: &Sql, range: &Between) -> Result<Vec<RawRow>, StoreError> {
+    let params = kinds([range.after.store(), range.until.store()].into(), core::iter::empty());
+    let rows = client.query(sql.between(range).as_str(), &refs(&params)).await.map_err(|_| StoreError)?;
+    rows.iter().map(|r| raw(range.table, r)).collect::<Result<_, _>>().map_err(|_| StoreError)
+}
+
 /// Applies writes in the caller's transaction. On an error, the caller rolls back.
 pub async fn apply(tx: &Transaction<'_>, sql: &Sql, writes: Writes) -> Result<(), CommitError> {
     for write in writes {
@@ -167,8 +173,8 @@ async fn version(client: &impl GenericClient, sql: &Sql) -> Result<Option<i64>, 
     }
 }
 
-/// Creates the tables, or adds the tables of newer versions, and adds the tables of `features` that are missing. Never
-/// removes a feature. Several servers can run it at once.
+/// Creates the tables, or adds the tables of newer versions and the newer level of each feature that the database has, and
+/// adds the tables of `features` that are missing. Never removes a feature. Several servers can run it at once.
 pub async fn migrate(client: &mut Client, sql: &Sql, features: &[Feature]) -> Result<(), OpenError> {
     client.execute("SELECT pg_advisory_lock($1)", &[&MIGRATION_LOCK]).await?;
     let result = migrate_locked(client, sql, features).await;
@@ -177,7 +183,7 @@ pub async fn migrate(client: &mut Client, sql: &Sql, features: &[Feature]) -> Re
 }
 
 async fn migrate_locked(client: &mut Client, sql: &Sql, features: &[Feature]) -> Result<(), OpenError> {
-    let mut text = match version(client, sql).await? {
+    let text = match version(client, sql).await? {
         None => sql.create(features),
         Some(v) if v == i64::from(VERSION) => String::new(),
         Some(v) => sql.upgrade(v).ok_or(OpenError::Version(v))?,
@@ -186,8 +192,9 @@ async fn migrate_locked(client: &mut Client, sql: &Sql, features: &[Feature]) ->
     if !text.is_empty() {
         tx.batch_execute(&text).await?;
     }
-    let have: Vec<String> = tx.query(sql.features().as_str(), &[]).await?.iter().map(|r| r.get(0)).collect();
-    text = features.iter().filter(|f| !have.iter().any(|h| h == f.name())).map(|f| sql.add_feature(*f)).collect();
+    let have = tx.query(sql.features().as_str(), &[]).await?;
+    let have: Vec<(String, i64)> = have.iter().map(|r| (r.get(0), r.get(1))).collect();
+    let text = sql.migrate_features(&have, features).concat();
     if !text.is_empty() {
         tx.batch_execute(&text).await?;
     }
@@ -268,6 +275,11 @@ impl Reader for PostgresStore {
     async fn find_raw(&self, query: &Query) -> Result<Vec<RawRow>, StoreError> {
         let client = self.client().await?;
         find(&*client, &self.inner.sql, query).await
+    }
+
+    async fn between_raw(&self, range: &Between) -> Result<Vec<RawRow>, StoreError> {
+        let client = self.client().await?;
+        between(&*client, &self.inner.sql, range).await
     }
 }
 

@@ -1,5 +1,5 @@
 CREATE TABLE "auth_meta" ("version" INTEGER NOT NULL);
-INSERT INTO "auth_meta" VALUES (10);
+INSERT INTO "auth_meta" VALUES (11);
 
 CREATE TABLE "auth_users" (
     "id" BLOB NOT NULL,
@@ -94,10 +94,11 @@ CREATE TABLE "auth_api_keys" (
     "expires" INTEGER NOT NULL,
     "last_used" INTEGER,
     "last_ip" TEXT,
+    "replaced" INTEGER,
     "version" INTEGER NOT NULL,
     PRIMARY KEY ("hash")
 ) STRICT, WITHOUT ROWID;
-CREATE UNIQUE INDEX "auth_api_keys_id" ON "auth_api_keys" ("id");
+CREATE INDEX "auth_api_keys_id" ON "auth_api_keys" ("id");
 CREATE INDEX "auth_api_keys_user" ON "auth_api_keys" ("user");
 CREATE INDEX "auth_api_keys_expires" ON "auth_api_keys" ("expires");
 

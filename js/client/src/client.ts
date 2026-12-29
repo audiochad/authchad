@@ -228,6 +228,27 @@ export function tenantKeyAction(tenant: string, ask: { name: string; scopes: str
   return actionFor("tenant_key", [tenant, ask.name.replace(ASCII_EDGES, ""), sortedScopes(ask.scopes), String(ask.days * 86400)]);
 }
 
+/** The action that a person without a passkey confirms for a new API key of an owner. `owner` is the application's own ID
+ * of the account. */
+export function ownerKeyAction(owner: string, ask: { label: string; name: string; scopes: string[]; days: number }): Promise<string> {
+  const { label, name, scopes, days } = ask;
+  return actionFor("owner_key", [owner, label, name.replace(ASCII_EDGES, ""), sortedScopes(scopes), String(days * 86400)]);
+}
+
+/** The action that a person without a passkey confirms for a new secret of an API key of any kind. `overlapSeconds` is the
+ * time that the older secrets still work: {@link overlapSeconds} of the days. */
+export function rotateKeyAction(id: string, overlapSeconds: number): Promise<string> {
+  return actionFor("rotate_key", [id, String(overlapSeconds)]);
+}
+
+/** The action that a person without a passkey confirms for a new end of an API key of any kind, in `days` from now. */
+export function renewKeyAction(id: string, days: number): Promise<string> {
+  return actionFor("renew_key", [id, String(days * 86400)]);
+}
+
+/** Days as whole seconds, as the client sends the overlap of a rotation. A part of a day is fine: `1 / 24` is an hour. */
+export const overlapSeconds = (overlapDays: number): number => Math.round(overlapDays * 86400);
+
 /** The action that a person without a passkey confirms for a consent with write scopes: `request` is the ID of the consent
  * page. `scopes` are the ones that the person grants. */
 export function consentAction(request: string, scopes: string[]): Promise<string> {
@@ -250,6 +271,18 @@ function canonicalCode(userCode: string): string {
  * {@link AuthClient.waitingDevice}, which the person compared. The code can have any spelling. */
 export async function machineAction(userCode: string, fingerprint: string): Promise<string> {
   return actionFor("approve_machine", [canonicalCode(userCode), fingerprint]);
+}
+
+/** Whose API key a confirmation names: of the tenant with this name, or of the owner with this ID. Neither: of the person. */
+export type KeyOf = { tenant?: string; owner?: undefined } | { owner?: string; tenant?: undefined };
+
+/** The new secret of an API key, once. The ID and the end of the key stay. `overlap_until`: the end of the older secrets, in
+ * Unix seconds, or `null` when they ended at once. */
+export interface RotatedKey {
+  id: string;
+  secret: string;
+  expires: number;
+  overlap_until: number | null;
 }
 
 /** The headers that carry a proof, for {@link AuthClient.fetch} to the application's own route. */
@@ -1013,6 +1046,27 @@ export class AuthClient {
     return this.call("POST", "/confirm/email", { tenant_key: { tenant, name: ask.name, scopes: ask.scopes, lifetime: ask.days * 86400 } });
   }
 
+  /** {@link confirmByEmail} for a new API key of the owner with this ID. Send the code to {@link newOwnerKey}. */
+  confirmOwnerKey(owner: string, ask: { label: string; name: string; scopes: string[]; days: number }): Promise<CodeSent> {
+    const { label, name, scopes, days } = ask;
+    return this.call("POST", "/confirm/email", { owner_key: { owner, label, name, scopes, lifetime: days * 86400 } });
+  }
+
+  /** {@link confirmByEmail} for a new secret of an API key: the mail names the key and its scopes. `tenant` is the name of the
+   * tenant and `owner` the ID of the owner that has the key; without both, it is a key of this person. Send the code to
+   * {@link rotateApiKey}, {@link rotateTenantKey} or {@link rotateOwnerKey} with the same overlap. */
+  confirmKeyRotation(ask: { id: string; overlapDays: number } & KeyOf): Promise<CodeSent> {
+    const { id, overlapDays, tenant, owner } = ask;
+    return this.call("POST", "/confirm/email", { rotate_key: { id, overlap: overlapSeconds(overlapDays), tenant, owner } });
+  }
+
+  /** {@link confirmKeyRotation} for a new end of an API key. Send the code to {@link renewApiKey}, {@link renewTenantKey} or
+   * {@link renewOwnerKey} with the same days. */
+  confirmKeyRenewal(ask: { id: string; days: number } & KeyOf): Promise<CodeSent> {
+    const { id, days, tenant, owner } = ask;
+    return this.call("POST", "/confirm/email", { renew_key: { id, lifetime: days * 86400, tenant, owner } });
+  }
+
   /** {@link confirmByEmail} for a consent with write scopes: the mail names the app and the granted `scopes`. Give the
    * `request` of the consent page, or the `userCode` of the device page. */
   confirmConsent(ask: { request?: string; userCode?: string; scopes: string[] }): Promise<CodeSent> {
@@ -1328,6 +1382,29 @@ export class AuthClient {
     await this.call("DELETE", `/keys/${encodeURIComponent(id)}`);
   }
 
+  /** Gives an API key a new secret, once in the answer. The key keeps its ID, name, scopes and end. The older secrets work
+   * for `overlapDays` more, at most 30; 0 ends them now, for a secret that leaked. Needs a fresh login, or the `proof` of
+   * {@link rotateKeyAction} with the same overlap, if the application accepts it. */
+  rotateApiKey(id: string, ask: { overlapDays: number }, proof?: ActionProof): Promise<RotatedKey> {
+    return this.#rotateKey("", id, ask, proof);
+  }
+
+  /** Gives an API key a new end, in `days` from now, with the limit of a new key. The secret stays. Needs a fresh login, or
+   * the `proof` of {@link renewKeyAction} with the same days, if the application accepts it. */
+  renewApiKey(id: string, ask: { days: number }, proof?: ActionProof): Promise<{ id: string; expires: number }> {
+    return this.#renewKey("", id, ask, proof);
+  }
+
+  /** `of` is the path of whoever has the key: empty for this person. */
+  #rotateKey(of: string, id: string, ask: { overlapDays: number }, proof?: ActionProof): Promise<RotatedKey> {
+    const body = { overlap: overlapSeconds(ask.overlapDays) };
+    return this.call("POST", `${of}/keys/${encodeURIComponent(id)}/rotate`, body, proofHeaders(proof));
+  }
+
+  #renewKey(of: string, id: string, ask: { days: number }, proof?: ActionProof): Promise<{ id: string; expires: number }> {
+    return this.call("POST", `${of}/keys/${encodeURIComponent(id)}/renew`, { lifetime: ask.days * 86400 }, proofHeaders(proof));
+  }
+
   /** The API keys of the tenant with this name, if the application has them and lets this person manage them. */
   tenantKeys(tenant: string): Promise<Json[]> {
     return this.call("GET", `/tenants/${encodeURIComponent(tenant)}/keys`);
@@ -1342,6 +1419,44 @@ export class AuthClient {
 
   async endTenantKey(tenant: string, id: string): Promise<void> {
     await this.call("DELETE", `/tenants/${encodeURIComponent(tenant)}/keys/${encodeURIComponent(id)}`);
+  }
+
+  /** {@link rotateApiKey} for a key of the tenant with this name. */
+  rotateTenantKey(tenant: string, id: string, ask: { overlapDays: number }, proof?: ActionProof): Promise<RotatedKey> {
+    return this.#rotateKey(`/tenants/${encodeURIComponent(tenant)}`, id, ask, proof);
+  }
+
+  /** {@link renewApiKey} for a key of the tenant with this name. */
+  renewTenantKey(tenant: string, id: string, ask: { days: number }, proof?: ActionProof): Promise<{ id: string; expires: number }> {
+    return this.#renewKey(`/tenants/${encodeURIComponent(tenant)}`, id, ask, proof);
+  }
+
+  /** The API keys of an owner, by the application's own ID of the account, if the application has them and lets this person
+   * manage them. */
+  ownerKeys(owner: string): Promise<Json[]> {
+    return this.call("GET", `/owners/${encodeURIComponent(owner)}/keys`);
+  }
+
+  /** Creates an API key of an owner: it acts as the owner, not as this person. `label` is one that the application offers, for
+   * example `live` or `test`. Its secret is in the answer once. Needs a fresh login, or the `proof` of {@link ownerKeyAction}
+   * with the same details, if the application accepts it. */
+  newOwnerKey(owner: string, ask: { label: string; name: string; scopes: string[]; days: number }, proof?: ActionProof): Promise<Json> {
+    const body = { label: ask.label, name: ask.name, scopes: ask.scopes, lifetime: ask.days * 86400 };
+    return this.call("POST", `/owners/${encodeURIComponent(owner)}/keys`, body, proofHeaders(proof));
+  }
+
+  async endOwnerKey(owner: string, id: string): Promise<void> {
+    await this.call("DELETE", `/owners/${encodeURIComponent(owner)}/keys/${encodeURIComponent(id)}`);
+  }
+
+  /** {@link rotateApiKey} for a key of an owner. */
+  rotateOwnerKey(owner: string, id: string, ask: { overlapDays: number }, proof?: ActionProof): Promise<RotatedKey> {
+    return this.#rotateKey(`/owners/${encodeURIComponent(owner)}`, id, ask, proof);
+  }
+
+  /** {@link renewApiKey} for a key of an owner. */
+  renewOwnerKey(owner: string, id: string, ask: { days: number }, proof?: ActionProof): Promise<{ id: string; expires: number }> {
+    return this.#renewKey(`/owners/${encodeURIComponent(owner)}`, id, ask, proof);
   }
 
   /** Sees the application as another user, for support, with `cookie`: the server sets a view cookie beside the

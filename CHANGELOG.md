@@ -5,10 +5,72 @@ version (0.x) may change the API. The spec has its own draft number and profile 
 a git tag `vX.Y.Z`. Depend on a tag:
 
 ```toml
-auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.17.0", features = ["axum", "sqlite"] }
+auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.18.0", features = ["axum", "sqlite"] }
 ```
 
 ## Unreleased
+
+## 0.18.0 (2026-12-29)
+
+A breaking minor release before 1.0, **with a migration**: the core goes to schema version 11, and the feature `tenant_keys` to
+level 2 ([steps](docs/recipes/start.md#upgrading-to-schema-version-11)). **Each API key now has a limit of 120 calls in a
+minute.** The rest is off until an application turns it on, except that a person can rotate and renew the keys that they may make.
+
+- **Migration.** `api_keys` and `tenant_api_keys` get the optional column `replaced`, and their index on `id` is no longer
+  unique. Nobody has to make a new key. `migrate` of SQLite and PostgreSQL, `SqliteStore::create` and `sea_orm::upgrade` do both,
+  and now bring every feature that the database has to its newest level, also one that is not in the list. By hand:
+  `auth-chad schema sqlite|postgres --from 10`, and with API keys of tenants
+  `auth-chad feature sqlite|postgres tenant_keys --from 1`. **`check_tables` now refuses an older level of a feature, and
+  not only missing tables.**
+- **A limit of calls for each API key**, on by default for the keys of people, tenants and owners
+  ([spec 13](spec/13-api-keys.md#rate-limit), [recipe](docs/recipes/api-keys.md#limit-the-calls-of-a-key)). One call over it is
+  `rate_limited` (429) with `Retry-After`.
+  - **To change it:** `Auth::with_key_rates(KeyRates { person, tenant, owner })`, or the hook `Hooks::key_rate` for one key, owner,
+    label or scope. **To turn it off:** `with_key_rates(KeyRates::all(None))`, which is the behaviour of 0.17.0.
+  - Each server process counts in its own memory: `n` processes allow up to `n` times the number.
+- **API keys of the application's own accounts** ([spec 13](spec/13-api-keys.md#keys-of-an-owner),
+  [recipe](docs/recipes/api-keys.md#keys-of-your-own-accounts), [decision 016](docs/decisions/016-owner-keys-and-rotation.md)),
+  off by default: `Auth::with_owner_keys(OwnerKeys::new(&[("live", "shop_live_"), ("test", "shop_test_")], &scopes)?)`, with the
+  table feature `owner_keys`. An owner is an ID of yours (`OwnerId`), and needs no tenant. Each label has a prefix of its own. A
+  key lives at most 366 days.
+  - `Hooks::may_manage_owner_keys` says who may: nobody by default. `Hooks::commit_owner_key` commits each new key. The extractor
+    `OwnerKey` has the owner, the key's ID, the label and the maker.
+  - **When you close an account, commit `api_key::owner::end_all`:** the library does not know the account.
+  - `api_key::owner::add` adds a key by its hash, from server code, without an approval.
+  - Routes: `GET` and `POST owners/{owner}/keys`, `DELETE owners/{owner}/keys/{id}`.
+- **A key of any kind can get a new secret and a new end** ([spec 13](spec/13-api-keys.md#rotation),
+  [recipe](docs/recipes/api-keys.md#rotate-and-renew)). Its ID stays. `POST …/keys/{id}/rotate` takes the seconds that the older
+  secrets still work, 0 to 30 days. `POST …/keys/{id}/renew` takes the new lifetime, with the limit of a new key and without a
+  limit on the count. Both need the approval of a new key, ask its hook with the scopes of the key, and commit with
+  `Hooks::commit_key_change`.
+  - **What a stolen session can now do:** where it can make a key, it can also read a new secret of a key that is there, and make
+    that key last longer. See [THREATS](THREATS.md#attackers).
+  - `ApiKeys::with_rotation(scope)` and `OwnerKeys::with_rotation(scope)`, off by default, let a key with that scope rotate the
+    other keys of its owner at `POST keys/rotate`. Whoever has such a key can use every other key of that owner. A secret
+    that a rotation replaced rotates no key.
+  - The lists have one entry for each key, with `older` for the replaced secrets that still work.
+  - `api_key::ending`, `tenant::ending` and `owner::ending` read the keys that end soon.
+- **After a restore, the keys of owners can stay**, for a copy of a moment ago ([recipe](docs/recipes/directory.md)):
+  `keep_owner_keys:true` of the Loco task, and `auth-chad after-restore` without `owner_keys` in `--with`. The default of the task
+  ends them.
+- **What breaks in Rust code:**
+  - `Subject` has the new case `Owner`, and `recovery::About` the new cases `OwnerKey`, `RotateKey` and `RenewKey`: a `match`
+    without `_` needs them. **Your mailer must send the text of the three new cases if you use `approve_access`.**
+  - `Reader` has the new required method `between_raw`: a store of your own needs it.
+  - `auth_chad_sea_orm::after_restore` takes `Restore { dry_run, keep_owner_keys }` in place of `dry_run`, and answers `Restored`
+    with `ended` and `kept`. `auth_chad_loco::tasks::restore_text` takes `Restored`.
+  - `Limits` has the new fields `owner_key` and `key_overlap`, and `rows::ApiKey` and `rows::TenantKey` the new field `replaced`.
+  - `find_by::<ApiKey>("id", …)` and the same for `TenantKey` can answer more than one row: the current secret has `replaced: None`.
+- New in the core: `store::Between`, `Reader::between`, `store::outdated` beside `store::missing`, `Sql::migrate_features`,
+  `Sql::upgrade_feature`, `Authenticated::key_note`, `Authenticated::old_secret`, `proof::owner_key_action`, `proof::rotate_key_action`,
+  `proof::renew_key_action`.
+- TypeScript, and the bundled script with the same names: `ownerKeys`, `newOwnerKey`, `endOwnerKey`, `rotateApiKey`, `renewApiKey` and the same for keys of tenants and
+  owners, `confirmOwnerKey`, `confirmKeyRotation`, `confirmKeyRenewal`, `ownerKeyAction`, `rotateKeyAction`, `renewKeyAction`,
+  `overlapSeconds`. `POST confirm/email` takes `owner_key`, `rotate_key` and `renew_key`.
+- **The TypeScript client is built with bun in place of npm.** `js/client` has `bun.lock` (it was `package-lock.json`),
+  with the same version and integrity of every package. To build the tarball from a tag: `bun install
+  --frozen-lockfile && bun run build && bun pm pack`; the tarball has the same files as `npm pack` made. The build
+  and the tests still run in Node 22. `mldsa65.js` changes only in its banner.
 
 ## 0.17.0 (2026-12-27)
 

@@ -9,7 +9,7 @@ While it is off, its routes answer `not_found`, and every session that it opened
 | New accounts | off | A proved address without an account gets one. The policy must allow signups by the application ([05](05-signup.md)) |
 | With passkey | off | An account that has a passkey can sign in by email link too |
 | Delete account | off | An [emailed proof](#emailed-proof) is enough to delete an account ([18](18-account.md#deletion)) |
-| Approve access | off | An emailed proof of its details, or a sign-in in the last 5 minutes, is enough for a new API key and a consent with write scopes ([04](04-sessions.md#approval-without-a-passkey)), and with machine proofs for a machine ([07](07-devices.md#approval-of-a-machine-without-a-passkey)) |
+| Approve access | off | An emailed proof of its details, or a sign-in in the last 5 minutes, is enough for a new, rotated or renewed API key and a consent with write scopes ([04](04-sessions.md#approval-without-a-passkey)), and with machine proofs for a machine ([07](07-devices.md#approval-of-a-machine-without-a-passkey)) |
 | Confirm by press | off | In another client, the page of the link shows the masked address of the mail, and a press signs in without the typed address ([below](#signing-in)) |
 
 ## Asking
@@ -126,12 +126,15 @@ server names that action for it. Every action that needs a fresh login refuses i
    as its target.
 3. The client sends `<state>:<code>` in the header `email-proof` of the request for the action.
 
-The actions of a new API key, of a person or of a tenant, and of a consent ([04](04-sessions.md#approval-without-a-passkey)) need their details in the
+The actions of a new API key of any kind, of its rotation or renewal, and of a consent ([04](04-sessions.md#approval-without-a-passkey)) need their details in the
 request of the mail, in place of the name or with it: the key's name, scopes and lifetime, for a key of a tenant also the
-tenant's name, or the consent's request ID or user code and the granted scopes. Details are `forbidden` while `approve_access` is off. The server checks them as the
+tenant's name, for a key of an owner also the owner's ID and the label; for a rotation the key's ID and the overlap, for a
+renewal the key's ID and the new lifetime, both with the tenant's name or the owner's ID if the key is not the person's; or the consent's request ID or user code and the granted scopes. Details are `forbidden` while `approve_access` is off. The server checks them as the
 action will: a key needs API keys on (else `not_found`), the policy, name, lifetime and offered scopes of
 [13](13-api-keys.md), and the application's consent to the scopes; a key of a tenant also needs that the person may manage
-the keys of that tenant (else `not_found`); a consent needs scopes with a write scope, since others
+the keys of that tenant, and a key of an owner that the person may manage the keys of that owner (else `not_found`); a
+rotation or a renewal needs a key that works and that the person may change, and the limits of the overlap or the lifetime,
+and the server reads the name and scopes of the key from its row; a consent needs scopes with a write scope, since others
 need no proof (else `invalid_request`). The approval of a machine ([07](07-devices.md#approval-of-a-machine-without-a-passkey)), where
 the application turned on machine proofs, needs the user code of its request, which counts as a typed code; the server
 reads the program and its key from the request, and a request that the application gives to a user device is

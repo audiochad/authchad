@@ -76,7 +76,7 @@ application names for it with an [emailed proof](19-email-links.md#emailed-proof
 
 ### Approval without a passkey
 
-A new API key ([13](13-api-keys.md)) and a consent with write scopes ([08](08-provider.md)) accept such a proof only if the
+A new API key, a rotation or renewal of one ([13](13-api-keys.md)), and a consent with write scopes ([08](08-provider.md)) accept such a proof only if the
 application turned on `approve_access` for its method, and only for an action that names the details:
 
 - The name is `<kind>_` and the first 32 hexadecimal digits of SHA-256 of `<kind>` and each detail, each after a line feed.
@@ -84,6 +84,12 @@ application turned on `approve_access` for its method, and only for an action th
   seconds as a decimal number.
 - An API key of a tenant ([13](13-api-keys.md#keys-of-a-tenant)): the kind `tenant_key`, and the ID of the tenant in
   base64url, then the details of an API key.
+- An API key of an owner ([13](13-api-keys.md#keys-of-an-owner)): the kind `owner_key`, and the ID of the owner, the label,
+  then the details of an API key.
+- A rotation of an API key of any kind ([13](13-api-keys.md#rotation)): the kind `rotate_key`, and the ID of the key in
+  base64url, and the overlap in seconds as a decimal number.
+- A renewal of an API key of any kind ([13](13-api-keys.md#renewal)): the kind `renew_key`, and the ID of the key in
+  base64url, and the new lifetime from now in seconds as a decimal number.
 - A consent: the kind `connect_app`, and the request ID or the user code in its canonical form, and the scope list of the
   granted scopes.
 - A program that waits for its approval as a machine ([07](07-devices.md#approval-of-a-machine-without-a-passkey)), only where the

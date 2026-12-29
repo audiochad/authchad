@@ -10,10 +10,14 @@ use auth_chad_core::row::Field;
 use auth_chad_core::rows::{TenantKey, TenantRow};
 use auth_chad_core::{
     Approval, Authenticated, Binding, Code, Ctx, Decision, Draws, Error, KeyId, Level, Reader, Stored, Subject, Tenant,
-    Write, owner, token_hash,
+    Write, token_hash,
 };
 
-use crate::{ApiKeys, Created, Request, TOUCH_SECS, checked};
+use crate::change::{self, caller, held};
+use crate::{
+    ApiKeys, Created, Renewed, Request, Rotated, TOUCH_SECS, allowed, approved, checked, renew_key_action,
+    rotate_key_action,
+};
 
 /// The action that a proof without a passkey confirms for this key: `tenant_key_` and a digest of the ID of the tenant and
 /// the details of [`crate::action`].
@@ -33,7 +37,6 @@ async fn alive(reader: &impl Reader, tenant: Tenant) -> Result<Stored<TenantRow>
 
 /// Makes a key of `tenant`, with the same approval as a key of a person, for the action [`action`]. The application decides
 /// first who may, and adds the rows that its decision depends on to the commit. It deletes the expired keys of the tenant.
-/// A key is never renewed: make a second one, change the program, then revoke the first.
 pub async fn create<'p, const S: u64>(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
@@ -44,13 +47,7 @@ pub async fn create<'p, const S: u64>(
     request: Request<'_>,
 ) -> Result<Decision<Created>, Error> {
     let scopes = check(ctx, keys, &request)?;
-    let (user, owner) = match approval.into() {
-        Approval::Passkey(fresh) => (fresh.user(), owner::adding(reader, fresh.user(), fresh.session()).await?),
-        Approval::Proof(proof) => {
-            (proof.user(), owner::approving(ctx, reader, proof, &action(tenant, &request)).await?)
-        }
-        Approval::SignIn(who) => (who.in_person()?, owner::signed_in(ctx, reader, who).await?),
-    };
+    let (user, person) = approved(ctx, reader, approval.into(), &action(tenant, &request)).await?;
     let home = alive(reader, tenant).await?;
     let secret = keys.secret(draws);
     let row = TenantKey {
@@ -64,15 +61,87 @@ pub async fn create<'p, const S: u64>(
         expires: ctx.now.plus(request.lifetime),
         last_used: None,
         last_ip: None,
+        replaced: None,
     };
     let mut event = Ctx { tenant, ..*ctx }.event(draws, Some(user), "tenant_key_create");
     event.target = Some(row.id.to_string());
     let out = Created { id: row.id, secret, expires: row.expires };
-    let mut writes = Vec::from([owner.touch(), home.require(), Write::insert(row), Write::insert(event)]);
+    let mut writes = Vec::from([person.touch(), home.require(), Write::insert(row), Write::insert(event)]);
     let old = reader.find_by::<TenantKey>("tenant", tenant.store()).await?;
     let over = old.iter().filter(|k| k.row.expires <= ctx.now);
-    writes.extend(over.map(|k| Write::delete_where::<TenantKey>("id", k.row.id.store())));
+    // By hash: another secret of the same key can still work.
+    writes.extend(over.map(|k| Write::delete_where::<TenantKey>("hash", k.row.hash.store())));
     Ok(Decision { out, writes })
+}
+
+/// [`crate::rotate`] for a key of `tenant`. The application decides first who may, as for [`create`].
+#[allow(clippy::too_many_arguments, reason = "the sources of a flow, then the request")]
+pub async fn rotate<'p, const S: u64>(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    keys: &ApiKeys,
+    approval: impl Into<Approval<'p, S>>,
+    tenant: Tenant,
+    id: KeyId,
+    overlap: u64,
+) -> Result<Decision<Rotated>, Error> {
+    allowed(ctx)?;
+    let (user, person) = approved(ctx, reader, approval.into(), &rotate_key_action(id, overlap)).await?;
+    let home = alive(reader, tenant).await?;
+    let key = held::<TenantKey>(ctx, reader, id, |k| k.tenant == tenant).await?;
+    let mut event = Ctx { tenant, ..*ctx }.event(draws, Some(user), "tenant_key_rotate");
+    event.target = Some(id.to_string());
+    let writes = [person.touch(), home.require(), Write::insert(event)];
+    Ok(key.rotate(ctx, keys.secret(draws), overlap)?.and(writes))
+}
+
+/// [`crate::rotate_by_key`] for the keys of a tenant.
+pub async fn rotate_by_key(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    keys: &ApiKeys,
+    who: &Authenticated,
+    id: KeyId,
+    overlap: u64,
+) -> Result<Decision<Rotated>, Error> {
+    allowed(ctx)?;
+    let by = caller(keys, who, id)?;
+    let Subject::Tenant(tenant) = who.subject() else { return Err(Code::Forbidden.into()) };
+    let home = alive(reader, tenant).await?;
+    let by = held::<TenantKey>(ctx, reader, by, |k| k.tenant == tenant).await.map_err(|_| Code::Unauthenticated)?;
+    let key = held::<TenantKey>(ctx, reader, id, |k| k.tenant == tenant).await?;
+    let mut event = Ctx { tenant, ..*ctx }.event(draws, None, "tenant_key_rotate_by_key");
+    event.target = Some(id.to_string());
+    let writes = [by.require(), home.require(), Write::insert(event)];
+    Ok(key.rotate(ctx, keys.secret(draws), overlap)?.and(writes))
+}
+
+/// [`crate::renew`] for a key of `tenant`, with [`Limits::tenant_key`](auth_chad_core::Limits::tenant_key). The application
+/// decides first who may.
+pub async fn renew<'p, const S: u64>(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    approval: impl Into<Approval<'p, S>>,
+    tenant: Tenant,
+    id: KeyId,
+    lifetime: u64,
+) -> Result<Decision<Renewed>, Error> {
+    allowed(ctx)?;
+    let (user, person) = approved(ctx, reader, approval.into(), &renew_key_action(id, lifetime)).await?;
+    let home = alive(reader, tenant).await?;
+    let key = held::<TenantKey>(ctx, reader, id, |k| k.tenant == tenant).await?;
+    let mut event = Ctx { tenant, ..*ctx }.event(draws, Some(user), "tenant_key_renew");
+    event.target = Some(id.to_string());
+    let writes = [person.touch(), home.require(), Write::insert(event)];
+    Ok(key.renew(ctx, lifetime, ctx.config.limits.tenant_key)?.and(writes))
+}
+
+/// [`crate::ending`] for the keys of all tenants.
+pub async fn ending(ctx: &Ctx<'_>, reader: &impl Reader, within: u64) -> Result<Vec<TenantKey>, Error> {
+    change::ending(ctx, reader, within).await
 }
 
 /// `Authorization: Bearer <key>`. The key names its tenant: a request inside another tenant is refused, and one outside a
@@ -105,7 +174,8 @@ pub async fn authenticate(
         method: None,
         scopes: row.scope.split(' ').filter(|s| keys.offers(s)).map(Into::into).collect(),
         view: None,
-    });
+    })
+    .with_old_secret(row.replaced.is_some());
     let mut writes = Vec::new();
     if row.last_used.is_none_or(|at| at.age(ctx.now) >= TOUCH_SECS) {
         let last_ip = ctx.ip.map(Into::into);
@@ -119,13 +189,13 @@ pub async fn authenticate(
     Ok(Decision { out, writes })
 }
 
-/// The keys of the tenant that still work. The application decides first who may see them.
+/// The keys of the tenant that still work: one row for each secret, as [`crate::list`]. The application decides first who may see them.
 pub async fn list(ctx: &Ctx<'_>, reader: &impl Reader, tenant: Tenant) -> Result<Vec<TenantKey>, Error> {
     let found = reader.find_by::<TenantKey>("tenant", tenant.store()).await?;
     Ok(found.into_iter().map(|k| k.row).filter(|k| k.expires > ctx.now).collect())
 }
 
-/// Ends a key of the tenant. The application decides first who may. It needs no fresh login: that would only help a thief.
+/// [`crate::revoke`] for a key of the tenant. The application decides first who may.
 pub async fn revoke(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
@@ -139,7 +209,5 @@ pub async fn revoke(
     found.iter().find(|k| k.row.tenant == tenant).ok_or(Code::NotFound)?;
     let mut event = Ctx { tenant, ..*ctx }.event(draws, Some(user), "tenant_key_revoke");
     event.target = Some(id.to_string());
-    // Without a version: a use at the same moment must not stop it.
-    let end = Write::delete_where::<TenantKey>("id", id.store());
-    Ok(Decision { out: (), writes: [end, Write::insert(event)].into() })
+    Ok(Decision { out: (), writes: change::end::<TenantKey>(id).chain([Write::insert(event)]).collect() })
 }

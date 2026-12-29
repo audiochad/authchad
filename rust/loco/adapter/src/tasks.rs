@@ -14,6 +14,7 @@ use auth_chad_core::row::Field;
 use auth_chad_core::rows::User;
 use auth_chad_core::store::Query;
 use auth_chad_core::{Reader, Row, Store, Stored, Tenant, UserId};
+use auth_chad_sea_orm::{Restore, Restored};
 use loco_rs::app::AppContext;
 use loco_rs::task::{Task, TaskInfo, Tasks, Vars};
 use loco_rs::{Error, Result};
@@ -166,24 +167,30 @@ pub fn doctor(ctx: &AppContext, vars: &Vars) -> Result<(String, bool)> {
 }
 
 /// What an after-restore does, or did: the rows of each table.
-pub fn restore_text(rows: &[(&str, u64)], dry_run: bool) -> String {
+pub fn restore_text(rows: &Restored, dry_run: bool) -> String {
     let mut out = String::from(if dry_run { "would delete" } else { "deleted" });
-    for (i, (table, n)) in rows.iter().enumerate() {
+    for (i, (table, n)) in rows.ended.iter().enumerate() {
         write!(out, "{} {n} {table}", if i == 0 { ":" } else { "," }).ok();
+    }
+    for (table, n) in &rows.kept {
+        write!(out, "; {}: {n} {table}", if dry_run { "would keep" } else { "kept" }).ok();
     }
     out
 }
 
-/// `auth_chad:after_restore [dry_run:true]`: the SQL of `auth-chad after-restore`, on the application's database. It
-/// ends every session, token, code and API key of every tenant, for a database that was restored from a copy. Users
-/// log in again. It does not need the master key.
+/// `auth_chad:after_restore [dry_run:true] [keep_owner_keys:true]`: the SQL of `auth-chad after-restore`, on the
+/// application's database. It ends every session, token, code and API key of every tenant and owner, for a database that was
+/// restored from a copy. Users log in again. It does not need the master key.
+///
+/// `keep_owner_keys:true` leaves the API keys of owners as the copy has them. Use it for a copy of a moment ago only, such as
+/// a replica: a key that was revoked or rotated after the copy works again with its old secret, so do these again.
 pub async fn after_restore(ctx: &AppContext, vars: &Vars) -> Result<String> {
-    let dry_run = flag(vars, "dry_run")?;
+    let how = Restore { dry_run: flag(vars, "dry_run")?, keep_owner_keys: flag(vars, "keep_owner_keys")? };
     let prefix = Settings::load(ctx)?.prefix()?;
     let sql = auth_chad_sea_orm::sql(ctx.db.get_database_backend(), &prefix).map_err(message)?;
     auth_chad_sea_orm::check(&ctx.db, &sql).await.map_err(message)?;
-    let rows = auth_chad_sea_orm::after_restore(&ctx.db, &sql, dry_run).await.map_err(message)?;
-    Ok(restore_text(&rows, dry_run))
+    let rows = auth_chad_sea_orm::after_restore(&ctx.db, &sql, how).await.map_err(message)?;
+    Ok(restore_text(&rows, how.dry_run))
 }
 
 /// One line for each count: its name, a tab, the number.
@@ -236,9 +243,10 @@ impl<A: Service> Task for Operator<A> {
             Kind::Disable => ("disable", "Disables email:<address>: ends sessions, revokes devices; dry_run:true"),
             Kind::Enable => ("enable", "Enables email:<address> again"),
             Kind::Doctor => ("doctor", "Checks the deployment at site:<url> (default: the first origin)"),
-            Kind::AfterRestore => {
-                ("after_restore", "After a database restore: ends every session and key; dry_run:true")
-            }
+            Kind::AfterRestore => (
+                "after_restore",
+                "After a database restore: ends every session and key; dry_run:true keep_owner_keys:true",
+            ),
             Kind::Suites => ("suites", "Counts the rows without post-quantum protection yet; no rows"),
         };
         TaskInfo { name: format!("auth_chad:{name}"), detail: detail.into() }

@@ -4,7 +4,7 @@ use std::sync::Mutex;
 
 use auth_chad_core::row::{Field, Table};
 use auth_chad_core::rows::{Password as Row, Session, User};
-use auth_chad_core::store::{Query, RawRow, StoreError};
+use auth_chad_core::store::{Between, Query, RawRow, StoreError};
 use auth_chad_core::{
     ActionProof, Approval, Authenticated, Code, Keys, Method, PasswordSignIn, Reader, Store as _, UserId, Write,
     store::settle,
@@ -175,6 +175,11 @@ impl Reader for Recording<'_> {
     async fn find_raw(&self, query: &Query) -> Result<Vec<RawRow>, StoreError> {
         self.reads.lock().unwrap().push(format!("find {}.{}", query.table.name, query.column));
         self.inner.find_raw(query).await
+    }
+
+    async fn between_raw(&self, range: &Between) -> Result<Vec<RawRow>, StoreError> {
+        self.reads.lock().unwrap().push(format!("between {}.{}", range.table.name, range.column));
+        self.inner.between_raw(range).await
     }
 }
 

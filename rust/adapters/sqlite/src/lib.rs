@@ -5,10 +5,10 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use auth_chad_core::row::{Kind, Table};
+use auth_chad_core::row::{Field as _, Kind, Table};
 use auth_chad_core::schema::{Dialect, Feature, VERSION};
 use auth_chad_core::sql::{Sql, parameters};
-use auth_chad_core::store::{Query, RawRow};
+use auth_chad_core::store::{Between, Query, RawRow};
 use auth_chad_core::{CommitError, Prefix, Reader, Store, StoreError, UnixTime, Value, Write, Writes};
 use rusqlite::types::{ToSqlOutput, ValueRef};
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, ToSql, Transaction, TransactionBehavior};
@@ -76,6 +76,13 @@ pub fn find(conn: &Connection, sql: &Sql, query: &Query) -> Result<Vec<RawRow>, 
     rows.collect::<rusqlite::Result<_>>().map_err(|_| StoreError)
 }
 
+pub fn between(conn: &Connection, sql: &Sql, range: &Between) -> Result<Vec<RawRow>, StoreError> {
+    let mut stmt = conn.prepare_cached(&sql.between(range)).map_err(|_| StoreError)?;
+    let times = [range.after.store(), range.until.store()];
+    let rows = stmt.query_map(params(&times), |r| raw(range.table, r)).map_err(|_| StoreError)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(|_| StoreError)
+}
+
 /// Applies writes in the caller's transaction. On an error, the caller rolls back.
 pub fn apply(tx: &Transaction<'_>, sql: &Sql, writes: Writes) -> Result<(), CommitError> {
     for write in writes {
@@ -102,17 +109,18 @@ pub fn apply(tx: &Transaction<'_>, sql: &Sql, writes: Writes) -> Result<(), Comm
     Ok(())
 }
 
-/// Creates the tables, or adds the tables of newer versions, and adds the tables of `features` that are missing. Never
-/// removes a feature.
+/// Creates the tables, or adds the tables of newer versions and the newer level of each feature that the database has, and
+/// adds the tables of `features` that are missing. Never removes a feature.
 pub fn migrate(tx: &Transaction<'_>, sql: &Sql, features: &[Feature]) -> Result<(), OpenError> {
     match version(tx, sql)? {
         None => return Ok(tx.execute_batch(&sql.create(features))?),
         Some(v) if v == i64::from(VERSION) => {}
         Some(v) => tx.execute_batch(&sql.upgrade(v).ok_or(OpenError::Version(v))?)?,
     }
-    let have: Vec<String> = tx.prepare(&sql.features())?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
-    for feature in features.iter().filter(|f| !have.iter().any(|h| h == f.name())) {
-        tx.execute_batch(&sql.add_feature(*feature))?;
+    let have: Vec<(String, i64)> =
+        tx.prepare(&sql.features())?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    for step in sql.migrate_features(&have, features) {
+        tx.execute_batch(&step)?;
     }
     Ok(())
 }
@@ -285,6 +293,11 @@ impl Reader for SqliteStore {
     async fn find_raw(&self, query: &Query) -> Result<Vec<RawRow>, StoreError> {
         let query = query.clone();
         self.read(move |conn, sql| find(conn, sql, &query)).await
+    }
+
+    async fn between_raw(&self, range: &Between) -> Result<Vec<RawRow>, StoreError> {
+        let range = *range;
+        self.read(move |conn, sql| between(conn, sql, &range)).await
     }
 }
 

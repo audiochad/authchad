@@ -613,6 +613,12 @@ fn after_restore_ends_every_session() {
         assert_eq!(after, "deleted: 0 tokens, 0 sessions, 0 codes, 0 api_keys");
         assert_eq!(auth_users(&ctx).await, 1, "accounts stay");
         assert!(task(&ctx, "auth_chad:after_restore", &[("dry_run", "yes")]).await.is_err());
+        task(&ctx, "auth_chad:after_restore", &[("keep_owner_keys", "true")]).await.unwrap();
+        assert!(task(&ctx, "auth_chad:after_restore", &[("keep_owner_keys", "yes")]).await.is_err());
+        let rows = auth_chad::sea_orm::Restored { ended: vec![("codes", 1)], kept: vec![("owner_api_keys", 2)] };
+        let text = |dry_run| auth_chad_loco::tasks::restore_text(&rows, dry_run);
+        assert_eq!(text(false), "deleted: 1 codes; kept: 2 owner_api_keys");
+        assert_eq!(text(true), "would delete: 1 codes; would keep: 2 owner_api_keys");
     });
 }
 

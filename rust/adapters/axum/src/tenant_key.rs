@@ -2,15 +2,15 @@ use std::sync::Arc;
 
 use auth_chad_api_key::{self as api_key, Created, Request};
 use auth_chad_core::rows::TenantRow;
-use auth_chad_core::{Code, KeyId, Store, Tenant, UnixTime, UserId, Write};
+use auth_chad_core::{Code, KeyId, Store, Tenant, UserId, Write};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get};
 use axum::{Json, Router};
-use serde::Serialize;
 
 use crate::api_key::{Body, approval, sorted};
 use crate::extract::{Caller, InPerson, Seen};
+use crate::key_change::{KeyRow, listed};
 use crate::tenant::{guard, named, root};
 use crate::{By, Hooks, NewKey, Parts, Refusal, Refused, Service};
 
@@ -63,35 +63,12 @@ async fn create<A: Service>(
     Ok((StatusCode::CREATED, Json(made.out)))
 }
 
-#[derive(Serialize)]
-struct KeyRow {
-    id: KeyId,
-    name: String,
-    scopes: Vec<String>,
-    /// Who made it. The user can be gone.
-    created_by: UserId,
-    created: UnixTime,
-    expires: UnixTime,
-    last_used: Option<UnixTime>,
-    last_ip: Option<String>,
-}
-
 async fn list<A: Service>(who: InPerson, State(auth): St<A>, Path(name): Path<String>) -> Result<Json<Vec<KeyRow>>> {
     let p = auth.auth();
     p.tenant_keys.ok_or(Code::NotFound)?;
     let (_, t, _) = manager(&p, &who, &name, &[]).await?;
     let rows = api_key::tenant::list(&p.ctx(Tenant::ROOT, None), p.store, t.id).await?;
-    let row = |k: auth_chad_core::rows::TenantKey| KeyRow {
-        id: k.id,
-        name: k.name,
-        scopes: k.scope.split(' ').map(Into::into).collect(),
-        created_by: k.created_by,
-        created: k.created,
-        expires: k.expires,
-        last_used: k.last_used,
-        last_ip: k.last_ip,
-    };
-    Ok(Json(rows.into_iter().map(row).collect()))
+    Ok(Json(listed(rows, p.now)))
 }
 
 async fn revoke<A: Service>(

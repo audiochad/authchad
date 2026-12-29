@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::external::{self, Login};
 use crate::extract::{FreshLogin, InPerson, MaybeProof, Public, Seen};
+use crate::key_change::{Target, Whose, target};
 use crate::oauth::{MachineAsk, machine_ask, per_user};
 use crate::place::{PlaceBy, new_place};
 use crate::routes::{SENSITIVE, opened_with, page};
@@ -317,6 +318,12 @@ struct ConfirmBody {
     #[serde(default)]
     tenant_key: Option<TenantKeyAsk>,
     #[serde(default)]
+    owner_key: Option<OwnerKeyAsk>,
+    #[serde(default)]
+    rotate_key: Option<RotateKeyAsk>,
+    #[serde(default)]
+    renew_key: Option<RenewKeyAsk>,
+    #[serde(default)]
     connect_app: Option<AppAsk>,
     #[serde(skip)]
     approve_machine: Option<MachineCodeAsk>,
@@ -368,6 +375,50 @@ struct TenantKeyAsk {
     key: KeyAsk,
 }
 
+/// The details of a new API key of an owner, as `POST /owners/{owner}/keys` gets them.
+#[derive(Deserialize)]
+struct OwnerKeyAsk {
+    owner: String,
+    label: String,
+    #[serde(flatten)]
+    key: KeyAsk,
+}
+
+/// A key that exists: of the tenant with this name, of this owner, or, without both, of the person.
+#[derive(Deserialize)]
+struct KeyNamed {
+    id: String,
+    #[serde(default)]
+    tenant: Option<String>,
+    #[serde(default)]
+    owner: Option<String>,
+}
+
+impl KeyNamed {
+    fn whose(&self) -> Result<Whose<'_>> {
+        match (&self.tenant, &self.owner) {
+            (None, None) => Ok(Whose::Own),
+            (Some(name), None) => Ok(Whose::Tenant(name)),
+            (None, Some(owner)) => Ok(Whose::Owner(owner)),
+            (Some(_), Some(_)) => Err(Refused(Code::InvalidRequest)),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct RotateKeyAsk {
+    #[serde(flatten)]
+    key: KeyNamed,
+    overlap: u64,
+}
+
+#[derive(Deserialize)]
+struct RenewKeyAsk {
+    #[serde(flatten)]
+    key: KeyNamed,
+    lifetime: u64,
+}
+
 /// The details of a consent: the request of the consent page or a user code, and the scopes that the person grants.
 #[derive(Deserialize)]
 struct AppAsk {
@@ -382,6 +433,9 @@ struct AppAsk {
 enum Details {
     Key { name: String, scopes: String, lifetime: u64 },
     TenantKey { tenant: String, name: String, scopes: String, lifetime: u64 },
+    OwnerKey { owner: String, label: String, name: String, scopes: String, lifetime: u64 },
+    RotateKey { key: Target, overlap: u64 },
+    RenewKey { key: Target, lifetime: u64 },
     App { app: String, scopes: String },
     Machine(MachineAsk),
 }
@@ -393,6 +447,15 @@ impl Details {
             Self::Key { name, scopes, lifetime } => About::ApiKey { name, scopes, lifetime: *lifetime },
             Self::TenantKey { tenant, name, scopes, lifetime } => {
                 About::TenantKey { tenant, name, scopes, lifetime: *lifetime }
+            }
+            Self::OwnerKey { owner, label, name, scopes, lifetime } => {
+                About::OwnerKey { owner, label, name, scopes, lifetime: *lifetime }
+            }
+            Self::RotateKey { key: Target { owner, name, scope, .. }, overlap } => {
+                About::RotateKey { owner, name, scopes: scope, overlap: *overlap }
+            }
+            Self::RenewKey { key: Target { owner, name, scope, .. }, lifetime } => {
+                About::RenewKey { owner, name, scopes: scope, lifetime: *lifetime }
             }
             Self::App { app, scopes } => About::ConnectApp { app, scopes },
             Self::Machine(_) => return None,
@@ -407,6 +470,48 @@ fn sorted(scopes: &[String]) -> Vec<&str> {
     out
 }
 
+/// [`details`] of a key of an owner, a rotation or a renewal.
+async fn key_details<A: Service>(
+    p: &Parts<'_, A>,
+    seen: &Seen,
+    who: &InPerson,
+    b: &ConfirmBody,
+) -> Result<(String, Details)> {
+    match (&b.owner_key, &b.rotate_key, &b.renew_key) {
+        (Some(OwnerKeyAsk { owner, label, key }), None, None) => {
+            let asked: Vec<&str> = key.scopes.iter().map(String::as_str).collect();
+            let owner = crate::owner_key::manager(p, who, owner, &asked).await?;
+            let keys = p.owner_keys.ok_or(Code::NotFound)?;
+            let request = api_key::Request { name: &key.name, scopes: &asked, lifetime: key.lifetime };
+            let scopes = api_key::owner::check(&seen.ctx(p, Tenant::ROOT), keys, label, &request)?.join(" ");
+            let action = api_key::owner::action(owner, label, &request);
+            let (name, label) = (key.name.trim_ascii().into(), label.clone());
+            Ok((action, Details::OwnerKey { owner: owner.to_string(), label, name, scopes, lifetime: key.lifetime }))
+        }
+        (None, Some(RotateKeyAsk { key, overlap }), None) => {
+            if *overlap > p.config.limits.key_overlap {
+                return Err(Refused(Code::InvalidRequest));
+            }
+            let key = target(p, who, key.whose()?, &key.id).await?;
+            Ok((api_key::rotate_key_action(key.id, *overlap), Details::RotateKey { key, overlap: *overlap }))
+        }
+        (None, None, Some(RenewKeyAsk { key, lifetime })) => {
+            let whose = key.whose()?;
+            let longest = match whose {
+                Whose::Own => p.config.limits.api_key,
+                Whose::Tenant(_) => p.config.limits.tenant_key,
+                Whose::Owner(_) => p.config.limits.owner_key,
+            };
+            if !(1..=longest).contains(lifetime) {
+                return Err(Refused(Code::InvalidRequest));
+            }
+            let key = target(p, who, whose, &key.id).await?;
+            Ok((api_key::renew_key_action(key.id, *lifetime), Details::RenewKey { key, lifetime: *lifetime }))
+        }
+        _ => Err(Refused(Code::InvalidRequest)),
+    }
+}
+
 /// The action of the details in the body and what the mail shows, from the server's own rows: the name of an app is
 /// the one that it registered.
 async fn details<A: Service>(
@@ -417,11 +522,17 @@ async fn details<A: Service>(
 ) -> Result<(String, Option<Details>)> {
     let ctx = seen.ctx(p, Tenant::ROOT);
     let machine = b.approve_machine.as_ref();
-    let detailed = b.api_key.is_some() || b.tenant_key.is_some() || b.connect_app.is_some() || machine.is_some();
+    let keyed = b.owner_key.is_some() || b.rotate_key.is_some() || b.renew_key.is_some();
+    let other = b.api_key.is_some() || b.tenant_key.is_some() || b.connect_app.is_some() || machine.is_some();
+    let detailed = keyed || other;
     if detailed && !ctx.config.email_links.is_some_and(|l| l.approve_access) {
         return Err(Refused(Code::Forbidden));
     }
+    if keyed && other {
+        return Err(Refused(Code::InvalidRequest));
+    }
     let (action, details) = match (&b.api_key, &b.tenant_key, &b.connect_app, machine) {
+        (None, None, None, None) if keyed => key_details(p, seen, who, b).await?,
         (None, None, None, None) => return b.action.clone().map(|a| (a, None)).ok_or(Refused(Code::InvalidRequest)),
         (Some(k), None, None, None) => {
             let keys = p.api_keys.ok_or(Code::NotFound)?;

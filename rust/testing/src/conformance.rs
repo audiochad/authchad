@@ -19,7 +19,7 @@ macro_rules! conformance {
             rows_round_trip, inserts_are_unique, replaces_need_the_version, deletes_need_the_version,
             commits_are_atomic, requires_hold, queries_are_ordered, bulk_deletes, composite_keys, pruning,
             pruning_keeps_what_renews_a_session, pruning_finds_orphans_among_many_tokens,
-            unique_columns, order_inside_a_commit);
+            unique_columns, order_inside_a_commit, ranges_are_ordered);
     };
     (@each $make:expr; $wrap:expr; $($name:ident),* $(,)?) => {$(
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -343,4 +343,15 @@ async fn all_gone(store: &impl Store, tokens: &[Token]) -> bool {
         }
     }
     true
+}
+
+pub async fn ranges_are_ordered(store: impl Store) {
+    let mark = |n: u8, expires| Used { hash: [n; 32], expires: UnixTime(expires) };
+    let rows = [mark(1, 30), mark(2, 10), mark(3, 20), mark(4, 31), mark(5, 11)];
+    store.commit(rows.into_iter().map(Write::insert).collect()).await.unwrap();
+    let found = store.between::<Used>("expires", UnixTime(10), UnixTime(30)).await.unwrap();
+    let ends: Vec<u64> = found.iter().map(|r| r.row.expires.0).collect();
+    assert_eq!(ends, [11, 20, 30], "after the first time, and at most the second");
+    let none = store.between::<Used>("expires", UnixTime(31), UnixTime(99)).await.unwrap();
+    assert_eq!(none.len(), 0);
 }

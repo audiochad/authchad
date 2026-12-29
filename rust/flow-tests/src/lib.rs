@@ -131,6 +131,13 @@ impl Person {
         session::authenticate_key(&w.ctx(), &w.store, token, &proof).await
     }
 
+    /// Signs in again, also when the first session ended.
+    pub async fn anew(&self, w: &World) -> Fresh<900> {
+        let bind = Bind::Key { jkt: self.key.public().thumbprint(), native: false };
+        let opened = self.login(w, &self.soft, bind, 0).await.unwrap();
+        self.who_with(w, &opened.token).await.unwrap().fresh::<900>(w.ctx().now).unwrap()
+    }
+
     pub async fn fresh(&self, w: &World) -> Fresh<900> {
         self.who(w).await.unwrap().fresh::<900>(w.ctx().now).unwrap()
     }

@@ -4,11 +4,11 @@
 
 use std::sync::Arc;
 
-use auth_chad_core::row::{Kind, Row as _, Table};
+use auth_chad_core::row::{Field as _, Kind, Row as _, Table};
 use auth_chad_core::rows::FeatureRow;
 use auth_chad_core::schema::{Dialect, Feature, VERSION};
 use auth_chad_core::sql::{Sql, parameters};
-use auth_chad_core::store::{Query, RawRow};
+use auth_chad_core::store::{Between, Query, RawRow};
 use auth_chad_core::{CommitError, Prefix, Reader, Store, StoreError, UnixTime, Value, Write, Writes};
 use sea_orm::{
     ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, DbErr, QueryResult, SqlErr,
@@ -90,6 +90,13 @@ pub async fn find(conn: &impl ConnectionTrait, sql: &Sql, query: &Query) -> Resu
     let text = statement(conn, &sql.find(query), values, core::iter::empty());
     let rows = conn.query_all_raw(text).await.map_err(|_| StoreError)?;
     rows.iter().map(|r| raw(query.table, r)).collect::<Result<_, _>>().map_err(|_| StoreError)
+}
+
+pub async fn between(conn: &impl ConnectionTrait, sql: &Sql, range: &Between) -> Result<Vec<RawRow>, StoreError> {
+    let times = vec![range.after.store(), range.until.store()];
+    let text = statement(conn, &sql.between(range), times, core::iter::empty());
+    let rows = conn.query_all_raw(text).await.map_err(|_| StoreError)?;
+    rows.iter().map(|r| raw(range.table, r)).collect::<Result<_, _>>().map_err(|_| StoreError)
 }
 
 /// The database refused because of another transaction. The caller can try again.
@@ -175,8 +182,8 @@ pub async fn create(conn: &impl ConnectionTrait, prefix: &Prefix, features: &[Fe
     conn.execute_unprepared(&sql.create(features)).await.map(|_| ())
 }
 
-/// Adds the tables of newer versions, and the tables of `features` that are missing, for a migration of the
-/// application. Never removes a feature.
+/// Adds the tables of newer versions, the newer level of each feature that the database has, and the tables of `features`
+/// that are missing, for a migration of the application. Never removes a feature.
 pub async fn upgrade(conn: &impl ConnectionTrait, prefix: &Prefix, features: &[Feature]) -> Result<(), OpenError> {
     let sql = sql(conn.get_database_backend(), prefix)?;
     match version(conn, &sql).await? {
@@ -188,9 +195,10 @@ pub async fn upgrade(conn: &impl ConnectionTrait, prefix: &Prefix, features: &[F
         }
     }
     let rows = conn.query_all_raw(statement(conn, &sql.features(), vec![], core::iter::empty())).await?;
-    let have: Vec<String> = rows.iter().map(|r| r.try_get_by_index(0)).collect::<Result<_, _>>()?;
-    for feature in features.iter().filter(|f| !have.iter().any(|h| h == f.name())) {
-        conn.execute_unprepared(&sql.add_feature(*feature)).await?;
+    let level = |r: &QueryResult| Ok::<(String, i64), DbErr>((r.try_get_by_index(0)?, r.try_get_by_index(1)?));
+    let have: Vec<(String, i64)> = rows.iter().map(level).collect::<Result<_, _>>()?;
+    for step in sql.migrate_features(&have, features) {
+        conn.execute_unprepared(&step).await?;
     }
     Ok(())
 }
@@ -214,31 +222,58 @@ pub async fn prune(conn: &impl ConnectionTrait, sql: &Sql, now: UnixTime) -> Res
     Ok(removed)
 }
 
-/// The rows of each table that [`Sql::after_restore`] empties, for a database that was restored from a copy. Without
-/// `dry_run` it deletes them, in one transaction, and answers the deleted rows. It finds the optional tables itself.
-pub async fn after_restore(
-    db: &DatabaseConnection,
-    sql: &Sql,
-    dry_run: bool,
-) -> Result<Vec<(&'static str, u64)>, DbErr> {
+/// How [`after_restore`] runs. The default deletes, and ends the API keys of owners too.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct Restore {
+    /// Counts the rows and deletes nothing.
+    pub dry_run: bool,
+    /// Leaves the API keys of owners (feature `owner_keys`) as the copy has them. For a copy of a moment ago only: a key that
+    /// was revoked, or a secret that was replaced, after the copy works again.
+    pub keep_owner_keys: bool,
+}
+
+/// What [`after_restore`] did, or would do: the rows of each table.
+#[derive(Clone, PartialEq, Eq, Default, Debug)]
+pub struct Restored {
+    pub ended: Vec<(&'static str, u64)>,
+    /// The API keys of owners with [`Restore::keep_owner_keys`].
+    pub kept: Vec<(&'static str, u64)>,
+}
+
+/// Empties the tables of [`Sql::after_restore`], for a database that was restored from a copy, in one transaction. It finds
+/// the optional tables itself.
+pub async fn after_restore(db: &DatabaseConnection, sql: &Sql, how: Restore) -> Result<Restored, DbErr> {
     let tx = db.begin().await?;
-    let tenant_keys = Value::Text(Feature::TenantKeys.name().into());
-    let mut out = Vec::new();
-    let has =
-        tx.query_one_raw(statement(&tx, sql.get(FeatureRow::TABLE), vec![tenant_keys], core::iter::empty())).await?;
-    let features: &[Feature] = if has.is_some() { &[Feature::TenantKeys] } else { &[] };
-    for step in sql.after_restore_steps(features) {
-        let rows = if dry_run {
-            let found = tx.query_one_raw(statement(&tx, &step.count, vec![], core::iter::empty())).await?;
-            let count: i64 = found.map(|r| r.try_get_by_index(0)).transpose()?.unwrap_or(0);
-            u64::try_from(count).unwrap_or(0)
+    let mut features = Vec::new();
+    for feature in [Feature::TenantKeys, Feature::OwnerKeys] {
+        let name = vec![Value::Text(feature.name().into())];
+        let row = statement(&tx, sql.get(FeatureRow::TABLE), name, core::iter::empty());
+        if tx.query_one_raw(row).await?.is_some() {
+            features.push(feature);
+        }
+    }
+    let mut out = Restored::default();
+    if how.keep_owner_keys && features.contains(&Feature::OwnerKeys) {
+        features.retain(|f| *f != Feature::OwnerKeys);
+        let keys = sql.owner_keys();
+        out.kept.push((keys.table, counted(&tx, &keys.count).await?));
+    }
+    for step in sql.after_restore_steps(&features) {
+        let rows = if how.dry_run {
+            counted(&tx, &step.count).await?
         } else {
             tx.execute_raw(statement(&tx, &step.delete, vec![], core::iter::empty())).await?.rows_affected()
         };
-        out.push((step.table, rows));
+        out.ended.push((step.table, rows));
     }
     tx.commit().await?;
     Ok(out)
+}
+
+async fn counted(conn: &impl ConnectionTrait, count: &str) -> Result<u64, DbErr> {
+    let found = conn.query_one_raw(statement(conn, count, vec![], core::iter::empty())).await?;
+    let count: i64 = found.map(|r| r.try_get_by_index(0)).transpose()?.unwrap_or(0);
+    Ok(u64::try_from(count).unwrap_or(0))
 }
 
 /// The counts of [`Sql::classical_steps`]: rows without post-quantum protection yet. Call [`check`] first.
@@ -312,6 +347,10 @@ impl Reader for SeaOrmStore {
 
     async fn find_raw(&self, query: &Query) -> Result<Vec<RawRow>, StoreError> {
         find(&self.db, &self.sql, query).await
+    }
+
+    async fn between_raw(&self, range: &Between) -> Result<Vec<RawRow>, StoreError> {
+        between(&self.db, &self.sql, range).await
     }
 }
 

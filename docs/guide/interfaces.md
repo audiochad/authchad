@@ -93,15 +93,17 @@ impl Hooks<SqliteStore> for Rules {
 | Notices | `notice_address` | The address of a user for notices such as a passkey change, or none. The default is the identifier with email identity |
 | Tenants | `may_create_tenant`, `may_manage`, `may_manage_keys` | Who runs a tenant, and who manages its API keys |
 | Abuse | `captcha` | Whether a person is behind a signup, a sign-in link or a recovery mail. See [CAPTCHA](../recipes/captcha.md) |
-| Connected apps, API keys | `commit_consent`, `commit_grant`, `commit_api_key`, `commit_tenant_key` | Your activity log, and your own terms of a consent, in the same commit |
+| Connected apps, API keys | `commit_consent`, `commit_grant`, `commit_api_key`, `commit_tenant_key`, `commit_owner_key`, `commit_key_change` | Your activity log, and your own terms of a consent or a key, in the same commit |
+| API keys of your own accounts | `may_manage_owner_keys` | Who manages the keys of an account that only you know. See [API keys](../recipes/api-keys.md#keys-of-your-own-accounts) |
+| Limit of an API key | `key_rate` | The calls in a minute of one key, one owner or one scope. It runs for each request with a key |
 | Others | `may_view`, `may_create_key`, `send`, `exchange`, `provider_keys` | Support access, API keys, mail, external login |
 | Sign-in with another provider | `tokens`, `revoke_token`, `commit_external_sign_in`, `commit_external_event` | The requests to the provider, your row of a person who signed in, notifications of the provider |
 
 - A commit hook receives the writes of the decision and must commit them, together with any writes of your own.
 - A commit hook refuses with a `Refusal`: a library code (`Code::Forbidden.into()`) or your own status and code
   (`Refusal::App(StatusCode::CONFLICT, "name_taken")`).
-- `commit_approve`, `commit_revoke`, `commit_rename`, `commit_undo`, `commit_consent`, `commit_api_key` and `commit_tenant_key` receive `By { who, ip }`: the caller and their
-  address (`None` with `without_addresses`).
+- `commit_approve`, `commit_revoke`, `commit_rename`, `commit_undo`, `commit_consent`, `commit_api_key`, `commit_tenant_key`, `commit_owner_key` and `commit_key_change` receive `By { who, ip }`: the caller and their
+  address (`None` with `without_addresses`). For `commit_key_change` the caller can be another API key, which has no user.
 - `commit_grant` receives no `By`: the app exchanges its code, and no person is there. An application's own refusal reaches the
   app as `invalid_grant`.
 - `commit_approve` also receives an approval again: `request.device` names an approved device. It is no new device.
@@ -118,6 +120,7 @@ impl Hooks<SqliteStore> for Rules {
 | `ConnectedApp` | A token of an app that the user allowed, for this API. Check its scopes | `unauthenticated`, `forbidden` |
 | `ApiKey` | An API key of a person (only if turned on) | `unauthenticated` |
 | `TenantKey` | An API key of a tenant (only if turned on). It has `tenant()` and no user | `unauthenticated` |
+| `OwnerKey` | An API key of an account that only your application knows (only if turned on). It has `owner()`, `id()`, `label()`, `created_by()`, and no user | `unauthenticated` |
 | `Here` | The tenant of the request (the root tenant outside one) | — |
 | `Member<C>` | A membership in the request's tenant, with your columns | `not_found` |
 | `At<P>` | The place of the request's tenant or user | `503` `not_ready` or `moving` |

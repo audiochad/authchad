@@ -63,4 +63,4 @@ The handler reads the role from `Member<Membership>` in the active tenant. When 
   their root token.
 - **Signup with an invite of a tenant:** add `"tenant": "<name>"` to both signup calls. The new user is a member.
 - **Ending a membership** ends the person's sessions, tokens, devices, grants and API keys in that tenant at once.
-  Machines stay, and so do the [API keys of the tenant](api-keys.md#keys-of-a-tenant). Add your own changes to the same commit with `tenant::end` and `commit_with`.
+  Machines stay, and so do the [API keys of the tenant](api-keys.md#keys-of-a-tenant). Your own accounts that are no tenants can have [keys too](api-keys.md#keys-of-your-own-accounts). Add your own changes to the same commit with `tenant::end` and `commit_with`.

@@ -66,7 +66,7 @@ If any condition fails, the transaction rolls back completely and returns `confl
 
 ### 4. Only the library can construct a proof
 
-When a request passes authentication, authchad creates an **`Authenticated`** value carrying the user ID, active tenant, client level (first-party, connected app or API key), key, and last passkey timestamp.
+When a request passes authentication, authchad creates an **`Authenticated`** value carrying who calls (a user, a device, or the tenant or account of an API key), the active tenant, client level (first-party, connected app or API key), key, and last passkey timestamp.
 
 Application code cannot forge an `Authenticated` value. Your route handlers declare what they require in their function signature, and Axum rejects any request that doesn't qualify before your handler even runs:
 

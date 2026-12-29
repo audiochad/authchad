@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ConsentId, DeviceId, GrantId, KeyId, SessionId, StoreError, Tenant, UnixTime, UserId};
+use crate::{ConsentId, DeviceId, GrantId, KeyId, OwnerId, SessionId, StoreError, Tenant, UnixTime, UserId};
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -91,6 +91,21 @@ impl Field for String {
     fn load(value: Value) -> Result<Self, StoreError> {
         match value {
             Value::Text(t) => Ok(t),
+            _ => Err(StoreError),
+        }
+    }
+}
+
+impl Field for OwnerId {
+    const KIND: Kind = Kind::Text;
+
+    fn store(self) -> Value {
+        Value::Text(self.as_str().into())
+    }
+
+    fn load(value: Value) -> Result<Self, StoreError> {
+        match value {
+            Value::Text(t) => Self::parse(&t).ok_or(StoreError),
             _ => Err(StoreError),
         }
     }

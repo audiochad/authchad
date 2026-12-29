@@ -105,7 +105,7 @@ async fn web_cors<A: Service>(
 fn account_routes<A: Service>(router: Router<Arc<A>>) -> Router<Arc<A>> {
     let router = crate::recover::routes(crate::oauth::account_routes(router));
     crate::account::routes(crate::email::routes(crate::tenant::routes(crate::external::routes(
-        crate::api_key::routes(crate::tenant_key::routes(router)),
+        crate::api_key::routes(crate::tenant_key::routes(crate::owner_key::routes(crate::key_change::routes(router)))),
     ))))
 }
 

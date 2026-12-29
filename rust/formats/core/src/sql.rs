@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use crate::row::{Row as _, Table};
 use crate::rows::{CORE, Session, TABLES, Token};
 use crate::schema::{Dialect, Feature, Prefix};
-use crate::store::{Query, Write};
+use crate::store::{Between, Query, Write};
 
 struct Statements {
     get: String,
@@ -150,6 +150,16 @@ impl Sql {
         )
     }
 
+    /// The statement of a [`Between`]. Its parameters are the two times.
+    pub fn between(&self, b: &Between) -> String {
+        let (mark, column) = (self.mark(), b.column);
+        let all = joined(b.table.columns.iter().map(|c| format!("\"{}\"", c.name)), ", ");
+        format!(
+            "SELECT {all}, \"version\" FROM {} WHERE \"{column}\" > {mark}1 AND \"{column}\" <= {mark}2 ORDER BY \"{column}\"",
+            self.name(b.table)
+        )
+    }
+
     /// The statements of one pass of the cleanup, in order. The `ORDER BY` of each batch is that of an index, so that the
     /// PostgreSQL planner reads the index, also in a generic plan. Each has the time as its one parameter, deletes a batch of at
     /// most 500 rows, and answers the number. With nothing to delete, each reads a fixed number of index entries.
@@ -219,19 +229,31 @@ impl Sql {
     }
 
     /// The tables that [`Sql::after_restore`] empties, each with a statement that counts its rows and one that deletes
-    /// them. `features` are the ones that the database has: without `tenant_keys` in it, the keys of tenants stay valid.
+    /// them. `features` are the ones that the database has: without `tenant_keys` in it, the keys of tenants stay valid, and
+    /// without `owner_keys` the keys of owners. An application that restores a copy of a minute ago can want the second.
     pub fn after_restore_steps(&self, features: &[Feature]) -> Vec<Ending> {
-        use crate::rows::{ApiKey, AuthCode, TenantKey};
+        use crate::rows::{ApiKey, AuthCode, OwnerKey, TenantKey};
         let tenant_keys = features.contains(&Feature::TenantKeys).then_some(TenantKey::TABLE);
+        let owner_keys = features.contains(&Feature::OwnerKeys).then_some(OwnerKey::TABLE);
         [Token::TABLE, Session::TABLE, AuthCode::TABLE, ApiKey::TABLE]
             .into_iter()
             .chain(tenant_keys)
-            .map(|t| Ending {
-                table: t.name,
-                count: format!("SELECT COUNT(*) FROM {}", self.name(t)),
-                delete: format!("DELETE FROM {}", self.name(t)),
-            })
+            .chain(owner_keys)
+            .map(|t| self.ending(t))
             .collect()
+    }
+
+    /// The count and the end of every key of an owner, for a restore that keeps them.
+    pub fn owner_keys(&self) -> Ending {
+        self.ending(crate::rows::OwnerKey::TABLE)
+    }
+
+    fn ending(&self, table: &Table) -> Ending {
+        Ending {
+            table: table.name,
+            count: format!("SELECT COUNT(*) FROM {}", self.name(table)),
+            delete: format!("DELETE FROM {}", self.name(table)),
+        }
     }
 
     /// Ends every session, token, code and API key, for a database that was restored from a copy: the copy has
@@ -297,9 +319,24 @@ impl Sql {
         crate::schema::add_feature(self.dialect, &self.place, &self.prefix, feature)
     }
 
-    /// The names of the features that the database has.
+    /// The SQL that brings the tables of a feature from `level` to the current one. `None` if there is nothing to do.
+    pub fn upgrade_feature(&self, feature: Feature, level: u32) -> Option<String> {
+        crate::schema::upgrade_feature(self.dialect, &self.place, &self.prefix, feature, level)
+    }
+
+    /// The names of the features that the database has, and the level of each.
     pub fn features(&self) -> String {
-        format!("SELECT \"name\" FROM {}", self.name(crate::rows::FeatureRow::TABLE))
+        format!("SELECT \"name\", \"level\" FROM {}", self.name(crate::rows::FeatureRow::TABLE))
+    }
+
+    /// The SQL that a migration runs after the core is current, for the features that the database `has` ([`Sql::features`])
+    /// and the ones that the application `needs`: the newer level of each, then the missing tables.
+    pub fn migrate_features(&self, has: &[(String, i64)], needs: &[Feature]) -> Vec<String> {
+        let newer = has
+            .iter()
+            .filter_map(|(name, level)| self.upgrade_feature(Feature::parse(name)?, u32::try_from(*level).ok()?));
+        let missing = needs.iter().filter(|f| !has.iter().any(|(name, _)| name == f.name()));
+        newer.chain(missing.map(|f| self.add_feature(*f))).collect()
     }
 
     pub const fn prefix(&self) -> &Prefix {

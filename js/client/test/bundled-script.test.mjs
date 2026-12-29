@@ -147,6 +147,32 @@ test("the script manages keys of a tenant and sends a CAPTCHA answer", async () 
   assert.deepEqual(seen["POST recovery/email"], { address: "jane@example.com", captcha: "c" });
 });
 
+test("the script rotates and renews keys, and manages keys of an owner", async () => {
+  const seen = serve({
+    "POST confirm/email": { state: "a.b", minutes: 10 },
+    "POST owners/acct%201/keys": { id: "k", secret: "shop_x" },
+    "POST owners/acct%201/keys/k/rotate": { id: "k", secret: "shop_y" },
+    "POST tenants/acme/keys/k/renew": { id: "k", expires: 1 },
+    "POST keys/k/rotate": { id: "k", secret: "own_y" },
+  });
+  const ask = { label: "live", name: "sync", scopes: ["read"], days: 1 };
+  const body = { label: "live", name: "sync", scopes: ["read"], lifetime: 86400 };
+  await script.confirmOwnerKey("acct 1", ask);
+  assert.deepEqual(seen["POST confirm/email"], { owner_key: { owner: "acct 1", ...body } });
+  await script.newOwnerKey("acct 1", ask);
+  assert.deepEqual(seen["POST owners/acct%201/keys"], body);
+  await script.confirmKeyRotation({ id: "k", overlapDays: 1 / 24, owner: "acct 1" });
+  assert.deepEqual(seen["POST confirm/email"], { rotate_key: { id: "k", overlap: 3600, owner: "acct 1" } });
+  await script.rotateOwnerKey("acct 1", "k", { overlapDays: 1 / 24 });
+  assert.deepEqual(seen["POST owners/acct%201/keys/k/rotate"], { overlap: 3600 });
+  await script.confirmKeyRenewal({ id: "k", days: 2, tenant: "acme" });
+  assert.deepEqual(seen["POST confirm/email"], { renew_key: { id: "k", lifetime: 172800, tenant: "acme" } });
+  await script.renewTenantKey("acme", "k", { days: 2 });
+  assert.deepEqual(seen["POST tenants/acme/keys/k/renew"], { lifetime: 172800 });
+  await script.rotateApiKey("k", { overlapDays: 0 });
+  assert.deepEqual(seen["POST keys/k/rotate"], { overlap: 0 });
+});
+
 test("the script warns before a link as the client does", () => {
   for (const [email, relay, address] of [["a@example.com", false, "A@example.com "], ["a@example.com", false, "b@example.com"], [null, false, "a@example.com"], ["x@privaterelay.appleid.com", true, "a@example.com"]]) {
     const ours = linkWarning({ provider: "apple", email, privateRelay: relay, link: "n" }, address);

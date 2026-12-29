@@ -39,7 +39,7 @@ if [ -z "${AUTH_CHAD_TEST_PG:-}" ]; then
 fi
 export AUTH_CHAD_TEST_PG
 
-js_build() { [ -d node_modules ] || npm ci && npm run build; }
+js_build() { [ -d node_modules ] || bun install --frozen-lockfile && bun run build; }
 start build-rust rust cargo nextest run --no-run --workspace --all-features
 start build-loco rust/loco cargo nextest run --no-run --workspace
 start build-js js/client js_build
@@ -55,7 +55,7 @@ start axum-without-totp rust cargo nextest run -p auth-chad-axum --features pass
 start doctests rust cargo test --doc --workspace --all-features
 start loco-sqlite rust/loco env -u DATABASE_URL cargo nextest run --workspace
 start loco-postgres rust/loco env DATABASE_URL="$AUTH_CHAD_TEST_PG" DB_IDLE_MS=500 cargo nextest run --workspace
-start js js/client npm test
+start js js/client bun run test
 start python python/client uv run --no-sync pytest
 start python-types python/client uv run --no-sync mypy
 start browser-axum rust node "$e2e"

@@ -5,21 +5,26 @@
 
 extern crate alloc;
 
+mod change;
+pub mod owner;
 pub mod tenant;
 
 use alloc::boxed::Box;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use auth_chad_core::proof::Claims;
-use auth_chad_core::proof::api_key_action;
+use auth_chad_core::proof::{Claims, api_key_action};
 use auth_chad_core::row::Field;
-use auth_chad_core::rows::ApiKey;
+use auth_chad_core::rows::{ApiKey, User};
 use auth_chad_core::{
-    Approval, Authenticated, Binding, Code, Ctx, Decision, Draws, Error, KeyId, Level, Reader, Subject, UnixTime,
-    Write, owner, token_hash,
+    Approval, Authenticated, Binding, Code, Ctx, Decision, Draws, Error, KeyId, Level, Reader, Stored, Subject,
+    UnixTime, UserId, Write, member, owner as account, token_hash,
 };
 use serde::{Deserialize, Serialize};
+
+pub use auth_chad_core::proof::{renew_key_action, rotate_key_action};
+pub use change::{Renewed, Rotated};
+use change::{after, caller, held};
 
 /// The use of a key is recorded at most this often.
 const TOUCH_SECS: u64 = 300;
@@ -34,6 +39,8 @@ const SECRET_LEN: usize = 43;
 pub struct ApiKeys {
     prefix: Box<str>,
     scopes: Vec<Box<str>>,
+    /// The scope that lets a key rotate other keys.
+    rotation: Option<Box<str>>,
 }
 
 impl ApiKeys {
@@ -50,7 +57,22 @@ impl ApiKeys {
         if !prefix_ok || !scopes_ok {
             return Err(Code::InvalidRequest.into());
         }
-        Ok(Self { prefix: prefix.into(), scopes: scopes.iter().map(|s| (*s).into()).collect() })
+        Ok(Self { prefix: prefix.into(), scopes: scopes.iter().map(|s| (*s).into()).collect(), rotation: None })
+    }
+
+    /// A key with `scope`, one of the offered scopes, can rotate the other keys of its owner, never itself. The answer has
+    /// the new secret, so whoever has a key with this scope can use every other key of that owner. Off by default.
+    pub fn with_rotation(mut self, scope: &str) -> Result<Self, Error> {
+        if !self.offers(scope) {
+            return Err(Code::InvalidScope.into());
+        }
+        self.rotation = Some(scope.into());
+        Ok(self)
+    }
+
+    /// The scope of [`Self::with_rotation`].
+    pub fn rotation(&self) -> Option<&str> {
+        self.rotation.as_deref()
     }
 
     /// Has the text the shape of a key? No other token has it.
@@ -121,10 +143,27 @@ pub fn check<'a>(ctx: &Ctx<'_>, keys: &ApiKeys, request: &Request<'a>) -> Result
     checked(ctx, keys, request, ctx.config.limits.api_key)
 }
 
+/// No key works under a policy that needs key-bound sessions, so nothing makes, rotates or renews one.
+fn allowed(ctx: &Ctx<'_>) -> Result<(), Error> {
+    if ctx.config.policy.key_bound { Err(Code::Forbidden.into()) } else { Ok(()) }
+}
+
+/// The user and the user's row of an [`Approval`] of `action`. Commit [`Stored::touch`] of the row.
+async fn approved<const S: u64>(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    approval: Approval<'_, S>,
+    action: &str,
+) -> Result<(UserId, Stored<User>), Error> {
+    Ok(match approval {
+        Approval::Passkey(fresh) => (fresh.user(), account::adding(reader, fresh.user(), fresh.session()).await?),
+        Approval::Proof(proof) => (proof.user(), account::approving(ctx, reader, proof, action).await?),
+        Approval::SignIn(who) => (who.in_person()?, account::signed_in(ctx, reader, who).await?),
+    })
+}
+
 fn checked<'a>(ctx: &Ctx<'_>, keys: &ApiKeys, request: &Request<'a>, longest: u64) -> Result<Vec<&'a str>, Error> {
-    if ctx.config.policy.key_bound {
-        return Err(Code::Forbidden.into());
-    }
+    allowed(ctx)?;
     let name = request.name.trim_ascii();
     let name_ok = !name.is_empty() && name.chars().count() <= MAX_NAME && !name.chars().any(char::is_control);
     let lifetime_ok = (1..=longest).contains(&request.lifetime);
@@ -139,7 +178,7 @@ fn checked<'a>(ctx: &Ctx<'_>, keys: &ApiKeys, request: &Request<'a>, longest: u6
 }
 
 /// Makes a key, with a passkey use or, for a person without a passkey, a proof of [`action`] or a recent sign-in
-/// ([`owner::signed_in`]). The application decides first who may.
+/// ([`account::signed_in`]). The application decides first who may.
 pub async fn create<'p, const S: u64>(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
@@ -150,11 +189,7 @@ pub async fn create<'p, const S: u64>(
 ) -> Result<Decision<Created>, Error> {
     let scopes = check(ctx, keys, &request)?;
     let name = request.name.trim_ascii();
-    let (user, owner) = match approval.into() {
-        Approval::Passkey(fresh) => (fresh.user(), owner::adding(reader, fresh.user(), fresh.session()).await?),
-        Approval::Proof(proof) => (proof.user(), owner::approving(ctx, reader, proof, &action(&request)).await?),
-        Approval::SignIn(who) => (who.in_person()?, owner::signed_in(ctx, reader, who).await?),
-    };
+    let (user, person) = approved(ctx, reader, approval.into(), &action(&request)).await?;
     let secret = keys.secret(draws);
     let row = ApiKey {
         hash: token_hash(&secret),
@@ -167,12 +202,13 @@ pub async fn create<'p, const S: u64>(
         expires: ctx.now.plus(request.lifetime),
         last_used: None,
         last_ip: None,
+        replaced: None,
     };
     let mut event = ctx.event(draws, Some(user), "api_key_create");
     event.target = Some(row.id.to_string());
     let out = Created { id: row.id, secret, expires: row.expires };
-    let mut writes = Vec::from([owner.touch(), Write::insert(row), Write::insert(event)]);
-    writes.extend(auth_chad_core::member::active(ctx, reader, user).await?.map(|m| m.require()));
+    let mut writes = Vec::from([person.touch(), Write::insert(row), Write::insert(event)]);
+    writes.extend(member::active(ctx, reader, user).await?.map(|m| m.require()));
     Ok(Decision { out, writes })
 }
 
@@ -191,7 +227,7 @@ pub async fn authenticate(
     let found = reader.get::<ApiKey>(&[token_hash(secret).store()]).await?;
     let found = found.filter(|k| k.row.tenant == ctx.tenant && k.row.expires > ctx.now).ok_or(refused)?;
     let row = &found.row;
-    auth_chad_core::member::active(ctx, reader, row.user).await.map_err(|_| refused)?;
+    member::active(ctx, reader, row.user).await.map_err(|_| refused)?;
     let out = Authenticated::assert(Claims {
         subject: Subject::User(row.user),
         tenant: row.tenant,
@@ -203,7 +239,8 @@ pub async fn authenticate(
         method: None,
         scopes: row.scope.split(' ').filter(|s| keys.offers(s)).map(Into::into).collect(),
         view: None,
-    });
+    })
+    .with_old_secret(row.replaced.is_some());
     let mut writes = Vec::new();
     if row.last_used.is_none_or(|at| at.age(ctx.now) >= TOUCH_SECS) {
         let last_ip = ctx.ip.map(Into::into);
@@ -217,11 +254,89 @@ pub async fn authenticate(
     Ok(Decision { out, writes })
 }
 
+/// The new secret of a key of the caller, with the approval of a new key for [`rotate_key_action`]. The key keeps its ID, its
+/// name, its scopes and its end. Every older secret works for `overlap` seconds more, and never longer than before: 0 ends
+/// them with the commit, for a secret that leaked.
+#[allow(clippy::too_many_arguments, reason = "the sources of a flow, then the request")]
+pub async fn rotate<'p, const S: u64>(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    keys: &ApiKeys,
+    approval: impl Into<Approval<'p, S>>,
+    id: KeyId,
+    overlap: u64,
+) -> Result<Decision<Rotated>, Error> {
+    allowed(ctx)?;
+    let (user, person) = approved(ctx, reader, approval.into(), &rotate_key_action(id, overlap)).await?;
+    let key = held::<ApiKey>(ctx, reader, id, |k| k.user == user && k.tenant == ctx.tenant).await?;
+    let mut event = ctx.event(draws, Some(user), "api_key_rotate");
+    event.target = Some(id.to_string());
+    let member = member::active(ctx, reader, user).await?.map(|m| m.require());
+    let next = key.rotate(ctx, keys.secret(draws), overlap)?.and([Write::insert(event)]).and(member);
+    Ok(after([person.touch()], next))
+}
+
+/// [`rotate`] by another key of the same person, whose scopes have the one of [`ApiKeys::with_rotation`]. No person approves
+/// it. A key cannot rotate itself: `forbidden`.
+pub async fn rotate_by_key(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    keys: &ApiKeys,
+    who: &Authenticated,
+    id: KeyId,
+    overlap: u64,
+) -> Result<Decision<Rotated>, Error> {
+    allowed(ctx)?;
+    let by = caller(keys, who, id)?;
+    let Subject::User(user) = who.subject() else { return Err(Code::Forbidden.into()) };
+    let mine = |k: &ApiKey| k.user == user && k.tenant == ctx.tenant;
+    // Touched in the commit: "log out everywhere" and each end of the account change this row, and then delete the keys.
+    let person = reader.get::<User>(&[user.store()]).await?.filter(|u| !u.row.disabled).ok_or(Code::Forbidden)?;
+    let by = held::<ApiKey>(ctx, reader, by, mine).await.map_err(|_| Code::Unauthenticated)?;
+    let key = held::<ApiKey>(ctx, reader, id, mine).await?;
+    let mut event = ctx.event(draws, Some(user), "api_key_rotate_by_key");
+    event.target = Some(id.to_string());
+    let member = member::active(ctx, reader, user).await?.map(|m| m.require());
+    let next = key.rotate(ctx, keys.secret(draws), overlap)?.and([by.require(), Write::insert(event)]).and(member);
+    Ok(after([person.touch()], next))
+}
+
+/// The new end of a key of the caller, `lifetime` seconds from now, with the approval of a new key for [`renew_key_action`].
+/// The lifetime has the limit of a new key. A secret that a rotation replaced keeps its end, and an ended key stays ended.
+/// No request with a key renews one.
+pub async fn renew<'p, const S: u64>(
+    ctx: &Ctx<'_>,
+    reader: &impl Reader,
+    draws: &mut impl Draws,
+    approval: impl Into<Approval<'p, S>>,
+    id: KeyId,
+    lifetime: u64,
+) -> Result<Decision<Renewed>, Error> {
+    allowed(ctx)?;
+    let (user, person) = approved(ctx, reader, approval.into(), &renew_key_action(id, lifetime)).await?;
+    let key = held::<ApiKey>(ctx, reader, id, |k| k.user == user && k.tenant == ctx.tenant).await?;
+    let mut event = ctx.event(draws, Some(user), "api_key_renew");
+    event.target = Some(id.to_string());
+    let member = member::active(ctx, reader, user).await?.map(|m| m.require());
+    let renewed = key.renew(ctx, lifetime, ctx.config.limits.api_key)?;
+    Ok(renewed.and([person.touch(), Write::insert(event)]).and(member))
+}
+
+/// The keys of all people that end in the next `within` seconds, the first end first, so that the application can warn their
+/// owners. A secret that a rotation replaced is not among them.
+pub async fn ending(ctx: &Ctx<'_>, reader: &impl Reader, within: u64) -> Result<Vec<ApiKey>, Error> {
+    change::ending(ctx, reader, within).await
+}
+
+/// The rows of the caller's keys: one for each secret. A rotated key has more than one, with the same ID, and
+/// [`ApiKey::replaced`] is `None` in the current one.
 pub async fn list(reader: &impl Reader, who: &Authenticated) -> Result<Vec<ApiKey>, Error> {
     Ok(reader.find_by::<ApiKey>("user", who.in_person()?.store()).await?.into_iter().map(|k| k.row).collect())
 }
 
-/// Ends a key of the caller. It needs no fresh login: that would only help a thief.
+/// Ends a key of the caller, with all its secrets. It needs no fresh login: that would only help a thief.
 pub async fn revoke(
     ctx: &Ctx<'_>,
     reader: &impl Reader,
@@ -234,7 +349,5 @@ pub async fn revoke(
     found.iter().find(|k| k.row.user == user).ok_or(Code::NotFound)?;
     let mut event = ctx.event(draws, Some(user), "api_key_revoke");
     event.target = Some(id.to_string());
-    // Without a version: a use at the same moment must not stop it.
-    let end = Write::delete_where::<ApiKey>("id", id.store());
-    Ok(Decision { out: (), writes: [end, Write::insert(event)].into() })
+    Ok(Decision { out: (), writes: change::end::<ApiKey>(id).chain([Write::insert(event)]).collect() })
 }

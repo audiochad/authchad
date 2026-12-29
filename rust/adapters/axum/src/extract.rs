@@ -6,8 +6,8 @@ use std::sync::Arc;
 use auth_chad_api_key as api_key;
 use auth_chad_core::store::CommitError;
 use auth_chad_core::{
-    ActionProof, Authenticated, Code, Ctx, Decision, EmailProof, Error, Fresh, Level, Once, PasswordProof,
-    ProviderProof, Store, Subject, Tenant, UnixTime, UserId, Write, shared,
+    ActionProof, Authenticated, Code, Ctx, Decision, EmailProof, Error, Fresh, KeyId, KeyNote, Level, Once, OwnerId,
+    PasswordProof, ProviderProof, Store, Subject, Tenant, UnixTime, UserId, Write, shared,
 };
 use auth_chad_dpop::{Proof, Target};
 use auth_chad_email::Checked;
@@ -16,12 +16,12 @@ use auth_chad_oidc::sign_in::Confirmed as Login;
 use auth_chad_session as session;
 use axum::extract::{ConnectInfo, FromRequestParts, OptionalFromRequestParts, Request, State};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::Response;
 
 use crate::tenant::{Here, cookie_for, tenant_origin};
-use crate::{Refused, RefusedApp, Service};
+use crate::{Hooks, Refused, RefusedApp, Service};
 
 pub const COOKIE: &str = "__Host-session";
 /// Browsers refuse `__Host-` cookies without TLS, so local development has another name.
@@ -364,6 +364,27 @@ impl Caller {
         }
     }
 
+    /// Whoever has an API key of an owner that the application names. No person, and not the application's own program.
+    pub fn owner_key(&self) -> Result<&Authenticated, Refused> {
+        if self.via != Via::Bearer {
+            return Err(Refused(Code::Unauthenticated));
+        }
+        let who = self.who()?;
+        match (who.level(), who.subject()) {
+            (Level::ApiKey(_), Subject::Owner(_)) => Ok(who),
+            _ => Err(Refused(Code::Forbidden)),
+        }
+    }
+
+    /// An API key of any kind.
+    pub(crate) fn any_key(&self) -> Result<&Authenticated, Refused> {
+        if self.via != Via::Bearer {
+            return Err(Refused(Code::Unauthenticated));
+        }
+        let who = self.who()?;
+        if matches!(who.level(), Level::ApiKey(_)) { Ok(who) } else { Err(Refused(Code::Forbidden)) }
+    }
+
     /// The time of the request, for checks of the application.
     pub const fn now(&self) -> UnixTime {
         self.now
@@ -429,10 +450,13 @@ async fn caller<A: Service>(auth: &Arc<A>, parts: &Parts, here: Result<&Here, Re
                 found.via = Via::Bearer;
                 found.who = if let Some(keys) = p.api_keys.filter(|keys| keys.is_key(token)) {
                     let decided = api_key::authenticate(&ctx, p.store, &mut p.draws(), keys, token).await;
-                    by_api_key(p.store, decided).await
+                    by_api_key(&p, decided, p.key_rates.person).await
                 } else if let Some(keys) = p.tenant_keys.filter(|keys| keys.is_key(token)) {
                     let decided = api_key::tenant::authenticate(&ctx, p.store, &mut p.draws(), keys, token).await;
-                    by_api_key(p.store, decided).await
+                    by_api_key(&p, decided, p.key_rates.tenant).await
+                } else if let Some(keys) = p.owner_keys.filter(|keys| keys.is_key(token)) {
+                    let decided = api_key::owner::authenticate(&ctx, p.store, &mut p.draws(), keys, token).await;
+                    by_api_key(&p, decided, p.key_rates.owner).await
                 } else {
                     let who = session::authenticate_bearer(&ctx, p.store, token, &p.paths.audience).await;
                     who.map_err(Refused::from)
@@ -558,14 +582,22 @@ async fn by_cookie(store: &impl Store, ctx: &Ctx<'_>, value: &str) -> Result<Aut
     if decided.out.view().is_some() { Err(Refused(Code::Unauthenticated)) } else { Ok(decided.out) }
 }
 
-async fn by_api_key(
-    store: &impl Store,
+/// `usual` is the limit of the kind of the key. A call over the limit writes nothing.
+async fn by_api_key<A: Service>(
+    p: &crate::Parts<'_, A>,
     decided: Result<Decision<Authenticated>, Error>,
+    usual: Option<u32>,
 ) -> Result<Authenticated, Refused> {
     let decided = decided?;
+    if let Level::ApiKey(id) = decided.out.level()
+        && let Some(per_minute) = p.hooks.key_rate(p.store, &decided.out, usual).await
+        && !p.key_calls.allow(*id, p.now, per_minute)
+    {
+        return Err(Refused(Code::RateLimited));
+    }
     if !decided.writes.is_empty() {
         // Another request can record the use at the same time.
-        store.commit(decided.writes).await.ok();
+        p.store.commit(decided.writes).await.ok();
     }
     Ok(decided.out)
 }
@@ -587,6 +619,7 @@ async fn viewed(store: &impl Store, ctx: &Ctx<'_>, own: &Authenticated, value: &
 pub async fn authenticate<A: Service>(State(auth): State<Arc<A>>, req: Request, next: Next) -> Response {
     let (mut parts, body) = req.into_parts();
     let dpop = parts.headers.contains_key("dpop");
+    let mut wait = None;
     if parts.extensions.get::<Caller>().is_none() {
         let p = auth.auth();
         let here = crate::tenant::resolve(&p, &parts).await;
@@ -594,6 +627,9 @@ pub async fn authenticate<A: Service>(State(auth): State<Arc<A>>, req: Request, 
             parts.extensions.insert(here.clone());
         }
         let found = caller(&auth, &parts, here.as_ref().map_err(|e| *e)).await;
+        if found.who == Err(Refused(Code::RateLimited)) {
+            wait = Some(crate::rate::wait(p.now));
+        }
         let who = found.who.as_ref().ok();
         if let Some(member) = match who {
             Some(who) => crate::tenant::membership(&p, who).await,
@@ -610,6 +646,9 @@ pub async fn authenticate<A: Service>(State(auth): State<Arc<A>>, req: Request, 
     let mut res = next.run(Request::from_parts(parts, body)).await;
     if dpop {
         add_nonce(auth.as_ref(), &mut res);
+    }
+    if let Some(seconds) = wait.filter(|_| res.status() == StatusCode::TOO_MANY_REQUESTS) {
+        res.headers_mut().entry(header::RETRY_AFTER).or_insert(HeaderValue::from(seconds));
     }
     res
 }
@@ -787,7 +826,7 @@ impl ApiKey {
     pub const fn user(&self) -> Result<UserId, Error> {
         match self.0.subject() {
             Subject::User(user) => Ok(user),
-            Subject::Machine(_) | Subject::Tenant(_) => Err(Error(Code::Forbidden)),
+            Subject::Machine(_) | Subject::Tenant(_) | Subject::Owner(_) => Err(Error(Code::Forbidden)),
         }
     }
 }
@@ -818,6 +857,58 @@ impl<S: Sync> FromRequestParts<S> for TenantKey {
 
     fn from_request_parts(parts: &mut Parts, _: &S) -> impl Future<Output = Result<Self, RefusedApp>> + Send {
         let found = Caller::of(parts).and_then(|c| c.tenant_key().cloned().map(Self));
+        std::future::ready(found.map_err(|refused| RefusedApp { refused, audience: "".into() }))
+    }
+}
+
+/// A request with an API key of an owner that the application names (spec 13), such as one of its accounts. Check its scopes,
+/// and your own rules for the owner and for [`OwnerKey::created_by`]: the library knows neither. No person is behind it, so
+/// nothing that needs a user works with it. On a path or a host of a tenant it is `unauthenticated`.
+#[derive(Clone, Debug)]
+pub struct OwnerKey(Authenticated, OwnerId, KeyId, KeyNote);
+
+impl OwnerKey {
+    fn of(who: &Authenticated) -> Result<Self, Refused> {
+        match (who.subject(), who.level(), who.key_note()) {
+            (Subject::Owner(owner), Level::ApiKey(id), Some(note)) => Ok(Self(who.clone(), owner, *id, note.clone())),
+            _ => Err(Refused(Code::Forbidden)),
+        }
+    }
+
+    pub const fn who(&self) -> &Authenticated {
+        &self.0
+    }
+
+    /// Your own ID of the account.
+    pub const fn owner(&self) -> OwnerId {
+        self.1
+    }
+
+    /// The ID of the key. A rotation keeps it.
+    pub const fn id(&self) -> KeyId {
+        self.2
+    }
+
+    /// The label of its prefix, for example `live` or `test`.
+    pub fn label(&self) -> &str {
+        &self.3.label
+    }
+
+    /// Who made the key. `None`: the application itself.
+    pub const fn created_by(&self) -> Option<UserId> {
+        self.3.created_by
+    }
+
+    pub fn has_scope(&self, scope: &str) -> bool {
+        self.0.has_scope(scope)
+    }
+}
+
+impl<S: Sync> FromRequestParts<S> for OwnerKey {
+    type Rejection = RefusedApp;
+
+    fn from_request_parts(parts: &mut Parts, _: &S) -> impl Future<Output = Result<Self, RefusedApp>> + Send {
+        let found = Caller::of(parts).and_then(|c| c.owner_key().and_then(Self::of));
         std::future::ready(found.map_err(|refused| RefusedApp { refused, audience: "".into() }))
     }
 }

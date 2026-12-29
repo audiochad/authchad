@@ -17,7 +17,7 @@ the check of an old password, before any write or hash and for every identifier 
 | New accounts | off | A person can sign up with a password. The policy must allow the mode of the signup ([05](05-signup.md)) |
 | With passkey | off | An account that has a passkey can sign in with its password too |
 | Delete account | off | A [password proof](#password-proof) is enough to delete an account ([18](18-account.md#deletion)) |
-| Approve access | off | A password proof of its details, or a sign-in in the last 5 minutes, is enough for a new API key and a consent with write scopes ([04](04-sessions.md#approval-without-a-passkey)), and with machine proofs for a machine ([07](07-devices.md#approval-of-a-machine-without-a-passkey)) |
+| Approve access | off | A password proof of its details, or a sign-in in the last 5 minutes, is enough for a new, rotated or renewed API key and a consent with write scopes ([04](04-sessions.md#approval-without-a-passkey)), and with machine proofs for a machine ([07](07-devices.md#approval-of-a-machine-without-a-passkey)) |
 | Shortest password | 15 code points | Only higher |
 | Memory, passes | 19,456 KiB, 2 | Only higher, up to 1 GiB† and 16† |
 

@@ -314,6 +314,7 @@ pub(crate) async fn leave_behind(w: &World, user: UserId) {
         expires: later,
         last_used: None,
         last_ip: None,
+        replaced: None,
     };
     let codes = [waiting(5, CodeKind::Code), waiting(6, CodeKind::SignIn)];
     let mut writes = vec![Write::insert(grant), Write::insert(token), Write::insert(key)];

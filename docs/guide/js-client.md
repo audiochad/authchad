@@ -13,19 +13,19 @@ If your app uses [end-to-end encryption](#end-to-end-encryption), import `@auth-
 Install the package from GitHub. Each release has the built tarball as an asset (`auth-chad-client-<version>.tgz`):
 
 ```sh
-bun add https://github.com/audiochad/authchad/releases/download/v0.17.0/auth-chad-client-0.17.0.tgz
+bun add https://github.com/audiochad/authchad/releases/download/v0.18.0/auth-chad-client-0.18.0.tgz
 ```
 
 To build it from a release tag instead:
 
 ```sh
-git clone --depth 1 --branch v0.17.0 https://github.com/audiochad/authchad
+git clone --depth 1 --branch v0.18.0 https://github.com/audiochad/authchad
 cd authchad/js/client
-npm ci && npm run build && npm pack        # writes auth-chad-client-0.17.0.tgz
-cd /path/to/app && npm install /path/to/auth-chad-client-0.17.0.tgz
+bun install --frozen-lockfile && bun run build && bun pm pack   # writes auth-chad-client-0.18.0.tgz
+cd /path/to/app && bun add /path/to/auth-chad-client-0.18.0.tgz
 ```
 
-The build needs Node 22 or later, the Rust toolchain of `rust/rust-toolchain.toml` with the `wasm32-unknown-unknown`
+The build needs Bun 1.4.5 or later, Node 22 or later (the build and the tests run in Node), the Rust toolchain of `rust/rust-toolchain.toml` with the `wasm32-unknown-unknown`
 target, and the `wasm-bindgen` command of the version that `rust/wasm/Cargo.toml` pins
 (`cargo install wasm-bindgen-cli --version 0.2.130`). `WASM_BINDGEN` names another path to the command.
 
@@ -158,8 +158,10 @@ await auth.logout();
 | Approve a key or a consent without a passkey | `confirmApiKey(ask)`, then `newApiKey(ask, proof)`; `confirmConsent({ request or userCode, scopes })`, then the proof in the consent's `fetch`. With a provider: `apiKeyAction(ask)`, `consentAction(request, scopes)` or `deviceConsentAction(userCode, scopes)` as the action of `confirmWithProvider` |
 | Invites | `invites()`, `createInvite({ identifier?, data? })`, `checkInvite(token)`, `cancelInvite(id)` |
 | The account | `deleteAccount(confirm, app?, proof?)`, `exportAccount()`, `events()` |
-| Connected apps, API keys | `apps()`, `endApp(id)`, `apiKeys()`, `newApiKey({ name, scopes, days }, proof?)`, `endApiKey(id)` |
-| API keys of a tenant | `tenantKeys(tenant)`, `newTenantKey(tenant, { name, scopes, days }, proof?)`, `endTenantKey(tenant, id)`. Without a passkey: `confirmTenantKey(tenant, ask)`, or `tenantKeyAction(tenantId, ask)` for `confirmWithProvider` |
+| Connected apps, API keys | `apps()`, `endApp(id)`, `apiKeys()`, `newApiKey({ name, scopes, days }, proof?)`, `endApiKey(id)`, `rotateApiKey(id, { overlapDays }, proof?)`, `renewApiKey(id, { days }, proof?)` |
+| API keys of a tenant | `tenantKeys(tenant)`, `newTenantKey(tenant, { name, scopes, days }, proof?)`, `endTenantKey(tenant, id)`, `rotateTenantKey(tenant, id, { overlapDays }, proof?)`, `renewTenantKey(tenant, id, { days }, proof?)`. Without a passkey: `confirmTenantKey(tenant, ask)`, or `tenantKeyAction(tenantId, ask)` for `confirmWithProvider` |
+| API keys of an account of the application | `ownerKeys(owner)`, `newOwnerKey(owner, { label, name, scopes, days }, proof?)`, `endOwnerKey(owner, id)`, `rotateOwnerKey(owner, id, { overlapDays }, proof?)`, `renewOwnerKey(owner, id, { days }, proof?)`. Without a passkey: `confirmOwnerKey(owner, ask)`, or `ownerKeyAction(owner, ask)` for `confirmWithProvider` |
+| Rotate or renew a key without a passkey | `confirmKeyRotation({ id, overlapDays, tenant?, owner? })`, `confirmKeyRenewal({ id, days, tenant?, owner? })`: `tenant` is a name, and without both it is a key of the person. For `confirmWithProvider`: `rotateKeyAction(id, overlapSeconds(days))`, `renewKeyAction(id, days)`. An overlap can be a part of a day |
 | A CAPTCHA of the application | `captcha` in `signup`, `signUpWithPassword` and `signInByEmail`, and the second argument of `signupCodeStart` and `recoverByEmail`. A refusal is `captcha_failed`: get a new answer from the widget |
 | View as a user (cookie) | `viewAs(user)`, `endView()` |
 | Any other account route | `call(method, path, body?, headers?)`, `publicCall(method, path, body?)` |
@@ -299,7 +301,7 @@ const text = await identity.openText("notes", sealed, noteId);
 
 ## Tests and the example
 
-- `npm test` in `js/client` runs the flows against a fake server and fake passkeys, and checks the client against the
+- `bun run test` in `js/client` runs the flows in Node against a fake server and fake passkeys, and checks the client against the
   Rust vectors: `rust/client/tests/vectors/client.json` and `rust/flows/e2ee/tests/vectors/`.
 - `js/examples/minimal/index.html` is the page of `example-minimal` on this client. Run
   `MINIMAL_JS=../js cargo run -p example-minimal` in `rust/` and open

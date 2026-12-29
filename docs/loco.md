@@ -214,8 +214,9 @@ by its identifier: the lookup key of the address. `auth_chad:after_restore` chan
 | `cargo loco task auth_chad:disable email:<address> machines:true` | Revokes the machines that the user approved, too |
 | `cargo loco task auth_chad:enable email:<address>` | Lets the account log in again. It gives back nothing that the disable revoked |
 | `cargo loco task auth_chad:doctor [site:<url>] [api:<url>]` | Runs the checks of `auth-chad doctor`. The site is the first origin and the API is the issuer, unless given. Fails when a check fails |
-| `cargo loco task auth_chad:after_restore` | After a restore of the database from a backup: runs the SQL of `auth-chad after-restore` on the application's database connection, in one transaction. It deletes every session, token, code and API key, also the keys of tenants if the database has them, because the copy has sessions that were ended since. Every user logs in again. Accounts, passkeys and devices stay |
+| `cargo loco task auth_chad:after_restore` | After a restore of the database from a backup: runs the SQL of `auth-chad after-restore` on the application's database connection, in one transaction. It deletes every session, token, code and API key, also the keys of tenants and of your own accounts if the database has them, because the copy has sessions that were ended since. Every user logs in again. Accounts, passkeys and devices stay |
 | `cargo loco task auth_chad:after_restore dry_run:true` | Prints the number of rows that it would delete in each table, and changes nothing |
+| `cargo loco task auth_chad:after_restore keep_owner_keys:true` | Leaves the [API keys of your own accounts](recipes/api-keys.md#keys-of-your-own-accounts), and ends with `kept: <n> owner_api_keys`. Only for a copy of a moment ago, such as a replica: a key that was revoked or rotated after the copy works again with its old secret, so do these again. Works with `dry_run:true` too |
 | `cargo loco task auth_chad:suites` | Prints the counts of `auth-chad suites`, in every tenant: device envelopes and device requests of the suite `x25519`, and recovery keys without an ML-DSA-65 verifier. Counts only, no rows. It does not need the master key |
 
 The application decides who may be an administrator: the generic tasks know no roles. An invite that gives rights
@@ -223,6 +224,10 @@ carries the application's own data, from its own code (see [invites](recipes/inv
 invite mail in `Accounts::send`, and its page reads `?invite=` at `/signup`.
 
 ## Upgrading
+
+0.18.0 has schema version 11: add one more migration that calls `upgrade`, as in step 1 below, and run it before
+the new version starts ([start](recipes/start.md#upgrading-to-schema-version-11)). It also brings `tenant_keys` to level 2, if the
+database has it.
 
 0.8.2 has schema version 9, and the release after it has schema version 10: add one more migration that calls `upgrade`, as in step 1 below, and run
 it before the new version starts ([start](recipes/start.md#upgrading-to-schema-version-10)). The example has it as

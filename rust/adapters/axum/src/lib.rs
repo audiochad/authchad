@@ -15,10 +15,13 @@ mod email;
 mod error;
 mod external;
 mod extract;
+mod key_change;
 mod oauth;
+mod owner_key;
 #[cfg(feature = "password")]
 mod password;
 mod place;
+mod rate;
 mod recover;
 mod routes;
 mod tenant;
@@ -31,13 +34,14 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use auth_chad_api_key::ApiKeys;
+use auth_chad_api_key::owner::OwnerKeys;
 use auth_chad_core::Value;
 use auth_chad_core::member::Columns;
 use auth_chad_core::rows::{Device, DeviceKind, DeviceRequest, User};
 use auth_chad_core::schema::Feature;
 use auth_chad_core::{
-    Authenticated, Clock, Code, CommitError, Config, Ctx, Decision, Draws, Error, Keys, Store, Tenant, UnixTime,
-    UserId, Writes,
+    Authenticated, Clock, Code, CommitError, Config, Ctx, Decision, Draws, Error, Keys, OwnerId, Store, Subject,
+    Tenant, UnixTime, UserId, Writes,
 };
 use auth_chad_jose::KeySet;
 use auth_chad_provider::{Granted, NewGrant, Provider};
@@ -55,12 +59,13 @@ pub use carry::carry_over_session;
 pub use error::{Refusal, Refused, RefusedApp, status};
 pub use external::{External, ExternalEvents};
 pub use extract::{
-    Action, ApiKey, Caller, Confirmation, Confirmed, ConnectedApp, FirstParty, FreshLogin, InPerson, SecondFactor,
-    TenantKey, authenticate, header_ip,
+    Action, ApiKey, Caller, Confirmation, Confirmed, ConnectedApp, FirstParty, FreshLogin, InPerson, OwnerKey,
+    SecondFactor, TenantKey, authenticate, header_ip,
 };
 #[cfg(feature = "password")]
 pub use password::{RemovePassword, SetPassword, WAIT as PASSWORD_WAIT};
 pub use place::{At, NoPlaces, PlaceBy, Placement, run_places};
+pub use rate::KeyRates;
 pub use tenant::{Here, Member, Tenancy};
 #[cfg(feature = "totp")]
 pub use totp::{RemoveTotp, SetTotp};
@@ -72,7 +77,8 @@ type Passwords = password::Passwords;
 #[derive(Debug)]
 enum Passwords {}
 
-/// A new API key, for [`Hooks::commit_api_key`] and [`Hooks::commit_tenant_key`]. The secret is not here.
+/// A new API key, for [`Hooks::commit_api_key`], [`Hooks::commit_tenant_key`] and [`Hooks::commit_owner_key`]. The secret is
+/// not here.
 #[derive(Clone, Copy, Debug)]
 pub struct NewKey<'a> {
     pub id: auth_chad_core::KeyId,
@@ -81,6 +87,30 @@ pub struct NewKey<'a> {
     /// Sorted, without repeats.
     pub scopes: &'a [&'a str],
     pub expires: UnixTime,
+}
+
+/// A key that a rotation or a renewal changes, for [`Hooks::commit_key_change`]. Its ID stays. No secret is here.
+#[derive(Clone, Copy, Debug)]
+pub struct ChangedKey<'a> {
+    pub id: auth_chad_core::KeyId,
+    /// Whose key it is: a user, a tenant or an owner.
+    pub of: Subject,
+    /// The label of a key of an owner.
+    pub label: Option<&'a str>,
+    pub name: &'a str,
+    /// Sorted, without repeats.
+    pub scopes: &'a [&'a str],
+    /// The end of the key after the change.
+    pub expires: UnixTime,
+    pub change: KeyChange,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum KeyChange {
+    /// It has a new secret. The older ones work until `overlap_until`, or ended.
+    Rotated { overlap_until: Option<UnixTime> },
+    /// It has a new end.
+    Renewed,
 }
 
 /// A request that the application can protect with a CAPTCHA, for [`Hooks::captcha`]. Each one is unauthenticated and makes
@@ -284,8 +314,8 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
         async move { Ok(store.commit(writes).await?) }
     }
 
-    /// May this user list, make and revoke the API keys of this tenant? `scopes` are the ones of a new key, and empty for a list
-    /// and a revocation. Read your own columns of the memberships table to decide, for example a role: the user's membership
+    /// May this user list, make, rotate, renew and revoke the API keys of this tenant? `scopes` are the ones of the key, and
+    /// empty for a list and a revocation. Read your own columns of the memberships table to decide, for example a role: the user's membership
     /// must then not change before the commit. A suspended member is refused before this. Called only if [`Auth::with_tenant_keys`] turned them on. Nobody may, by default.
     fn may_manage_keys(
         &self,
@@ -309,12 +339,65 @@ pub trait Hooks<S: Store>: Send + Sync + 'static {
         async move { Ok(store.commit(writes).await?) }
     }
 
+    /// May this user list, make, rotate, renew and revoke the API keys of this owner, an ID of yours? `scopes` are the ones of
+    /// the key, and empty for a list and a revocation. Your own rows decide: what must not change before the commit, check
+    /// again in [`Hooks::commit_owner_key`] and [`Hooks::commit_key_change`]. Called only if [`Auth::with_owner_keys`] turned
+    /// them on. Nobody may, by default.
+    fn may_manage_owner_keys(
+        &self,
+        _store: &S,
+        _who: &Authenticated,
+        _owner: OwnerId,
+        _scopes: &[&str],
+    ) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
+
+    /// Commits a new API key of an owner. Add your own terms of the key to the same transaction, by its ID: a rotation keeps
+    /// it.
+    fn commit_owner_key(
+        &self,
+        store: &S,
+        _by: By<'_>,
+        _owner: OwnerId,
+        _label: &str,
+        _key: &NewKey<'_>,
+        writes: Writes,
+    ) -> impl Future<Output = Result<(), Refusal>> + Send {
+        async move { Ok(store.commit(writes).await?) }
+    }
+
+    /// Commits the rotation or the renewal of an API key of any kind. `by` is a person, or, for a rotation, another key of the
+    /// same owner: its level is then [`Level::ApiKey`](auth_chad_core::Level::ApiKey). Refuse it here if your own terms of the
+    /// two keys differ: the caller gets the new secret, and with it everything that the other key may do.
+    fn commit_key_change(
+        &self,
+        store: &S,
+        _by: By<'_>,
+        _key: &ChangedKey<'_>,
+        writes: Writes,
+    ) -> impl Future<Output = Result<(), Refusal>> + Send {
+        async move { Ok(store.commit(writes).await?) }
+    }
+
+    /// The most calls that this API key may make in a minute. `usual` is the number of its kind ([`Auth::with_key_rates`]), and
+    /// the answer by default. Answer another number for one key, one owner, one label or one scope, and `None` for no limit.
+    /// It runs for each request with a key: read from memory, not from the database.
+    fn key_rate(
+        &self,
+        _store: &S,
+        _key: &Authenticated,
+        usual: Option<u32>,
+    ) -> impl Future<Output = Option<u32>> + Send {
+        std::future::ready(usual)
+    }
+
     /// May this user see, approve and deny a device request with this scope and data?
     fn may_approve(&self, _who: &Authenticated, _scope: &str, _data: &str) -> impl Future<Output = bool> + Send {
         std::future::ready(true)
     }
 
-    /// May this user make an API key with these scopes? Called only if [`Auth::with_api_keys`] turned them on.
+    /// May this user make, rotate or renew an API key with these scopes? Called only if [`Auth::with_api_keys`] turned them on.
     fn may_create_key(&self, _who: &Authenticated, _scopes: &[&str]) -> impl Future<Output = bool> + Send {
         std::future::ready(true)
     }
@@ -649,6 +732,9 @@ pub struct Auth<S, H = NoHooks, C = SystemClock, D = OsDraws, M = (), P = NoPlac
     pub(crate) external_keys: Vec<external::KeySlot>,
     pub(crate) api_keys: Option<ApiKeys>,
     pub(crate) tenant_keys: Option<ApiKeys>,
+    pub(crate) owner_keys: Option<OwnerKeys>,
+    pub(crate) key_rates: KeyRates,
+    pub(crate) key_calls: rate::Calls,
     pub(crate) paths: Paths,
     pub(crate) limit: Option<u32>,
     pub(crate) proxies: u8,
@@ -713,6 +799,9 @@ impl<S: Store> Auth<S> {
             external_keys: Vec::new(),
             api_keys: None,
             tenant_keys: None,
+            owner_keys: None,
+            key_rates: KeyRates::default(),
+            key_calls: rate::Calls::default(),
             paths,
             limit: Some(120),
             proxies: 0,
@@ -748,6 +837,9 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             external_keys: self.external_keys,
             api_keys: self.api_keys,
             tenant_keys: self.tenant_keys,
+            owner_keys: self.owner_keys,
+            key_rates: self.key_rates,
+            key_calls: self.key_calls,
             paths: self.paths,
             limit: self.limit,
             proxies: self.proxies,
@@ -782,6 +874,9 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             external_keys: self.external_keys,
             api_keys: self.api_keys,
             tenant_keys: self.tenant_keys,
+            owner_keys: self.owner_keys,
+            key_rates: self.key_rates,
+            key_calls: self.key_calls,
             paths: self.paths,
             limit: self.limit,
             proxies: self.proxies,
@@ -816,6 +911,9 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             external_keys: self.external_keys,
             api_keys: self.api_keys,
             tenant_keys: self.tenant_keys,
+            owner_keys: self.owner_keys,
+            key_rates: self.key_rates,
+            key_calls: self.key_calls,
             paths: self.paths,
             limit: self.limit,
             proxies: self.proxies,
@@ -851,6 +949,9 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
             external_keys: self.external_keys,
             api_keys: self.api_keys,
             tenant_keys: self.tenant_keys,
+            owner_keys: self.owner_keys,
+            key_rates: self.key_rates,
+            key_calls: self.key_calls,
             paths: self.paths,
             limit: self.limit,
             proxies: self.proxies,
@@ -908,11 +1009,33 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
     /// prefix as the keys of people is `invalid_request`. In the other order nothing checks it, and keys of tenants with that
     /// prefix do not work.
     pub fn with_tenant_keys(mut self, keys: ApiKeys) -> Result<Self, Error> {
-        if self.api_keys.as_ref().is_some_and(|own| own.same_prefix(&keys)) {
+        let owners = self.owner_keys.as_ref().is_some_and(|own| own.same_prefix(&keys));
+        if owners || self.api_keys.as_ref().is_some_and(|own| own.same_prefix(&keys)) {
             return Err(Code::InvalidRequest.into());
         }
         self.tenant_keys = Some(keys);
         Ok(self)
+    }
+
+    /// Turns on API keys of owners that only the application knows, such as its accounts (spec 13): [`OwnerKey`] is their
+    /// extractor. They are off by default, and not recommended: whoever has one can use it. They need the table feature
+    /// `owner_keys`, and [`Hooks::may_manage_owner_keys`] says who may make them. Call it after [`Auth::with_api_keys`]: a
+    /// prefix that another kind has is `invalid_request`.
+    pub fn with_owner_keys(mut self, keys: OwnerKeys) -> Result<Self, Error> {
+        if self.api_keys.iter().chain(&self.tenant_keys).any(|other| keys.same_prefix(other)) {
+            return Err(Code::InvalidRequest.into());
+        }
+        self.owner_keys = Some(keys);
+        Ok(self)
+    }
+
+    /// The most calls in a minute for each API key, for each kind of key: [`KeyRates::default`] is 120. One more is
+    /// `rate_limited` (`429`) with `Retry-After`. Each server process counts in its own memory, so `n` processes allow up to `n`
+    /// times the number. [`Hooks::key_rate`] changes it for one key.
+    #[must_use]
+    pub const fn with_key_rates(mut self, rates: KeyRates) -> Self {
+        self.key_rates = rates;
+        self
     }
 
     #[must_use]
@@ -1105,13 +1228,13 @@ impl<S, H, C, D, M, P> Auth<S, H, C, D, M, P> {
     }
 }
 
-/// The database does not have the tables of this feature. Migrate with it.
+/// The database does not have the tables of this feature, or has them at an older level. Migrate with it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct TablesMissing(pub &'static str);
 
 impl core::fmt::Display for TablesMissing {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "the tables of {} are missing: migrate with this feature", self.0)
+        write!(f, "the tables of {} are missing or older: migrate with this feature", self.0)
     }
 }
 
@@ -1125,12 +1248,13 @@ pub fn features<A: Service>(auth: &A) -> Vec<Feature> {
     let passwords = auth.auth().config.passwords().map(|_| Feature::Passwords);
     let totp = auth.auth().config.totp().map(|_| Feature::Totp);
     let keys = keys.then_some(Feature::TenantKeys);
-    tenants.into_iter().chain(places).chain(passwords).chain(totp).chain(keys).collect()
+    let owners = auth.auth().owner_keys.map(|_| Feature::OwnerKeys);
+    tenants.into_iter().chain(places).chain(passwords).chain(totp).chain(keys).chain(owners).collect()
 }
 
 /// Fails when the database does not have the tables of a feature that the configuration uses. Call it at start.
 pub async fn check_tables<A: Service>(auth: &A) -> Result<(), TablesMissing> {
-    match auth_chad_core::store::missing(auth.auth().store, &features(auth)).await {
+    match auth_chad_core::store::outdated(auth.auth().store, &features(auth)).await {
         Ok(None) => Ok(()),
         Ok(Some(feature)) => Err(TablesMissing(feature.name())),
         Err(_) => Err(TablesMissing("core")),
@@ -1158,6 +1282,9 @@ pub struct Parts<'a, T: Service + ?Sized> {
     pub external: &'a [External],
     pub api_keys: Option<&'a ApiKeys>,
     pub tenant_keys: Option<&'a ApiKeys>,
+    pub owner_keys: Option<&'a OwnerKeys>,
+    pub(crate) key_rates: KeyRates,
+    pub(crate) key_calls: &'a rate::Calls,
     pub paths: &'a Paths,
     pub now: UnixTime,
     pub millis: u16,
@@ -1231,6 +1358,9 @@ where
             external_keys: &self.external_keys,
             api_keys: self.api_keys.as_ref(),
             tenant_keys: self.tenant_keys.as_ref(),
+            owner_keys: self.owner_keys.as_ref(),
+            key_rates: self.key_rates,
+            key_calls: &self.key_calls,
             paths: &self.paths,
             now,
             millis,

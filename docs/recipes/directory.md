@@ -94,5 +94,8 @@ The `notes` handler receives the location through `At<Place>`. If the team moves
 - **Connections:** a PostgreSQL connection is for one database. With a database for each tenant, keep a small pool for
   each active one.
 - **After a restore** of the directory: `auth-chad after-restore postgres` prints the SQL that ends every session. Add
-  `--with tenant_keys` if you have API keys of tenants. In
+  `--with tenant_keys,owner_keys` if you have API keys of tenants or of your own accounts. In
   a Loco application, `cargo loco task auth_chad:after_restore` runs it on the application's database.
+  You can leave `owner_keys` out if the copy is of a moment ago, such as a replica that takes over: the programs of your
+  accounts then continue. A key that was revoked after the copy works again, and so does a secret that a rotation replaced:
+  do these again. For an older copy, end them all.

@@ -153,7 +153,7 @@ async fn end_all(store: &impl Store, user: UserId) -> Result<(), CommitError> {
 A person without a passkey confirms an action with a second mail. Name the actions that accept it, as in
 [sensitive-action](sensitive-action.md#people-without-a-passkey). `EmailLinks::delete_account` does this for `me/delete`.
 
-`EmailLinks::approve_access` lets the mail approve a new API key and a consent with write scopes, see
+`EmailLinks::approve_access` lets the mail approve a new, rotated or renewed API key and a consent with write scopes, see
 [connected-apps](connected-apps.md#people-without-a-passkey) and [api-keys](api-keys.md). With
 `Config::with_machine_proofs()` it also approves a [machine](devices.md#people-without-a-passkey). Changing the address and
 approving a user device still need a passkey. The person adds one first.

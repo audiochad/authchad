@@ -319,6 +319,34 @@ A key of a tenant has the same steps at `POST tenants/{name}/keys`, with `api_ke
 membership, then asks `Hooks::may_manage_keys`, and the commit requires that membership unchanged. A request with the key
 gives `Subject::Tenant`: `authenticate` reads the key and the row of its tenant, and no user.
 
+A key of an account that only the application knows has the same steps at `POST owners/{owner}/keys`, with `api_key::owner`.
+`Hooks::may_manage_owner_keys` decides who may, and `Hooks::commit_owner_key` commits. A request with the key gives
+`Subject::Owner`. The library has no row of the account: the application commits `owner::end_all` when it closes one.
+
+**A rotation** (`POST keys/{id}/rotate`) needs the approval of a new key, for the action `rotate_key`. One commit marks the
+current row as replaced and shortens its end, and inserts a row with the new hash and the same ID. The version of the current
+row makes one of two rotations fail. **A renewal** (`POST keys/{id}/renew`) replaces the end in the current row; an older
+row that would end later gets the same end. Both call `Hooks::commit_key_change`. **The end of a key** deletes every row with the
+ID. It and a rotation first insert and delete the same row in `used`, so one waits for the commit of the other: the delete then
+sees each secret.
+
+```mermaid
+sequenceDiagram
+    participant P as Person
+    participant S as Server
+    participant G as Program
+    P->>S: POST keys/{id}/rotate, overlap 7 days
+    S->>S: old row: replaced now, ends in 7 days. New row: same ID, new hash
+    S-->>P: the new secret, once
+    G->>S: a request with the old secret
+    S-->>G: works, and the list shows its last use in older
+    P->>G: the new secret
+    Note over S: after 7 days the old secret is refused
+```
+
+**A request with a key** is counted after `authenticate` and before its writes: `Hooks::key_rate` gives the limit of a minute,
+and the count is in the memory of the process. A call over the limit is `rate_limited` and writes nothing.
+
 ## A CAPTCHA before a stranger's request
 
 `signup/start`, `signup/password`, `signup/code/start`, `sign-in/email` and `recovery/email` ask `Hooks::captcha` after
@@ -328,9 +356,9 @@ the limit of calls and before any read about the address or the identifier. `fal
 ## Approval without a passkey
 
 A person who signed in with an email link, another provider or a password has no passkey, so has no fresh login. With
-`EmailLinks::approve_access`, `ProviderSignIn::approve_access` or `PasswordSignIn::approve_access`, a proof without a passkey approves one new API key or one
+`EmailLinks::approve_access`, `ProviderSignIn::approve_access` or `PasswordSignIn::approve_access`, a proof without a passkey approves one new API key, one rotation or renewal of a key, or one
 consent with write scopes ([spec 04](../../spec/04-sessions.md#approval-without-a-passkey)). The proof names an **action
-digest**: the kind, `api_key`, `tenant_key`, `connect_app` or `approve_machine`, and a hash of the details. A proof for other details, another request or
+digest**: the kind, `api_key`, `tenant_key`, `owner_key`, `rotate_key`, `renew_key`, `connect_app` or `approve_machine`, and a hash of the details. A proof for other details, another request or
 another scope set is `step_up_required`. An account that has a passkey uses it.
 
 ```mermaid
@@ -359,7 +387,7 @@ With `Config::with_machine_proofs()`, the same proofs and the same recent sign-i
 (`device::approve_machine`). The digest names the user code and the fingerprint of the program's key. A user device never takes one.
 The first passkey and a recovery then revoke the machines (`owner::revoke_machines`), as they end the API keys.
 
-A new login at a linked provider works in the same way: the client computes the action digest (`apiKeyAction`, `tenantKeyAction`,
+A new login at a linked provider works in the same way: the client computes the action digest (`apiKeyAction`, `tenantKeyAction`, `ownerKeyAction`, `rotateKeyAction`, `renewKeyAction`,
 `consentAction`, `deviceConsentAction`, `machineAction`) and uses it as the action of `confirmWithProvider`. The rules of the digest
 (ASCII whitespace, UTF-8 order of scopes, the canonical user code) are in spec 04, and `client.json` has vectors for them.
 

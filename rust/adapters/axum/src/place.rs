@@ -107,7 +107,7 @@ pub(crate) async fn placed<A: Service>(
         },
         PlaceBy::User => match who?.subject() {
             Subject::User(user) => user.0,
-            Subject::Machine(_) | Subject::Tenant(_) => return None,
+            Subject::Machine(_) | Subject::Tenant(_) | Subject::Owner(_) => return None,
         },
     };
     let found = match place::at(p.store, owner).await {

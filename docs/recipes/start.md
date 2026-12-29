@@ -8,7 +8,7 @@ Add `auth-chad` to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.17.0", features = ["axum", "sqlite"] }
+auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.18.0", features = ["axum", "sqlite"] }
 ```
 
 ## 2. Open the database and configure `Auth`
@@ -48,6 +48,22 @@ Never change the namespace (`"myapp/v1"`) or the passkey RP ID (`"app.example.co
 - **Housekeeping loop:** Call `auth_chad::axum::work(&auth)` every few seconds to prune expired rows, send queued mail, and run place jobs.
 
 See `rust/examples/minimal` for a complete working app.
+
+## Upgrading to schema version 11
+
+0.17.0 has schema version 10. 0.18.0 has schema version 11, also for an application without API keys. It adds the
+optional column `replaced` to `auth_api_keys`, and an index there on `id` that is not unique in place of the unique one. The keys that exist
+continue. If the database has the feature `tenant_keys`, its table gets the same change: this is level 2 of the feature.
+
+1. **Upgrade the tables, as a deploy step.** Run `SqliteStore::create` or `auth_chad::postgres::migrate`. With SeaORM, add a new
+   migration that calls `auth_chad::sea_orm::upgrade(conn, &prefix, &[])` ([Loco](../loco.md#upgrading)). All three also upgrade
+   `tenant_keys`, whether or not you name it.
+2. **Or run the SQL by hand:** `auth-chad schema sqlite --from 10` (or `postgres`), and, only if the database has API keys of
+   tenants, `auth-chad feature sqlite tenant_keys --from 1`.
+3. **Check the limit of calls.** Each API key now has [120 calls in a minute](api-keys.md#limit-the-calls-of-a-key). If a program
+   of a customer is faster, set `with_key_rates` before you deploy.
+4. **Deploy the new version** on every server. `check_tables` refuses to start with the older level of `tenant_keys`. A server
+   of 0.17.0 that still runs continues until it stops, but it cannot start again.
 
 ## Upgrading to schema version 10
 

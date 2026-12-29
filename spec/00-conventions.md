@@ -97,7 +97,8 @@ an account exists MUST have the same code, the same shape and comparable work.
 | Invite | 7 days |
 | Device code | 15 minutes |
 | API key of a person | 90 days |
-| API key of a tenant | 366 days |
+| API key of a tenant or of an owner | 366 days |
+| Older secrets of an API key after a rotation | 30 days |
 | Fresh login | 15 minutes |
 
 An application MAY set shorter values. It cannot set longer ones.

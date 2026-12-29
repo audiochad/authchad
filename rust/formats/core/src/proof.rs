@@ -3,7 +3,9 @@ use alloc::vec::Vec;
 
 use crate::config::Config;
 use crate::crypto::sha256;
-use crate::{Code, DeviceId, Error, GrantId, KeyId, Method, SessionId, Tenant, UnixTime, UserId, WithoutPasskey};
+use crate::{
+    Code, DeviceId, Error, GrantId, KeyId, Method, OwnerId, SessionId, Tenant, UnixTime, UserId, WithoutPasskey,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Subject {
@@ -12,6 +14,16 @@ pub enum Subject {
     Machine(DeviceId),
     /// A program with an API key of the tenant (spec 13). No person is behind it.
     Tenant(Tenant),
+    /// A program with an API key of an account that only the application knows (spec 13). No person is behind it.
+    Owner(OwnerId),
+}
+
+/// What the row of an API key of an owner says beside its scopes ([`Authenticated::key_note`]).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct KeyNote {
+    pub label: String,
+    /// Who made it. The application decides what it means when this person left. `None`: the application itself.
+    pub created_by: Option<UserId>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -56,6 +68,8 @@ pub struct Authenticated {
     scopes: Vec<String>,
     view: Option<View>,
     totp_missing: bool,
+    key_note: Option<KeyNote>,
+    old_secret: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -88,7 +102,35 @@ impl Authenticated {
             scopes: c.scopes,
             view: c.view,
             totp_missing: false,
+            key_note: None,
+            old_secret: false,
         }
+    }
+
+    /// For authentication code and tests: see [`Self::key_note`].
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_key_note(mut self, note: KeyNote) -> Self {
+        self.key_note = Some(note);
+        self
+    }
+
+    /// The label and the maker of an API key of an owner ([`Subject::Owner`]). `None` for every other caller.
+    pub const fn key_note(&self) -> Option<&KeyNote> {
+        self.key_note.as_ref()
+    }
+
+    /// For authentication code and tests: see [`Self::old_secret`].
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn with_old_secret(mut self, old: bool) -> Self {
+        self.old_secret = old;
+        self
+    }
+
+    /// The API key came with a secret that a rotation replaced. It works until the overlap ends, and rotates no key.
+    pub const fn old_secret(&self) -> bool {
+        self.old_secret
     }
 
     /// For authentication code and tests: see [`Self::totp_missing`].
@@ -436,6 +478,23 @@ pub fn api_key_action(name: &str, scopes: &[&str], lifetime: u64) -> String {
 pub fn tenant_key_action(tenant: Tenant, name: &str, scopes: &[&str], lifetime: u64) -> String {
     let (tenant, lifetime) = (alloc::format!("{tenant}"), alloc::format!("{lifetime}"));
     action_for("tenant_key", &[&tenant, name.trim_ascii(), &scope_list(scopes), &lifetime])
+}
+
+/// The action of a new API key of an owner that the application names (spec 04): as [`api_key_action`], after the owner and
+/// the label.
+pub fn owner_key_action(owner: OwnerId, label: &str, name: &str, scopes: &[&str], lifetime: u64) -> String {
+    let lifetime = alloc::format!("{lifetime}");
+    action_for("owner_key", &[owner.as_str(), label, name.trim_ascii(), &scope_list(scopes), &lifetime])
+}
+
+/// The action of the rotation of an API key of any kind (spec 04): its ID, and the overlap in seconds.
+pub fn rotate_key_action(id: KeyId, overlap: u64) -> String {
+    action_for("rotate_key", &[&alloc::format!("{id}"), &alloc::format!("{overlap}")])
+}
+
+/// The action of the renewal of an API key of any kind (spec 04): its ID, and its new lifetime in seconds from now.
+pub fn renew_key_action(id: KeyId, lifetime: u64) -> String {
+    action_for("renew_key", &[&alloc::format!("{id}"), &alloc::format!("{lifetime}")])
 }
 
 /// The action of a consent on the consent page (spec 04): its request ID and the [`scope_list`] of the granted scopes.

@@ -293,7 +293,7 @@ await deleteAccount({ confirm: "delete", proof: { external: true } });
 ```
 
 Adding the first passkey (`add_passkey`), linking (`link_identity`) and unlinking (`unlink_identity`) work in the same way.
-`ProviderSignIn::approve_access` lets the new login approve a new API key and a consent with write scopes. With
+`ProviderSignIn::approve_access` lets the new login approve a new, rotated or renewed API key and a consent with write scopes. With
 `Config::with_machine_proofs()` it also approves a [machine](devices.md#people-without-a-passkey). Changing the address and
 approving a user device still need a passkey.
 

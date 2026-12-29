@@ -46,7 +46,7 @@ The database stores public keys and hashes of tokens, invitations and codes. A c
 | `tokens` | An access, cookie, refresh or connected-app token | Stored as a hash. A used refresh token stays, so reuse is detected. An expired access token stays while its session lives: it only renews the session. Indexed by session and expiry, so the cleanup finds the tokens without a session at once |
 | `devices` | An approved CLI, app or machine | Public key, kind (`user` or `machine`), scope, your `data` |
 | `device_requests` | A device waiting for approval, or an approved device that asks to be approved again | User code (hash), address, state, with e2ee the device's encryption key (`enc_key`) and its suite (`enc_suite`: `xwing` or `x25519`) |
-| `api_keys` | An API key | Hash, scopes, expiry (at most 90 days) |
+| `api_keys` | A secret of an API key of a person | Hash, ID of the key, scopes, expiry (at most 90 days), and when a rotation replaced it. A key that was rotated has one row for each secret that still works, all with its ID |
 
 ### Other companies' apps
 
@@ -72,7 +72,7 @@ The database stores public keys and hashes of tokens, invitations and codes. A c
 | `used` | A single-use mark | The hash of a used challenge or proof |
 | `limits` | One counted call for a rate limit | Expires after one minute |
 | `leases` | The process that currently owns a piece of work | Prevents two processes from sending the same mail |
-| `features` | An optional group of tables that this database has | `tenants`, `places`, `passwords`, `totp`, `tenant_keys` |
+| `features` | An optional group of tables that this database has | `tenants`, `places`, `passwords`, `totp`, `tenant_keys`, `owner_keys` |
 
 ### Optional features
 
@@ -83,7 +83,8 @@ The database stores public keys and hashes of tokens, invitations and codes. A c
 | `places` | `places` | The location of a tenant's or user's data |
 | `passwords` | `passwords` | The password of an account: scheme (`argon2id`, or `imported-argon2` until its first sign-in), the PHC string, the name of the pepper, created and changed. See [Passwords](../recipes/passwords.md) |
 | `totp` | `totp` | The TOTP of an account with a password: the secret, encrypted with a key from the master key, its nonce and the name of the key, the last accepted step, and the times of the enrolment and the confirmation (none while pending). See [TOTP](../recipes/totp.md) |
-| `tenant_api_keys` | `tenant_keys` | An API key of a tenant: hash, ID, tenant, name, scopes, expiry (at most 366 days), last use, and who made it, for the log only. Expired rows go when the tenant gets its next key. See [Keys of a tenant](../recipes/api-keys.md#keys-of-a-tenant) |
+| `tenant_api_keys` | `tenant_keys` | A secret of an API key of a tenant: hash, ID of the key, tenant, name, scopes, expiry (at most 366 days), last use, when a rotation replaced it, and who made the key, for the log only. Expired rows go when the tenant gets its next key. See [Keys of a tenant](../recipes/api-keys.md#keys-of-a-tenant) |
+| `owner_api_keys` | `owner_keys` | A secret of an API key of an account that only your application knows: as above, with your ID of the account and the label of the key. See [Keys of your own accounts](../recipes/api-keys.md#keys-of-your-own-accounts) |
 
 Run `auth-chad schema sqlite --with tenants` to print the SQL.
 
@@ -132,7 +133,9 @@ A read returns `Stored<T>`. Each write that depends on that read names its versi
 - Every tenant-scoped read takes the tenant as an argument. There is no form without it.
 - The prefix (`auth_` by default) is set when the store opens. The SQL text is built once.
 - Optional tables exist only when the database was migrated with their feature. `check_tables` refuses to start a
-  server that needs a feature that the database lacks.
+  server that needs a feature that the database lacks or has at an older level (`store::outdated`; `store::missing` checks only that it is there).
+- A migration brings each feature of the database to its newest level, also one that you do not name. If you run the SQL by
+  hand, `auth-chad feature sqlite tenant_keys --from 1` prints that step.
 - Your own data about people (name, picture, role names) lives in your tables, with the user ID as a plain value.
 
 ## Where the details are

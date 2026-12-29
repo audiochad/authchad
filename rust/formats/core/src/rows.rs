@@ -2,7 +2,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::row::{Row, Table};
-use crate::{DeviceId, GrantId, KeyId, Method, SessionId, Tenant, UnixTime, UserId, table, text_enum};
+use crate::{DeviceId, GrantId, KeyId, Method, OwnerId, SessionId, Tenant, UnixTime, UserId, table, text_enum};
 
 table! {
     /// Names and profile data belong to the application.
@@ -96,8 +96,9 @@ table! {
 }
 
 table! {
-    /// A secret that a user made for a program that cannot hold a key. Stored as its hash.
-    ApiKey = "api_keys", unique(id), index(user, expires) {
+    /// A secret that a user made for a program that cannot hold a key. Stored as its hash. A rotated key has a row for each
+    /// secret that still works, all with its ID.
+    ApiKey = "api_keys", unique(), index(id, user, expires) {
         key { hash: [u8; 32] }
         id: KeyId,
         tenant: Tenant,
@@ -109,6 +110,8 @@ table! {
         /// Up to five minutes old.
         last_used: Option<UnixTime>,
         last_ip: Option<String>,
+        /// When a rotation replaced this secret. `None`: the current secret of the key.
+        replaced: Option<UnixTime>,
     }
 }
 
@@ -454,7 +457,7 @@ table! {
 table! {
     /// A secret of a tenant for a program (spec 13), with the optional table feature `tenant_keys`. It acts as the tenant,
     /// so it lives on when the person who made it leaves.
-    TenantKey = "tenant_api_keys", unique(id), index(tenant) {
+    TenantKey = "tenant_api_keys", unique(), index(id, tenant, expires) {
         key { hash: [u8; 32] }
         id: KeyId,
         tenant: Tenant,
@@ -467,6 +470,31 @@ table! {
         expires: UnixTime,
         last_used: Option<UnixTime>,
         last_ip: Option<String>,
+        /// As in [`ApiKey`].
+        replaced: Option<UnixTime>,
+    }
+}
+
+table! {
+    /// A secret of an account that only the application knows (spec 13), with the optional table feature `owner_keys`.
+    OwnerKey = "owner_api_keys", unique(), index(id, owner, expires) {
+        key { hash: [u8; 32] }
+        id: KeyId,
+        /// The application's own ID of the account.
+        owner: OwnerId,
+        /// Which prefix the secret has, for example `live` or `test`. It never changes.
+        label: String,
+        /// Who made it. The library gives it to the application and reads it for nothing. `None`: the application itself.
+        created_by: Option<UserId>,
+        name: String,
+        /// Scopes with a space between them.
+        scope: String,
+        created: UnixTime,
+        expires: UnixTime,
+        last_used: Option<UnixTime>,
+        last_ip: Option<String>,
+        /// As in [`ApiKey`].
+        replaced: Option<UnixTime>,
     }
 }
 
@@ -524,4 +552,5 @@ pub const TABLES: &[&Table] = &[
     Password::TABLE,
     Totp::TABLE,
     TenantKey::TABLE,
+    OwnerKey::TABLE,
 ];

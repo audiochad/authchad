@@ -30,6 +30,10 @@ pub struct Limits {
     pub api_key: u64,
     /// The longest life of an API key of a tenant.
     pub tenant_key: u64,
+    /// The longest life of an API key of an owner that the application names.
+    pub owner_key: u64,
+    /// How long the older secrets of an API key work after a rotation, at most.
+    pub key_overlap: u64,
     pub device_code: u64,
     pub fresh: u64,
     pub link: u64,
@@ -63,6 +67,8 @@ impl Limits {
         invite: 7 * DAY,
         api_key: 90 * DAY,
         tenant_key: 366 * DAY,
+        owner_key: 366 * DAY,
+        key_overlap: 30 * DAY,
         device_code: 15 * MINUTE,
         fresh: 15 * MINUTE,
         link: 10 * MINUTE,
@@ -89,6 +95,8 @@ impl Limits {
             invite: self.invite.min(other.invite),
             api_key: self.api_key.min(other.api_key),
             tenant_key: self.tenant_key.min(other.tenant_key),
+            owner_key: self.owner_key.min(other.owner_key),
+            key_overlap: self.key_overlap.min(other.key_overlap),
             device_code: self.device_code.min(other.device_code),
             fresh: self.fresh.min(other.fresh),
             link: self.link.min(other.link),

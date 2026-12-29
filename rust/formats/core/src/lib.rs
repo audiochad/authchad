@@ -35,11 +35,11 @@ pub mod time;
 pub use config::{Config, EmailLinks, Limits, PasswordSignIn, ProviderSignIn, SignupMode, Totp};
 pub use crypto::{Keys, token_hash};
 pub use error::{Code, Error};
-pub use id::{ConsentId, DeviceId, GrantId, KeyId, SessionId, Tenant, UserId};
+pub use id::{ConsentId, DeviceId, GrantId, KeyId, OwnerId, SessionId, Tenant, UserId};
 pub use method::{Method, WithoutPasskey, carried_end, external_credential};
 pub use proof::{
-    ActionProof, Approval, Authenticated, Binding, EmailProof, Fresh, Level, PasswordProof, Proved, ProviderProof,
-    Subject, View,
+    ActionProof, Approval, Authenticated, Binding, EmailProof, Fresh, KeyNote, Level, PasswordProof, Proved,
+    ProviderProof, Subject, View,
 };
 pub use row::{Row, Value};
 pub use schema::Prefix;

@@ -16,7 +16,7 @@ person before you choose the values that never change (step 2).
 `--postgres` uses PostgreSQL instead of SQLite. It refuses a directory that is not empty.
 
 ```sh
-cargo install --git https://github.com/audiochad/authchad --tag v0.17.0 auth-chad-cli
+cargo install --git https://github.com/audiochad/authchad --tag v0.18.0 auth-chad-cli
 auth-chad new shop            # or: auth-chad new shop --postgres
 ```
 
@@ -26,7 +26,7 @@ Then continue at step 8. For an existing application, follow all the steps.
 
 ```toml
 [dependencies]
-auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.17.0", features = ["axum", "sqlite"] }
+auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.18.0", features = ["axum", "sqlite"] }
 ```
 
 Use `postgres` instead of `sqlite` for PostgreSQL, and `sea-orm` for an application with SeaORM. Never depend on a
@@ -187,7 +187,7 @@ The crate `auth-chad-loco` does steps 4, 5 and 8 through Loco's hooks. A whole a
    | `cargo loco task auth_chad:disable email:<address> [dry_run:true]` | Ends every session, revokes the devices, deletes the user's invites |
    | `cargo loco task auth_chad:enable email:<address>` | Lets the account log in again |
    | `cargo loco task auth_chad:doctor [site:<url>]` | The checks of `auth-chad doctor` |
-   | `cargo loco task auth_chad:after_restore [dry_run:true]` | After a restore of the database: ends every session, token, code and API key, like `auth-chad after-restore` |
+   | `cargo loco task auth_chad:after_restore [dry_run:true] [keep_owner_keys:true]` | After a restore of the database: ends every session, token, code and API key, like `auth-chad after-restore`. Keep the keys of owners only for a copy of a moment ago |
    | `cargo loco task auth_chad:suites` | Counts the rows without post-quantum protection yet, like `auth-chad suites`. No rows |
 
 8. In an application from `loco new`, do not enable Loco's JWT authentication. authchad replaces the JWT recipe of the

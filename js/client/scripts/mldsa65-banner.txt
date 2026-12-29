@@ -1,5 +1,5 @@
-// ML-DSA-65 (FIPS 204) for the browser script auth-chad.js. Generated, do not edit: `npm run vendor` in js/client
-// (bun 1.4.5) bundles @noble/post-quantum 0.7.1, @noble/hashes 2.4.0 and @noble/curves 2.4.0 from package-lock.json.
+// ML-DSA-65 (FIPS 204) for the browser script auth-chad.js. Generated, do not edit: `bun run vendor` in js/client
+// (bun 1.4.5) bundles @noble/post-quantum 0.7.1, @noble/hashes 2.4.0 and @noble/curves 2.4.0 from bun.lock.
 // js/client/test/bundled-script.test.mjs checks it against the npm package and the Rust vectors.
 //
 // The MIT License (MIT)

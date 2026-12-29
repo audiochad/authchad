@@ -1,14 +1,15 @@
 use std::sync::Arc;
 
 use auth_chad_api_key::{self as api_key, Created, Request};
-use auth_chad_core::{Approval, Code, KeyId, Store, UnixTime};
+use auth_chad_core::{Approval, Code, KeyId, Store};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get};
 use axum::{Json, Router};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::extract::{Caller, InPerson, Seen};
+use crate::key_change::{KeyRow, listed};
 use crate::routes::SENSITIVE;
 use crate::{By, Hooks, NewKey, Refusal, Refused, Service};
 
@@ -66,29 +67,9 @@ async fn create<A: Service>(
     Ok((StatusCode::CREATED, Json(made.out)))
 }
 
-#[derive(Serialize)]
-struct KeyRow {
-    id: KeyId,
-    name: String,
-    scopes: Vec<String>,
-    created: UnixTime,
-    expires: UnixTime,
-    last_used: Option<UnixTime>,
-    last_ip: Option<String>,
-}
-
 async fn list<A: Service>(who: InPerson, State(auth): St<A>) -> Result<Json<Vec<KeyRow>>> {
     let rows = api_key::list(auth.auth().store, &who.0).await?;
-    let row = |k: auth_chad_core::rows::ApiKey| KeyRow {
-        id: k.id,
-        name: k.name,
-        scopes: k.scope.split(' ').map(Into::into).collect(),
-        created: k.created,
-        expires: k.expires,
-        last_used: k.last_used,
-        last_ip: k.last_ip,
-    };
-    Ok(Json(rows.into_iter().map(row).collect()))
+    Ok(Json(listed(rows, auth.auth().now)))
 }
 
 async fn revoke<A: Service>(

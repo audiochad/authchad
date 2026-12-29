@@ -209,6 +209,14 @@ pub enum About<'a> {
     ApiKey { name: &'a str, scopes: &'a str, lifetime: u64 },
     /// A new API key of the tenant with the name `tenant` (spec 13), with the details of [`About::ApiKey`].
     TenantKey { tenant: &'a str, name: &'a str, scopes: &'a str, lifetime: u64 },
+    /// A new API key of an owner that the application names (spec 13): its ID and the label, with the details of
+    /// [`About::ApiKey`]. The ID is the application's own: show the account that it knows by it.
+    OwnerKey { owner: &'a str, label: &'a str, name: &'a str, scopes: &'a str, lifetime: u64 },
+    /// A new secret for an API key: its name, its scopes, and the seconds that the older secrets still work. `owner` is the
+    /// name of the tenant, the ID of the owner, or empty for a key of the person.
+    RotateKey { owner: &'a str, name: &'a str, scopes: &'a str, overlap: u64 },
+    /// A new end of an API key, `lifetime` seconds from now. `owner` as in [`About::RotateKey`].
+    RenewKey { owner: &'a str, name: &'a str, scopes: &'a str, lifetime: u64 },
     /// A consent to the app with the name `app`, which the app chose, for these scopes with a space between them.
     ConnectApp { app: &'a str, scopes: &'a str },
 }
@@ -219,18 +227,27 @@ pub const MAX_SHOWN: usize = 100;
 pub const MAX_SCOPES: usize = 1000;
 
 impl<'a> About<'a> {
-    /// The kind of the action, the start of its name: `api_key`, `tenant_key` or `connect_app`.
+    /// The kind of the action, the start of its name: `api_key`, `tenant_key`, `owner_key`, `rotate_key`, `renew_key` or
+    /// `connect_app`.
     pub const fn kind(&self) -> &'static str {
         match self {
             Self::ApiKey { .. } => "api_key",
             Self::TenantKey { .. } => "tenant_key",
+            Self::OwnerKey { .. } => "owner_key",
+            Self::RotateKey { .. } => "rotate_key",
+            Self::RenewKey { .. } => "renew_key",
             Self::ConnectApp { .. } => "connect_app",
         }
     }
 
     /// Can a mail show these details? The scopes fit in [`MAX_SCOPES`] characters, without control or invisible ones.
     pub fn fits(&self) -> bool {
-        let (Self::ApiKey { scopes, .. } | Self::TenantKey { scopes, .. } | Self::ConnectApp { scopes, .. }) = self;
+        let (Self::ApiKey { scopes, .. }
+        | Self::TenantKey { scopes, .. }
+        | Self::OwnerKey { scopes, .. }
+        | Self::RotateKey { scopes, .. }
+        | Self::RenewKey { scopes, .. }
+        | Self::ConnectApp { scopes, .. }) = self;
         scopes_fit(scopes)
     }
 
@@ -243,6 +260,15 @@ impl<'a> About<'a> {
             }
             Self::TenantKey { tenant, name, scopes, lifetime } => {
                 format!("tenant_key\n{lifetime}\n{scopes}\n{}\n{}", shown(tenant), shown(name))
+            }
+            Self::OwnerKey { owner, label, name, scopes, lifetime } => {
+                format!("owner_key\n{lifetime}\n{scopes}\n{owner}\n{label}\n{}", shown(name))
+            }
+            Self::RotateKey { owner, name, scopes, overlap } => {
+                format!("rotate_key\n{overlap}\n{scopes}\n{}\n{}", shown(owner), shown(name))
+            }
+            Self::RenewKey { owner, name, scopes, lifetime } => {
+                format!("renew_key\n{lifetime}\n{scopes}\n{}\n{}", shown(owner), shown(name))
             }
             Self::ConnectApp { app, scopes } => format!("connect_app\n{scopes}\n{}", shown(app)),
         }
@@ -259,6 +285,21 @@ impl<'a> About<'a> {
                 let lifetime = parts.next()?.parse().ok()?;
                 let (scopes, tenant) = (parts.next()?, parts.next()?);
                 Self::TenantKey { lifetime, scopes, tenant, name: parts.next()? }
+            }
+            "owner_key" => {
+                let lifetime = parts.next()?.parse().ok()?;
+                let (scopes, owner, label) = (parts.next()?, parts.next()?, parts.next()?);
+                Self::OwnerKey { lifetime, scopes, owner, label, name: parts.next()? }
+            }
+            "rotate_key" => {
+                let overlap = parts.next()?.parse().ok()?;
+                let (scopes, owner) = (parts.next()?, parts.next()?);
+                Self::RotateKey { overlap, scopes, owner, name: parts.next()? }
+            }
+            "renew_key" => {
+                let lifetime = parts.next()?.parse().ok()?;
+                let (scopes, owner) = (parts.next()?, parts.next()?);
+                Self::RenewKey { lifetime, scopes, owner, name: parts.next()? }
             }
             "connect_app" => Self::ConnectApp { scopes: parts.next()?, app: parts.next()? },
             _ => return None,

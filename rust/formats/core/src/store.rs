@@ -51,6 +51,16 @@ pub struct Query {
     pub limit: u32,
 }
 
+/// Rows whose time in `column` is after `after` and at most `until`, in the order of that time. All of them: choose a short
+/// window. `column` has an index.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Between {
+    pub table: &'static Table,
+    pub column: &'static str,
+    pub after: UnixTime,
+    pub until: UnixTime,
+}
+
 /// A change that the store applies only if its precondition holds. Plain data: an application can add it to its own
 /// transaction.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -137,6 +147,8 @@ pub trait Reader: Send + Sync {
 
     fn find_raw(&self, query: &Query) -> impl Future<Output = Result<Vec<RawRow>, StoreError>> + Send;
 
+    fn between_raw(&self, range: &Between) -> impl Future<Output = Result<Vec<RawRow>, StoreError>> + Send;
+
     fn get<T: Row>(&self, key: &[Value]) -> impl Future<Output = Result<Option<Stored<T>>, StoreError>> + Send {
         async move {
             let row = self.get_raw(T::TABLE, key).await?;
@@ -158,6 +170,18 @@ pub trait Reader: Send + Sync {
     ) -> impl Future<Output = Result<Vec<Stored<T>>, StoreError>> + Send {
         self.find(Query { table: T::TABLE, column, value, descending: false, after: None, limit: 1000 })
     }
+
+    fn between<T: Row>(
+        &self,
+        column: &'static str,
+        after: UnixTime,
+        until: UnixTime,
+    ) -> impl Future<Output = Result<Vec<Stored<T>>, StoreError>> + Send {
+        async move {
+            let rows = self.between_raw(&Between { table: T::TABLE, column, after, until }).await?;
+            rows.into_iter().map(|(v, version)| Ok(Stored { row: T::from_values(v)?, version })).collect()
+        }
+    }
 }
 
 pub trait Store: Reader {
@@ -176,6 +200,17 @@ pub async fn missing(reader: &impl Reader, needed: &[Feature]) -> Result<Option<
     for feature in needed {
         let name = String::from(feature.name()).store();
         if reader.get::<FeatureRow>(&[name]).await?.is_none() {
+            return Ok(Some(*feature));
+        }
+    }
+    Ok(None)
+}
+
+/// The first of `needed` whose tables the database does not have, or has at an older level.
+pub async fn outdated(reader: &impl Reader, needed: &[Feature]) -> Result<Option<Feature>, StoreError> {
+    for feature in needed {
+        let name = String::from(feature.name()).store();
+        if reader.get::<FeatureRow>(&[name]).await?.is_none_or(|f| f.row.level < feature.level()) {
             return Ok(Some(*feature));
         }
     }

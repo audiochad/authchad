@@ -16,8 +16,9 @@ const USAGE: &str = "usage:
   auth-chad schema postgres [--prefix auth_] [--schema public] [--with tenants,places]
   auth-chad schema sqlite|postgres --from <version> [--prefix auth_] [--schema public]
   auth-chad feature sqlite|postgres tenants|places [--prefix auth_] [--schema public]
+  auth-chad feature sqlite|postgres <feature> --from <level> [--prefix auth_] [--schema public]
   auth-chad memberships sqlite|postgres [--prefix auth_] [--schema public] role:text=member seat:int? …
-  auth-chad after-restore sqlite|postgres [--with tenant_keys] [--prefix auth_] [--schema public]
+  auth-chad after-restore sqlite|postgres [--with tenant_keys,owner_keys] [--prefix auth_] [--schema public]
   auth-chad suites sqlite|postgres [--prefix auth_] [--schema public]
   auth-chad suites sqlite --db <file> [--prefix auth_]
   auth-chad doctor https://app.example.com [--api https://api.example.com] [--json]
@@ -96,6 +97,11 @@ fn run(args: &[String]) -> Result<(String, bool), String> {
         },
         ["feature", dialect, name, ..] => {
             let feature = Feature::parse(name).ok_or_else(|| format!("no feature {name}"))?;
+            if let Some(from) = option(args, "--from") {
+                let level = from.parse().map_err(|_| format!("no level {from}"))?;
+                let up = sql(dialect, args)?.upgrade_feature(feature, level);
+                return Ok((up.unwrap_or_else(|| format!("-- {name} has nothing to do from level {from}\n")), true));
+            }
             Ok((sql(dialect, args)?.add_feature(feature), true))
         }
         ["memberships", dialect, ..] => Ok((members::scaffold(&sql(dialect, args)?, &plain(args))?, true)),
@@ -106,6 +112,9 @@ fn run(args: &[String]) -> Result<(String, bool), String> {
                 out.push_str(
                     "-- API keys of tenants stay valid: with the feature tenant_keys, add --with tenant_keys\n",
                 );
+            }
+            if !with.contains(&Feature::OwnerKeys) {
+                out.push_str("-- API keys of owners stay valid: to end them too, add owner_keys to --with\n");
             }
             Ok((out, true))
         }
@@ -178,13 +187,19 @@ mod tests {
         let up = run(&args("schema sqlite --from 7 --prefix my_")).unwrap().0;
         assert!(up.contains("ALTER TABLE \"my_device_requests\" ADD COLUMN \"enc_suite\" TEXT;"), "{up}");
         assert!(up.contains("ALTER TABLE \"my_recovery_keys\" ADD COLUMN \"mldsa\" BLOB;"), "{up}");
-        assert!(up.contains("UPDATE \"my_meta\" SET \"version\" = 10;") && !up.contains("CREATE TABLE \"my_users\""));
+        assert!(up.contains("UPDATE \"my_meta\" SET \"version\" = 11;") && !up.contains("CREATE TABLE \"my_users\""));
         let pg = run(&args("schema postgres --from 8 --schema app")).unwrap().0;
         assert!(pg.contains("ALTER TABLE \"app\".\"auth_recovery_keys\" ADD COLUMN \"mldsa\" BYTEA;"), "{pg}");
         assert!(!pg.contains("enc_suite"));
         let nine = run(&args("schema postgres --from 9")).unwrap().0;
         assert!(nine.contains("\"auth_sessions\" ADD COLUMN \"method\" TEXT NOT NULL DEFAULT 'passkey';"), "{nine}");
-        assert!(run(&args("schema sqlite --from 10")).unwrap().0.contains("nothing to do"));
+        let ten = run(&args("schema sqlite --from 10")).unwrap().0;
+        assert!(ten.starts_with("ALTER TABLE \"auth_api_keys\" ADD COLUMN \"replaced\" INTEGER;"), "{ten}");
+        assert!(run(&args("schema sqlite --from 11")).unwrap().0.contains("nothing to do"));
+        let keys = run(&args("feature postgres tenant_keys --from 1")).unwrap().0;
+        assert!(keys.starts_with("ALTER TABLE") && keys.contains("SET \"level\" = 2"), "{keys}");
+        assert!(run(&args("feature sqlite tenant_keys --from 2")).unwrap().0.contains("nothing to do"));
+        assert!(run(&args("feature sqlite tenant_keys --from x")).is_err());
         for bad in [
             "schema sqlite --from 5",
             "schema sqlite --from 99",
@@ -259,7 +274,9 @@ mod tests {
         assert!(!out.contains("users") && !out.contains("passkeys"));
         let table = "DELETE FROM \"auth_tenant_api_keys\";";
         assert!(!out.contains(table) && out.contains("--with tenant_keys"), "a script without the table still runs");
-        let all = run(&args("after-restore sqlite --with tenant_keys")).unwrap().0;
-        assert!(all.contains(table) && !all.contains("--"), "{all}");
+        let some = run(&args("after-restore sqlite --with tenant_keys")).unwrap().0;
+        assert!(some.contains(table) && some.contains("-- API keys of owners stay valid"), "{some}");
+        let all = run(&args("after-restore sqlite --with tenant_keys,owner_keys")).unwrap().0;
+        assert!(all.contains("DELETE FROM \"auth_owner_api_keys\";") && !all.contains("--"), "{all}");
     }
 }

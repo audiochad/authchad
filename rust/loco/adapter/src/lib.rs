@@ -17,7 +17,7 @@
 //! | `auth_chad:disable email:<address> [dry_run:true] [machines:true]` | Ends every session, revokes the devices, deletes the user's invites |
 //! | `auth_chad:enable email:<address>` | Lets the account log in again |
 //! | `auth_chad:doctor [site:<url>] [api:<url>]` | The checks of `auth-chad doctor` |
-//! | `auth_chad:after_restore [dry_run:true]` | After a database restore: ends every session, token, code and API key, like `auth-chad after-restore` |
+//! | `auth_chad:after_restore [dry_run:true] [keep_owner_keys:true]` | After a database restore: ends every session, token, code and API key, like `auth-chad after-restore` |
 //! | `auth_chad:suites` | Counts the rows without post-quantum protection yet, like `auth-chad suites`. No rows |
 
 use std::marker::PhantomData;

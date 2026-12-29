@@ -148,6 +148,17 @@ export const confirmApiKey = ({ name, scopes, days }) =>
 export const confirmTenantKey = (tenant, { name, scopes, days }) =>
   call("POST", "confirm/email", { tenant_key: { tenant, name, scopes, lifetime: days * 86400 } });
 
+// `confirmApiKey` for a new API key of the owner with this ID. Send the code with `newOwnerKey`.
+export const confirmOwnerKey = (owner, { label, name, scopes, days }) =>
+  call("POST", "confirm/email", { owner_key: { owner, label, name, scopes, lifetime: days * 86400 } });
+
+// Mails a code for a new secret, or for a new end, of an API key. `tenant` is the name of the tenant and `owner` the ID of
+// the owner that has the key; without both, it is a key of this person. Send the code with the same overlap or days.
+export const confirmKeyRotation = ({ id, overlapDays, tenant, owner }) =>
+  call("POST", "confirm/email", { rotate_key: { id, overlap: overlapSeconds(overlapDays), tenant, owner } });
+export const confirmKeyRenewal = ({ id, days, tenant, owner }) =>
+  call("POST", "confirm/email", { renew_key: { id, lifetime: days * 86400, tenant, owner } });
+
 // Mails a code for a consent with write scopes, for a person without a passkey: the mail names the app and the scopes.
 // `request` is the ID of the consent page, or `userCode` the code of the device page. `scopes` are the granted ones.
 export const confirmConsent = ({ request, userCode, scopes }) =>
@@ -183,6 +194,15 @@ export const apiKeyAction = ({ name, scopes, days }) => actionFor("api_key", [na
 // The action that a person without a passkey confirms for a new API key of a tenant. `tenant` is its ID, not its name.
 export const tenantKeyAction = (tenant, { name, scopes, days }) =>
   actionFor("tenant_key", [tenant, name.replace(ASCII_EDGES, ""), sorted(scopes), String(days * 86400)]);
+
+// The action that a person without a passkey confirms for a new API key of an owner: the application's ID of the account.
+export const ownerKeyAction = (owner, { label, name, scopes, days }) =>
+  actionFor("owner_key", [owner, label, name.replace(ASCII_EDGES, ""), sorted(scopes), String(days * 86400)]);
+
+// The actions for a new secret and for a new end of an API key of any kind. `overlapSeconds` has the seconds of the days.
+export const rotateKeyAction = (id, overlap) => actionFor("rotate_key", [id, String(overlap)]);
+export const renewKeyAction = (id, days) => actionFor("renew_key", [id, String(days * 86400)]);
+export const overlapSeconds = (overlapDays) => Math.round(overlapDays * 86400);
 
 // The action that a person without a passkey confirms for a consent with write scopes: `request` is the ID of the consent
 // page. `scopes` are the ones that the person grants.
@@ -450,3 +470,25 @@ export const tenantKeys = (tenant) => call("GET", `tenants/${encodeURIComponent(
 export const newTenantKey = (tenant, { name, scopes, days, proof }) =>
   call("POST", `tenants/${encodeURIComponent(tenant)}/keys`, { name, scopes, lifetime: days * 86400 }, proofHeaders(proof));
 export const endTenantKey = (tenant, id) => call("DELETE", `tenants/${encodeURIComponent(tenant)}/keys/${id}`);
+
+// API keys of an owner: an account that the application knows by its own ID, if it has them and lets this person manage
+// them. `label` is one that the application offers. `newOwnerKey` needs a recent passkey, or the `proof` of `ownerKeyAction`.
+export const ownerKeys = (owner) => call("GET", `owners/${encodeURIComponent(owner)}/keys`);
+export const newOwnerKey = (owner, { label, name, scopes, days, proof }) =>
+  call("POST", `owners/${encodeURIComponent(owner)}/keys`, { label, name, scopes, lifetime: days * 86400 }, proofHeaders(proof));
+export const endOwnerKey = (owner, id) => call("DELETE", `owners/${encodeURIComponent(owner)}/keys/${id}`);
+
+// A new secret for a key, once in the answer: the ID and the end stay. The older secrets work for `overlapDays` more, at most
+// 30; 0 ends them now, for a secret that leaked. `renew…` gives a key a new end, in `days` from now. Both need a recent
+// passkey, or the `proof` of `rotateKeyAction` or `renewKeyAction`.
+const changeKey = (of, id, what, body, proof) => call("POST", `${of}keys/${id}/${what}`, body, proofHeaders(proof));
+const rotateKey = (of, id, { overlapDays, proof }) => changeKey(of, id, "rotate", { overlap: overlapSeconds(overlapDays) }, proof);
+const renewKey = (of, id, { days, proof }) => changeKey(of, id, "renew", { lifetime: days * 86400 }, proof);
+const ofTenant = (tenant) => `tenants/${encodeURIComponent(tenant)}/`;
+const ofOwner = (owner) => `owners/${encodeURIComponent(owner)}/`;
+export const rotateApiKey = (id, ask) => rotateKey("", id, ask);
+export const renewApiKey = (id, ask) => renewKey("", id, ask);
+export const rotateTenantKey = (tenant, id, ask) => rotateKey(ofTenant(tenant), id, ask);
+export const renewTenantKey = (tenant, id, ask) => renewKey(ofTenant(tenant), id, ask);
+export const rotateOwnerKey = (owner, id, ask) => rotateKey(ofOwner(owner), id, ask);
+export const renewOwnerKey = (owner, id, ask) => renewKey(ofOwner(owner), id, ask);

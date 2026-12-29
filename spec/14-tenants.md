@@ -77,7 +77,8 @@ in its own tenant, at any path.
 | End | The same, and the membership row |
 | Remove the tenant | The same for each member, the invites and the API keys of the tenant, and the tenant row |
 
-Suspend and End leave the API keys of the tenant, also those that the person made. Resuming a membership opens nothing: the user enters again. While the carry-over of an old login is on, Suspend and End also
+Suspend and End leave the API keys of the tenant, also those that the person made. Nothing in this
+table ends an API key of an owner ([13](13-api-keys.md#keys-of-an-owner)): the owner is no tenant. Resuming a membership opens nothing: the user enters again. While the carry-over of an old login is on, Suspend and End also
 close the account in the tenant for old logins ([21](21-carry-over.md#marks)).
 
 ## Invites

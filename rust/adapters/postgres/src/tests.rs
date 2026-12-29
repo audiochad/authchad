@@ -73,6 +73,7 @@ fn the_reference_schema_is_current() {
         ("postgres.passwords.sql".to_owned(), sql.add_feature(Feature::Passwords)),
         ("postgres.totp.sql".to_owned(), sql.add_feature(Feature::Totp)),
         ("postgres.tenant_keys.sql".to_owned(), sql.add_feature(Feature::TenantKeys)),
+        ("postgres.owner_keys.sql".to_owned(), sql.add_feature(Feature::OwnerKeys)),
     ];
     for (name, want) in files {
         let path = format!("{dir}{name}");
@@ -84,7 +85,43 @@ fn the_reference_schema_is_current() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn version_9_becomes_version_10_in_one_step() {
+async fn keys_of_version_10_can_have_more_than_one_secret() {
+    let Some(url) = url() else { return };
+    let schema = format!("k{}_{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+    let mut first = connect(&url).await;
+    first.batch_execute(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema}")).await.unwrap();
+    let sql = sql(&schema, &Prefix::default()).unwrap();
+    migrate(&mut first, &sql, &[Feature::TenantKeys]).await.unwrap();
+    let old = |table: &str| {
+        format!(
+            "ALTER TABLE {schema}.auth_{table} DROP COLUMN replaced; DROP INDEX {schema}.auth_{table}_id;
+             CREATE UNIQUE INDEX auth_{table}_id ON {schema}.auth_{table} (id);"
+        )
+    };
+    let back = format!(
+        "{}{} DROP INDEX {schema}.auth_tenant_api_keys_expires;
+         UPDATE {schema}.auth_features SET level = 1; UPDATE {schema}.auth_meta SET version = 10;",
+        old("api_keys"),
+        old("tenant_api_keys"),
+    );
+    first.batch_execute(&back).await.unwrap();
+    for _ in 0..2 {
+        migrate(&mut first, &sql, &[]).await.unwrap();
+    }
+    let twice = format!(
+        "INSERT INTO {schema}.auth_tenant_api_keys (hash, id, tenant, created_by, name, scope, created, expires, version) SELECT decode(n, 'hex'), '\\x01', '\\x01', '\\x01', 'sync', 'read', 0, 9, 1
+         FROM unnest(ARRAY['01', '02']) n;
+         INSERT INTO {schema}.auth_api_keys (hash, id, tenant, \"user\", name, scope, created, expires, version) SELECT decode(n, 'hex'), '\\x01', '\\x00', '\\x01', 'own', 'read', 0, 9, 1
+         FROM unnest(ARRAY['01', '02']) n;"
+    );
+    first.batch_execute(&twice).await.unwrap();
+    let index = format!("SELECT to_regclass('{schema}.auth_tenant_api_keys_expires') IS NOT NULL");
+    assert!(first.query_one(&index, &[]).await.unwrap().get::<_, bool>(0));
+    first.batch_execute(&format!("DROP SCHEMA {schema} CASCADE")).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn version_9_becomes_the_current_version_in_one_step() {
     let Some(url) = url() else { return };
     let schema = format!("u{}_{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
     let mut first = connect(&url).await;
@@ -100,7 +137,7 @@ async fn version_9_becomes_version_10_in_one_step() {
          INSERT INTO {schema}.auth_tokens VALUES ('\\x02', 'refresh', '\\x00', '\\x01', NULL, NULL, '\\x01', NULL, 0, 5000, 1);
          INSERT INTO {schema}.auth_tokens VALUES ('\\x01', 'refresh', '\\x00', '\\x01', NULL, NULL, NULL, NULL, 0, 9, 1),
            ('\\x03', 'cookie', '\\x00', '\\x01', NULL, '\\x03', NULL, NULL, 0, 9, 1);
-         UPDATE {schema}.auth_meta SET version = 9;"
+         ALTER TABLE {schema}.auth_api_keys DROP COLUMN replaced; UPDATE {schema}.auth_meta SET version = 9;"
     );
     first.batch_execute(&back).await.unwrap();
     migrate(&mut first, &sql, &[]).await.unwrap();
@@ -145,7 +182,7 @@ async fn version_4_gets_the_core_tables_then_a_feature_and_memberships_keep_the_
              INSERT INTO {schema}.auth_sessions (\"id\", \"user\", \"tenant\", \"kind\", \"credential\", \"created\", \"renewed\",
                \"proved_at\", \"read_only\", \"expires\", \"version\")
                VALUES ('\\x01', '\\x01', '\\x00', 'cookie', '\\x07', 1, 1, 1, 0, 9, 1);
-             UPDATE {schema}.auth_meta SET version = 4;"
+             ALTER TABLE {schema}.auth_api_keys DROP COLUMN replaced; UPDATE {schema}.auth_meta SET version = 4;"
         ))
         .await
         .unwrap();
@@ -192,4 +229,85 @@ async fn version_4_gets_the_core_tables_then_a_feature_and_memberships_keep_the_
     let plain = store.get::<Membership>(&[t.store(), u.store()]).await.unwrap().unwrap();
     assert_eq!(plain.row.state, MemberState::Active);
     assert_eq!(auth_chad_core::store::missing(&store, &[Feature::Tenants]).await, Ok(None));
+}
+
+/// Commits `end` while the transaction of `rotation` is open, and then commits the rotation. Answers how `end` ended.
+async fn during(store: &PostgresStore, rotation: Writes, end: Writes) -> Result<(), CommitError> {
+    let mut client = store.client().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    apply(&tx, store.sql(), rotation).await.unwrap();
+    let pid: i32 = tx.query_one("SELECT pg_backend_pid()", &[]).await.unwrap().get(0);
+    let other = store.clone();
+    let end = tokio::spawn(async move { other.commit(end).await });
+    let waits = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid)))";
+    while !tx.query_one(waits, &[&pid]).await.unwrap().get::<_, bool>(0) {
+        assert!(!end.is_finished(), "it did not wait for the rotation");
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    tx.commit().await.unwrap();
+    end.await.unwrap()
+}
+
+/// A delete by a column that waits for a rotation does not see the row that the rotation inserts (READ COMMITTED).
+#[tokio::test(flavor = "multi_thread")]
+async fn no_secret_of_a_rotation_outlives_the_end_of_its_key() {
+    use auth_chad_api_key::owner::{self as keys, Add, OwnerKeys};
+    use auth_chad_api_key::{self as own, ApiKeys};
+    use auth_chad_core::rows::{ApiKey, OwnerKey, User};
+    use auth_chad_core::{KeyId, OwnerId, Tenant, UserId};
+    let Some(store) = store().await else { return };
+    let w = auth_chad_testing::World::default();
+    let (ctx, mut draws) = (w.ctx(), w.draws());
+    let offer = OwnerKeys::new(&[("live", "a_")], &["read", "rotate"]).unwrap().with_rotation("rotate").unwrap();
+    let owner = OwnerId::parse("acct_1").unwrap();
+    let expires = ctx.now.plus(3600);
+    let add = async |draws: &mut _, scopes: &[&str]| {
+        let drawn = offer.draw("live", draws).unwrap();
+        let new = Add { hash: drawn.hash, owner, label: "live", name: "x", scopes, created_by: None, expires };
+        let made = keys::add(&ctx, &store, draws, &offer, new).await.unwrap();
+        store.commit(made.writes).await.unwrap();
+        (made.out, drawn.secret)
+    };
+    let (_, rotator) = add(&mut draws, &["rotate"]).await;
+    let (id, _) = add(&mut draws, &["read"]).await;
+    let who = keys::authenticate(&ctx, &store, &mut draws, &offer, &rotator).await.unwrap().out;
+
+    for overlap in [0, 60] {
+        let (id, _) = add(&mut draws, &["read"]).await;
+        let end = keys::revoke(&ctx, &store, &mut draws, None, owner, id).await.unwrap();
+        let rotation = keys::rotate_by_key(&ctx, &store, &mut draws, &offer, &who, id, overlap).await.unwrap();
+        during(&store, rotation.writes, end.writes).await.unwrap();
+        let left = store.find_by::<OwnerKey>("id", id.store()).await.unwrap();
+        assert_eq!(left.len(), 0, "one key, overlap {overlap}");
+    }
+    let rotation = keys::rotate_by_key(&ctx, &store, &mut draws, &offer, &who, id, 60).await.unwrap();
+    during(&store, rotation.writes, keys::end_all(&ctx, &mut draws, None, owner)).await.unwrap();
+    assert_eq!(store.find_by::<OwnerKey>("owner", owner.store()).await.unwrap().len(), 0, "every key");
+
+    let user = UserId([1; 16]);
+    let person =
+        User { id: user, identifier: None, created: ctx.now, disabled: false, hold_until: None, recovered_at: None };
+    let offer = ApiKeys::new("b_", &["read", "rotate"]).unwrap().with_rotation("rotate").unwrap();
+    let secret = |n: u8| format!("b_{}", n.to_string().repeat(43));
+    let key = |n: u8, scope: &str| ApiKey {
+        hash: auth_chad_core::token_hash(&secret(n)),
+        id: KeyId([n; 16]),
+        tenant: Tenant::ROOT,
+        user,
+        name: "x".into(),
+        scope: scope.into(),
+        created: ctx.now,
+        expires,
+        last_used: Some(ctx.now),
+        last_ip: None,
+        replaced: None,
+    };
+    let rows = [Write::insert(person), Write::insert(key(1, "rotate")), Write::insert(key(2, "read"))];
+    store.commit(rows.into()).await.unwrap();
+    let who = own::authenticate(&ctx, &store, &mut draws, &offer, &secret(1)).await.unwrap().out;
+    // The start of "log out everywhere".
+    let person = store.get::<User>(&[user.store()]).await.unwrap().unwrap();
+    let logout = vec![person.touch(), Write::delete_where::<ApiKey>("user", user.store())];
+    let rotation = own::rotate_by_key(&ctx, &store, &mut draws, &offer, &who, KeyId([2; 16]), 0).await.unwrap();
+    assert_eq!(during(&store, rotation.writes, logout).await, Err(CommitError::Stale("users")));
 }

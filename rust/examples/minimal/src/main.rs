@@ -51,6 +51,11 @@ impl Hooks<SqliteStore> for Terminal {
                     Some(About::TenantKey { tenant, name, scopes, .. }) => {
                         format!("the API key {name:?} of {tenant} with {scopes}")
                     }
+                    Some(About::OwnerKey { owner, name, scopes, .. }) => {
+                        format!("the API key {name:?} of {owner} with {scopes}")
+                    }
+                    Some(About::RotateKey { name, .. }) => format!("a new secret for the API key {name:?}"),
+                    Some(About::RenewKey { name, .. }) => format!("a new end for the API key {name:?}"),
                     Some(About::ConnectApp { app, scopes }) => format!("the app {app:?} with {scopes}"),
                     None => action.into(),
                 };

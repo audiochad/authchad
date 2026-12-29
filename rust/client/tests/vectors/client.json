@@ -94,6 +94,50 @@
         "user_code": "BCDF GHJK"
       }
     ],
+    "owner_key": [
+      {
+        "action": "owner_key_d15397213137038968851341f5bb2fe5",
+        "label": "live",
+        "lifetime": 86400,
+        "name": " deploy ",
+        "owner": "acct_1",
+        "scopes": [
+          "write",
+          "read",
+          "read"
+        ]
+      },
+      {
+        "action": "owner_key_131153b896b7b9a8b4ee9a31e6aa8522",
+        "label": "test",
+        "lifetime": 31622400,
+        "name": "déploy",
+        "owner": "acct_1",
+        "scopes": [
+          "😀",
+          "｡"
+        ]
+      }
+    ],
+    "renew_key": [
+      {
+        "action": "renew_key_e70d2289efecd4cd300bae84a9dd3c74",
+        "id": "MDEyMzQ1Njc4OTo7PD0-Pw",
+        "lifetime": 86400
+      }
+    ],
+    "rotate_key": [
+      {
+        "action": "rotate_key_455dc786d735919494aed30123ce4279",
+        "id": "MDEyMzQ1Njc4OTo7PD0-Pw",
+        "overlap": 0
+      },
+      {
+        "action": "rotate_key_684c92fd81597c7702af7f3ccb4dbf55",
+        "id": "MDEyMzQ1Njc4OTo7PD0-Pw",
+        "overlap": 86400
+      }
+    ],
     "tenant_key": [
       {
         "action": "tenant_key_cf527e2606fcb3ec2bc4d2448d3b7fea",

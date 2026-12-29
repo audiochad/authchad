@@ -5,15 +5,16 @@ use core::fmt::Write as _;
 use crate::row::Row as _;
 use crate::row::{Kind, Table};
 use crate::rows::{
-    CORE, DeviceRequest, Envelope, ExternalIdentity, FeatureRow, Lease, Limit, Membership, Password, Place,
-    RecoveryKey, Session, TenantKey, TenantRow, Token, Totp,
+    ApiKey, CORE, DeviceRequest, Envelope, ExternalIdentity, FeatureRow, Lease, Limit, Membership, OwnerKey, Password,
+    Place, RecoveryKey, Session, TenantKey, TenantRow, Token, Totp,
 };
 
 /// Version of the core schema.
-pub const VERSION: u32 = 10;
+pub const VERSION: u32 = 11;
 
 /// A migration of the core: from a version to [`VERSION`], the tables and the nullable columns that it adds, then the
-/// values that it sets in existing rows. Each one also adds [`OPTIONAL`] and [`REQUIRED`], the columns of version 10.
+/// values that it sets in existing rows. Each one from before version 10 also adds [`OPTIONAL`] and [`REQUIRED`], the columns
+/// of version 10. Each one then gives API keys the column and the index of version 11 ([`rotation`]).
 struct Migration {
     from: u32,
     tables: &'static [&'static Table],
@@ -59,7 +60,7 @@ fn keep_clients(place: &str, prefix: &Prefix) -> String {
     )
 }
 
-/// Nullable columns that every migration adds.
+/// Nullable columns that every migration from before version 10 adds.
 const OPTIONAL: &[(&Table, &str)] = &[(ExternalIdentity::TABLE, "revoked")];
 
 /// Columns that cannot be null, with the value of the rows from before. The value stays the column's default in an upgraded
@@ -78,7 +79,8 @@ const OLD_SUITES: &[Mark] = &[
     Mark { table: Envelope::TABLE, column: "suite", value: "x25519", filter: "\"method\" = 'device'" },
 ];
 
-/// Migrations add, except that version 10 replaces two indexes ([`REPLACED`]) and deletes tokens without a session. Version 5 existed only before a release, and has no migration.
+/// Migrations add, except that version 10 replaces two indexes ([`REPLACED`]) and deletes tokens without a session, and that
+/// version 11 replaces the unique index of the IDs of API keys. Version 5 existed only before a release, and has no migration.
 const MIGRATIONS: &[Migration] = &[
     Migration {
         from: 4,
@@ -90,6 +92,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration { from: 7, tables: &[], columns: &[ENC_SUITE, SUITE, MLDSA, MLDSA_ADDED], marks: OLD_SUITES },
     Migration { from: 8, tables: &[], columns: &[MLDSA, MLDSA_ADDED], marks: &[] },
     Migration { from: 9, tables: &[], columns: &[], marks: &[] },
+    Migration { from: 10, tables: &[], columns: &[], marks: &[] },
 ];
 
 /// An optional group of tables. An application adds it when it uses it, and never removes it.
@@ -105,10 +108,13 @@ pub enum Feature {
     Totp,
     /// `tenant_api_keys`, for API keys of a tenant (spec 13). It also needs `tenants`.
     TenantKeys,
+    /// `owner_api_keys`, for API keys of the application's own accounts (spec 13).
+    OwnerKeys,
 }
 
 impl Feature {
-    pub const ALL: [Self; 5] = [Self::Tenants, Self::Places, Self::Passwords, Self::Totp, Self::TenantKeys];
+    pub const ALL: [Self; 6] =
+        [Self::Tenants, Self::Places, Self::Passwords, Self::Totp, Self::TenantKeys, Self::OwnerKeys];
 
     pub const fn name(self) -> &'static str {
         match self {
@@ -117,6 +123,7 @@ impl Feature {
             Self::Passwords => "passwords",
             Self::Totp => "totp",
             Self::TenantKeys => "tenant_keys",
+            Self::OwnerKeys => "owner_keys",
         }
     }
 
@@ -126,7 +133,10 @@ impl Feature {
 
     /// The level of its tables. Grows with a migration of the feature.
     pub const fn level(self) -> u32 {
-        1
+        match self {
+            Self::TenantKeys => 2,
+            _ => 1,
+        }
     }
 
     pub const fn tables(self) -> &'static [&'static Table] {
@@ -136,6 +146,7 @@ impl Feature {
             Self::Passwords => &[Password::TABLE],
             Self::Totp => &[Totp::TABLE],
             Self::TenantKeys => &[TenantKey::TABLE],
+            Self::OwnerKeys => &[OwnerKey::TABLE],
         }
     }
 }
@@ -256,6 +267,41 @@ pub fn create(dialect: Dialect, place: &str, prefix: &Prefix, features: &[Featur
 pub fn upgrade(dialect: Dialect, place: &str, prefix: &Prefix, from: u32) -> Option<String> {
     let step = MIGRATIONS.iter().find(|m| m.from == from)?;
     let mut out = String::new();
+    if from < 10 {
+        out += &to_version_10(dialect, place, prefix, step)?;
+    }
+    out += &rotation(dialect, place, prefix, ApiKey::TABLE)?;
+    writeln!(out, "UPDATE {place}\"{}\" SET \"version\" = {VERSION};", prefix.name("meta")).ok();
+    Some(out)
+}
+
+/// The column `replaced` of a table of API keys, and an index of their IDs that is not unique: a rotated key has a row for
+/// each secret. The table keeps its other indexes, and gets the ones that it lacks.
+fn rotation(dialect: Dialect, place: &str, prefix: &Prefix, table: &Table) -> Option<String> {
+    let (full, name, p) = (prefix.name(table.name), table.name, prefix.as_str());
+    let kind = dialect.kind(table.columns.iter().find(|c| c.name == "replaced")?.kind);
+    let mut out = format!("ALTER TABLE {place}\"{full}\" ADD COLUMN \"replaced\" {kind};\n");
+    writeln!(out, "DROP INDEX IF EXISTS {place}\"{p}{name}_id\";").ok();
+    for index in table.indexes {
+        let suffix = index.suffix();
+        writeln!(out, "CREATE INDEX IF NOT EXISTS \"{p}{name}_{suffix}\" ON {place}\"{full}\" (\"{suffix}\");").ok();
+    }
+    Some(out)
+}
+
+/// The SQL that brings the tables of a feature from `level` to [`Feature::level`]. `None` if they are there.
+pub fn upgrade_feature(dialect: Dialect, place: &str, prefix: &Prefix, feature: Feature, level: u32) -> Option<String> {
+    let mut out = match (feature, level) {
+        (Feature::TenantKeys, 1) => rotation(dialect, place, prefix, TenantKey::TABLE)?,
+        _ => return None,
+    };
+    let (features, name, level) = (prefix.name(FeatureRow::TABLE.name), feature.name(), feature.level());
+    writeln!(out, "UPDATE {place}\"{features}\" SET \"level\" = {level} WHERE \"name\" = '{name}';").ok();
+    Some(out)
+}
+
+fn to_version_10(dialect: Dialect, place: &str, prefix: &Prefix, step: &Migration) -> Option<String> {
+    let mut out = String::new();
     for table in step.tables {
         out += &create_table(dialect, place, prefix, table);
     }
@@ -285,7 +331,6 @@ pub fn upgrade(dialect: Dialect, place: &str, prefix: &Prefix, from: u32) -> Opt
         writeln!(out, "UPDATE {place}\"{table}\" SET \"{column}\" = '{value}' WHERE {filter};").ok();
     }
     out += &keep_clients(place, prefix);
-    writeln!(out, "UPDATE {place}\"{}\" SET \"version\" = {VERSION};", prefix.name("meta")).ok();
     Some(out)
 }
 
@@ -330,12 +375,12 @@ mod tests {
                 && up.contains("\"auth_leases\"")
                 && up.contains("\"auth_features\"")
         );
-        assert!(!up.contains("\"auth_tenants\"") && !up.contains("\"auth_users\"") && up.ends_with("= 10;\n"));
+        assert!(!up.contains("\"auth_tenants\"") && !up.contains("\"auth_users\"") && up.ends_with("= 11;\n"));
         let column = "ALTER TABLE \"auth_device_requests\" ADD COLUMN \"enc_key\" BLOB;";
         assert!(up.contains(column));
         let six = upgrade(Dialect::Postgres, "\"s\".", &Prefix::default(), 6).unwrap_or_default();
         assert!(six.contains("ALTER TABLE \"s\".\"auth_device_requests\" ADD COLUMN \"enc_key\" BYTEA;"));
-        assert!(!six.contains("CREATE TABLE") && six.ends_with("= 10;\n"));
+        assert!(!six.contains("CREATE TABLE") && six.ends_with("= 11;\n"));
         let seven = upgrade(Dialect::Sqlite, "", &Prefix::default(), 7).unwrap_or_default();
         assert!(!seven.contains("\"enc_key\" BLOB") && seven.contains("ADD COLUMN \"enc_suite\" TEXT;"));
         assert!(seven.contains("ALTER TABLE \"auth_envelopes\" ADD COLUMN \"suite\" TEXT;"));
@@ -346,7 +391,7 @@ mod tests {
         }
         let eight = upgrade(Dialect::Sqlite, "", &Prefix::default(), 8).unwrap_or_default();
         assert!(eight.contains("ALTER TABLE \"auth_recovery_keys\" ADD COLUMN \"mldsa\" BLOB;"));
-        assert!(eight.contains("ADD COLUMN \"mldsa_added\" INTEGER;") && eight.ends_with("= 10;\n"));
+        assert!(eight.contains("ADD COLUMN \"mldsa_added\" INTEGER;") && eight.ends_with("= 11;\n"));
         assert!(!eight.contains("suite") && !eight.contains("enc_key"), "only the columns of version 9");
         let nine = upgrade(Dialect::Postgres, "\"s\".", &Prefix::default(), 9).unwrap_or_default();
         let method = "ALTER TABLE \"s\".\"auth_sessions\" ADD COLUMN \"method\" TEXT NOT NULL DEFAULT 'passkey';\n";
@@ -355,10 +400,19 @@ mod tests {
             CREATE INDEX IF NOT EXISTS \"auth_tokens_session_expires\" ON \"s\".\"auth_tokens\" (\"session\", \"expires\");\n";
         let orphans = orphans("\"s\".", &Prefix::default());
         let clients = keep_clients("\"s\".", &Prefix::default());
+        let keys = "ALTER TABLE \"s\".\"auth_api_keys\" ADD COLUMN \"replaced\" BIGINT;\n\
+            DROP INDEX IF EXISTS \"s\".\"auth_api_keys_id\";\n\
+            CREATE INDEX IF NOT EXISTS \"auth_api_keys_id\" ON \"s\".\"auth_api_keys\" (\"id\");\n\
+            CREATE INDEX IF NOT EXISTS \"auth_api_keys_user\" ON \"s\".\"auth_api_keys\" (\"user\");\n\
+            CREATE INDEX IF NOT EXISTS \"auth_api_keys_expires\" ON \"s\".\"auth_api_keys\" (\"expires\");\n";
         assert_eq!(
             nine,
-            format!("{revoked}{method}{index}{orphans}{clients}UPDATE \"s\".\"auth_meta\" SET \"version\" = 10;\n")
+            format!(
+                "{revoked}{method}{index}{orphans}{clients}{keys}UPDATE \"s\".\"auth_meta\" SET \"version\" = 11;\n"
+            )
         );
+        let ten = upgrade(Dialect::Postgres, "\"s\".", &Prefix::default(), 10).unwrap_or_default();
+        assert_eq!(ten, format!("{keys}UPDATE \"s\".\"auth_meta\" SET \"version\" = 11;\n"));
         assert!(
             [&up, &six, &seven, &eight]
                 .iter()
@@ -367,8 +421,20 @@ mod tests {
         assert!([&up, &six, &seven, &eight].iter().all(|from| from.contains("\"auth_clients\" SET \"expires\"")));
         assert!([&up, &six, &seven, &eight].iter().all(|from| from.matches("\"method\" TEXT NOT NULL").count() == 1));
         assert!([&up, &six, &seven, &eight].iter().all(|from| from.matches("\"revoked\" ").count() == 1));
-        for none in [0, 3, 5, 10, 11] {
+        for none in [0, 3, 5, 11, 12] {
             assert_eq!(upgrade(Dialect::Postgres, "", &Prefix::default(), none), None, "{none}");
+        }
+    }
+
+    #[test]
+    fn a_feature_gets_its_next_level_once() {
+        let up = |feature, level| upgrade_feature(Dialect::Sqlite, "", &Prefix::default(), feature, level);
+        let keys = up(Feature::TenantKeys, 1).unwrap_or_default();
+        assert!(keys.starts_with("ALTER TABLE \"auth_tenant_api_keys\" ADD COLUMN \"replaced\" INTEGER;\n"));
+        assert!(keys.contains("INDEX IF NOT EXISTS \"auth_tenant_api_keys_expires\"") && !keys.contains("UNIQUE"));
+        assert!(keys.ends_with("SET \"level\" = 2 WHERE \"name\" = 'tenant_keys';\n"));
+        for feature in Feature::ALL {
+            assert_eq!(up(feature, feature.level()), None, "{}", feature.name());
         }
     }
 

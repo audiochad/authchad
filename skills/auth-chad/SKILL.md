@@ -30,6 +30,7 @@ An application without authchad: follow the [setup skill](../auth-chad-setup/SKI
 | Claude, ChatGPT or other apps as clients (MCP) | `connected-apps.md` | `axum` |
 | An API key for a program that can send only a header (not recommended; offer a device first) | `api-keys.md` | `axum` |
 | An API key of an organization, which outlives the person who made it | `api-keys.md` | `axum` |
+| An API key of an account of the application that is no tenant; a new secret or a new end for a key; a limit of calls for each key | `api-keys.md` | `axum` |
 | A CAPTCHA before signup, sign-in links and recovery mail | `captcha.md` | `axum` |
 | A way back into an account | `recovery.md` | `axum` |
 | Sign in with Apple or Google, without a passkey | `provider-sign-in.md` | `axum`, `oidc-http` |
@@ -68,10 +69,11 @@ end-to-end keys. Ask the person before you choose them for production.
 | `not_while_viewing`, `view_ended` | Someone views as the user | Call `endView()`, see `view-as.md` |
 | `conflict` | Someone changed the same thing | Run the flow again |
 | `rate_limited` for everybody behind a load balancer | All clients count as the load balancer | Set `with_proxies(n)` |
+| `rate_limited` for one API key | It made more than 120 calls in a minute | Wait for `Retry-After`, or set `with_key_rates` or the hook `key_rate` |
 | The database grows | The worker does not run | Call `work(&auth)` every few seconds |
 | `ceremony_invalid` | Older than 5 minutes, used, or a restart with a new master key | Start again |
 | `passkey_refused` | Deliberately not precise | Check `rp_id` and `origins` |
 | `SchemaMissing` at start | Tables are not there, or the prefix is wrong | Run the migration; never `create` at start in production |
-| `TablesMissing("tenants")` at start | The configuration uses a feature that the database does not have | Migrate with that feature |
+| `TablesMissing("tenants")` at start | The configuration uses a feature that the database does not have, or has at an older level | Migrate with that feature |
 
 `auth-chad doctor https://app.example.com --json` checks a deployment and says what to fix.

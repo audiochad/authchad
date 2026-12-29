@@ -9,9 +9,11 @@ CREATE TABLE "public"."auth_tenant_api_keys" (
     "expires" BIGINT NOT NULL,
     "last_used" BIGINT,
     "last_ip" TEXT,
+    "replaced" BIGINT,
     "version" BIGINT NOT NULL,
     PRIMARY KEY ("hash")
 );
-CREATE UNIQUE INDEX "auth_tenant_api_keys_id" ON "public"."auth_tenant_api_keys" ("id");
+CREATE INDEX "auth_tenant_api_keys_id" ON "public"."auth_tenant_api_keys" ("id");
 CREATE INDEX "auth_tenant_api_keys_tenant" ON "public"."auth_tenant_api_keys" ("tenant");
-INSERT INTO "public"."auth_features" ("name", "level", "version") VALUES ('tenant_keys', 1, 1);
+CREATE INDEX "auth_tenant_api_keys_expires" ON "public"."auth_tenant_api_keys" ("expires");
+INSERT INTO "public"."auth_features" ("name", "level", "version") VALUES ('tenant_keys', 2, 1);

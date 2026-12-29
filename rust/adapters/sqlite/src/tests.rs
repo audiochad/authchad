@@ -1,7 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
-use auth_chad_core::row::Field as _;
 use auth_chad_core::rows::{Used, User};
 use auth_chad_core::schema::Feature;
 use auth_chad_core::{Row, UserId};
@@ -107,6 +106,7 @@ fn the_reference_schema_is_current() {
         ("sqlite.passwords.sql", sql.add_feature(Feature::Passwords)),
         ("sqlite.totp.sql", sql.add_feature(Feature::Totp)),
         ("sqlite.tenant_keys.sql", sql.add_feature(Feature::TenantKeys)),
+        ("sqlite.owner_keys.sql", sql.add_feature(Feature::OwnerKeys)),
     ];
     for (name, want) in files {
         let path = format!("{dir}{name}");
@@ -128,7 +128,7 @@ async fn version_4_gets_the_core_tables_then_features_and_keeps_its_rows() {
         "DROP TABLE auth_limits; DROP TABLE auth_leases; DROP TABLE auth_features;
          ALTER TABLE auth_device_requests DROP COLUMN enc_key; ALTER TABLE auth_device_requests DROP COLUMN enc_suite;
          ALTER TABLE auth_envelopes DROP COLUMN suite; ALTER TABLE auth_recovery_keys DROP COLUMN mldsa; ALTER TABLE auth_recovery_keys DROP COLUMN mldsa_added;
-         ALTER TABLE auth_sessions DROP COLUMN method; ALTER TABLE auth_identities DROP COLUMN revoked; UPDATE auth_meta SET version = 4;",
+         ALTER TABLE auth_sessions DROP COLUMN method; ALTER TABLE auth_identities DROP COLUMN revoked; ALTER TABLE auth_api_keys DROP COLUMN replaced; UPDATE auth_meta SET version = 4;",
     )
     .unwrap();
     drop(conn);
@@ -167,7 +167,7 @@ async fn version_6_gets_the_encryption_key_of_device_requests() {
     conn.execute_batch(
         "ALTER TABLE auth_device_requests DROP COLUMN enc_key; ALTER TABLE auth_device_requests DROP COLUMN enc_suite;
          ALTER TABLE auth_envelopes DROP COLUMN suite; ALTER TABLE auth_recovery_keys DROP COLUMN mldsa; ALTER TABLE auth_recovery_keys DROP COLUMN mldsa_added;
-         ALTER TABLE auth_sessions DROP COLUMN method; ALTER TABLE auth_identities DROP COLUMN revoked; UPDATE auth_meta SET version = 6;",
+         ALTER TABLE auth_sessions DROP COLUMN method; ALTER TABLE auth_identities DROP COLUMN revoked; ALTER TABLE auth_api_keys DROP COLUMN replaced; UPDATE auth_meta SET version = 6;",
     )
     .unwrap();
     drop(conn);
@@ -213,7 +213,7 @@ async fn version_7_marks_the_device_keys_and_envelopes_x25519() {
            '{}', x'14', '', '', NULL, 1, 2, 'pending', NULL, NULL, 1);
          INSERT INTO auth_envelopes VALUES (x'01010101010101010101010101010101', 'device:x', 'device', x'00', 1, 1);
          INSERT INTO auth_envelopes VALUES (x'01010101010101010101010101010101', 'abc', 'prf', x'00', 1, 1);
-         ALTER TABLE auth_sessions DROP COLUMN method; ALTER TABLE auth_identities DROP COLUMN revoked; UPDATE auth_meta SET version = 7;",
+         ALTER TABLE auth_sessions DROP COLUMN method; ALTER TABLE auth_identities DROP COLUMN revoked; ALTER TABLE auth_api_keys DROP COLUMN replaced; UPDATE auth_meta SET version = 7;",
     )
     .unwrap();
     drop(conn);
@@ -249,7 +249,7 @@ async fn version_8_gets_the_ml_dsa_key_of_recovery_keys() {
     let conn = Connection::open(&path).unwrap();
     conn.execute_batch(
         "ALTER TABLE auth_recovery_keys DROP COLUMN mldsa; ALTER TABLE auth_recovery_keys DROP COLUMN mldsa_added;
-         ALTER TABLE auth_sessions DROP COLUMN method; ALTER TABLE auth_identities DROP COLUMN revoked; UPDATE auth_meta SET version = 8;",
+         ALTER TABLE auth_sessions DROP COLUMN method; ALTER TABLE auth_identities DROP COLUMN revoked; ALTER TABLE auth_api_keys DROP COLUMN replaced; UPDATE auth_meta SET version = 8;",
     )
     .unwrap();
     drop(conn);
@@ -313,7 +313,7 @@ async fn version_9_keeps_registered_clients_as_long_as_their_refresh_tokens() {
     store.commit(rows).await.unwrap();
     drop(store);
     let conn = Connection::open(&path).unwrap();
-    let back = "ALTER TABLE auth_sessions DROP COLUMN method; ALTER TABLE auth_identities DROP COLUMN revoked; UPDATE auth_meta SET version = 9;";
+    let back = "ALTER TABLE auth_sessions DROP COLUMN method; ALTER TABLE auth_identities DROP COLUMN revoked; ALTER TABLE auth_api_keys DROP COLUMN replaced; UPDATE auth_meta SET version = 9;";
     conn.execute_batch(back).unwrap();
     let store = SqliteStore::create(&path, &prefix, 1, &[]).unwrap();
     let expires = async |id: &str| store.get::<Client>(&[Value::Text(id.into())]).await.unwrap().unwrap().row.expires;
@@ -363,7 +363,7 @@ async fn version_9_gets_the_method_of_sessions_and_the_revocation_of_identities(
     let conn = Connection::open(&path).unwrap();
     let back = "ALTER TABLE auth_sessions DROP COLUMN method; ALTER TABLE auth_identities DROP COLUMN revoked; \
         DROP INDEX auth_tokens_session_expires; CREATE INDEX auth_tokens_session ON auth_tokens (session); \
-        CREATE INDEX auth_tokens_expires ON auth_tokens (expires); UPDATE auth_meta SET version = 9;";
+        CREATE INDEX auth_tokens_expires ON auth_tokens (expires); ALTER TABLE auth_api_keys DROP COLUMN replaced; UPDATE auth_meta SET version = 9;";
     conn.execute_batch(back).unwrap();
     assert!(matches!(SqliteStore::open(&path, &prefix, 1), Err(OpenError::Version(9))));
     let store = SqliteStore::create(&path, &prefix, 1, &[]).unwrap();
@@ -388,6 +388,77 @@ async fn version_9_gets_the_method_of_sessions_and_the_revocation_of_identities(
     assert_eq!(kept, "01", "the token without its session is gone");
     conn.execute("UPDATE auth_sessions SET method = 'later'", []).unwrap();
     assert!(store.get::<Session>(&key).await.is_err(), "an unknown method is refused");
+}
+
+#[tokio::test]
+async fn keys_of_version_10_can_have_more_than_one_secret() {
+    use auth_chad_core::rows::{ApiKey, TenantKey};
+    use auth_chad_core::store::outdated;
+    use auth_chad_core::{KeyId, Tenant};
+    let dir = dir("upgrade10");
+    let path = dir.0.join("a.db");
+    let prefix = Prefix::default();
+    drop(SqliteStore::create(&path, &prefix, 1, &[Feature::TenantKeys]).unwrap());
+    let old = |table: &str| {
+        format!(
+            "DROP INDEX auth_{table}_id; ALTER TABLE auth_{table} DROP COLUMN replaced;
+             CREATE UNIQUE INDEX auth_{table}_id ON auth_{table} (id);"
+        )
+    };
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(&format!(
+        "{}{} DROP INDEX auth_tenant_api_keys_expires;
+         INSERT INTO auth_tenant_api_keys VALUES (zeroblob(32), zeroblob(16), zeroblob(16), zeroblob(16), 'sync', 'read', 0, 9, NULL, NULL, 1);
+         UPDATE auth_features SET level = 1;",
+        old("api_keys"),
+        old("tenant_api_keys"),
+    ))
+    .unwrap();
+    let store = SqliteStore::open(&path, &prefix, 1).unwrap();
+    assert_eq!(outdated(&store, &[Feature::TenantKeys]).await, Ok(Some(Feature::TenantKeys)), "an older level");
+    conn.execute_batch("UPDATE auth_meta SET version = 10").unwrap();
+    for _ in 0..2 {
+        drop(SqliteStore::create(&path, &prefix, 1, &[]).unwrap());
+    }
+    let store = SqliteStore::open(&path, &prefix, 1).unwrap();
+    assert_eq!(outdated(&store, &[Feature::TenantKeys]).await, Ok(None), "also when the application does not name it");
+    let key = store.get::<TenantKey>(&[[0_u8; 32].store()]).await.unwrap().unwrap().row;
+    assert_eq!(key.replaced, None);
+    let own = ApiKey {
+        hash: [1; 32],
+        id: KeyId([1; 16]),
+        tenant: Tenant::ROOT,
+        user: UserId([1; 16]),
+        name: "own".into(),
+        scope: "read".into(),
+        created: UnixTime(0),
+        expires: UnixTime(9),
+        last_used: None,
+        last_ip: None,
+        replaced: Some(UnixTime(1)),
+    };
+    let next = [
+        Write::insert(TenantKey { hash: [1; 32], ..key }),
+        Write::insert(own.clone()),
+        Write::insert(ApiKey { hash: [2; 32], replaced: None, ..own }),
+    ];
+    store.commit(next.into()).await.unwrap();
+}
+
+#[test]
+fn a_range_of_ends_searches_an_index() {
+    use auth_chad_core::row::Row as _;
+    use auth_chad_core::rows::{ApiKey, OwnerKey, TenantKey};
+    use auth_chad_core::store::Between;
+    let conn = Connection::open_in_memory().unwrap();
+    let sql = Sql::new(Dialect::Sqlite, "", &Prefix::default());
+    conn.execute_batch(&sql.create(&[Feature::TenantKeys, Feature::OwnerKeys])).unwrap();
+    for table in [ApiKey::TABLE, TenantKey::TABLE, OwnerKey::TABLE] {
+        let text = sql.between(&Between { table, column: "expires", after: UnixTime(1), until: UnixTime(2) });
+        let mut plan = conn.prepare(&format!("EXPLAIN QUERY PLAN {text}")).unwrap();
+        let steps: Vec<String> = plan.query_map([1, 2], |r| r.get(3)).unwrap().map(Result::unwrap).collect();
+        assert!(steps.len() == 1 && steps[0].starts_with("SEARCH "), "{steps:?}");
+    }
 }
 
 /// The cost of a pass must not grow with the rows that stay. Each statement reads an index, a key or a window of rows.

@@ -44,7 +44,7 @@ If you're integrating authchad for the first time, these four pages get you up a
 | Support staff viewing an account | [Support access](../recipes/view-as.md) | `axum` |
 | CLIs, native apps and machine keys | [Devices and CLIs](../recipes/devices.md) | `axum` |
 | OAuth and MCP connected apps | [OAuth and MCP](../recipes/connected-apps.md) | `axum` |
-| Static API keys, of a person or a tenant (opt-in, discouraged) | [API keys](../recipes/api-keys.md) | `axum` |
+| Static API keys, of a person, a tenant or an account of yours; rotation, renewal, limits (opt-in, discouraged) | [API keys](../recipes/api-keys.md) | `axum` |
 | End-to-end encryption for user data | [End-to-end encryption](../recipes/e2ee.md) | `e2ee` |
 | Multi-tenant organizations | [Organizations](../recipes/tenants.md) | `axum` |
 | Multiple processes behind a load balancer | [Load balancing](../recipes/load-balancer.md) | `axum` |

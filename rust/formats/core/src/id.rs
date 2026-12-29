@@ -51,6 +51,48 @@ impl Tenant {
     pub const ROOT: Self = Self([0; 16]);
 }
 
+/// The owner of an API key that belongs to the application's own accounts (spec 13): the application's ID as it is, 1 to 64
+/// visible ASCII characters. The library compares it and gives it no meaning.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct OwnerId {
+    text: [u8; Self::MAX],
+    len: u8,
+}
+
+impl OwnerId {
+    pub const MAX: usize = 64;
+
+    /// `None` for an empty or longer text, a space, or a character that is not visible ASCII.
+    pub fn parse(text: &str) -> Option<Self> {
+        let len = u8::try_from(text.len()).ok().filter(|n| (1..=Self::MAX).contains(&usize::from(*n)))?;
+        let mut own = Self { text: [0; Self::MAX], len };
+        own.text.get_mut(..text.len())?.copy_from_slice(text.as_bytes());
+        text.bytes().all(|b| b.is_ascii_graphic()).then_some(own)
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.text.get(..usize::from(self.len)).and_then(|t| core::str::from_utf8(t).ok()).unwrap_or_default()
+    }
+}
+
+impl core::fmt::Display for OwnerId {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl core::fmt::Debug for OwnerId {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "OwnerId({self})")
+    }
+}
+
+impl serde::Serialize for OwnerId {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
 impl From<u64> for UserId {
     fn from(n: u64) -> Self {
         Self(u128::from(n).to_be_bytes())

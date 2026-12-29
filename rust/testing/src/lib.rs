@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use auth_chad_core::row::Table;
 use auth_chad_core::rows::CORE;
-use auth_chad_core::store::{Query, RawRow};
+use auth_chad_core::store::{Between, Query, RawRow};
 use auth_chad_core::{
     Clock, CommitError, Config, Ctx, Draws, Keys, Reader, Store, StoreError, Tenant, UnixTime, Value, Write, Writes,
 };
@@ -134,6 +134,18 @@ impl Reader for MemStore {
             found.reverse();
         }
         found.truncate(q.limit as usize);
+        Ok(found)
+    }
+
+    async fn between_raw(&self, b: &Between) -> Result<Vec<RawRow>, StoreError> {
+        let tables = self.tables.lock().unwrap();
+        let Some(rows) = tables.get(b.table.name) else { return Ok(Vec::new()) };
+        let at = b.table.position(b.column).ok_or(StoreError)?;
+        let time = |v: &[Value]| if let Value::Int(n) = v[at] { u64::try_from(n).unwrap() } else { 0 };
+        let within = |v: &[Value]| (b.after.0 + 1..=b.until.0).contains(&time(v));
+        let mut found: Vec<RawRow> =
+            rows.values().filter(|(v, _)| within(v)).map(|r| padded(b.table, r.clone())).collect();
+        found.sort_by_key(|(v, _)| time(v));
         Ok(found)
     }
 }

@@ -5,7 +5,8 @@
 > **Related:** [001](001-authentication-only.md) · [003](003-tenants-and-places.md) · [spec 13](../../spec/13-api-keys.md#keys-of-a-tenant) · [spec 05](../../spec/05-signup.md#captcha) · [API keys](../recipes/api-keys.md#keys-of-a-tenant) · [CAPTCHA](../recipes/captcha.md)
 
 **Date:** 2026-12-26. **State:** in force. It adds one case to the line "API keys without an end, or that act as the
-user" of [001](001-authentication-only.md) under "Refused". Both parts of that line stay refused.
+user" of [001](001-authentication-only.md) under "Refused". Both parts of that line stay refused. Amended by
+[016](016-owner-keys-and-rotation.md): a person can renew a key and give it a new secret.
 
 ## Decided
 
@@ -16,7 +17,7 @@ user" of [001](001-authentication-only.md) under "Refused". Both parts of that l
   account. It ends at its date, when a manager revokes it, and with the tenant.
 - **The application says who manages the keys.** The default is nobody. The commit requires the manager's membership
   unchanged.
-- **At most 366 days, and no renewal.** A replacement overlaps: make the second key, move the program, revoke the first.
+- **At most 366 days, and no renewal** (renewal: changed by [016](016-owner-keys-and-rotation.md)). A replacement overlaps: make the second key, move the program, revoke the first.
 - **A CAPTCHA is a hook of the application.** The library calls it before five unauthenticated requests that make an
   account or send a mail, and before it reads anything about the address.
 

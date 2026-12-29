@@ -56,7 +56,8 @@ Multiple regions, and servers that cannot reach the users' database, are out of 
 
 - More capacity; deploys and failures without downtime. Any process serves any request.
 - Needs: PostgreSQL (SQLite is not synced between machines), the real client address with `with_proxies(n)`, and the
-  worker. Rate limits, single-use marks and leases are stored in the database, so every process sees them.
+  worker. Rate limits, single-use marks and leases are stored in the database, so every process sees them. Only the
+  [limit of each API key](../recipes/api-keys.md#limit-the-calls-of-a-key) is counted in the memory of each process.
 
 ### Step 3: your data on database servers
 
@@ -161,7 +162,7 @@ TLS can end at the load balancer or at the process. Sticky sessions are not need
 | Foreign keys and joins to users | The user ID |
 | A consistent backup | `place::in_states` lists places that wait for their data |
 | Few connections | Nothing: keep pools small, or share a database between customers |
-| Valid sessions after restoring an old users' database | `auth-chad after-restore` prints SQL that ends all sessions, tokens, codes and API keys (with `--with tenant_keys` also those of tenants); the Loco task `auth_chad:after_restore` runs it |
+| Valid sessions after restoring an old users' database | `auth-chad after-restore` prints SQL that ends all sessions, tokens, codes and API keys (with `--with tenant_keys,owner_keys` also those of tenants and of your own accounts); the Loco task `auth_chad:after_restore` runs it. See [After a restore](../recipes/directory.md) for the choice to keep the keys of accounts |
 
 ## Capacity of one process
 

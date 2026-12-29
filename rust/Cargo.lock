@@ -90,7 +90,7 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "auth-chad"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "auth-chad-account",
  "auth-chad-api-key",
@@ -122,7 +122,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-account"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "auth-chad-core",
  "auth-chad-device",
@@ -133,7 +133,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-api-key"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "auth-chad-core",
  "serde",
@@ -141,7 +141,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-axum"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "auth-chad-account",
  "auth-chad-api-key",
@@ -175,7 +175,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-cli"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "auth-chad-core",
  "auth-chad-doctor",
@@ -185,7 +185,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-client"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "auth-chad-axum",
  "auth-chad-core",
@@ -215,7 +215,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-core"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "base64 0.23.1",
  "hkdf",
@@ -230,7 +230,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-device"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "auth-chad-core",
  "auth-chad-dpop",
@@ -240,7 +240,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-doctor"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "rustls",
  "serde_json",
@@ -250,7 +250,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-dpop"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "auth-chad-core",
  "auth-chad-jose",
@@ -263,7 +263,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-e2ee"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "auth-chad-core",
  "auth-chad-testing",
@@ -280,7 +280,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-email"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "auth-chad-core",
  "auth-chad-recovery",
@@ -290,7 +290,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-flow-tests"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "auth-chad-account",
  "auth-chad-api-key",
@@ -320,7 +320,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-import"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "auth-chad-core",
  "auth-chad-password",
@@ -330,7 +330,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-jose"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "auth-chad-core",
  "auth-chad-keys",
@@ -342,7 +342,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-keys"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "auth-chad-core",
  "ed25519-dalek",
@@ -360,7 +360,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-mail"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "auth-chad-core",
  "auth-chad-recovery",
@@ -372,7 +372,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-oidc"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "auth-chad-core",
  "auth-chad-jose",
@@ -385,7 +385,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-oidc-http"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "auth-chad-core",
  "auth-chad-jose",
@@ -402,7 +402,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-passkey"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "auth-chad-core",
  "auth-chad-webauthn",
@@ -411,7 +411,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-password"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "argon2",
  "auth-chad-core",
@@ -423,15 +423,16 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-place"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "auth-chad-core",
 ]
 
 [[package]]
 name = "auth-chad-postgres"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
+ "auth-chad-api-key",
  "auth-chad-core",
  "auth-chad-testing",
  "thiserror",
@@ -441,7 +442,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-provider"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "auth-chad-core",
  "auth-chad-dpop",
@@ -453,7 +454,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-recipes"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "auth-chad",
  "auth-chad-testing",
@@ -466,7 +467,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-recovery"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "auth-chad-core",
  "auth-chad-keys",
@@ -477,7 +478,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-sea-orm"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "auth-chad-core",
  "auth-chad-testing",
@@ -488,7 +489,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-session"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "auth-chad-core",
  "auth-chad-dpop",
@@ -498,7 +499,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-signup"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "auth-chad-core",
  "auth-chad-passkey",
@@ -509,7 +510,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-sqlite"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "auth-chad-core",
  "auth-chad-testing",
@@ -520,7 +521,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-tenant"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "auth-chad-core",
  "auth-chad-session",
@@ -528,7 +529,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-testing"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "auth-chad-core",
  "auth-chad-webauthn",
@@ -537,7 +538,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-totp"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "auth-chad-core",
  "auth-chad-password",
@@ -551,7 +552,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-wasm"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "auth-chad-core",
  "auth-chad-e2ee",
@@ -562,7 +563,7 @@ dependencies = [
 
 [[package]]
 name = "auth-chad-webauthn"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "auth-chad-core",
  "auth-chad-keys",
@@ -1179,7 +1180,7 @@ dependencies = [
 
 [[package]]
 name = "example-minimal"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "auth-chad",
  "auth-chad-jose",

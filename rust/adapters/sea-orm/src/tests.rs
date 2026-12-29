@@ -111,10 +111,18 @@ async fn after_restore_counts_or_deletes_every_secret() {
     let key = "INSERT INTO auth_tenant_api_keys (hash, id, tenant, created_by, name, scope, created, expires, version) \
                VALUES (x'01', x'01', x'01', x'01', 'sync', 'read', 0, 9, 1)";
     store.db().execute_unprepared(key).await.unwrap();
+    let key = "INSERT INTO auth_owner_api_keys (hash, id, owner, label, name, scope, created, expires, version) \
+               VALUES (x'01', x'01', 'acct_1', 'live', 'sync', 'read', 0, 9, 1)";
+    store.db().execute_unprepared(key).await.unwrap();
     let core = [("tokens", 0), ("sessions", 0), ("codes", 0), ("api_keys", 0)];
-    for (dry_run, left) in [(true, 1), (false, 1), (false, 0)] {
-        let found = after_restore(store.db(), store.sql(), dry_run).await.unwrap();
-        assert_eq!((&found[..4], found[4..].to_vec()), (&core[..], vec![("tenant_api_keys", left)]));
+    for (dry_run, keep_owner_keys, tenant, owner) in
+        [(true, true, 1, 1), (true, false, 1, 1), (false, true, 1, 1), (false, false, 0, 1), (false, false, 0, 0)]
+    {
+        let found = after_restore(store.db(), store.sql(), Restore { dry_run, keep_owner_keys }).await.unwrap();
+        let mut ended = [&core[..], &[("tenant_api_keys", tenant)]].concat();
+        let mut kept = Vec::new();
+        if keep_owner_keys { &mut kept } else { &mut ended }.push(("owner_api_keys", owner));
+        assert_eq!(found, Restored { ended, kept }, "dry_run: {dry_run}, keep_owner_keys: {keep_owner_keys}");
     }
 
     let mut options = ConnectOptions::new("sqlite::memory:");
@@ -123,7 +131,9 @@ async fn after_restore_counts_or_deletes_every_secret() {
     let prefix = Prefix::default();
     create(&db, &prefix, &[]).await.unwrap();
     let store = SeaOrmStore::new(db, &prefix).unwrap();
-    assert_eq!(after_restore(store.db(), store.sql(), false).await.unwrap(), core, "a database without the table");
+    let keep = Restore { keep_owner_keys: true, ..Restore::default() };
+    let none = Restored { ended: core.into(), kept: vec![] };
+    assert_eq!(after_restore(store.db(), store.sql(), keep).await.unwrap(), none, "a database without the tables");
     assert_eq!(prune(store.db(), store.sql(), UnixTime(1)).await, Ok(0), "and its cleanup");
 }
 
@@ -152,10 +162,10 @@ fn other_databases_are_refused() {
 }
 
 #[tokio::test]
-async fn version_9_becomes_version_10_in_one_step() {
+async fn version_9_becomes_the_current_version_in_one_step() {
     let store = sqlite().await.unwrap();
     let db = store.db();
-    let back = "ALTER TABLE auth_sessions DROP COLUMN method; ALTER TABLE auth_identities DROP COLUMN revoked; UPDATE auth_meta SET version = 9;";
+    let back = "ALTER TABLE auth_sessions DROP COLUMN method; ALTER TABLE auth_identities DROP COLUMN revoked; ALTER TABLE auth_api_keys DROP COLUMN replaced; UPDATE auth_meta SET version = 9;";
     db.execute_unprepared(back).await.unwrap();
     assert!(matches!(store.check().await, Err(OpenError::Version(9))));
     upgrade(db, &Prefix::default(), &[]).await.unwrap();
@@ -168,7 +178,7 @@ async fn upgrade_adds_the_core_tables_since_version_4_and_features_on_demand() {
     let store = sqlite().await.unwrap();
     let db = store.db();
     db.execute_unprepared(
-        "DROP TABLE auth_tenants; DROP TABLE auth_memberships; DROP TABLE auth_places; DROP TABLE auth_limits; DROP TABLE auth_leases; DROP TABLE auth_features; ALTER TABLE auth_device_requests DROP COLUMN enc_key; ALTER TABLE auth_device_requests DROP COLUMN enc_suite; ALTER TABLE auth_envelopes DROP COLUMN suite; ALTER TABLE auth_recovery_keys DROP COLUMN mldsa; ALTER TABLE auth_recovery_keys DROP COLUMN mldsa_added; ALTER TABLE auth_sessions DROP COLUMN method; ALTER TABLE auth_identities DROP COLUMN revoked; UPDATE auth_meta SET version = 4;",
+        "DROP TABLE auth_tenants; DROP TABLE auth_memberships; DROP TABLE auth_places; DROP TABLE auth_limits; DROP TABLE auth_leases; DROP TABLE auth_features; ALTER TABLE auth_device_requests DROP COLUMN enc_key; ALTER TABLE auth_device_requests DROP COLUMN enc_suite; ALTER TABLE auth_envelopes DROP COLUMN suite; ALTER TABLE auth_recovery_keys DROP COLUMN mldsa; ALTER TABLE auth_recovery_keys DROP COLUMN mldsa_added; ALTER TABLE auth_sessions DROP COLUMN method; ALTER TABLE auth_identities DROP COLUMN revoked; ALTER TABLE auth_api_keys DROP COLUMN replaced; UPDATE auth_meta SET version = 4;",
     )
     .await
     .unwrap();

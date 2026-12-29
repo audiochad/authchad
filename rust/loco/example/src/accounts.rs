@@ -310,6 +310,15 @@ fn confirmed_text(action: &str, about: Option<About<'_>>) -> Option<String> {
         (_, Some(About::TenantKey { tenant, name, scopes, .. })) => {
             format!("create the API key {name:?} of the organization {tenant:?} with the scopes {scopes}")
         }
+        (_, Some(About::OwnerKey { owner, name, scopes, .. })) => {
+            format!("create the API key {name:?} of the account {owner:?} with the scopes {scopes}")
+        }
+        (_, Some(About::RotateKey { name, scopes, .. })) => {
+            format!("give the API key {name:?} with the scopes {scopes} a new secret")
+        }
+        (_, Some(About::RenewKey { name, scopes, .. })) => {
+            format!("give the API key {name:?} with the scopes {scopes} a new end")
+        }
         (_, Some(About::ConnectApp { app, scopes })) => {
             format!("let the app that calls itself {app:?} use the scopes {scopes}")
         }

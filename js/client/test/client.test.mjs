@@ -1,9 +1,10 @@
 // The client's flows against a fake server and fake passkeys: request shapes, DPoP, renewal, refusals.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { AuthClient, AuthError, b64, browserPasskeys, linkWarning, machineAction, memoryStore, parseRecoveryKey, proofHeaders, unb64 } from "../dist/index.js";
+import { AuthClient, AuthError, b64, browserPasskeys, linkWarning, machineAction, memoryStore, overlapSeconds, ownerKeyAction, parseRecoveryKey, proofHeaders, renewKeyAction, rotateKeyAction, unb64 } from "../dist/index.js";
 import { recoveryMessage, recoveryVerifier, recoveryVerifierMldsa, upgradeMessage } from "../dist/recovery.js";
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import * as e2ee from "../dist/e2ee/index.js";
@@ -613,6 +614,64 @@ test("a key of a tenant names the tenant, and a CAPTCHA answer goes in the body"
     await send();
     assert.deepEqual(s.seen.at(-1).body, { address: "jane@example.com", captcha: "c" });
   }
+});
+
+test("a key of an owner has a label, and every kind of key rotates and renews on its own path", async () => {
+  const rotated = { id: "k/1", secret: "shop_live_x", expires: 9, overlap_until: 5 };
+  const routes = ["", "/tenants/acme", "/owners/acct%3A7"].flatMap((of) => [
+    [`POST /auth${of}/keys/k%2F1/rotate`, () => rotated],
+    [`POST /auth${of}/keys/k%2F1/renew`, () => ({ id: "k/1", expires: 9 })],
+  ]);
+  const s = server({
+    ...Object.fromEntries(routes),
+    "POST /auth/confirm/email": () => ({ state: "a.b", minutes: 10 }),
+    "POST /auth/owners/acct%3A7/keys": () => ({ id: "k", secret: "shop_live_x" }),
+    "GET /auth/owners/acct%3A7/keys": () => [{ id: "k", older: [] }],
+    "DELETE /auth/owners/acct%3A7/keys/k": () => new Response(null, { status: 204 }),
+  });
+  const client = new AuthClient({ baseUrl: ORIGIN, binding: "cookie", fetch: s.fetch, passkeys: passkeys() });
+  const last = () => s.seen.at(-1);
+  const ask = { label: "live", name: "sync", scopes: ["read"], days: 366 };
+  const { state } = await client.confirmOwnerKey("acct:7", ask);
+  assert.deepEqual(last().body, { owner_key: { owner: "acct:7", label: "live", name: "sync", scopes: ["read"], lifetime: 31622400 } });
+  const proof = { state, code: "abcd-efgh" };
+  await client.newOwnerKey("acct:7", ask, proof);
+  assert.deepEqual(last().body, { label: "live", name: "sync", scopes: ["read"], lifetime: 31622400 });
+  assert.equal(last().headers.get("email-proof"), "a.b:abcdefgh");
+  assert.deepEqual(await client.ownerKeys("acct:7"), [{ id: "k", older: [] }]);
+  await client.endOwnerKey("acct:7", "k");
+
+  await client.confirmKeyRotation({ id: "k/1", overlapDays: 1 / 24 });
+  assert.deepEqual(last().body, { rotate_key: { id: "k/1", overlap: 3600 } });
+  await client.confirmKeyRotation({ id: "k/1", overlapDays: 0, tenant: "acme" });
+  assert.deepEqual(last().body, { rotate_key: { id: "k/1", overlap: 0, tenant: "acme" } });
+  await client.confirmKeyRenewal({ id: "k/1", days: 90, owner: "acct:7" });
+  assert.deepEqual(last().body, { renew_key: { id: "k/1", lifetime: 7776000, owner: "acct:7" } });
+  const [week, quarter] = [{ overlapDays: 7 }, { days: 90 }];
+  for (const [rotate, renew] of [
+    [() => client.rotateApiKey("k/1", week, proof), () => client.renewApiKey("k/1", quarter, proof)],
+    [() => client.rotateTenantKey("acme", "k/1", week, proof), () => client.renewTenantKey("acme", "k/1", quarter, proof)],
+    [() => client.rotateOwnerKey("acct:7", "k/1", week, proof), () => client.renewOwnerKey("acct:7", "k/1", quarter, proof)],
+  ]) {
+    assert.deepEqual(await rotate(), rotated);
+    assert.deepEqual([last().body, last().headers.get("email-proof")], [{ overlap: 604800 }, "a.b:abcdefgh"]);
+    assert.deepEqual(await renew(), { id: "k/1", expires: 9 });
+    assert.deepEqual([last().body, last().headers.get("email-proof")], [{ lifetime: 7776000 }, "a.b:abcdefgh"]);
+  }
+  assert.deepEqual(
+    s.seen.slice(-6).map((r) => r.path.replace("/auth", "")),
+    ["", "/tenants/acme", "/owners/acct%3A7"].flatMap((of) => [`${of}/keys/k%2F1/rotate`, `${of}/keys/k%2F1/renew`]),
+  );
+  await client.rotateApiKey("k/1", { overlapDays: 1 / 24 });
+  assert.deepEqual(last().body, { overlap: 3600 });
+});
+
+test("the actions of owner keys, rotations and renewals are the digest of spec 04", async () => {
+  const digest = (kind, ...parts) => `${kind}_${createHash("sha256").update([kind, ...parts].join("\n")).digest("hex").slice(0, 32)}`;
+  const ask = { label: "live", name: " sync\t", scopes: ["write", "read", "write"], days: 366 };
+  assert.equal(await ownerKeyAction("acct:7", ask), digest("owner_key", "acct:7", "live", "sync", "read write", "31622400"));
+  assert.equal(await rotateKeyAction("k1", overlapSeconds(7)), digest("rotate_key", "k1", "604800"));
+  assert.equal(await renewKeyAction("k1", 90), digest("renew_key", "k1", "7776000"));
 });
 
 test("the first passkey replaces the key-bound session, and another one does not", async () => {
