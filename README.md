@@ -28,4 +28,8 @@ cd docs && bun install && bun run dev       # live dev server for styles/compone
 cd docs && bun run build && bun run preview # full static build with search, link checks, and .md endpoints
 ```
 
+## Contributors
+
+Thanks to [@yanniskatsaros](https://github.com/yanniskatsaros) for contributions to authchad.
+
 MIT license.
