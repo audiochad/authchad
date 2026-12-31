@@ -232,7 +232,7 @@ site-search button[data-open-modal]:active {
 .sl-markdown-content :is(th, td) { min-width: 8rem; vertical-align: top; }
 .sl-markdown-content td:nth-child(2) { min-width: 14rem; }
 
-/* Branded admonitions matching design: square corners, 2px black edge, hard offset shadow. */
+/* Branded admonitions in the brand style: square corners, 2px black edge, hard offset shadow. */
 .ac-admonition {
   margin-block: var(--ac-space-lg);
   padding: 0;
@@ -349,7 +349,7 @@ site-search button[data-open-modal]:active {
   color: var(--ac-accent-ink);
 }
 
-/* Branded Mermaid diagrams & fullscreen inspection dialog (design). */
+/* Branded Mermaid diagrams & fullscreen inspection dialog. */
 .ac-diagram {
   margin-block: var(--ac-space-lg);
   padding: 0;

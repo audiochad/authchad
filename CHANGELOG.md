@@ -10,6 +10,11 @@ auth-chad = { git = "https://github.com/audiochad/authchad", tag = "v0.18.0", fe
 
 ## Unreleased
 
+- `GET /auth/apps` has `client_name`, the name that each connected app gave itself. Before, a person saw only the ID of the client.
+- **This repository started again on 2026-12-31 with new commit IDs.** The tags `v0.7.0`, `v0.8.2`, `v0.11.1`, `v0.17.0` and
+  `v0.18.0` have the same code as before; older releases are gone. In `Cargo.lock`, run `cargo update -p auth-chad` once.
+  Releases now come from the workflow `release`.
+
 ## 0.18.0 (2026-12-29)
 
 A breaking minor release before 1.0, **with a migration**: the core goes to schema version 11, and the feature `tenant_keys` to

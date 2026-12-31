@@ -1,5 +1,7 @@
 # Contributor guide
 
+If the folder `.private` exists, read `.private/README.md` before you start.
+
 Read [docs/guide/index.md](docs/guide/index.md) first, then the guide page and the part of `spec/` that you change. The
 spec is the contract: change it in the same commit as the behavior.
 
@@ -18,7 +20,7 @@ Update the relevant guide when a concept, table, flow, interface or crate change
 Use `cd docs && bun run dev` for live CSS/component iteration (includes a sample release selector; rerun `bun prepare.ts` after Markdown edits).
 Run `cd docs && bun install --frozen-lockfile && bun run build` and `bun run preview` to test the full static site, search, links, and `.md` outputs.
 Register new guides and recipes in docs/navigation.mjs. The build checks links and coverage.
-Change tokens and fonts in the design files of audiochad first, then copy them to docs/src/brand.
+The tokens and fonts in docs/src/brand are copies (docs/src/brand/SOURCE.txt): do not edit them.
 
 ## Where things are
 
@@ -42,6 +44,10 @@ Change tokens and fonts in the design files of audiochad first, then copy them t
 - No logging, no `unsafe`, no `unwrap` outside tests, no comments that repeat the code.
 - Static dispatch. Borrow before own.
 - A new dependency needs a reason in the pull request. Never write cryptography.
+- The files of this repository are public, also when you work in a private copy. Never name an application, a client, a
+  person or a server that uses authchad, or link to a private repository: not in a file, a commit message, a branch name, a
+  pull request or an issue. Write "an application" and `example.com`. `scripts/check_public.py` finds personal folders and
+  links to agent sessions.
 
 ## Checks
 
@@ -78,7 +84,8 @@ The key is a doc from the output, a rule name or `all`. A rule that is wrong oft
 
 ## Releases
 
-Add a line to `CHANGELOG.md` for each change that a user of the crates or the spec notices. A release bumps the workspace version, moves the lines under a new heading with the date, and tags `vX.Y.Z` on main.
+Add a line to `CHANGELOG.md` for each change that a user of the crates or the spec notices. A release bumps the workspace version, moves the lines under a new heading with the date, and tags `vX.Y.Z` on main. The workflow `release` builds the TypeScript
+client from the tag and makes the GitHub release. Never upload a file from your own computer.
 
 The docs workflow publishes main to https://authchad.com on each push to main that changes the docs, and one
 snapshot per minor release at https://authchad.com/<tag>/. Run it manually with `gh workflow run docs.yml` to republish.

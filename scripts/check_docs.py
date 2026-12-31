@@ -1,17 +1,19 @@
+import os
 import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 GUIDE = ROOT / 'docs/guide'
 THEME = 'docs/src/brand'
-DESIGN = ROOT.parent / "design"
+DESIGN = os.environ.get("DESIGN_SOURCE")
 VENDORED = ["tokens.css", "assets/geist-pixel.woff2", "assets/geist-mono.woff2", "assets/font-license.txt"]
 
 def design_drift():
-    if not DESIGN.is_dir():
+    """With DESIGN_SOURCE, the folder of the design files: they are the same as the copies here."""
+    if not DESIGN:
         return []
-    return [f"{THEME}/{name}: differs from ../design/{name}: copy it again" for name in VENDORED
-            if (DESIGN / name).read_bytes() != (ROOT / THEME / name).read_bytes()]
+    return [f"{THEME}/{name}: differs from $DESIGN_SOURCE/{name}: copy it again" for name in VENDORED
+            if Path(DESIGN, name).read_bytes() != (ROOT / THEME / name).read_bytes()]
 
 
 def crates():

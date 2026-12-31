@@ -759,21 +759,34 @@ async fn device_decide<A: Service>(
 struct AppRow {
     id: GrantId,
     client: String,
+    /// As the app calls itself. Nobody checked it.
+    client_name: Option<String>,
     scope: String,
     created: UnixTime,
     last_used: UnixTime,
 }
 
-async fn apps<A: Service>(who: InPerson, State(auth): St<A>) -> Result<Json<Vec<AppRow>>> {
-    let rows = provider::grants(auth.auth().store, who.user()?).await?;
-    let row = |g: auth_chad_core::rows::Grant| AppRow {
-        id: g.id,
-        client: g.client,
-        scope: g.scope,
-        created: g.created,
-        last_used: g.last_used,
-    };
-    Ok(Json(rows.into_iter().map(row).collect()))
+async fn apps<A: Service>(seen: Seen, who: InPerson, State(auth): St<A>) -> Result<Json<Vec<AppRow>>> {
+    let p = auth.auth();
+    let ctx = seen.ctx(&p, Tenant::ROOT);
+    let mut rows = Vec::new();
+    for g in provider::grants(p.store, who.user()?).await? {
+        let name = match provider::client(&ctx, p.store, &g.client).await {
+            Ok(client) => Some(client.row.name),
+            // The registration is gone. The person can still end the grant.
+            Err(auth_chad_core::Error(Code::InvalidClient)) => None,
+            Err(e) => return Err(e.into()),
+        };
+        rows.push(AppRow {
+            id: g.id,
+            client: g.client,
+            client_name: name.filter(|name| !name.is_empty()),
+            scope: g.scope,
+            created: g.created,
+            last_used: g.last_used,
+        });
+    }
+    Ok(Json(rows))
 }
 
 async fn end_app<A: Service>(

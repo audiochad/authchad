@@ -973,6 +973,7 @@ async fn an_app_without_a_browser_connects_with_a_code() {
     assert_eq!(s.send(bearer("/mcp")).await.body, json!("data"));
     assert_eq!(s.send(bearer("/change")).await.status, StatusCode::UNAUTHORIZED, "never first-party");
     let apps = s.call("GET", "/auth/apps", &j.cookie, json!(null)).await.body;
+    assert_eq!((&apps[0]["client"], &apps[0]["client_name"]), (&json!(client), &json!("Agent")));
     let end = format!("/auth/apps/{}", apps[0]["id"].as_str().unwrap());
     assert_eq!(s.call("DELETE", &end, &j.cookie, json!(null)).await.status, StatusCode::NO_CONTENT);
     assert_eq!(s.send(bearer("/mcp")).await.status, StatusCode::UNAUTHORIZED);

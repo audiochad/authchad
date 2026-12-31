@@ -1,0 +1,84 @@
+name: release
+
+# Builds the TypeScript client from the tag and makes the GitHub release with the text of CHANGELOG.md.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  RUST_TOOLCHAIN: "1.100.0"
+
+jobs:
+  client:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+      - name: The tag is the version of the client
+        env:
+          TAG: ${{ github.ref_name }}
+        run: test "$TAG" = "v$(node -p 'require("./js/client/package.json").version')"
+      - name: Tools
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          rustup target add --toolchain "$RUST_TOOLCHAIN" wasm32-unknown-unknown
+          version=$(sed -n 's/.*wasm-bindgen = "=\([0-9.]*\)".*/\1/p' rust/wasm/Cargo.toml | head -1)
+          cargo install --locked wasm-bindgen-cli --version "$version"
+      - name: Build
+        working-directory: js/client
+        run: |
+          export RUSTFLAGS="--remap-path-prefix=$HOME/.cargo=/cargo --remap-path-prefix=$GITHUB_WORKSPACE=/src"
+          bun install --frozen-lockfile && bun run build && bun run test && bun pm pack
+          mkdir "$GITHUB_WORKSPACE/dist" && mv ./*.tgz "$GITHUB_WORKSPACE/dist"
+      - name: The text of the release
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+          tag = os.environ["TAG"]
+          log = Path("CHANGELOG.md").read_text()
+          text = re.search(rf"^## {re.escape(tag[1:])}\b[^\n]*\n(.*?)(?=^## |\Z)", log, re.M | re.S)
+          if not text:
+              raise SystemExit(f"CHANGELOG.md has no heading for {tag}")
+          at = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/blob/{tag}/"
+          Path("dist/notes.md").write_text(re.sub(r"\]\((?!https?:|#)", f"]({at}", text.group(1)).strip() + "\n")
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: client
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: client
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: client
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd dist
+          file="auth-chad-client-${TAG#v}.tgz"
+          sha256sum "$file" > "$file.sha256"
+          pre=
+          case "$TAG" in *-*) pre=--prerelease ;; esac
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "authchad $TAG" --notes-file notes.md $pre \
+            "$file" "$file.sha256"

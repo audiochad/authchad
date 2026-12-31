@@ -39,6 +39,11 @@ The handler returns `forbidden` if the grant lacks `notes:read`. When you replac
 - **Client metadata documents:** implement `Hooks::fetch_client` with your HTTP client. Public addresses only, no
   redirects, 64 KiB, a timeout: the URL comes from a stranger.
 - **MCP:** answer 401 with `WWW-Authenticate: Bearer resource_metadata="https://app.example.com/.well-known/oauth-protected-resource"`.
+- **The user of the app:** `app.0.subject()` is `Subject::User(id)`. `app.0.user()` refuses every connected app, so that a handler
+  for your own clients never serves one by mistake.
+- **A page with the connected apps:** `GET /auth/apps` answers the ID of each grant, `client`, `client_name`, `scope`, `created` and
+  `last_used`. `DELETE /auth/apps/{id}` ends one. The app chose its name, and it is `null` when the app has none or its
+  registration is gone.
 - A connected app never reaches a `FirstParty` handler.
 
 ## Your own terms for an app

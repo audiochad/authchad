@@ -1,2 +1,2 @@
-Copied from the design files of audiochad c210b94 (tokens.css, assets/geist-*.woff2, assets/font-license.txt).
-Do not edit these copies: change design, then copy again. `python3 scripts/check_docs.py` compares them with ../design when it is there.
+Copies of the design files of audiochad (tokens.css, assets/geist-*.woff2, assets/font-license.txt).
+Do not edit these copies. `DESIGN_SOURCE=<folder> python3 scripts/check_docs.py` compares them with the design files.

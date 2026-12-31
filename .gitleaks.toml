@@ -1,0 +1,6 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Published test vectors, and a field name"
+paths = ['tests/vectors/', 'python/client/src/auth_chad_client/_state\.py$']

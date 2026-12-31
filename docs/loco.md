@@ -67,8 +67,8 @@ settings:
 ```
 
 **Outbound TLS:** prefer `auth-chad-mail` (feature `smtp`) for mail, and use the `aws-lc-rs` provider of rustls, so
-that connections offer X25519MLKEM768 first. For the application's own outbound TLS, see
-an application.
+that connections offer X25519MLKEM768 first. Use the same provider in every TLS client of the application: turn on no feature
+of a crate that brings in rustls with its `ring` provider.
 
 The environment variable `AUTH_CHAD_MASTER` has the master key: 32 random bytes, base64url without padding. It is not in the
 YAML file, because `cargo loco doctor --config` prints the configuration. The server does not start without it. Tasks of
